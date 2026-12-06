@@ -166,6 +166,143 @@ impl Front {
         slot.and_then(|i| accel.surfaces().get(i).copied()).unwrap_or(VA_INVALID_SURFACE)
     }
 
+    fn parse_segmentation(&mut self, bd: &mut BoolDecoder<'_>) -> Result<(bool, bool, bool), String> {
+        let seg_enabled = bd.read_flag()?;
+        if !seg_enabled {
+            return Ok((false, false, false));
+        }
+        let update_mb_seg_map = bd.read_flag()?;
+        let update_seg_data = bd.read_flag()?;
+        if update_seg_data {
+            self.seg_abs_delta = bd.read_flag()?;
+            for feature in 0..2 {
+                for seg in 0..4 {
+                    self.seg_feature_data[feature][seg] = if bd.read_flag()? { bd.read_signed(if feature == 0 { 7 } else { 6 })? } else { 0 };
+                }
+            }
+        }
+        if update_mb_seg_map {
+            for i in 0..3 {
+                self.seg_tree_probs[i] = if bd.read_flag()? { bd.read_lit(8)? as u8 } else { 255 };
+            }
+        }
+        Ok((true, update_mb_seg_map, update_seg_data))
+    }
+
+    fn parse_loop_filter(&mut self, bd: &mut BoolDecoder<'_>) -> Result<(u32, u8, u32, bool), String> {
+        let filter_type = u32::from(bd.read_flag()?);
+        let loop_filter_level = bd.read_lit(6)? as u8;
+        let sharpness_level = bd.read_lit(3)?;
+        let lf_adj_enable = bd.read_flag()?;
+        if lf_adj_enable && bd.read_flag()? {
+            for i in 0..4 {
+                if bd.read_flag()? {
+                    self.ref_lf_deltas[i] = bd.read_signed(6)?;
+                }
+            }
+            for i in 0..4 {
+                if bd.read_flag()? {
+                    self.mode_lf_deltas[i] = bd.read_signed(6)?;
+                }
+            }
+        }
+        Ok((filter_type, loop_filter_level, sharpness_level, lf_adj_enable))
+    }
+
+    fn parse_coeff_probs(&self, bd: &mut BoolDecoder<'_>) -> Result<[[[[u8; 11]; 3]; 8]; 4], String> {
+        let mut coeff_probs = self.coeff_probs;
+        for i in 0..4 {
+            for j in 0..8 {
+                for k in 0..3 {
+                    for l in 0..11 {
+                        if bd.read_bool(COEFF_UPDATE_PROBS[i][j][k][l])? {
+                            coeff_probs[i][j][k][l] = bd.read_lit(8)? as u8;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(coeff_probs)
+    }
+
+    fn update_refs(&mut self, key_frame: bool, target: usize, refresh: (bool, bool, bool), copy: (u32, u32)) {
+        if key_frame {
+            self.last = Some(target);
+            self.golden = Some(target);
+            self.altref = Some(target);
+            return;
+        }
+        let (refresh_last, refresh_golden, refresh_altref) = refresh;
+        let (copy_golden, copy_altref) = copy;
+        let (prev_last, prev_golden, prev_altref) = (self.last, self.golden, self.altref);
+        if refresh_altref {
+            self.altref = Some(target);
+        } else if copy_altref == 1 {
+            self.altref = prev_last;
+        } else if copy_altref == 2 {
+            self.altref = prev_golden;
+        }
+        if refresh_golden {
+            self.golden = Some(target);
+        } else if copy_golden == 1 {
+            self.golden = prev_last;
+        } else if copy_golden == 2 {
+            self.golden = prev_altref;
+        }
+        if refresh_last {
+            self.last = Some(target);
+        }
+    }
+
+    fn parse_mode_and_mv_probs(&self, bd: &mut BoolDecoder<'_>, key_frame: bool) -> Result<(u8, u8, u8, [u8; 4], [u8; 3], [[u8; 19]; 2]), String> {
+        let mut y_mode_probs = if key_frame { KF_Y_MODE_PROBS } else { self.y_mode_probs };
+        let mut uv_mode_probs = if key_frame { KF_UV_MODE_PROBS } else { self.uv_mode_probs };
+        let mut mv_probs = self.mv_probs;
+        if key_frame {
+            return Ok((0, 0, 0, y_mode_probs, uv_mode_probs, mv_probs));
+        }
+        let prob_intra = bd.read_lit(8)? as u8;
+        let prob_last = bd.read_lit(8)? as u8;
+        let prob_gf = bd.read_lit(8)? as u8;
+        if bd.read_flag()? {
+            for p in &mut y_mode_probs {
+                *p = bd.read_lit(8)? as u8;
+            }
+        }
+        if bd.read_flag()? {
+            for p in &mut uv_mode_probs {
+                *p = bd.read_lit(8)? as u8;
+            }
+        }
+        for c in 0..2 {
+            for i in 0..19 {
+                if bd.read_bool(MV_UPDATE_PROBS[c][i])? {
+                    mv_probs[c][i] = ((bd.read_lit(7)? << 1) as u8).max(1);
+                }
+            }
+        }
+        Ok((prob_intra, prob_last, prob_gf, y_mode_probs, uv_mode_probs, mv_probs))
+    }
+
+    fn parse_partition_sizes(frame: &[u8], hdr_offset: usize, first_part_size: usize, num_parts: usize) -> Result<[u32; 9], String> {
+        let mut part_sizes = [0u32; 9];
+        part_sizes[0] = first_part_size as u32;
+        let mut pos = hdr_offset + first_part_size;
+        let mut size_table_pos = pos;
+        pos += (num_parts - 1) * 3;
+        if pos > frame.len() {
+            return Err("VP8 partition size table truncated".into());
+        }
+        for part in part_sizes.iter_mut().take(num_parts).skip(1) {
+            let sz = u32::from(frame[size_table_pos]) | (u32::from(frame[size_table_pos + 1]) << 8) | (u32::from(frame[size_table_pos + 2]) << 16);
+            size_table_pos += 3;
+            *part = sz;
+            pos = pos.saturating_add(sz as usize);
+        }
+        part_sizes[num_parts] = frame.len().saturating_sub(pos) as u32;
+        Ok(part_sizes)
+    }
+
     /// Decode one VP8 frame and return it if `show_frame` is set.
     pub fn decode_frame(&mut self, accel: &mut dyn Accel, frame: &[u8]) -> Result<Option<VideoFrame>, String> {
         if frame.len() < 3 {
@@ -208,44 +345,8 @@ impl Front {
             let _clamping_type = bd.read_flag()?;
         }
 
-        let seg_enabled = bd.read_flag()?;
-        let mut update_mb_seg_map = false;
-        let mut update_seg_data = false;
-        if seg_enabled {
-            update_mb_seg_map = bd.read_flag()?;
-            update_seg_data = bd.read_flag()?;
-            if update_seg_data {
-                self.seg_abs_delta = bd.read_flag()?;
-                for feature in 0..2 {
-                    for seg in 0..4 {
-                        self.seg_feature_data[feature][seg] = if bd.read_flag()? { bd.read_signed(if feature == 0 { 7 } else { 6 })? } else { 0 };
-                    }
-                }
-            }
-            if update_mb_seg_map {
-                for i in 0..3 {
-                    self.seg_tree_probs[i] = if bd.read_flag()? { bd.read_lit(8)? as u8 } else { 255 };
-                }
-            }
-        }
-
-        let filter_type = u32::from(bd.read_flag()?);
-        let loop_filter_level = bd.read_lit(6)? as u8;
-        let sharpness_level = bd.read_lit(3)?;
-
-        let lf_adj_enable = bd.read_flag()?;
-        if lf_adj_enable && bd.read_flag()? {
-            for i in 0..4 {
-                if bd.read_flag()? {
-                    self.ref_lf_deltas[i] = bd.read_signed(6)?;
-                }
-            }
-            for i in 0..4 {
-                if bd.read_flag()? {
-                    self.mode_lf_deltas[i] = bd.read_signed(6)?;
-                }
-            }
-        }
+        let (seg_enabled, update_mb_seg_map, update_seg_data) = self.parse_segmentation(&mut bd)?;
+        let (filter_type, loop_filter_level, sharpness_level, lf_adj_enable) = self.parse_loop_filter(&mut bd)?;
 
         let log2_parts = bd.read_lit(2)? as u8;
         let num_parts = 1usize << log2_parts;
@@ -282,49 +383,12 @@ impl Front {
             refresh_entropy = bd.read_flag()?;
         }
 
-        let mut coeff_probs = self.coeff_probs;
-        for i in 0..4 {
-            for j in 0..8 {
-                for k in 0..3 {
-                    for l in 0..11 {
-                        if bd.read_bool(COEFF_UPDATE_PROBS[i][j][k][l])? {
-                            coeff_probs[i][j][k][l] = bd.read_lit(8)? as u8;
-                        }
-                    }
-                }
-            }
-        }
+        let coeff_probs = self.parse_coeff_probs(&mut bd)?;
 
         let mb_no_coeff_skip = bd.read_flag()?;
         let prob_skip_false = if mb_no_coeff_skip { bd.read_lit(8)? as u8 } else { 0 };
 
-        let (mut prob_intra, mut prob_last, mut prob_gf) = (0u8, 0u8, 0u8);
-        let mut y_mode_probs = if key_frame { KF_Y_MODE_PROBS } else { self.y_mode_probs };
-        let mut uv_mode_probs = if key_frame { KF_UV_MODE_PROBS } else { self.uv_mode_probs };
-        let mut mv_probs = self.mv_probs;
-
-        if !key_frame {
-            prob_intra = bd.read_lit(8)? as u8;
-            prob_last = bd.read_lit(8)? as u8;
-            prob_gf = bd.read_lit(8)? as u8;
-            if bd.read_flag()? {
-                for p in &mut y_mode_probs {
-                    *p = bd.read_lit(8)? as u8;
-                }
-            }
-            if bd.read_flag()? {
-                for p in &mut uv_mode_probs {
-                    *p = bd.read_lit(8)? as u8;
-                }
-            }
-            for c in 0..2 {
-                for i in 0..19 {
-                    if bd.read_bool(MV_UPDATE_PROBS[c][i])? {
-                        mv_probs[c][i] = ((bd.read_lit(7)? << 1) as u8).max(1);
-                    }
-                }
-            }
-        }
+        let (prob_intra, prob_last, prob_gf, y_mode_probs, uv_mode_probs, mv_probs) = self.parse_mode_and_mv_probs(&mut bd, key_frame)?;
 
         if refresh_entropy {
             self.coeff_probs = coeff_probs;
@@ -398,25 +462,7 @@ impl Front {
         let iq = VAIQMatrixBufferVP8 { quantization_index: q_index, va_reserved: [0; 4] };
         let prob = VAProbabilityDataBufferVP8 { dct_coeff_probs: coeff_probs, va_reserved: [0; 4] };
 
-        let mut part_sizes = [0u32; 9];
-        part_sizes[0] = first_part_size as u32;
-        let mut pos = hdr_offset + first_part_size;
-        let mut size_table_pos = pos;
-        pos += (num_parts - 1) * 3;
-        if pos > frame.len() {
-            return Err("VP8 partition size table truncated".into());
-        }
-        for p in 1..num_parts {
-            let sz = u32::from(frame[size_table_pos]) | (u32::from(frame[size_table_pos + 1]) << 8) | (u32::from(frame[size_table_pos + 2]) << 16);
-            size_table_pos += 3;
-            part_sizes[p] = sz;
-            pos = pos.saturating_add(sz as usize);
-        }
-        if num_parts == 1 {
-            part_sizes[1] = (frame.len() - pos) as u32;
-        } else {
-            part_sizes[num_parts] = frame.len().saturating_sub(pos) as u32;
-        }
+        let part_sizes = Self::parse_partition_sizes(frame, hdr_offset, first_part_size, num_parts)?;
 
         let slice = VASliceParameterBufferVP8 {
             slice_data_size: (frame.len() - hdr_offset) as u32,
@@ -429,33 +475,7 @@ impl Front {
         };
 
         accel.decode_vp8(target, &pic, &iq, &prob, &slice, &frame[hdr_offset..])?;
-
-        if key_frame {
-            self.last = Some(target);
-            self.golden = Some(target);
-            self.altref = Some(target);
-        } else {
-            let prev_last = self.last;
-            let prev_golden = self.golden;
-            let prev_altref = self.altref;
-            if refresh_altref {
-                self.altref = Some(target);
-            } else if copy_altref == 1 {
-                self.altref = prev_last;
-            } else if copy_altref == 2 {
-                self.altref = prev_golden;
-            }
-            if refresh_golden {
-                self.golden = Some(target);
-            } else if copy_golden == 1 {
-                self.golden = prev_last;
-            } else if copy_golden == 2 {
-                self.golden = prev_altref;
-            }
-            if refresh_last {
-                self.last = Some(target);
-            }
-        }
+        self.update_refs(key_frame, target, (refresh_last, refresh_golden, refresh_altref), (copy_golden, copy_altref));
 
         if show_frame { Ok(Some(accel.read(target)?)) } else { Ok(None) }
     }

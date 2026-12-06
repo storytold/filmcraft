@@ -615,16 +615,10 @@ pub struct VAIQMatrixBufferVP8 {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct VAProbabilityDataBufferVP8 {
     pub dct_coeff_probs: [[[[u8; 11]; 3]; 8]; 4],
     pub va_reserved: [u32; 4],
-}
-
-impl Default for VAProbabilityDataBufferVP8 {
-    fn default() -> Self {
-        Self { dct_coeff_probs: [[[[0; 11]; 3]; 8]; 4], va_reserved: [0; 4] }
-    }
 }
 
 #[repr(C)]

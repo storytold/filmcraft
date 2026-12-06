@@ -113,7 +113,7 @@ mod linux {
     enum Front {
         H264(Box<h264::Front<Session>>),
         Hevc(Box<hevc::Front<Session>>),
-        Vp8 { front: Box<vp8::Front>, session: Session },
+        Vp8 { front: Box<vp8::Front>, session: Box<Session> },
     }
 
     /// A VA-API decoder for one H.264, HEVC, or VP8 stream.
@@ -198,7 +198,7 @@ mod linux {
                     };
                     let session = Session::new(&[ffi::VAProfileVP8Version0_3], frame.size, vp8::SURFACES, geometry)?;
                     let vendor = session.vendor().to_string();
-                    (Front::Vp8 { front: Box::new(vp8::Front::new(frame.size.0, frame.size.1)), session }, "VP8", vendor)
+                    (Front::Vp8 { front: Box::new(vp8::Front::new(frame.size.0, frame.size.1)), session: Box::new(session) }, "VP8", vendor)
                 }
             };
             let name = format!("VA-API {codec} ({vendor})");
@@ -221,7 +221,7 @@ mod linux {
                 Front::H264(f) => f.decode(sample, pts),
                 Front::Hevc(f) => f.decode(sample, pts),
                 Front::Vp8 { front, session } => {
-                    let frame = front.decode_frame(session, sample).map_err(CodecError::Decode)?;
+                    let frame = front.decode_frame(session.as_mut(), sample).map_err(CodecError::Decode)?;
                     Ok(frame.into_iter().map(|frame| DecodedFrame { frame, pts, draft: false }).collect())
                 }
             }
