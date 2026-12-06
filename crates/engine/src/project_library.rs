@@ -428,10 +428,7 @@ pub(crate) fn set_folder(session: &mut Session, path: Option<&str>) -> Result<Va
     Ok(json!({"folder": session.project_library.folder(session.prefs.general.project_library_folder.as_deref())}))
 }
 
-pub(crate) fn default_project_name() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).map_or_else(|| "0101".to_owned(), |dt| dt.format("%m%d").to_string())
-}
+const DEFAULT_PROJECT_NAME: &str = "Untitled Project";
 
 /// Format a project modification timestamp for display using `chrono`.
 pub fn format_modified(time: std::time::SystemTime) -> String {
@@ -462,9 +459,7 @@ fn resolve_subfolder(root: &Path, relative: Option<&str>) -> Result<PathBuf> {
 }
 
 pub(crate) fn create(session: &mut Session, title: Option<&str>, subfolder: Option<&str>) -> Result<Value> {
-    // A UI caller may provide a custom name; otherwise default to a date-based numeric name (MMDD).
-    let fallback = default_project_name();
-    let title = validate_name(title.unwrap_or(&fallback), "project")?;
+    let title = validate_name(title.unwrap_or(DEFAULT_PROJECT_NAME), "project")?;
     let configured = session.prefs.general.project_library_folder.as_deref();
     let root = session.project_library.folder(configured).ok_or_else(|| EngineError::Other("Choose a Projects folder first.".into()))?.to_owned();
     if configured.is_none() {
@@ -524,7 +519,7 @@ pub(crate) fn import_project(session: &Session, source_path: &str, subfolder: Op
     }
     let folder = resolve_subfolder(&root, subfolder)?;
     read_folder(&folder).map_err(|error| file_error(&folder, error))?;
-    let stem = source.file_stem().and_then(|s| s.to_str()).and_then(|s| validate_name(s, "project").ok()).unwrap_or_else(default_project_name);
+    let stem = source.file_stem().and_then(|s| s.to_str()).and_then(|s| validate_name(s, "project").ok()).unwrap_or_else(|| DEFAULT_PROJECT_NAME.to_owned());
     let ext = source.extension().and_then(|e| e.to_str()).unwrap_or(filmcraft_format::PROJECT_EXTENSION);
     let mut n = 1_u64;
     loop {
@@ -718,6 +713,8 @@ mod tests {
 
         let one = first.execute("projects.new", json!({})).unwrap();
         let two = second.execute("projects.new", json!({})).unwrap();
+        assert_eq!(one["name"], "Untitled Project");
+        assert_eq!(two["name"], "Untitled Project 2");
         assert_ne!(one["path"], two["path"]);
         assert_eq!(saved_project(Path::new(one["path"].as_str().unwrap())).name, one["name"]);
         assert_eq!(saved_project(Path::new(two["path"].as_str().unwrap())).name, two["name"]);

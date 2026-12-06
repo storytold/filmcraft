@@ -12,6 +12,12 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 
 | `assets/app-icon/botanical.png` | Botanical | Original 2000 × 2000 owner-supplied Canva PNG with its Night Garden background. | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical.svg` | Botanical | Canva SVG export with the original #141316 background restored from the owner-supplied PNG. | MIT OR Apache-2.0 |
+| `assets/app-icon/Botanical.icon/Assets/Left.svg` | Botanical | Original Botanical petal outline from the recentered Night Garden design. | MIT OR Apache-2.0 |
+| `assets/app-icon/Botanical.icon/Assets/Lower left.svg` | Botanical | Original Botanical petal outline from the recentered Night Garden design. | MIT OR Apache-2.0 |
+| `assets/app-icon/Botanical.icon/Assets/Lower right.svg` | Botanical | Original Botanical petal outline from the recentered Night Garden design. | MIT OR Apache-2.0 |
+| `assets/app-icon/Botanical.icon/Assets/Plum.png` | Botanical | Original Botanical Night Garden plum field, softened for the Mac icon. | MIT OR Apache-2.0 |
+| `assets/app-icon/Botanical.icon/Assets/Right.svg` | Botanical | Original Botanical petal outline from the recentered Night Garden design. | MIT OR Apache-2.0 |
+| `assets/app-icon/Botanical.icon/Assets/Top.svg` | Botanical | Original Botanical petal outline from the recentered Night Garden design. | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical.icns` | Botanical | macOS icon with PNG sizes 16–1024 px from the [recentered Night Garden artwork](assets/app-icon/README.md#botanical-macos-artwork). | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical.ico` | Botanical | Windows icon containing PNG sizes 16–256 px derived from assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical-macos-512.png` | Botanical | 512 px rendering of the [recentered Night Garden artwork](assets/app-icon/README.md#botanical-macos-artwork). | MIT OR Apache-2.0 |

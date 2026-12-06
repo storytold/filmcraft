@@ -5,15 +5,21 @@
 
 ## Botanical macOS artwork
 
-The macOS icon is the recentered Night Garden design (option 2), made in December 2026
-from Botanical's original five petal outlines and rendered from the layered
-`Night Garden centered.icon` document. The selected 4096 × 4096 export
-(`Botanical 2 - Icon Composer 4K.png`, SHA-256
-`a616ab6eb81b838ba7fd36b54716a5b579a6fbe5c312462ebcc64513c749a93d`)
-was converted from Display P3 to sRGB and resized with macOS `sips`.
-`iconutil` packed the 16–1024 px representations into `.icns`.
-The same export supplies the 512 px runtime PNG and 320 px README PNG.
-Stable and Nightly share this artwork. License is MIT OR Apache-2.0.
+The Mac icon uses the five petal layers from Botanical's `Night Garden centered.icon`
+with the original plum gradient softened. In the background layer, each 8-bit RGB
+channel is scaled by 0.80, then offset by (2, 1, 5) to retain a deep plum base.
+[Botanical.icon](Botanical.icon) is the editable Icon Composer document. Each petal uses
+inside specular highlights, 50% refraction strength, 48% height and 35% translucency.
+Specular highlights are off on the plum group. Export the macOS Default appearance
+at 1024 pt, 1× with Design Generation 27 effects enabled.
+After conversion to sRGB, the 1024 px export is scaled to 824 px and centered on a
+transparent 1024 px canvas before generating the runtime PNG and the 16–1024 px
+representations packed with `iconutil`. Stable and Nightly share these assets.
+
+The README illustration uses the earlier full-bleed Night Garden export,
+`Botanical 2 - Icon Composer 4K.png` (SHA-256
+`a616ab6eb81b838ba7fd36b54716a5b579a6fbe5c312462ebcc64513c749a93d`).
+License is MIT OR Apache-2.0.
 
 ## Upstream FilmCraft artwork
 

@@ -1,0 +1,73 @@
+{
+  "features" : [
+    "refractivity",
+    "specular-location"
+  ],
+  "fill" : {
+    "solid" : "srgb:0.04000,0.00000,0.08000,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "Top.svg",
+          "name" : "Top petal"
+        },
+        {
+          "image-name" : "Left.svg",
+          "name" : "Left petal"
+        },
+        {
+          "image-name" : "Right.svg",
+          "name" : "Right petal"
+        },
+        {
+          "image-name" : "Lower left.svg",
+          "name" : "Lower left petal"
+        },
+        {
+          "image-name" : "Lower right.svg",
+          "name" : "Lower right petal"
+        }
+      ],
+      "name" : "Botanical flower",
+      "refractivity" : {
+        "depth" : 0.48,
+        "enabled" : true,
+        "strength" : 0.5
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.12
+      },
+      "specular" : "inside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.35
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "Plum.png",
+          "name" : "Upper-left plum glow"
+        }
+      ],
+      "name" : "Plum field",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}
