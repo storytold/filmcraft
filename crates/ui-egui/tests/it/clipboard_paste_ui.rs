@@ -65,8 +65,21 @@ impl Driver {
         self.clipboard.lock().unwrap().write(&[Flavor::rgba8(&red_image())]).unwrap();
     }
 
+    /// `path` on the clipboard as a copied file: a `text/uri-list` line as a file manager writes it, a Windows drive path
+    /// as `file:///C:/…` with forward slashes (the bare `file://C:\…` of `path.display()` is no file URI and reads as
+    /// nothing there).
     fn files(&mut self, path: &std::path::Path) {
-        let uri = format!("file://{}\r\n", path.display());
+        let text = path.to_string_lossy().replace('\\', "/");
+        let text = if text.starts_with('/') { text } else { format!("/{text}") };
+        let mut uri = String::from("file://");
+        for &byte in text.as_bytes() {
+            if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+                uri.push(char::from(byte));
+            } else {
+                uri.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        uri.push_str("\r\n");
         self.clipboard.lock().unwrap().write(&[Flavor::new(URI_LIST, uri.into_bytes())]).unwrap();
     }
 

@@ -228,19 +228,37 @@ struct Owner {
     name: String,
     bin: Option<u64>,
     new_sequence: bool,
+    /// The drop-frame choice the edits made, apart from the display: a new timebase or a picked
+    /// timecode format sets it, and a film display chosen after keeps it. `None` while untouched.
+    drop_frame: Option<bool>,
 }
 impl FormOwner for Owner {
     fn edited(&mut self, _app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
         if keys.iter().any(|k| k == "timebase") {
             let r = parse_rate(form.fields().text("timebase").unwrap_or(""), self.cur.frame_rate);
+            self.drop_frame = Some(r.supports_drop_frame());
             if matches!(form.fields().text("videoDisplay"), Some("df" | "ndf" | "tc")) {
                 form.set_field("videoDisplay", if r.supports_drop_frame() { "df" } else { "tc" }.to_string().into());
+            }
+        }
+        if keys.iter().any(|k| k == "videoDisplay") {
+            match form.fields().text("videoDisplay") {
+                Some("df") => self.drop_frame = Some(true),
+                Some("ndf") => self.drop_frame = Some(false),
+                _ => {}
             }
         }
     }
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
-        let d = SettingsValues::from_fields(fields, &self.cur, self.bin);
+        let mut d = SettingsValues::from_fields(fields, &self.cur, self.bin);
+        // a film display keeps the drop-frame choice the edits made before it
+        if d.preserve_drop_frame
+            && let Some(drop_frame) = self.drop_frame
+        {
+            d.drop_frame = drop_frame;
+            d.preserve_drop_frame = false;
+        }
         let result = if self.new_sequence {
             let (p, rest) = new_sequence_params(&d);
             // the settings `file.newSequence` has no parameter for go on the new sequence in the
@@ -405,7 +423,7 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             .values(Bind::bound(fields))
     });
     // The menu route answers for the opener; a refused open leaves nothing to show.
-    let _ = command_forms::open(app, ctx, form, Box::new(Owner { cur, name, bin, new_sequence }));
+    let _ = command_forms::open(app, ctx, form, Box::new(Owner { cur, name, bin, new_sequence, drop_frame: None }));
 }
 
 /// Open settings for the active sequence.

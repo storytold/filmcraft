@@ -136,11 +136,19 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, p: &Value, d
 /// that is no longer listed never collides with an option id.
 struct SettingsOwner {
     channels: HashMap<String, u16>,
+    /// The Source choices' devices by choice id: `0` is Default Input (no device name), then the devices.
+    sources: Vec<String>,
+}
+
+/// The device of the Source choice `fields` holds: choice ids are the numbers the automation keys
+/// (`voiceover.source.<i>`) have always used, `0` for Default Input.
+fn source_of<'a>(sources: &'a [String], fields: &DialogFields) -> &'a str {
+    fields.text("source").and_then(|id| id.parse::<usize>().ok()).and_then(|i| sources.get(i)).map_or("", String::as_str)
 }
 
 impl SettingsOwner {
     fn count(&self, fields: &DialogFields) -> u16 {
-        self.channels.get(fields.text("source").unwrap_or("")).copied().unwrap_or(1).clamp(1, 64)
+        self.channels.get(source_of(&self.sources, fields)).copied().unwrap_or(1).clamp(1, 64)
     }
 }
 
@@ -177,7 +185,7 @@ impl FormOwner for SettingsOwner {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
         let p = json!({
-            "source": fields.text("source").unwrap_or(""),
+            "source": source_of(&self.sources, fields),
             "inputChannel": fields.text("input").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
             "name": fields.text("name").unwrap_or(""),
             "countdownSoundCues": fields.bool("countdown").unwrap_or(false),
@@ -209,22 +217,32 @@ pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Resu
         }
     }
     channels.insert(prefs.source.clone(), v["channels"].as_u64().unwrap_or(0).min(u64::from(u16::MAX)) as u16);
+    // Default Input, the devices, and a saved device that is not connected now, which stays chosen
+    let mut sources = vec![String::new()];
+    sources.extend(devices.iter().cloned());
+    if !sources.contains(&prefs.source) {
+        sources.push(prefs.source.clone());
+    }
+    let chosen = sources.iter().position(|s| *s == prefs.source).unwrap_or(0);
     let mut fields = DialogFields::new();
-    fields.set("source", prefs.source.clone());
+    fields.set("source", chosen.to_string());
     fields.set("input", prefs.input_channel.min(63).to_string());
-    let owner = SettingsOwner { channels: channels.clone() };
+    let owner = SettingsOwner { channels: channels.clone(), sources: sources.clone() };
     let form = HostedParamDialog::new(ctx, "voiceover", fields, move |fields| {
-        let count = channels.get(fields.text("source").unwrap_or("")).copied().unwrap_or(1).clamp(1, 64);
+        let count = channels.get(source_of(&sources, fields)).copied().unwrap_or(1).clamp(1, 64);
         let current = fields.text("input").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0).min(63);
-        let mut sources = vec![(String::new(), tl!("Default Input").into())];
-        sources.extend(devices.iter().map(|name| (name.clone(), name.clone().into())));
+        let sources: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (i.to_string(), if name.is_empty() { tl!("Default Input").into() } else { name.clone().into() }))
+            .collect();
         let inputs = (0..count.max(current + 1)).map(|c| (c.to_string(), tlf!("Channel {n}", n = c + 1).into())).collect();
         ParamDialog::new(
             "voiceover",
             tl!("Voice-Over Record Settings"),
             vec![
                 Param::new("name", tl!("Name"), ParamKind::text(prefs.name.clone())),
-                Param::new("source", tl!("Source"), ParamKind::choice(sources, Some(String::new()))),
+                Param::new("source", tl!("Source"), ParamKind::choice(sources, Some("0".into()))),
                 Param::new("input", tl!("Input"), ParamKind::choice(inputs, Some("0".into()))),
                 Param::new("countdown", tl!("Countdown Sound Cues"), ParamKind::bool(prefs.countdown_sound_cues)),
                 Param::number("preroll", tl!("Pre-roll"), prefs.preroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),

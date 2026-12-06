@@ -134,12 +134,16 @@ fn write_add_click_to_edit_and_save_in_place() {
 
 #[test]
 fn a_build_without_the_feature_does_not_offer_the_natural_voice_download() {
+    // a build with `filmcraft-engine/neural-voices` (feature unification, `--all-features`) has the natural
+    // voices: this checks the build without them
+    if filmcraft_engine::narration::natural_voices_available() {
+        return;
+    }
     let dir = scratch("unavailable");
     let mut d = Driver::demo(&dir);
     d.harness.state_mut().ui.tts.voice = "kokoro-heart".into();
     d.exec("window.panel.TextToSpeech", json!({}));
     d.frames(3);
-    assert!(!filmcraft_engine::narration::natural_voices_available());
     let ids = d.ids("tts.");
     assert!(!ids.iter().any(|id| id == "tts.download" || id == "tts.download.confirm"), "{ids:?}");
     let _ = std::fs::remove_dir_all(&dir);

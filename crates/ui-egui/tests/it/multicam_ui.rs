@@ -79,7 +79,8 @@ fn create_multicam_dialog_view_and_live_switching() {
     let mut d = Driver::new(s);
     // Create Multi-Camera Source Sequence from the Project panel selection
     d.exec("project.select", json!({"items": items}));
-    d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    assert_eq!(r, json!({"dialog": "multicam"}), "the reply names the dialog as it always has");
     d.frames(3);
     assert!(!d.ids("mcam.ok").is_empty());
     for id in ["mcam.name", "mcam.method.audio", "mcam.method.timecode", "mcam.audio.switch", "mcam.cameraNames.track", "mcam.processedBin", "mcam.ok"] {
@@ -250,9 +251,12 @@ fn synchronize_and_merge_dialogs() {
     assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[1].items.len(), 1);
     let all: Vec<u64> = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
     d.exec("timeline.select", json!({"clips": all}));
-    d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    assert_eq!(r, json!({"dialog": "synchronize"}), "the reply names the dialog as it always has");
     d.frames(3);
     assert!(!d.ids("sync.ok").is_empty());
+    // the selection changing under the open form does not change what it synchronizes
+    d.exec("timeline.select", json!({"clips": []}));
     d.click("sync.method.in");
     d.snapshot("multicam-sync-dialog");
     d.click("sync.ok");

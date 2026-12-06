@@ -213,7 +213,7 @@ fn number(v: &Value, key: &str, context: &str) -> Result<f64, String> {
 /// Holds strip meters and loudness from a `meters` request.
 pub fn set_meters(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     if v.is_null() {
-        app.holds.meters = None;
+        release_meters(app);
         return Ok(());
     }
     if !v.is_object() {
@@ -245,8 +245,19 @@ pub fn set_meters(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
             true_peak: number(l, "tp", "meters.loudness")?,
         });
     }
+    release_meters(app);
     app.holds.meters = Some(hold);
     Ok(())
+}
+
+/// Ends a meter hold. The levels it pinned are dropped, so the meters start again from what plays,
+/// not from the held levels.
+fn release_meters(app: &mut FilmcraftApp) {
+    if let Some(hold) = app.holds.meters.take() {
+        for strip in hold.levels.keys() {
+            app.meters.remove(strip);
+        }
+    }
 }
 
 fn set_playback(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {

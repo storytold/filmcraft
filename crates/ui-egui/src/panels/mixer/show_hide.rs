@@ -14,7 +14,8 @@ use crate::FilmcraftApp;
 pub(crate) fn open(app: &mut FilmcraftApp) -> Value {
     app.show_panel(crate::dock::PanelKind::AudioTrackMixer);
     app.ui.mixer_show_hide_open = true;
-    json!({"popover": "showHideTracks"})
+    // `dialog` as the command replied before it became a popover, for clients that read it
+    json!({"dialog": "showHideTracks", "popover": "showHideTracks"})
 }
 
 /// The popover, hanging from `opener` (the mixer's menu button) while it is open.

@@ -176,7 +176,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut next_tab = tab;
     let actions = Actions::default();
     let disclosure = Disclosure { collapsed: RefCell::new(app.ui.collapsed_fx.clone()), expanded: RefCell::new(app.ui.expanded_fx.clone()) };
-    let footer_state = typed.clone();
+    // The footer shows for any selection holding a typed clip, whichever comes first.
+    let footer_state = items.iter().find_map(|item| item.essential.clone());
     let mut preset_state = std::mem::take(&mut app.ui.essential_sound_presets);
     Panel::new(tl!("Essential Sound"))
         // Only a footer with the clip's controls in it is ruled off: an empty Edit tab shows no rule.
@@ -256,7 +257,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 app.session.execute(name, params).map_err(|e| e.to_string())
             }
             Action::Edit(key, event, value) => {
-                crate::value_edit::run(app, &event, "essentialSound.set", json!({"key": key, "clips": clips, "value": value}), &format!("essentialSound:{key}"))
+                let mut params = json!({"key": key, "clips": clips, "value": value});
+                // essentialSound.set merges changes of one setting unless told a new step begins: a click
+                // (a Set) is a step of its own, as a drag is.
+                if matches!(event, EditEvent::Set { .. }) {
+                    params["begin"] = json!(true);
+                }
+                crate::value_edit::run(app, &event, "essentialSound.set", params, &format!("essentialSound:{key}"))
             }
             Action::Notice(message) => Err(message),
         };

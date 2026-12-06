@@ -444,6 +444,27 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*from]));
             app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
         }
+        // a track's segment or keyframe: the lane's keys it grabbed, at their times (sequence ticks) and values
+        (
+            LineOwner::Track(track),
+            EditEvent::Begin {
+                id,
+                before:
+                    craft::behavior::Mixed::Same(
+                        ValueLineEdit::Level { between: Some((a, b)), position, .. } | ValueLineEdit::MoveKey { from: a @ b, position, .. },
+                    ),
+                ..
+            },
+        ) => {
+            let grabbed = app.session.active_sequence().and_then(|seq| seq.track(TrackId(track.0))).map(|tr| {
+                let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
+                let level = super::super::timeline_automation::denorm(tr, &lane, *position);
+                let keys =
+                    tr.lane_keyframes(&lane).iter().filter(|k| k.time == *a || k.time == *b).map(|k| (k.time, k.value.as_f64().unwrap_or(level))).collect();
+                (level, keys)
+            });
+            app.line_grabs.insert(*id, grabbed.unwrap_or_default());
+        }
         (_, EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. }) => {
             app.line_grabs.remove(id);
         }
@@ -514,15 +535,35 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
             let Some(tr) = seq.track(TrackId(track.0)) else { return };
             let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
             let value = |position: f32| super::super::timeline_automation::denorm(tr, &lane, position);
-            let base = json!({"strip": tr.name, "lane": lane});
+            // the track by its id: a name can be another strip's ("Mix", "A2")
+            let base = json!({"strip": tr.id.0, "lane": lane});
             let key = format!("line:track:{}:{lane}", track.0);
+            let grabbed = event.id().and_then(|id| app.line_grabs.get(&id)).cloned();
             match edit {
                 ValueLineEdit::Level { between: None, position, .. } => ("mixer.setValue", with(base, json!({"value": value(*position)})), key),
-                ValueLineEdit::Level { between: Some((a, b)), position, .. } => {
-                    ("mixer.setKeyframe", with(base, json!({"times": [a.0, b.0], "value": value(*position)})), key)
+                // a segment: both its keys, at their own times, move by the change of the level under the pointer
+                ValueLineEdit::Level { between: Some(_), position, .. } => {
+                    let Some((from, keys)) = grabbed.filter(|(_, keys)| !keys.is_empty()) else { return };
+                    let delta = value(*position) - from;
+                    let keys: Vec<Value> = keys.iter().map(|(time, level)| json!([time.0, level + delta])).collect();
+                    ("mixer.setKeyframe", with(base, json!({"keys": keys})), key)
                 }
+                // a keyframe: from where the last update left it
                 ValueLineEdit::MoveKey { from, to, position, .. } => {
-                    ("mixer.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": value(*position)})), key)
+                    let now = grabbed.and_then(|(_, keys)| keys.first().map(|k| k.0)).unwrap_or(*from);
+                    let level = value(*position);
+                    let params = with(base, json!({"time": now.0, "newTime": to.0, "value": level}));
+                    match crate::value_edit::run(app, event, "mixer.moveKeyframe", params, &gesture(key)) {
+                        Ok(moved) => {
+                            if let (Some(id), Some(time)) = (event.id(), moved["time"].as_i64())
+                                && let Some((_, keys)) = app.line_grabs.get_mut(&id)
+                            {
+                                *keys = vec![(Tick(time), level)];
+                            }
+                        }
+                        Err(error) => app.ui.status = error,
+                    }
+                    return;
                 }
                 ValueLineEdit::AddKey { at, position, .. } => ("mixer.setKeyframe", with(base, json!({"time": at.0, "value": value(*position)})), key),
                 ValueLineEdit::DeleteKey { at, .. } => ("mixer.deleteKeyframe", with(base, json!({"time": at.0})), key),

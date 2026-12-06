@@ -42,15 +42,24 @@ fn position(db: f64) -> f32 {
     if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// The Volume line of `it`: its level over the clip, straight when the level is not animated and bent through its
-/// keyframes otherwise. The keys sit at the timeline times their media times play at, held inside the clip. `None`
-/// for a clip without a Volume effect.
-pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
-    let param = level(it)?;
+/// The keyframes of `it`'s Volume that play inside the clip, each with the timeline time it plays at. A key trimmed
+/// off (before the clip's In or after its Out) still shapes the line's ends but is not one of its keys: held at the
+/// clip's edge it would stand on the key there, and a pick there could take it instead.
+fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe)> {
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
-    let inside = |t: Tick| t.max(it.start).min(end);
-    let keys: Vec<ValueKey> =
-        param.keyframes.iter().map(|k| ValueKey::new(inside(timeline_time(it, k.time)), position(k.value.as_f64().unwrap_or(0.0)))).collect();
+    level(it).into_iter().flat_map(|param| param.keyframes.iter()).filter_map(move |k| {
+        let t = timeline_time(it, k.time);
+        (it.start <= t && t <= end).then_some((t, k))
+    })
+}
+
+/// The Volume line of `it`: its level over the clip, straight when the level is not animated and bent through its
+/// keyframes otherwise. The keys sit at the timeline times their media times play at; keys trimmed off the clip are
+/// not shown. `None` for a clip without a Volume effect.
+pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
+    level(it)?;
+    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
     // a level that is not animated has no keys: the clip's two ends make its flat line
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
@@ -60,11 +69,7 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
 
 /// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.
 pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
-    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
-    let inside = |t: Tick| t.max(it.start).min(end);
-    level(it).map_or_else(Vec::new, |param| {
-        param.keyframes.iter().filter(|k| at.contains(&inside(timeline_time(it, k.time)))).map(|k| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
-    })
+    shown_keys(it).filter(|(t, _)| at.contains(t)).map(|(_, k)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
 }
 
 #[cfg(test)]
@@ -123,11 +128,26 @@ mod tests {
             p.put_keyframe(Tick(i64::MIN), filmcraft_project::ParamValue::Float(f64::NAN));
             p.put_keyframe(Tick(i64::MAX), filmcraft_project::ParamValue::Float(1e300));
             let line = clip_line(&it).expect("the clip has a Volume effect");
-            assert_eq!(line.keys.len(), 2);
+            let end = Tick(it.start.0.saturating_add(it.duration.0));
+            assert!(line.keys.iter().all(|k| it.start <= k.at && k.at <= end), "keys far off the clip are not shown, speed {speed}");
             assert!(line.keys.iter().all(|k| k.position.is_finite() && (0.0..=1.0).contains(&k.position)), "speed {speed}");
             assert!(line.points.iter().all(|(_, p)| p.is_finite()), "speed {speed}");
             assert!(line.points.windows(2).all(|w| w[0].0 <= w[1].0), "points stay in time order, speed {speed}");
         }
+    }
+
+    /// A key trimmed off before the clip's In is not shown, so the key at the In is the only one there and a pick of
+    /// it (its menu's Delete) takes that one.
+    #[test]
+    fn keys_trimmed_off_the_clip_are_not_shown() {
+        let mut it = clip(1.0, false);
+        let p = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+        p.put_keyframe(Tick(100), filmcraft_project::ParamValue::Float(-20.0));
+        p.put_keyframe(Tick(500), filmcraft_project::ParamValue::Float(-6.0));
+        p.put_keyframe(Tick(2_500), filmcraft_project::ParamValue::Float(0.0));
+        let line = clip_line(&it).unwrap();
+        assert_eq!(line.keys.iter().map(|k| k.at).collect::<Vec<_>>(), vec![it.start, Tick(3_000)], "the trimmed-off key is not shown");
+        assert_eq!(keys_at(&it, &[it.start]), vec![(Tick(500), -6.0)], "the key at the In, not the one trimmed off");
     }
 
     #[test]

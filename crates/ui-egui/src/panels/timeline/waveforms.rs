@@ -96,14 +96,21 @@ impl PeakCache {
         self.shown.get(&key).map(|p| p.list.clone())
     }
 
-    /// Drops one item's peaks, and the jobs still making them.
+    /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
+    /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        self.shown.retain(|key, _| key.0 != item);
-        self.made_from.remove(&item);
-        self.seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
-        if let Some(queue) = self.lane.existing() {
+        let PeakCache { shown, made_from, seen, lane } = self;
+        if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
+            while let Some(done) = queue.try_recv() {
+                if done.key.0 != item {
+                    take(shown, made_from, done.key, done.result);
+                }
+            }
         }
+        shown.retain(|key, _| key.0 != item);
+        made_from.remove(&item);
+        seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
     }
 
     /// Drops every cached peak list. Jobs still running finish into the dropped queue and are discarded.
@@ -172,23 +179,12 @@ impl PeakCache {
             let _wake = wake;
             let seq = project.sequence(item)?;
             let sr = seq.settings.sample_rate.max(1);
-            // one peak per 256 samples at 48 kHz, whatever the sequence's own rate
-            let bucket = ((256u64 * sr as u64) / 48_000).max(1) as usize;
-            let total = seq.duration().to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(bucket) as i64) as usize;
-            let chunk = (bucket * 750).max(1);
-            let mut out = Vec::with_capacity((total / bucket + 1).min(INITIAL_PEAKS));
-            let mut s = 0usize;
-            while s < total {
-                let n = chunk.min(total - s);
-                let buf = filmcraft_render::audio::mix_sequence(&project, seq, s as i64, n, &provider);
-                let ch = buf.channels.first()?;
-                for c in ch.chunks(bucket) {
-                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
-                    out.push((lo, hi));
-                }
-                s += n;
-            }
-            Some(Made { list: out, from: Some(content) })
+            let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
+            let list = grid_peaks(sr, samples, |start, n| {
+                let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
+                buf.channels.into_iter().next()
+            })?;
+            Some(Made { list, from: Some(content) })
         });
         have
     }
@@ -202,12 +198,17 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     queue.run_inline(1);
     while let Some(done) = queue.try_recv() {
-        let Some(made) = done.result else { continue };
-        let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-        shown.insert(done.key, Peaks { list: Arc::new(made.list), max });
-        if let Some(from) = made.from {
-            made_from.insert(done.key.0, from);
-        }
+        take(shown, made_from, done.key, done.result);
+    }
+}
+
+/// Puts a finished peak job's list on show.
+fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, key: PeakKey, made: Option<Made>) {
+    let Some(made) = made else { return };
+    let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+    shown.insert(key, Peaks { list: Arc::new(made.list), max });
+    if let Some(from) = made.from {
+        made_from.insert(key.0, from);
     }
 }
 
@@ -286,6 +287,37 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
 const MAX_PEAKS: usize = 1 << 24;
 const INITIAL_PEAKS: usize = 1 << 16;
 
+/// Min/max peaks of `samples` samples at `sr`, `read(start, n)` giving `n` of them from `start`, on the grid media peaks
+/// use: one per 256 samples at 48 kHz, whatever the rate. Peak `k` holds the samples from `k·256·sr/48000` to the next
+/// peak's, so a painter that reads 256/48000 s a peak finds a sound where it is at 44.1 kHz too, not later and later.
+/// `None` when a read fails.
+fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<f32>>) -> Option<Vec<(f32, f32)>> {
+    let sr = u64::from(sr.max(1));
+    let edge = |k: u64| k.saturating_mul(256).saturating_mul(sr) / 48_000;
+    let total = u64::try_from(samples).unwrap_or(0).min(edge(MAX_PEAKS as u64));
+    let chunk = edge(750).max(1);
+    let mut out = Vec::with_capacity(usize::try_from(total / edge(1).max(1) + 1).unwrap_or(0).min(INITIAL_PEAKS));
+    let (mut peak, mut next, mut at) = ((0f32, 0f32), edge(1).max(1), 0u64);
+    while at < total {
+        let n = usize::try_from(chunk.min(total - at)).ok()?;
+        // a short read is silence where it falls short
+        let block = read(i64::try_from(at).ok()?, n)?;
+        for v in block.into_iter().chain(std::iter::repeat(0.0)).take(n) {
+            while at >= next {
+                out.push(peak);
+                peak = (0.0, 0.0);
+                next = edge(out.len() as u64 + 1).max(next + 1);
+            }
+            peak = (peak.0.min(v), peak.1.max(v));
+            at += 1;
+        }
+    }
+    if total > 0 {
+        out.push(peak);
+    }
+    Some(out)
+}
+
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
     let sr = 48_000u32;
@@ -312,10 +344,11 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
 }
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
-/// none shows or runs.
-// With no context the queue is the one `clips::pump` built; a caller that has a `ctx` can call `peaks.request` with it.
-pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
-    app.tl.peaks.request(app, None, item, stream)
+/// none shows or runs, for a panel other than the Timeline (the monitors' waveforms). It pumps the peak queue first, as
+/// the Timeline does before it draws: with the Timeline hidden nothing else builds the queue or takes its results.
+pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+    pump_peaks(app, ctx);
+    app.tl.peaks.request(app, Some(ctx), item, stream)
 }
 
 #[cfg(test)]
@@ -373,6 +406,48 @@ mod tests {
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
         assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+    }
+
+    /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
+    /// so the next pump does not put the old peaks back; other items' results still arrive.
+    #[test]
+    fn forget_drops_a_finished_result_not_yet_taken() {
+        let ctx = egui::Context::default();
+        // jobs run as they are submitted, so both have finished before the forget
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut cache = PeakCache::default();
+        let (old, other) = ((ItemId(7), 0), (ItemId(8), 0));
+        {
+            let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
+            for key in [old, other] {
+                queue.submit(key, Priority::VISIBLE, |_| Some(Made { list: vec![(-0.5, 0.5)], from: None }));
+            }
+        }
+        cache.forget(old.0);
+        let PeakCache { shown, made_from, lane, .. } = &mut cache;
+        if let Some(queue) = lane.existing() {
+            while let Some(done) = queue.try_recv() {
+                take(shown, made_from, done.key, done.result);
+            }
+        }
+        assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
+        assert!(cache.get(other).is_some(), "another item's result is kept");
+    }
+
+    /// A nested sequence's peaks sit on the 48 kHz grid the painter reads at any rate: a click a minute in lands in
+    /// the peak a minute in at 44.1 kHz as at 48 kHz.
+    #[test]
+    fn nested_peaks_keep_a_sound_in_place_at_44_1_khz() {
+        for sr in [44_100u32, 48_000] {
+            let click = i64::from(sr) * 60;
+            let peaks =
+                grid_peaks(sr, i64::from(sr) * 61, |start, n| Some((start..start + n as i64).map(|i| if i == click { 1.0 } else { 0.0 }).collect())).unwrap();
+            let at = peaks.iter().position(|(_, hi)| *hi > 0.5).expect("the click has a peak");
+            assert_eq!(at, 60 * 48_000 / 256, "at {sr} Hz the click is a minute in");
+            assert_eq!(peaks.len(), (61 * 48_000 + 255) / 256, "61 s of peaks at {sr} Hz");
+        }
     }
 
     #[test]

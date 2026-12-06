@@ -143,3 +143,63 @@ fn several_files_dropped_together_are_placed_in_one_undo_step() {
     d.exec("edit.undo", json!({}));
     assert_eq!(d.clip_counts(), (0, 0), "one undo removes every placed clip");
 }
+
+/// Stills dropped together on the empty Timeline follow each other end to end at the Still Image
+/// Default Duration, not their 5 s media length: with a 2 s default there are no gaps between them.
+#[test]
+fn stills_dropped_on_the_empty_timeline_follow_each_other_at_the_still_duration() {
+    let mut d = Driver::empty();
+    d.app().session.prefs.timeline.still_image_duration = 2.0;
+    d.app().session.prefs.timeline.still_image_unit = "seconds".into();
+    let at = d.control_rect("panel.Timeline").center();
+    let files: Vec<PathBuf> = ["drop_empty_a.png", "drop_empty_b.png", "drop_empty_c.png"].into_iter().map(still).collect();
+    d.drop_files(at, &files);
+    let status = d.status();
+    assert_eq!(d.clip_counts(), (3, 0), "status: {status}");
+    let q = d.app().session.active_sequence().unwrap();
+    let mut spans: Vec<(i64, i64)> = q.video_tracks.iter().flat_map(|t| t.items.iter()).map(|i| (i.start.0, i.end().0)).collect();
+    spans.sort();
+    assert!(spans.windows(2).all(|w| w[0].1 == w[1].0), "end to end: {spans:?}");
+}
+
+/// Media Browser files dragged onto the empty Timeline make the sequence in the order they were
+/// dragged, and a file already in the project goes in as its item instead of being imported again.
+#[test]
+fn media_browser_files_on_the_empty_timeline_keep_their_order_and_reuse_known_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 9600], 2, 48_000);
+    let (fresh, known) = (dir.path().join("a-fresh.wav"), dir.path().join("b-known.wav"));
+    std::fs::write(&fresh, &wav).unwrap();
+    std::fs::write(&known, &wav).unwrap();
+    let mut s = Session::default();
+    s.execute("mediaBrowser.import", json!({"paths": [known.to_string_lossy()]})).unwrap();
+    let known_item = filmcraft_engine::media_browser::item_for_path(&s, &known.to_string_lossy()).expect("imported");
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Editing"}));
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path": dir.path()}));
+    d.wait_for("mediaBrowser.entry.a-fresh.wav");
+    d.wait_for("mediaBrowser.entry.b-known.wav");
+    let a = d.expect_rect("mediaBrowser.entry.a-fresh.wav");
+    let b = d.expect_rect("mediaBrowser.entry.b-known.wav");
+    d.ok("ui.click", json!({"x": a[0] + 40.0, "y": a[1] + a[3] / 2.0}));
+    d.ok("ui.click", json!({"x": b[0] + 40.0, "y": b[1] + b[3] / 2.0, "modifiers": {"command": true}}));
+    let timeline = d.expect_rect("panel.Timeline");
+    d.ok(
+        "ui.drag",
+        json!({
+            "from": {"x": a[0] + 40.0, "y": a[1] + a[3] / 2.0},
+            "to": {"x": timeline[0] + timeline[2] * 0.5, "y": timeline[1] + timeline[3] * 0.5},
+            "steps": 20
+        }),
+    );
+    d.frames(6);
+    let status = d.status();
+    let session = &d.app().session;
+    assert_eq!(session.project.items.len(), 3, "the fresh file, the known one once and the new sequence: {status}");
+    let fresh_item = filmcraft_engine::media_browser::item_for_path(session, &fresh.to_string_lossy()).expect("the fresh file was imported");
+    let q = session.active_sequence().expect("a sequence");
+    let start_of = |item| q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|c| c.item == item).map(|c| c.start);
+    let (first, second) = (start_of(fresh_item).expect("the fresh file's clip"), start_of(known_item).expect("the known file's clip"));
+    assert!(first < second, "in the order dragged: {first:?} then {second:?}");
+}

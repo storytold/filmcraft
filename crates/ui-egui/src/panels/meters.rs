@@ -96,9 +96,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let nch = app.session.active_sequence().map(|q| filmcraft_render::mixer::width_of(q.settings.audio_master)).unwrap_or(2);
     let names: Vec<craft::ui::runtime::env::Label> =
         filmcraft_audio_dsp::channels::Layout::from_channels(nch).names().iter().map(|name| (*name).into()).collect();
-    let silent = vec![ChannelLevel { level: -90.0, peak: -90.0 }; nch];
-    let channels = levels(app, filmcraft_render::mixer::MASTER.0);
-    let channels = if channels.is_empty() { &silent } else { channels };
+    // One bar per channel of the current Mix: levels cached at another width (a stereo pass before a
+    // switch to 5.1) are cut or padded with silence.
+    let silent = ChannelLevel { level: -90.0, peak: -90.0 };
+    let channels: Vec<ChannelLevel> = levels(app, filmcraft_render::mixer::MASTER.0).iter().copied().chain(std::iter::repeat(silent)).take(nch).collect();
     let held = app.holds.meters.as_ref().and_then(|hold| hold.loudness);
     let (momentary, short_term, integrated, true_peak) = held.map_or_else(
         || {
@@ -110,7 +111,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     );
     let readout = LoudnessReadout { momentary, short_term, integrated, true_peak, true_peak_danger: -1.0 };
     Panel::new("Audio Meters").sizing(craft::ui::contract::Sizing::Fill).show(ui, |ui, _| {
-        MeterBridge::new("Audio Meters", channels)
+        MeterBridge::new("Audio Meters", &channels)
             .automation_key("audioMeters")
             .names(names.clone())
             .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })

@@ -193,7 +193,8 @@ fn key_nodes(app: &FilmcraftApp, owner: LineOwner, at: Tick) -> Vec<Node> {
             let track = TrackId(track.0);
             let Some(seq) = app.session.active_sequence() else { return Vec::new() };
             let (Some(tr), Some(lane)) = (seq.track(track), app.ui.timeline.track_lanes.get(&track.0)) else { return Vec::new() };
-            let params = json!({"strip": tr.name, "lane": lane, "time": at.0});
+            // the track by its id: a name can be another strip's ("Mix", "A2")
+            let params = json!({"strip": tr.id.0, "lane": lane, "time": at.0});
             (super::lines::track_line(app, track), "mixer.deleteKeyframe", params)
         }
         _ => return Vec::new(),

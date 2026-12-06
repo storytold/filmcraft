@@ -262,9 +262,13 @@ fn a_slip_far_past_the_media_stops_at_its_end_and_commits_that() {
             break;
         }
     }
+    let first = d.slip_preview();
+    assert_eq!(first["atLimit"], json!(true), "held at the media's end: {first}");
+    // a further move stays where the limit held it: same offset, same source positions
     d.move_to(at - egui::vec2(far + 100.0, 0.0));
     let p = d.slip_preview();
     assert_eq!(p["atLimit"], json!(true), "held at the media's end: {p}");
+    assert_eq!((&p["offsetFrames"], &p["clips"]), (&first["offsetFrames"], &first["clips"]), "the slip stopped at the limit");
     assert_counters_show(&mut d, &p);
     assert!(d.slip_elements().iter().any(|(id, l)| id == "slipMonitor.offset" && l.contains("limit")));
     d.release(at - egui::vec2(far + 100.0, 0.0));
@@ -419,4 +423,49 @@ fn perf_slip_monitor_4k_long_gop() {
         assert!(shown, "{codec}: the exact frames arrive once the pointer rests");
         d.release(at);
     }
+}
+
+/// The limit indicator measures a subclip that restricts trims against its own In and Out points
+/// (media times), not against its length from zero: a slip with media to spare on both sides is not
+/// at the limit.
+#[test]
+fn a_restricted_subclip_slip_is_measured_against_its_own_bounds() {
+    let mut s = crate::support::demo_session();
+    s.execute("file.newSequence", json!({"name": "Sub", "fps": 23.976})).unwrap();
+    let ocean = s.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id).expect("the demo's ocean clip");
+    let rate = filmcraft_time::FrameRate::FPS_23_976;
+    s.execute("source.open", json!({"item": ocean.0})).unwrap();
+    s.execute("project.setMarks", json!({"item": ocean.0, "in": rate.tick_of(24).0, "out": rate.tick_of(71).0})).unwrap();
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({})).unwrap()["item"].as_u64().unwrap());
+    s.execute("source.open", json!({"item": sub.0})).unwrap();
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    let clip = ClipId(s.execute("source.overwrite", json!({})).unwrap()["clips"][0].as_u64().unwrap());
+    // six frames of the subclip's media spare at each end
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "in", "mode": "regular", "deltaFrames": 6})).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "deltaFrames": -6})).unwrap();
+    let app = FilmcraftApp::new(s, &egui::Context::default());
+    for frames in [3, -3] {
+        let shown = filmcraft_ui_egui::panels::slip_monitor::preview(&app, clip, rate.tick_of(frames)).expect("a preview");
+        assert_eq!(shown["offsetFrames"].as_i64().map(i64::abs), Some(3), "the whole slip applies: {shown}");
+        assert_eq!(shown["atLimit"], json!(false), "a slip of {frames} frames leaves media to spare: {shown}");
+    }
+}
+
+/// A sequence switch in the middle of a slip ends what the slip showed: the Slip Monitor does not
+/// show the previous sequence's clip over the new one.
+#[test]
+fn a_sequence_switch_ends_the_slip_preview() {
+    let mut d = Driver::demo_snap_off();
+    let (_, at) = d.middle_clip();
+    d.key(egui::Key::Y);
+    d.press(at);
+    for i in 1..=6 {
+        d.move_to(at + egui::vec2(5.0 * i as f32, 0.0));
+    }
+    assert!(!d.slip_elements().is_empty(), "the Slip Monitor is up");
+    d.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": "Other"}}));
+    d.frames(2);
+    assert!(d.slip_elements().is_empty(), "the Slip Monitor went with its sequence");
+    assert!(d.app().tl.preview.slip().is_none(), "and so did its preview");
+    d.release(at + egui::vec2(30.0, 0.0));
 }

@@ -163,7 +163,8 @@ fn the_timeline_probe_names_the_volume_line() {
     let away = if y - top > bottom - y { top } else { bottom };
     let off = d.ok("ui.timeline.hit", json!({"x": x, "y": away}));
     assert_eq!(off["hit"], "clip", "{off}");
-    assert_ne!(off["kind"], "volume", "off the line the clip's body: {off}");
+    assert_eq!(off["clip"].as_u64(), Some(pair.audio), "the same clip: {off}");
+    assert!(off["edge"].is_null() && off["kind"].is_null(), "off the line the clip's body, not an edge or the line: {off}");
 }
 
 #[test]

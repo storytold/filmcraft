@@ -51,7 +51,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
                 range("variations", tl!("Variations"), variations),
                 direction("variations"),
                 // Production's note stands on its own line under the rows, above the buttons.
-                Param::read_only_text("currentDuration", "", note.clone()).full_width(),
+                Param::read_only_text("info", "", note.clone()).full_width(),
             ],
         )
         .values(Bind::bound(fields))

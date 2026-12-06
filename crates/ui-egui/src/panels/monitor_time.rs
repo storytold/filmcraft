@@ -181,7 +181,7 @@ fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
 /// The waveform of `which`.
 pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
     let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
-    let peaks = item.and_then(|item| super::timeline::request_peaks(app, item, 0));
+    let peaks = item.and_then(|item| super::timeline::request_peaks(app, ui.ctx(), item, 0));
     let data = match peaks.as_deref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
         None => {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));

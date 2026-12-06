@@ -989,7 +989,15 @@ fn route(
         "markers.properties" => {
             use crate::panels::marker_properties::{Owner, open_owned};
             let marker = params.get("marker").and_then(Value::as_u64).ok_or("markers.properties needs a `marker`")?;
-            let owner = Owner::current(app, targets_source(app, &params)).ok_or("there is no marker list to open it from")?;
+            // The owner the caller names (a marker menu sends `target` with its `item` or `sequence`, as
+            // markers.edit and markers.delete take them); the focused monitor's only without one.
+            let owner = match params.get("target").and_then(Value::as_str) {
+                Some("source") => params.get("item").and_then(Value::as_u64).map(Owner::Source).or_else(|| Owner::current(app, true)),
+                Some("program") => params.get("sequence").and_then(Value::as_u64).map(Owner::Sequence).or_else(|| Owner::current(app, false)),
+                Some(_) => return Err("target must be program or source".into()),
+                None => Owner::current(app, targets_source(app, &params)),
+            };
+            let owner = owner.ok_or("there is no marker list to open it from")?;
             let found = owner.details(app).and_then(|d| d.3.into_iter().find(|m| m.id.0 == marker)).ok_or("no such marker")?;
             open_owned(app, ctx, &found, owner);
             // The label menu's Custom Color… opens the marker's dialog with its colour editor over it.

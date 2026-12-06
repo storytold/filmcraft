@@ -21,16 +21,19 @@ pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Valu
     let mut shown = filmcraft_engine::slip::preview(&app.session, clip, delta).ok()?;
     // The timeline clamps a slip drag at the media's ends (the project item's duration) before it reaches the engine, so
     // the engine's `atLimit` (the request was held back) never fires. The slip is at its limit when the dragged clip's
-    // source range reaches an end of its media.
+    // source range reaches an end of its media, as the engine bounds it: a subclip that restricts trims ends at its
+    // In and Out points, media with no length (a still) has no end.
     if delta != Tick::ZERO && shown["atLimit"] != json!(true) {
         let seq = app.session.active_sequence();
         let frame = seq.map_or(Tick(1), |q| q.settings.frame_rate.frame_duration());
-        let media = seq.and_then(|q| q.find_item(clip)).and_then(|(_, it)| app.session.project.item(it.item)).map(|item| item.duration());
+        let item = seq.and_then(|q| q.find_item(clip)).map(|(_, it)| it.item);
         let range = shown["clips"].as_array().and_then(|all| all.iter().find(|c| c["clip"].as_u64() == Some(clip.0)));
-        if let (Some(media), Some(range)) = (media, range) {
+        if let (Some(item), Some(range)) = (item, range) {
+            let start = filmcraft_engine::media_start(&app.session.project, item);
+            let end = filmcraft_engine::media_duration(&app.session.project, &app.session.media, item);
             let source_in = Tick(range["sourceIn"].as_i64().unwrap_or(0));
             let source_out = Tick(range["sourceOut"].as_i64().unwrap_or(0));
-            let held = if delta > Tick::ZERO { media - source_out < frame } else { source_in < frame };
+            let held = if delta > Tick::ZERO { end.is_some_and(|end| end.saturating_sub(source_out) < frame) } else { source_in.saturating_sub(start) < frame };
             if held {
                 shown["atLimit"] = json!(true);
             }
@@ -40,7 +43,8 @@ pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Valu
 }
 
 fn current(app: &FilmcraftApp) -> Option<Arc<Value>> {
-    app.tl.preview.slip().cloned()
+    // a slip of a sequence that is no longer active shows nothing
+    app.tl.preview.slip().filter(|_| app.tl.preview.is_of(app.session.state.active_sequence)).cloned()
 }
 
 /// True while a Slip drag replaces the Program monitor with the Slip Monitor.
