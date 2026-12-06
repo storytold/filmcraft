@@ -205,7 +205,9 @@ mod linux {
                     let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
                     let session = Session::new(profiles, info.size, count, geometry)?;
                     let vendor = session.vendor().to_string();
-                    let front = Front::Av1(Box::new(av1::Front::new(session, info.profile, info.size, bits, &info.config_obus)?));
+                    let front = Front::Av1(Box::new(
+                        av1::Front::new(session, info.profile, info.size, bits, std::slice::from_ref(&info.config_obus)).map_err(|e| e.to_string())?,
+                    ));
                     let name = format!("VA-API AV1 ({vendor})");
                     Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
                 }
