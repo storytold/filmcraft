@@ -290,7 +290,10 @@ fn normalize_mix(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "db", "value": -6.0}));
     d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
     d.frames(3);
-    assert_ne!(d.app().session.active_sequence().unwrap().master_volume_db, 0.0);
+    // measured again, the mix already peaks at the −6 dB asked for (the fader is not the peak)
+    let again = d.exec("sequence.normalizeMixTrack", json!({"db": -6.0}));
+    let peak = again["peakBeforeDb"].as_f64().unwrap();
+    assert!((peak + 6.0).abs() < 0.1, "the mix peaks at −6 dB: {again}");
 }
 
 fn simplify(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
@@ -700,6 +703,24 @@ fn create_proxies_from_the_item_menu_takes_the_whole_selection() {
         assert!(jobs[0].contains(&format!("({targets} clip")), "the job covers {targets} clip(s), not {others}: {jobs:?}");
         if clicked_selected {
             assert_eq!(d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>(), vec![items[0], items[1]], "the selection stays");
+        }
+        // The job runs on its own thread: wait for its result, so it neither works on the fixture after the folder
+        // goes nor runs into later tests, and so the items that got proxies can be checked.
+        let job = d.app().session.jobs.last().cloned().expect("the proxy job");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none() && std::time::Instant::now() < deadline {
+            d.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(job.result.lock().unwrap_or_else(|e| e.into_inner()).is_some(), "the proxy job finished");
+        d.frames(2);
+        let proxied =
+            |d: &mut Driver, id: u64| d.app().session.project.item(filmcraft_project::ItemId(id)).and_then(|i| i.as_media()).is_some_and(|m| m.proxy.is_some());
+        for id in expected {
+            assert!(proxied(&mut d, *id), "item {id} got its proxy");
+        }
+        for id in absent {
+            assert!(!proxied(&mut d, *id), "item {id} got none");
         }
         drop(d);
     }
