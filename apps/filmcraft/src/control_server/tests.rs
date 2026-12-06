@@ -90,8 +90,9 @@ fn tcp_connection_is_closed_after_junk() {
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let (s, _) = listener.accept().unwrap();
-        let read = s.try_clone().unwrap();
-        serve_lines(read, s, TOKEN, |_, _| Some(json!({"ok": true})));
+        // One handle, as the server uses: an inheritable clone lets other tests' child processes
+        // hold this connection open.
+        serve_lines(&s, &s, TOKEN, |_, _| Some(json!({"ok": true})));
     });
     let mut c = TcpStream::connect(addr).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -379,4 +380,39 @@ fn authenticated_tcp_request_reaches_the_ui_queue() {
     c.read_to_string(&mut reply).unwrap();
     server.join().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&reply).unwrap(), json!({"id": 7, "ok": true}));
+}
+
+#[test]
+/// A child process started while a client is connected (the file manager that Reveal starts; in
+/// this test binary, other tests' children) must not get a handle to the connection: the client
+/// would see no close until the child exits, and on Windows the child's exit then resets it.
+fn a_child_process_does_not_hold_a_control_connection_open() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = channel::<ControlRequest>();
+    let server = std::thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        serve(s, &tx, &egui::Context::default(), TOKEN, Arc::new(AtomicBool::new(true)));
+    });
+    let mut c = TcpStream::connect(addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    writeln!(c, "{}", json!({"id": 1, "token": TOKEN, "method": "ui.inspect"})).unwrap();
+    // The server is serving the connection now: start a child that runs until its input closes.
+    let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    request.reply.send(json!({"ok": true})).unwrap();
+    c.shutdown(std::net::Shutdown::Write).unwrap();
+    server.join().unwrap();
+    // The server has closed its end; the child, still running, must not keep the connection open.
+    let mut reply = String::new();
+    let closed = c.read_to_string(&mut reply);
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(closed.is_ok(), "the connection stayed open while a child process ran: {closed:?}");
+    assert_eq!(serde_json::from_str::<Value>(&reply).unwrap(), json!({"id": 1, "ok": true}));
 }
