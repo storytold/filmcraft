@@ -15,16 +15,16 @@ pub mod ffi;
 #[cfg(test)]
 mod abi_tests;
 
-use filmcraft_codecs::hw::{NalCodec, NalStreamInfo};
+use filmcraft_codecs::hw::{FrameCodec, NalCodec, StreamInfo};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
 use crate::annexb::to_annex_b;
 use crate::biplanar::Geometry;
 
-/// An NVDEC decoder for one H.264 or HEVC stream.
+/// An NVDEC decoder for one H.264, HEVC, VP9, or AV1 stream.
 pub struct NvDecoder {
     session: cuvid::Session,
-    info: NalStreamInfo,
+    info: StreamInfo,
     name: &'static str,
     /// Whether the parser has the stream's parameter sets (sent with the first sample after a reset).
     primed: bool,
@@ -35,32 +35,56 @@ pub struct NvDecoder {
     fail_after: Option<u64>,
 }
 
+fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32, u32), Geometry, usize, &'static str), String> {
+    match info {
+        StreamInfo::Nal(nal) => {
+            let bits = nal.bit_depth_luma;
+            let taken = match nal.codec {
+                NalCodec::H264 => bits == 8,
+                NalCodec::Hevc => matches!(bits, 8 | 10),
+            };
+            if !taken || nal.chroma_format_idc != 1 || nal.bit_depth_chroma != bits || nal.interlaced {
+                return Err(format!(
+                    "{} chroma format {} at {bits}/{}-bit is not taken",
+                    if nal.interlaced { "interlaced" } else { "progressive" },
+                    nal.chroma_format_idc,
+                    nal.bit_depth_chroma
+                ));
+            }
+            let (codec_id, name) = match nal.codec {
+                NalCodec::H264 => (ffi::cudaVideoCodec_H264, "NVDEC H.264"),
+                NalCodec::Hevc => (ffi::cudaVideoCodec_HEVC, "NVDEC HEVC"),
+            };
+            let geometry = Geometry { crop: nal.crop, bits, color: nal.color, par: nal.par };
+            Ok((codec_id, nal.coded, geometry, nal.reorder, name))
+        }
+        StreamInfo::Frame(frame) => {
+            let bits = frame.bits;
+            let (codec_id, name) = match frame.codec {
+                FrameCodec::Vp9 => {
+                    if !matches!(frame.profile, 0 | 2) || !matches!(bits, 8 | 10) || frame.subsampling != (1, 1) {
+                        return Err(format!("VP9 profile {} at {bits}-bit is not taken", frame.profile));
+                    }
+                    (ffi::cudaVideoCodec_VP9, "NVDEC VP9")
+                }
+                FrameCodec::Av1 => {
+                    if frame.profile != 0 || !matches!(bits, 8 | 10) || frame.subsampling != (1, 1) {
+                        return Err(format!("AV1 profile {} at {bits}-bit is not taken", frame.profile));
+                    }
+                    (ffi::cudaVideoCodec_AV1, "NVDEC AV1")
+                }
+            };
+            let geometry = Geometry { crop: (0, 0, frame.size.0, frame.size.1), bits, color: frame.color, par: frame.par };
+            Ok((codec_id, frame.size, geometry, 0, name))
+        }
+    }
+}
+
 impl NvDecoder {
     /// A decoder for the stream `info` describes, or why NVDEC does not take it on this system.
-    pub fn new(info: NalStreamInfo) -> std::result::Result<Self, String> {
-        let bits = info.bit_depth_luma;
-        let taken = match info.codec {
-            NalCodec::H264 => bits == 8,
-            NalCodec::Hevc => matches!(bits, 8 | 10),
-            NalCodec::Vp9 => matches!(bits, 8 | 10),
-            NalCodec::Av1 => matches!(bits, 8 | 10),
-        };
-        if !taken || info.chroma_format_idc != 1 || info.bit_depth_chroma != bits || info.interlaced {
-            return Err(format!(
-                "{} chroma format {} at {bits}/{}-bit is not taken",
-                if info.interlaced { "interlaced" } else { "progressive" },
-                info.chroma_format_idc,
-                info.bit_depth_chroma
-            ));
-        }
-        let geometry = Geometry { crop: info.crop, bits, color: info.color, par: info.par };
-        let session = cuvid::Session::new(info.codec, info.coded, geometry, info.reorder)?;
-        let name = match info.codec {
-            NalCodec::H264 => "NVDEC H.264",
-            NalCodec::Hevc => "NVDEC HEVC",
-            NalCodec::Vp9 => "NVDEC VP9",
-            NalCodec::Av1 => "NVDEC AV1",
-        };
+    pub fn new(info: StreamInfo) -> std::result::Result<Self, String> {
+        let (codec_id, coded, geometry, reorder, name) = select_codec(&info)?;
+        let session = cuvid::Session::new(codec_id, coded, geometry, reorder)?;
         Ok(Self { session, info, name, primed: false, skip_rasl: false, fed: 0, fail_after: None })
     }
 
@@ -80,20 +104,28 @@ impl VideoDecoder for NvDecoder {
         if self.fail_after.is_some_and(|n| self.fed > n) {
             return Err(CodecError::Decode("NVDEC decoder failed (test hook)".into()));
         }
-        if self.info.codec == NalCodec::Hevc {
-            let types = self.info.nal_types(sample);
-            if self.info.is_irap(sample) {
-                // IDR pictures (19, 20) have no RASL pictures
-                self.skip_rasl = !self.primed && !types.iter().any(|t| matches!(t, 19 | 20));
-            } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
-                // Not output by any decoder (the software one drops them too); the parser drops
-                // them as well, but then shows the CRA picture with the last one's timestamp.
-                return Ok(Vec::new());
+        match &self.info {
+            StreamInfo::Nal(nal) => {
+                if nal.codec == NalCodec::Hevc {
+                    let types = nal.nal_types(sample);
+                    if nal.is_irap(sample) {
+                        // IDR pictures (19, 20) have no RASL pictures
+                        self.skip_rasl = !self.primed && !types.iter().any(|t| matches!(t, 19 | 20));
+                    } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
+                        // Not output by any decoder (the software one drops them too); the parser drops
+                        // them as well, but then shows the CRA picture with the last one's timestamp.
+                        return Ok(Vec::new());
+                    }
+                }
+                let data = to_annex_b(nal, sample, !self.primed).map_err(CodecError::Decode)?;
+                self.primed = true;
+                self.session.feed(&data, pts).map(frames).map_err(CodecError::Decode)
+            }
+            StreamInfo::Frame(_) => {
+                self.primed = true;
+                self.session.feed(sample, pts).map(frames).map_err(CodecError::Decode)
             }
         }
-        let data = to_annex_b(&self.info, sample, !self.primed).map_err(CodecError::Decode)?;
-        self.primed = true;
-        self.session.feed(&data, pts).map(frames).map_err(CodecError::Decode)
     }
 
     fn flush(&mut self) -> Vec<DecodedFrame> {
@@ -122,6 +154,65 @@ impl VideoDecoder for NvDecoder {
     }
 
     fn is_disposable(&self, sample: &[u8]) -> bool {
-        self.info.is_disposable(sample)
+        match &self.info {
+            StreamInfo::Nal(nal) => nal.is_disposable(sample),
+            StreamInfo::Frame(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_isobmff::{Av1Config, CodecConfig, SampleEntry, Vp9Config};
+
+    fn entry(codec: CodecConfig) -> SampleEntry {
+        SampleEntry { codec, width: 1920, height: 1080, pixel_aspect: None, colour: None, clean_aperture: None, hdr: None, alpha_mode: None }
+    }
+
+    #[test]
+    fn sample_entries_select_vp9_and_av1_nvdec_codecs() {
+        let vp9_8 = entry(CodecConfig::Vp9(Vp9Config {
+            profile: 0,
+            level: 40,
+            bit_depth: 8,
+            chroma_subsampling: 0,
+            video_full_range: false,
+            colour_primaries: 1,
+            transfer_characteristics: 1,
+            matrix_coefficients: 1,
+        }));
+        let info = StreamInfo::from_entry(&vp9_8).unwrap().unwrap();
+        assert_eq!(select_codec(&info).unwrap().0, ffi::cudaVideoCodec_VP9);
+
+        let av1_10 = entry(CodecConfig::Av1(Av1Config {
+            seq_profile: 0,
+            seq_level_idx_0: 8,
+            seq_tier_0: false,
+            high_bitdepth: true,
+            twelve_bit: false,
+            monochrome: false,
+            chroma_subsampling_x: true,
+            chroma_subsampling_y: true,
+            chroma_sample_position: 0,
+            config_obus: Vec::new(),
+        }));
+        let info = StreamInfo::from_entry(&av1_10).unwrap().unwrap();
+        assert_eq!(select_codec(&info).unwrap().0, ffi::cudaVideoCodec_AV1);
+
+        let av1_high = entry(CodecConfig::Av1(Av1Config {
+            seq_profile: 1,
+            seq_level_idx_0: 8,
+            seq_tier_0: false,
+            high_bitdepth: false,
+            twelve_bit: false,
+            monochrome: false,
+            chroma_subsampling_x: false,
+            chroma_subsampling_y: false,
+            chroma_sample_position: 0,
+            config_obus: Vec::new(),
+        }));
+        let info = StreamInfo::from_entry(&av1_high).unwrap().unwrap();
+        assert!(select_codec(&info).is_err());
     }
 }

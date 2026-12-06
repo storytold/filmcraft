@@ -170,7 +170,8 @@ fn constants_match_the_header() {
     assert_eq!(cudaVideoCodec_H264 as i64, 4);
     assert_eq!(cudaVideoCodec_HEVC as i64, 8);
     assert_eq!(cudaVideoCodec_VP9 as i64, 10);
-    assert_eq!(cudaVideoCodec_AV1 as i64, 12);
+    // From ffnvcodec include/ffnvcodec/dynlink_cuviddec.h: VP9=10, AV1=11, NumCodecs=12
+    assert_eq!(cudaVideoCodec_AV1 as i64, 11);
     assert_eq!(cudaVideoChromaFormat_420 as i64, 1);
     assert_eq!(cudaVideoSurfaceFormat_NV12 as i64, 0);
     assert_eq!(cudaVideoSurfaceFormat_P016 as i64, 1);

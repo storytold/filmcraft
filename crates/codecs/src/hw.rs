@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
 
 pub use crate::hw_frame::{FrameCodec, FrameStreamInfo, PictureParams};
-use crate::video::{av1_disposable, avcc_length_size, h264_disposable, hevc_disposable, hvcc_length_size_and_tid, sar_par, vp9_disposable, vui_color};
+use crate::video::{avcc_length_size, h264_disposable, hevc_disposable, hvcc_length_size_and_tid, sar_par, vui_color};
 use crate::{CodecError, Result};
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -94,13 +94,11 @@ pub fn note_hw_fallback() {
     FALLBACKS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The codecs whose `avcC` / `hvcC` / Annex B / temporal-unit streams hardware decoders take.
+/// The two codecs whose `avcC` / `hvcC` streams hardware decoders take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NalCodec {
     H264,
     Hevc,
-    Vp9,
-    Av1,
 }
 
 /// What a decoder needs to know about a length-prefixed H.264 / HEVC stream, from its sample
@@ -238,7 +236,6 @@ impl NalStreamInfo {
         match &e.codec {
             CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes())),
             CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes())),
-            // AV1 and VP9 use Annex B / temporal units; their sample entries don't carry parameter sets
             _ => None,
         }
     }
@@ -355,30 +352,24 @@ impl NalStreamInfo {
         match self.codec {
             NalCodec::H264 => header & 0x1f,
             NalCodec::Hevc => (header >> 1) & 0x3f,
-            NalCodec::Vp9 => u8::from(vp9_is_keyframe_header(header)),
-            NalCodec::Av1 => (header >> 3) & 0x0f, // AV1 OBU type in bits 3-6
         }
     }
 
     /// Whether `t` is a parameter-set NAL unit type (H.264 SPS / PPS / SPS extension, HEVC VPS /
-    /// SPS / PPS, VP9 uncompressed header, AV1 sequence header).
+    /// SPS / PPS).
     pub fn is_parameter_set(&self, t: u8) -> bool {
         match self.codec {
             NalCodec::H264 => matches!(t, 7 | 8 | 13 | 15),
             NalCodec::Hevc => (32..=34).contains(&t),
-            NalCodec::Vp9 => false,  // VP9 has no separate parameter-set NALs
-            NalCodec::Av1 => t == 1, // AV1 sequence header OBU
         }
     }
 
     /// Whether decoding can restart at `sample` with no earlier state: an IDR access unit (H.264)
-    /// or an IRAP one (HEVC IDR / CRA / BLA, VP9 key frame, AV1 key frame).
+    /// or an IRAP one (HEVC IDR / CRA / BLA).
     pub fn is_irap(&self, sample: &[u8]) -> bool {
         self.nal_types(sample).iter().any(|&t| match self.codec {
             NalCodec::H264 => t == 5,
             NalCodec::Hevc => (16..=23).contains(&t),
-            NalCodec::Vp9 => t == 1, // valid VP9 keyframe header (frame_marker=2, show_existing=0, frame_type=0)
-            NalCodec::Av1 => t == 1, // AV1 sequence header OBU (random-access point)
         })
     }
 
@@ -393,30 +384,12 @@ impl NalStreamInfo {
         match self.codec {
             NalCodec::H264 => h264_disposable(sample, self.length_size),
             NalCodec::Hevc => hevc_disposable(sample, self.length_size, self.highest_tid),
-            NalCodec::Vp9 => vp9_disposable(sample, self.length_size),
-            NalCodec::Av1 => av1_disposable(sample, self.length_size),
         }
     }
 
     /// Output picture size (cropped).
     pub fn size(&self) -> (u32, u32) {
         (self.crop.2, self.crop.3)
-    }
-}
-
-fn vp9_is_keyframe_header(header: u8) -> bool {
-    if (header >> 6) & 0x3 != 2 {
-        return false;
-    }
-    let profile = ((header >> 5) & 1) | (((header >> 4) & 1) << 1);
-    if profile < 3 {
-        let show_existing_frame = (header >> 3) & 1;
-        let frame_type = (header >> 2) & 1;
-        show_existing_frame == 0 && frame_type == 0
-    } else {
-        let show_existing_frame = (header >> 2) & 1;
-        let frame_type = (header >> 1) & 1;
-        show_existing_frame == 0 && frame_type == 0
     }
 }
 
@@ -499,27 +472,5 @@ mod tests {
             sample.extend_from_slice(&pps);
         }
         assert!(!info.parameters_changed(&sample));
-    }
-
-    #[test]
-    fn vp9_and_av1_keyframe_and_parameter_set_detection() {
-        let mut vp9 = hevc_info(vec![]);
-        vp9.codec = NalCodec::Vp9;
-        // VP9 profile 0 keyframe: frame_marker=2 (10), profile=0 (00), show_existing=0, frame_type=0, show_frame=1 -> 0x82
-        assert!(vp9.is_irap(&[0, 0, 0, 1, 0x82]));
-        // VP9 profile 0 inter frame: frame_type=1 -> 0x86
-        assert!(!vp9.is_irap(&[0, 0, 0, 1, 0x86]));
-        // Invalid frame_marker != 2
-        assert!(!vp9.is_irap(&[0, 0, 0, 1, 0x02]));
-        assert!(!vp9.is_parameter_set(vp9.nal_type(0x82)));
-
-        let mut av1 = hevc_info(vec![]);
-        av1.codec = NalCodec::Av1;
-        // AV1 OBU_TEMPORAL_DELIMITER (type=2 -> 0x12) must NOT be treated as IRAP
-        assert!(!av1.is_irap(&[0, 0, 0, 1, 0x12]));
-        assert!(!av1.is_parameter_set(av1.nal_type(0x12)));
-        // AV1 OBU_SEQUENCE_HEADER (type=1 -> 0x0a) is parameter set and random-access point
-        assert!(av1.is_irap(&[0, 0, 0, 1, 0x0a]));
-        assert!(av1.is_parameter_set(av1.nal_type(0x0a)));
     }
 }

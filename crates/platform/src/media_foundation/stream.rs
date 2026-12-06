@@ -81,14 +81,6 @@ pub fn plan_nal(info: &NalStreamInfo) -> Result<Plan, String> {
         (NalCodec::Hevc, 1 | 3, false) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN),
         (NalCodec::Hevc, 2, true) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10),
         (NalCodec::Hevc, p, _) => return Err(format!("HEVC profile {p} at {} bits", info.bit_depth_luma)),
-        // VP9 profiles 0 and 2 (VP9_VLD_PROFILE0 and VP9_VLD_10BIT_PROFILE2)
-        (NalCodec::Vp9, 0, false) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0),
-        (NalCodec::Vp9, 2, true) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2),
-        (NalCodec::Vp9, p, _) => return Err(format!("VP9 profile {p} at {} bits", info.bit_depth_luma)),
-        // AV1 Main profile (AV1_VLD_PROFILE0)
-        (NalCodec::Av1, 0, false) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
-        (NalCodec::Av1, 0, true) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
-        (NalCodec::Av1, p, _) => return Err(format!("AV1 profile {p} at {} bits", info.bit_depth_luma)),
     };
     Ok(Plan { format, profile, size: info.coded })
 }
@@ -156,22 +148,6 @@ impl Stream {
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
                         attrs: vec![(MF_MT_MPEG2_PROFILE, Attr::U32(if format == SurfaceFormat::P010 { 2 } else { 1 }))],
                     },
-                    NalCodec::Vp9 => Spec {
-                        subtype: MFVideoFormat_VP90,
-                        label: "VP9",
-                        missing: " (the VP9 Video Extensions are not installed)",
-                        size: (w, h),
-                        format,
-                        attrs: Vec::new(),
-                    },
-                    NalCodec::Av1 => Spec {
-                        subtype: MFVideoFormat_AV1,
-                        label: "AV1",
-                        missing: " (the AV1 Video Extension is not installed)",
-                        size: (w, h),
-                        format,
-                        attrs: Vec::new(),
-                    },
                 }
             }
             Self::Frame(info) => match info.codec {
@@ -218,8 +194,6 @@ impl Stream {
             Self::Nal(info) => info.nal_types(sample).iter().any(|&t| match info.codec {
                 NalCodec::H264 => t == 5,
                 NalCodec::Hevc => matches!(t, 19 | 20),
-                NalCodec::Vp9 => t == 1, // valid VP9 keyframe header
-                NalCodec::Av1 => t == 1, // AV1 sequence header OBU (random-access point)
             }),
             Self::Frame(i) => i.is_random_access(sample),
         }

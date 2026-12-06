@@ -1,10 +1,9 @@
 //! Synchronous NVDEC parser callbacks and CUDA readback. All driver handles stay here.
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use filmcraft_codecs::hw::NalCodec;
 use filmcraft_frame::VideoFrame;
 
 use super::ffi::{
@@ -362,17 +361,11 @@ pub struct Session {
 // calling thread.
 unsafe impl Send for Session {}
 impl Session {
-    pub fn new(codec: NalCodec, coded: (u32, u32), geometry: Geometry, reorder: usize) -> Result<Self, String> {
+    pub fn new(codec: c_int, coded: (u32, u32), geometry: Geometry, reorder: usize) -> Result<Self, String> {
         let delay = validate(coded, geometry, reorder)?;
-        if matches!(codec, NalCodec::H264) && geometry.bits != 8 {
+        if codec == cudaVideoCodec_H264 && geometry.bits != 8 {
             return Err("NVDEC only takes 8-bit H.264".into());
         }
-        let codec = match codec {
-            NalCodec::H264 => cudaVideoCodec_H264,
-            NalCodec::Hevc => cudaVideoCodec_HEVC,
-            NalCodec::Vp9 => cudaVideoCodec_VP9,
-            NalCodec::Av1 => cudaVideoCodec_AV1,
-        };
         let (api, library) = Api::load()?;
         let device = Box::new(Device::new()?);
         {
