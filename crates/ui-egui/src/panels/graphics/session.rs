@@ -19,20 +19,19 @@ use crate::dock::PanelKind;
 /// Start editing the specified layer with a selection in character offsets.
 pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSelection) {
     let Some((uid, fingerprint)) = current_layer_identity(&app.session, clip, layer) else { return };
-    app.ui.gfx_edit =
-        Some(GfxEdit {
-            clip,
-            layer,
-            caret: sel.caret,
-            anchor: sel.anchor,
-            upstream: sel.affinity == CaretAffinity::Upstream,
-            uid,
-            fingerprint,
-            panel: Some(app.ui.focused),
-            focus: true,
-            focus_passes: 0,
-            epoch: Some(app.session.document_epoch),
-        });
+    app.ui.gfx_edit = Some(GfxEdit {
+        clip,
+        layer,
+        caret: sel.caret,
+        anchor: sel.anchor,
+        upstream: sel.affinity == CaretAffinity::Upstream,
+        uid,
+        fingerprint,
+        panel: Some(app.ui.focused),
+        focus: true,
+        focus_passes: 0,
+        epoch: Some(app.session.document_epoch),
+    });
 }
 
 /// Keep the edited text and end the session.

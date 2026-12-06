@@ -194,11 +194,8 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
     // cached texture after the first). A setup that comes into view gets its picture a pass later.
     let width = thumbnail_width(&app.ui.script).round() as u32;
     let in_view = std::mem::take(&mut app.ui.script.thumbnails_in_view);
-    let wanted: Vec<(u64, ItemId, Tick)> = setup_data
-        .iter()
-        .filter(|setup| in_view.contains(&setup.id))
-        .filter_map(|setup| setup.picture.map(|(item, time)| (setup.id, item, time)))
-        .collect();
+    let wanted: Vec<(u64, ItemId, Tick)> =
+        setup_data.iter().filter(|setup| in_view.contains(&setup.id)).filter_map(|setup| setup.picture.map(|(item, time)| (setup.id, item, time))).collect();
     // An example clip of Help draws from Help's private project.
     let textures: HashMap<u64, (egui::TextureId, egui::Vec2)> = wanted
         .into_iter()

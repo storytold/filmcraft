@@ -238,8 +238,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let host = super::dialogs::host(ctx);
     // `None` while the palette is closed: no rows to build
-    let Some(stale) = host.with(|h| h.get::<PaletteManagerDialog>().map(|d| (!Arc::ptr_eq(&d.project, &app.session.project_instance)).then(|| d.id())))
-    else {
+    let Some(stale) = host.with(|h| h.get::<PaletteManagerDialog>().map(|d| (!Arc::ptr_eq(&d.project, &app.session.project_instance)).then(|| d.id()))) else {
         return;
     };
     if let Some(id) = stale {

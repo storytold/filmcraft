@@ -327,9 +327,10 @@ fn text_in_several_scripts_is_selected_and_typed_by_characters() {
 #[test]
 fn the_caret_keeps_its_side_of_a_soft_wrap() {
     let mut d = Driver::new();
-    let clip = d.exec("graphics.newText", json!({"text": "alpha beta gamma delta epsilon zeta", "position": [300, 300], "box": [420, 600], "size": 100}))["clip"]
-        .as_u64()
-        .unwrap();
+    let clip =
+        d.exec("graphics.newText", json!({"text": "alpha beta gamma delta epsilon zeta", "position": [300, 300], "box": [420, 600], "size": 100}))["clip"]
+            .as_u64()
+            .unwrap();
     d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 0, "anchor": 0}}));
     d.frames(3);
     d.ok("ui.key", json!({"key": "End"}));

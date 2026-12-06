@@ -465,7 +465,18 @@ fn a_curve_drag_keeps_the_untouched_points_as_stored() {
     d.frames(3);
     let clip = select_first_clip(&mut d);
     d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
-    let index = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    let index = d
+        .app()
+        .session
+        .active_sequence()
+        .unwrap()
+        .find_item(filmcraft_project::ClipId(clip))
+        .unwrap()
+        .1
+        .effects
+        .iter()
+        .position(|e| e.effect == "lumetri")
+        .unwrap();
     let fine = [0.2344_f32, 0.7654_f32];
     d.exec("effects.setParam", json!({"clip": clip, "effect": index, "param": "curve_luma", "value": [[0.0, 0.0], fine, [1.0, 1.0]]}));
     d.frames(3);
@@ -634,7 +645,19 @@ fn effect_controls_lut_browse_skips_a_slot_another_effect_took() {
     d.click("effectControls.lumetri.input_lut.browse");
     assert_eq!(files.requests().len(), 1, "the file picker is open");
     // while the picker is open, the first Lumetri goes and the second moves into its slot
-    let index = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    let index = d
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .unwrap()
+        .find_item(filmcraft_project::ClipId(clip))
+        .unwrap()
+        .1
+        .effects
+        .iter()
+        .position(|e| e.effect == "lumetri")
+        .unwrap();
     d.exec("effects.remove", json!({"clip": clip, "index": index}));
     files.answer_next(Picked::Paths(vec![path.clone()])).unwrap();
     d.frames(6);

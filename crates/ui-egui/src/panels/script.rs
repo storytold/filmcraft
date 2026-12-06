@@ -565,8 +565,8 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                 match command(app, "script.splitLine", json!({"item": app.ui.script.item, "line": line, "text": text, "at": at})) {
                     Some(value) => {
                         let created = value["line"].as_u64();
-                        let new_text =
-                            created.and_then(|created| document(app).and_then(|doc| doc.lines.iter().find(|row| row.id.0 == created).map(|row| row.text.clone())));
+                        let new_text = created
+                            .and_then(|created| document(app).and_then(|doc| doc.lines.iter().find(|row| row.id.0 == created).map(|row| row.text.clone())));
                         let state = &mut app.ui.script;
                         if let Some(created) = created {
                             state.selected_lines = Some((created, created));
