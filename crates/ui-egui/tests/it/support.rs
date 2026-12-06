@@ -301,6 +301,29 @@ pub fn painted_texts(h: &AppHarness) -> Vec<egui::epaint::TextShape> {
     out
 }
 
+/// Engine file services held in memory, standing in for the browser's file table: what the app
+/// writes is kept under its path (the web host offers it as a download).
+#[derive(Default)]
+pub struct MemoryServices(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl MemoryServices {
+    /// The bytes written at `path`.
+    pub fn file(&self, path: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned()
+    }
+}
+
+impl filmcraft_engine::Services for MemoryServices {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.file(path).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+}
+
 /// The demo's Footage bin and its media items.
 pub fn demo_footage(app: &FilmcraftApp) -> (u64, Vec<u64>) {
     let bin = app

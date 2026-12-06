@@ -18,9 +18,13 @@ driver! { Driver { files: Arc<ScriptedFiles>, save_to: std::path::PathBuf } }
 
 impl Driver {
     fn new(session: Session, save_to: std::path::PathBuf) -> Self {
+        Self::with_files(session, save_to, ScriptedFiles::held())
+    }
+
+    fn with_files(session: Session, save_to: std::path::PathBuf, files: ScriptedFiles) -> Self {
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
-        let files = Arc::new(ScriptedFiles::held());
+        let files = Arc::new(files);
         let host_files = files.clone();
         let harness = builder().build_eframe(move |cc| {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
@@ -48,7 +52,11 @@ impl Driver {
 
 /// A sequence "Mix" with one second of a 440 Hz tone on A1.
 fn session() -> Session {
-    let mut s = Session::default();
+    mix(Session::default())
+}
+
+/// `s` with a sequence "Mix" holding one second of a 440 Hz tone on A1.
+fn mix(mut s: Session) -> Session {
     s.execute("file.newSequence", json!({"name": "Mix", "audio": 2, "video": 1})).unwrap();
     let inter: Vec<f32> = (0..48_000)
         .flat_map(|i| {
@@ -129,4 +137,37 @@ fn aaf_and_omf_export_dialogs() {
     assert!(v.get("dialog").is_none(), "{v}");
     assert!(std::path::Path::new(&p).exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn aaf_export_writes_the_sequence_its_settings_opened_for() {
+    let dir = tmp("pinned");
+    let mut d = Driver::new(session(), dir.clone());
+    d.ok("ui.menu.invoke", json!({"id": "file.exportAaf"}));
+    d.frames(3);
+    // another, empty sequence becomes active while the settings are open
+    d.exec("file.newSequence", json!({"name": "Other", "audio": 1, "video": 1}));
+    d.ok("ui.click", json!({"id": "aafExport.ok"}));
+    d.frames(4);
+    d.answer_save("aaf");
+    let aaf = std::fs::read(dir.join("Mix.aaf")).expect("Mix.aaf written");
+    let (_, extracted, _) = filmcraft_interchange::aaf::import(&aaf, &Default::default()).unwrap();
+    assert!(!extracted.is_empty(), "the file holds Mix's tone, not the empty Other");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn aaf_and_omf_export_in_the_browser_write_where_the_web_host_downloads() {
+    let services = Arc::new(crate::support::MemoryServices::default());
+    let session = mix(Session::new(services.clone()));
+    let mut d = Driver::with_files(session, std::path::PathBuf::new(), ScriptedFiles::held().in_browser());
+    for (key, file) in [("aafExport", "/exports/Mix.aaf"), ("omfExport", "/exports/Mix.omf")] {
+        d.ok("ui.menu.invoke", json!({"id": if key == "aafExport" { "file.exportAaf" } else { "file.exportOmf" }}));
+        d.frames(3);
+        d.ok("ui.click", json!({"id": format!("{key}.ok")}));
+        d.frames(4);
+        assert!(d.files.requests().is_empty(), "no save panel is asked for a path");
+        let status = d.ok("ui.inspect", json!({}))["ui"]["status"].clone();
+        assert!(services.file(file).is_some(), "{file} written; status {status}");
+    }
 }

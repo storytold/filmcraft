@@ -50,7 +50,7 @@ struct Owner {
 }
 
 impl FormOwner for Owner {
-    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
         let chosen = fields.text("format").and_then(Format::from_name).unwrap_or(Format::Srt);
         let ext = chosen.extension();
@@ -74,39 +74,50 @@ impl FormOwner for Owner {
                 p.insert("track".into(), json!(id));
             }
         }
+        // The browser's save panel takes bytes, not a path: the captions are written where the web host downloads them.
+        if let Some(path) = crate::native_dialogs::browser_export_path(ctx, &format!("{stem}.{ext}")) {
+            export(app, &path, chosen, p);
+            return Accepted::Close;
+        }
         app.pick_ui(request, move |app, picked| {
             let Some(answered) = picked.first_path().map(|p| p.to_string_lossy().into_owned()) else { return };
-            let (path, format) = destination(&answered, chosen);
-            if path != answered {
-                match app.session.services.file_size(&path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Ok(_) => {
-                        let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-                        app.ui.status = tlf!("{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.", name);
-                        return;
-                    }
-                    Err(e) => {
-                        app.ui.status = format!("Cannot check export destination: {e}");
-                        return;
-                    }
-                }
-            }
-            app.ui.caption_export_format = Some(format.extension().to_string());
-            p.insert("format".into(), json!(format.extension()));
-            p.insert("path".into(), json!(path));
-            match app.session.execute("captions.export", Value::Object(p)) {
-                Ok(v) => {
-                    let path = v["path"].as_str().unwrap_or_default();
-                    app.ui.status = if format == chosen {
-                        tlf!("Exported {path}", path)
-                    } else {
-                        tlf!("Exported {path} as {format}, from its file extension", path, format = format.name())
-                    };
-                }
-                Err(e) => app.ui.status = e.to_string(),
-            }
+            export(app, &answered, chosen, p);
         });
         Accepted::Close
+    }
+}
+
+/// Exports the captions with `params` to the save panel's `answered` name, in the format its extension names or else
+/// `chosen` (appended, after checking that nothing is there).
+fn export(app: &mut FilmcraftApp, answered: &str, chosen: Format, mut params: Map<String, Value>) {
+    let (path, format) = destination(answered, chosen);
+    if path != answered {
+        match app.session.services.file_size(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                app.ui.status = tlf!("{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.", name);
+                return;
+            }
+            Err(e) => {
+                app.ui.status = format!("Cannot check export destination: {e}");
+                return;
+            }
+        }
+    }
+    app.ui.caption_export_format = Some(format.extension().to_string());
+    params.insert("format".into(), json!(format.extension()));
+    params.insert("path".into(), json!(path));
+    match app.session.execute("captions.export", Value::Object(params)) {
+        Ok(v) => {
+            let path = v["path"].as_str().unwrap_or_default();
+            app.ui.status = if format == chosen {
+                tlf!("Exported {path}", path)
+            } else {
+                tlf!("Exported {path} as {format}, from its file extension", path, format = format.name())
+            };
+        }
+        Err(e) => app.ui.status = e.to_string(),
     }
 }
 

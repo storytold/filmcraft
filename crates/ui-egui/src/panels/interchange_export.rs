@@ -12,6 +12,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
     let omf = id == "file.exportOmf";
     let title = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
     let sr = app.session.active_sequence().map(|q| q.settings.sample_rate).filter(|r| RATES.contains(r)).unwrap_or(48_000);
+    // The sequence the settings are for: the export writes it even when another one is made active meanwhile.
+    let sequence = app.session.state.active_sequence.map(|s| s.0);
     let key = if omf { "omfExport" } else { "aafExport" };
     let available = craft::host::Host::try_of_ctx(ctx).is_some_and(|host| {
         let files = host.files();
@@ -73,17 +75,18 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
         rows.push(Param::new("breakoutToMono", tl!("Breakout to mono"), ParamKind::bool(false)));
         ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows)
     });
-    command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title }))
+    command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title, sequence }))
 }
 
 struct Owner {
     omf: bool,
     available: bool,
     title: String,
+    sequence: Option<u64>,
 }
 
 impl FormOwner for Owner {
-    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
         if !self.available {
             app.ui.status = "no save dialog available: run the command with a `path`".into();
@@ -109,15 +112,28 @@ impl FormOwner for Owner {
         } else {
             params["mixdownVideo"] = json!(fields.bool("mixdownVideo").unwrap_or(false));
         }
+        if let Some(sequence) = self.sequence {
+            params["sequence"] = json!(sequence);
+        }
         let cmd = if self.omf { "file.exportOmf" } else { "file.exportAaf" };
+        // The browser's save panel takes bytes, not a path: the export is written where the web host downloads it.
+        if let Some(path) = crate::native_dialogs::browser_export_path(ctx, &format!("{stem}.{ext}")) {
+            export(app, cmd, params, path);
+            return Accepted::Close;
+        }
         app.pick_ui(request, move |app, picked| {
             let Some(path) = picked.first_path() else { return };
-            params["path"] = json!(path.to_string_lossy());
-            match app.session.execute(cmd, params) {
-                Ok(v) => app.ui.status = tlf!("Exported {path}", path = v["path"].as_str().unwrap_or_default()),
-                Err(e) => app.ui.status = e.to_string(),
-            }
+            export(app, cmd, params, path.to_string_lossy().into_owned());
         });
         Accepted::Close
+    }
+}
+
+/// Runs the export `cmd` with the settings `params` to `path`.
+fn export(app: &mut FilmcraftApp, cmd: &str, mut params: Value, path: String) {
+    params["path"] = json!(path);
+    match app.session.execute(cmd, params) {
+        Ok(v) => app.ui.status = tlf!("Exported {path}", path = v["path"].as_str().unwrap_or_default()),
+        Err(e) => app.ui.status = e.to_string(),
     }
 }
