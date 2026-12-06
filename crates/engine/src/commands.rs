@@ -1045,7 +1045,7 @@ pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bi
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     let identity = crate::relink::identity_of_bytes(&bytes);
     let src = s.media.open_bytes(&name, bytes)?;
-    import_source(s, path, name, src, identity, bin)
+    import_source(s, path, name, src, Some(identity), bin)
 }
 
 /// Import a media file through the host's random-access reader ([`crate::Services::reader`]):
@@ -1054,7 +1054,7 @@ pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_projec
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let src = s.media.open_file(path, &*s.services)?;
-    import_source(s, path, name, src, identity, bin)
+    import_source(s, path, name, src, Some(identity), bin)
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
@@ -1065,10 +1065,11 @@ pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_
     let rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
     let frames = crate::media_pool::image_sequence_frames(path, &*s.services)?;
     let missing: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-    let src = crate::media_pool::open_image_sequence(path, &*s.services, rate, &name)?;
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let count = frames.len();
+    let identity = crate::relink::sequence_identity(&*s.services, &frames);
+    let src = crate::media_pool::open_image_sequence_frames(frames, &*s.services, rate, &name)?;
     let id = import_source(s, path, name, src, identity, bin)?;
-    Ok((id, frames.len(), missing))
+    Ok((id, count, missing))
 }
 
 /// Settings ▸ Media ▸ Import image sequences: a single numbered still with later frames beside it.
@@ -1081,7 +1082,7 @@ fn import_source(
     path: &str,
     name: String,
     src: filmcraft_media::SharedSource,
-    identity: filmcraft_project::MediaIdentity,
+    identity: Option<filmcraft_project::MediaIdentity>,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
     let mut info = src.info().clone();
@@ -1108,7 +1109,7 @@ fn import_source(
                 markers: vec![],
                 offline: false,
                 proxy: None,
-                identity: Some(identity),
+                identity,
             })),
             bin,
         ))

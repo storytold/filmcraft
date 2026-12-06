@@ -1,15 +1,18 @@
 //! Image sequences: File ▸ Import with Image Sequence, the Import image sequences setting,
 //! missing frames, the indeterminate media timebase, timeline placement and project reopen.
 
+use std::io;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use filmcraft_media::{FrameRequest, MediaKind};
-use filmcraft_project::{ClipId, ItemId};
+use filmcraft_project::{ClipId, ItemId, MediaRef};
 use filmcraft_time::FrameRate;
 use serde_json::{Value, json};
 
-use crate::Session;
 use crate::media_test_util::tmp_dir;
+use crate::{FsServices, Services, Session};
 
 #[test]
 fn import_accepts_uppercase_extensions() {
@@ -314,4 +317,134 @@ fn checked_relink_keeps_a_moved_image_sequence() {
 #[test]
 fn forced_relink_keeps_a_replaced_image_sequence() {
     relink_image_sequence(true);
+}
+
+fn add_script_mark(s: &mut Session, source: ItemId) {
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "a line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item": script, "source": source.0, "startLine": line, "endLine": line})).unwrap()["take"].clone();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+}
+
+#[test]
+fn relink_checks_frames_after_the_first_for_same_footage() {
+    let root = tmp_dir("imgseq-relink-changed-frame");
+    let before = root.join("before");
+    let after = root.join("after");
+    std::fs::create_dir(&before).unwrap();
+    let paths = write_frames(&before, "shot_", &[1, 2, 3], "png");
+    let mut s = Session::default();
+    let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    add_script_mark(&mut s, item);
+    std::fs::rename(&before, &after).unwrap();
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([91, 99, 7, 255])).save(after.join("shot_0002.png")).unwrap();
+    let path = after.join("shot_0001.png");
+
+    let result = s.execute("media.search", json!({"folder": after, "item": item.0})).unwrap();
+    let candidate = &result["results"][0]["candidates"][0];
+    assert_eq!(candidate["identityMatch"], json!(false), "{result}");
+    assert_eq!(candidate["ok"], json!(false), "{result}");
+    let err = s.execute("media.relink", json!({"item": item.0, "path": path, "match": {"clipId": false}})).unwrap_err().to_string();
+    assert!(err.contains(crate::relink::SCRIPT_MARKS_RELINK_REVIEW), "{err}");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().media, MediaRef::File { path: paths[0].clone() });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn legacy_first_frame_identity_requires_script_review_even_for_a_move() {
+    let root = tmp_dir("imgseq-relink-legacy-id");
+    let before = root.join("before");
+    let after = root.join("after");
+    std::fs::create_dir(&before).unwrap();
+    let paths = write_frames(&before, "shot_", &[1, 2, 3], "png");
+    let mut s = Session::default();
+    let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let legacy = crate::relink::identity_of(&*s.services, &paths[0]).unwrap();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = Some(legacy);
+    add_script_mark(&mut s, item);
+    std::fs::rename(&before, &after).unwrap();
+    let path = after.join("shot_0001.png");
+
+    let err = s.execute("media.relink", json!({"item": item.0, "path": path})).unwrap_err().to_string();
+    assert!(err.contains(crate::relink::SCRIPT_MARKS_RELINK_REVIEW), "{err}");
+    s.execute("media.relink", json!({"item": item.0, "path": path, "confirmScriptSameFootage": true})).unwrap();
+    assert_ne!(s.project.item(item).unwrap().as_media().unwrap().identity, Some(legacy));
+    let project = root.join("relinked.fcproj");
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    std::fs::rename(&after, &before).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": project})).unwrap();
+    s.execute("media.relink", json!({"item": item.0, "path": paths[0]})).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[derive(Default)]
+struct CountingDirectoryReads(AtomicUsize);
+
+impl Services for CountingDirectoryReads {
+    fn read_file(&self, path: &str) -> io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+
+    fn file_size(&self, path: &str) -> io::Result<u64> {
+        FsServices.file_size(path)
+    }
+
+    fn file_loader(&self) -> Option<filmcraft_media::sequence::FrameLoader> {
+        FsServices.file_loader()
+    }
+
+    fn list_dir(&self, dir: &str) -> Option<io::Result<Vec<String>>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        FsServices.list_dir(dir)
+    }
+}
+
+fn check_sibling_relink_directory_reads(mode: &str) {
+    let root = tmp_dir("imgseq-relink-siblings");
+    let before = root.join("before");
+    let after = root.join("after");
+    std::fs::create_dir(&before).unwrap();
+    let mut s = Session::default();
+    let a = write_frames(&before, "a_", &[1, 2], "png");
+    let b = write_frames(&before, "b_", &[3, 4], "png");
+    let first = item_of(&s.execute("file.importImageSequence", json!({"path": a[0]})).unwrap());
+    let second = item_of(&s.execute("file.importImageSequence", json!({"path": b[0]})).unwrap());
+    std::fs::rename(&before, &after).unwrap();
+
+    let services = Arc::new(CountingDirectoryReads::default());
+    s.services = services.clone();
+    let r = match mode {
+        "Relink Others" => s.execute("media.relink", json!({"item": first.0, "path": after.join("a_0001.png")})),
+        "Auto Relink remap" => s.execute("media.autoRelink", json!({"from": before, "to": after})),
+        "Auto Relink folder" => s.execute("media.autoRelink", json!({"folder": after})),
+        _ => panic!("unknown relink mode {mode}"),
+    }
+    .unwrap();
+    let ids: Vec<_> = r["relinked"].as_array().unwrap().iter().map(|row| row["item"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [first.0, second.0], "{mode}: {r}");
+    // Folder search reads the directory through its native index. Checking either sequence
+    // must use that listing without calling the host again.
+    let expected = usize::from(mode != "Auto Relink folder");
+    assert_eq!(services.0.load(Ordering::Relaxed), expected, "{mode}: sibling sequences share one directory read");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn relink_others_lists_a_directory_once_for_sibling_sequences() {
+    check_sibling_relink_directory_reads("Relink Others");
+}
+
+#[test]
+fn auto_relink_remap_lists_a_directory_once_for_sibling_sequences() {
+    check_sibling_relink_directory_reads("Auto Relink remap");
+}
+
+#[test]
+fn auto_relink_folder_lists_a_directory_once_for_sibling_sequences() {
+    check_sibling_relink_directory_reads("Auto Relink folder");
 }

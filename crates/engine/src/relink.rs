@@ -3,7 +3,8 @@
 //! - **Identity.** Imports record each file's size and a fast content fingerprint
 //!   ([`MediaIdentity`]: a hash of the size, the first MiB and the last MiB). A relink candidate
 //!   whose fingerprint differs is refused unless forced, so a different take with the same name
-//!   can't silently replace the original.
+//!   can't silently replace the original. Numbered image sequences have a separate identity
+//!   covering the ordered frames and gaps when the sequence fits a bounded read budget.
 //! - **Offline detection.** Opening a project checks that every file exists ([`scan`]); missing
 //!   items render the offline slate (the media pool) and the frontend shows the Link Media dialog.
 //! - **Matching.** [`check_candidate`] compares a candidate with the clip: file name, extension,
@@ -12,9 +13,12 @@
 //!   prefix → the new one) and applies it to every other missing file, checking each one.
 //! - **Search.** [`search`] walks a folder for files named like the missing ones.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
 use std::path::{Path, PathBuf};
 
+use filmcraft_media::sequence::Numbered;
 use filmcraft_media::{MediaError, MediaInfo, MediaKind, SharedSource};
 use filmcraft_project::{ItemId, ItemKind, MediaClip, MediaIdentity, MediaRef, Project};
 use filmcraft_time::Tick;
@@ -22,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
-use crate::{EngineError, MediaPool, Result, Services, Session};
+use crate::{EngineError, MediaPool, Result, Services, Session, media_pool};
 
 /// Bytes hashed at each end of the file.
 pub const FINGERPRINT_SPAN: usize = 1 << 20;
@@ -66,6 +70,43 @@ pub fn identity_of(services: &dyn Services, path: &str) -> std::io::Result<Media
     let tail =
         if size > 2 * n { services.read_range(path, size - n, FINGERPRINT_SPAN)? } else { services.read_range(path, head.len() as u64, FINGERPRINT_SPAN)? };
     Ok(MediaIdentity { size, fingerprint: fingerprint(size, &head, &tail) })
+}
+
+// Sequence identities use a zero size as a format marker: a readable single image always has
+// nonzero size. The byte counts still enter the hash. This keeps existing project and Script
+// take identities readable and distinguishes their legacy first-frame fingerprints.
+fn is_sequence_identity(id: MediaIdentity) -> bool {
+    id.size == 0
+}
+
+/// Hash every byte of every present frame in playback order, encoding gaps in place. If the
+/// sequence is too large or a frame can't be read, leave the identity unverified.
+pub(crate) fn sequence_identity(services: &dyn Services, frames: &[Option<String>]) -> Option<MediaIdentity> {
+    const MAX_FRAMES: usize = 4096;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    if frames.len() > MAX_FRAMES {
+        return None;
+    }
+    let mut remaining = MAX_BYTES;
+    let mut entries = Vec::new();
+    for frame in frames {
+        if let Some(path) = frame {
+            let size = services.file_size(path).ok()?;
+            if size == 0 || size > remaining {
+                return None;
+            }
+            let bytes = services.read_file_bounded(path, size).ok()?;
+            if bytes.len() as u64 != size {
+                return None;
+            }
+            remaining -= size;
+            entries.extend_from_slice(&size.to_le_bytes());
+            entries.extend_from_slice(&fingerprint(size, &bytes, &[]).to_le_bytes());
+        } else {
+            entries.extend_from_slice(&0u64.to_le_bytes());
+        }
+    }
+    Some(MediaIdentity { size: 0, fingerprint: fingerprint(MAX_BYTES - remaining, b"FilmCraft image sequence v1", &entries) })
 }
 
 /// What the Link Media dialog lists.
@@ -187,7 +228,7 @@ pub struct Candidate {
     pub path: String,
     /// Passes every enabled check.
     pub ok: bool,
-    /// The fingerprint matched the one recorded at import (None = nothing recorded / not read).
+    /// The fingerprint matched the one recorded at import (None = identity unverified).
     pub identity_match: Option<bool>,
     pub problems: Vec<String>,
     /// Ranking: identity match first, then name, extension, duration.
@@ -197,23 +238,49 @@ pub struct Candidate {
     #[serde(skip)]
     pub identity: Option<MediaIdentity>,
     #[serde(skip)]
-    pub source: Option<filmcraft_media::SharedSource>,
+    pub source: Option<SharedSource>,
 }
 
-/// A numbered image selected for an existing sequence is its new first frame. Use the
-/// original sequence's rate, not the current still-import preference. Other replacements
-/// keep the normal file handling; a numbered still is not automatically promoted.
-fn open_relink_source(s: &Session, current: &MediaClip, path: &str) -> std::result::Result<SharedSource, MediaError> {
-    if current.info.kind == MediaKind::ImageSequence && filmcraft_media::sequence::Numbered::parse(path).is_some() {
-        crate::media_pool::open_image_sequence(path, &*s.services, current.info.frame_rate(), file_name(path))
-    } else {
-        s.media.open_file(path, &*s.services)
+/// Directory snapshots live for a single relink or search, including failed listings.
+#[derive(Default)]
+struct DirectoryListings(BTreeMap<PathBuf, Option<io::Result<Vec<String>>>>);
+
+impl DirectoryListings {
+    fn list(&mut self, services: &dyn Services, dir: &str) -> Option<io::Result<Cow<'_, [String]>>> {
+        let key = PathBuf::from(if dir.is_empty() { "." } else { dir });
+        self.0
+            .entry(key)
+            .or_insert_with(|| services.list_dir(dir))
+            .as_ref()
+            .map(|listing| listing.as_deref().map(Cow::Borrowed).map_err(|e| io::Error::new(e.kind(), e.to_string())))
+    }
+}
+
+impl Candidate {
+    /// A numbered image is the selected start of an existing sequence at its original rate.
+    /// Use the same ordered frame list to open and fingerprint the source.
+    fn open(&mut self, s: &Session, current: &MediaClip, numbered: bool, directories: &mut DirectoryListings) -> std::result::Result<(), MediaError> {
+        let services = &*s.services;
+        let src = if numbered {
+            let frames = media_pool::image_sequence_frames_with(&self.path, services, |dir| directories.list(services, dir))?;
+            self.identity = sequence_identity(services, &frames);
+            media_pool::open_image_sequence_frames(frames, services, current.info.frame_rate(), file_name(&self.path))?
+        } else {
+            s.media.open_file(&self.path, services)?
+        };
+        self.info = Some(src.info().clone());
+        self.source = Some(src);
+        Ok(())
     }
 }
 
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
+    check_candidate_with(s, item, path, o, &mut DirectoryListings::default())
+}
+
+fn check_candidate_with(s: &Session, item: ItemId, path: &str, o: &MatchOptions, directories: &mut DirectoryListings) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -231,64 +298,85 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if o.extension && !ext_ok {
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
-    match identity_of(&*s.services, path) {
-        Ok(id) => {
-            c.identity = Some(id);
-            if let Some(want) = m.identity {
-                let same = want == id;
-                c.identity_match = Some(same);
-                if o.clip_id && !same {
-                    c.problems.push(if want.size != id.size {
-                        format!("not the same file: {} bytes, the original had {}", id.size, want.size)
-                    } else {
-                        "not the same file: the content fingerprint differs".to_string()
-                    });
+    let sequence = m.info.kind == MediaKind::ImageSequence;
+    let numbered = sequence && Numbered::parse(path).is_some();
+    if !numbered {
+        match identity_of(&*s.services, path) {
+            Ok(id) => {
+                c.identity = Some(id);
+                if let Some(want) = m.identity {
+                    let same = !sequence && want == id;
+                    c.identity_match = Some(same);
+                    if o.clip_id && !same {
+                        c.problems.push(if sequence {
+                            "not the same footage: the replacement is not an image sequence".to_string()
+                        } else if want.size != id.size {
+                            format!("not the same file: {} bytes, the original had {}", id.size, want.size)
+                        } else {
+                            "not the same file: the content fingerprint differs".to_string()
+                        });
+                    }
                 }
             }
-        }
-        Err(e) => {
-            c.problems.push(format!("can't read {path}: {e}"));
-            return Ok(c);
+            Err(e) => {
+                c.problems.push(format!("can't read {path}: {e}"));
+                return Ok(c);
+            }
         }
     }
     if c.problems.is_empty() {
-        match open_relink_source(s, m, path) {
-            Ok(src) => {
-                let info = src.info().clone();
-                let fd = m.info.frame_rate().frame_duration();
-                if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
-                    c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
-                }
-                if o.media_start && info.start_timecode != m.info.start_timecode {
-                    c.problems.push(format!("media start differs ({:?} vs {:?})", info.start_timecode, m.info.start_timecode));
-                }
-                if o.metadata {
-                    if let (Some(a), Some(b)) = (&info.video, &m.info.video)
-                        && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
-                    {
-                        c.problems.push(format!(
-                            "video differs ({}×{} {} vs {}×{} {})",
-                            a.width,
-                            a.height,
-                            a.frame_rate.label(),
-                            b.width,
-                            b.height,
-                            b.frame_rate.label()
-                        ));
-                    }
-                    if info.video.is_some() != m.info.video.is_some() {
-                        c.problems.push("video stream presence differs".into());
-                    }
-                    if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
-                        && a.channels != b.channels
-                    {
-                        c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
+        match c.open(s, m, numbered, directories) {
+            Ok(()) => {
+                if numbered && let Some(want) = m.identity {
+                    // A legacy fingerprint can rule out a changed first frame. Only a
+                    // sequence-wide identity can verify a match.
+                    c.identity_match = if is_sequence_identity(want) {
+                        c.identity.map(|id| id == want)
+                    } else {
+                        identity_of(&*s.services, path).ok().filter(|id| *id != want).map(|_| false)
+                    };
+                    if o.clip_id {
+                        match c.identity_match {
+                            Some(false) => c.problems.push("not the same footage: the image sequence fingerprint differs".to_string()),
+                            None if is_sequence_identity(want) => c.problems.push("can't verify the image sequence fingerprint".to_string()),
+                            _ => {}
+                        }
                     }
                 }
-                c.info = Some(info);
-                c.source = Some(src);
             }
             Err(e) => c.problems.push(format!("can't open {path}: {e}")),
+        }
+        if let Some(info) = &c.info {
+            let fd = m.info.frame_rate().frame_duration();
+            if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
+                c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
+            }
+            if o.media_start && info.start_timecode != m.info.start_timecode {
+                c.problems.push(format!("media start differs ({:?} vs {:?})", info.start_timecode, m.info.start_timecode));
+            }
+            if o.metadata {
+                if let (Some(a), Some(b)) = (&info.video, &m.info.video)
+                    && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
+                {
+                    c.problems.push(format!(
+                        "video differs ({}×{} {} vs {}×{} {})",
+                        a.width,
+                        a.height,
+                        a.frame_rate.label(),
+                        b.width,
+                        b.height,
+                        b.frame_rate.label()
+                    ));
+                }
+                if info.video.is_some() != m.info.video.is_some() {
+                    c.problems.push("video stream presence differs".into());
+                }
+                if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
+                    && a.channels != b.channels
+                {
+                    c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
+                }
+            }
         }
     }
     c.ok = c.problems.is_empty();
@@ -334,12 +422,22 @@ struct Plan {
     cand: Candidate,
 }
 
+impl Plan {
+    fn script_identity(&self, project: &Project) -> Option<MediaIdentity> {
+        self.cand.identity.filter(|id| {
+            let original_is_sequence = project.item(self.item).and_then(|i| i.as_media()).is_some_and(|m| m.info.kind == MediaKind::ImageSequence);
+            !original_is_sequence || (is_sequence_identity(*id) && self.cand.info.as_ref().is_some_and(|info| info.kind == MediaKind::ImageSequence))
+        })
+    }
+}
+
 fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
     s.project.items.keys().copied().filter(|source| s.project.resolve_media(*source).is_some_and(|(root, _, _)| root == media)).collect()
 }
 
-fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentity>) -> bool {
-    let users = script_users(s, media);
+fn needs_script_review(s: &Session, plan: &Plan) -> bool {
+    let users = script_users(s, plan.item);
+    let identity = plan.script_identity(&s.project);
     s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(&users, identity) > 0)
 }
 
@@ -351,7 +449,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         .iter()
         .map(|plan| {
             let sources = script_users(s, plan.item);
-            (sources, plan.cand.identity)
+            (sources, plan.script_identity(&s.project))
         })
         .collect();
     if plans.iter().zip(&script_sources).any(|(plan, (sources, identity))| {
@@ -369,13 +467,13 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
     s.edit(label, |proj, _| {
-        for (p, (users, identity)) in plans.iter().zip(&script_sources) {
+        for (p, (users, _)) in plans.iter().zip(&script_sources) {
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
             m.offline = false;
-            if p.cand.identity.is_some() {
+            if p.cand.identity.is_some() || m.info.kind == MediaKind::ImageSequence {
                 m.identity = p.cand.identity;
             }
             let mut shift = Tick::ZERO;
@@ -393,7 +491,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 if let ItemKind::Script(doc) = &mut item.kind
                     && doc.slates.iter().flat_map(|slate| &slate.takes).any(|take| take.source.is_some_and(|source| users.contains(&source)))
                 {
-                    std::sync::Arc::make_mut(doc).relink_sources(users, *identity);
+                    std::sync::Arc::make_mut(doc).relink_sources(users, p.cand.identity);
                 }
             }
             if p.cand.info.is_some() {
@@ -420,7 +518,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
 }
 
 /// Other missing items that the remap (or the new file's folder) finds, checked.
-fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
+fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions, directories: &mut DirectoryListings) -> Vec<Plan> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
     let mut out = Vec::new();
@@ -436,13 +534,16 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             tries.push(p);
         }
         if let Some(d) = &new_dir {
-            tries.push(d.join(&m.file_name).to_string_lossy().into_owned());
+            let p = d.join(&m.file_name).to_string_lossy().into_owned();
+            if !tries.contains(&p) {
+                tries.push(p);
+            }
         }
         for p in tries {
             if s.services.file_size(&p).is_err() {
                 continue;
             }
-            if let Ok(c) = check_candidate(s, id, &p, o)
+            if let Ok(c) = check_candidate_with(s, id, &p, o, directories)
                 && c.ok
             {
                 out.push(Plan { item: id, cand: c });
@@ -462,24 +563,22 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let not_file = || bad("media.relink", format!("item {} is not file media", item.0));
     let current = s.project.item(item).and_then(|i| i.as_media()).ok_or_else(not_file)?;
     let MediaRef::File { path: old } = &current.media else { return Err(not_file()) };
-    let mut c = check_candidate(s, item, &path, &o)?;
+    let mut directories = DirectoryListings::default();
+    let mut c = check_candidate_with(s, item, &path, &o, &mut directories)?;
     if !c.ok && !force {
         return Err(EngineError::Other(format!("{} doesn't match {}: {}", file_name(&path), file_name(old), c.problems.join("; "))));
     }
     if c.source.is_none() {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's.
-        let Ok(src) = open_relink_source(s, current, &path) else {
-            return Err(EngineError::Other(format!("{path} can't be opened")));
-        };
-        c.info = Some(src.info().clone());
-        c.source = Some(src);
+        let numbered = current.info.kind == MediaKind::ImageSequence && Numbered::parse(&path).is_some();
+        c.open(s, current, numbered, &mut directories).map_err(|_| EngineError::Other(format!("{path} can't be opened")))?;
     }
     let mut plans = vec![Plan { item, cand: c }];
     let mut needs_review = Vec::new();
     if o.relink_others {
-        for plan in others(s, item, old, &path, &o) {
-            if needs_script_review(s, plan.item, plan.cand.identity) {
+        for plan in others(s, item, old, &path, &o, &mut directories) {
+            if needs_script_review(s, &plan) {
                 needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             } else {
                 plans.push(plan);
@@ -497,22 +596,23 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     let missing: Vec<Missing> = scan(&s.project, &s.media, &*s.services).into_iter().filter(|m| m.status == "missing").collect();
     let mut plans = Vec::new();
     let mut failed = Vec::new();
+    let mut directories = DirectoryListings::default();
     if let (Some(from), Some(to)) = (str_p(p, "from"), str_p(p, "to")) {
         for m in &missing {
             let Some(np) = apply_remap(&m.path, from, to) else { continue };
-            match check_candidate(s, ItemId(m.item), &np, &o) {
+            match check_candidate_with(s, ItemId(m.item), &np, &o, &mut directories) {
                 Ok(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 Ok(c) => failed.push(json!({"item": m.item, "path": np, "problems": c.problems})),
                 Err(e) => failed.push(json!({"item": m.item, "path": np, "problems": [e.to_string()]})),
             }
         }
     } else if let Some(folder) = str_p(p, "folder") {
-        let index = index_folder(Path::new(folder), 20_000);
+        let index = index_folder_with(Path::new(folder), 20_000, &mut directories);
         for m in &missing {
             let key = m.file_name.to_ascii_lowercase();
             let mut best: Option<Candidate> = None;
             for cand in index.get(&key).into_iter().flatten() {
-                if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
+                if let Ok(c) = check_candidate_with(s, ItemId(m.item), &cand.to_string_lossy(), &o, &mut directories)
                     && c.ok
                     && best.as_ref().is_none_or(|b| c.score > b.score)
                 {
@@ -529,7 +629,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut needs_review = Vec::new();
     plans.retain(|plan| {
-        if needs_script_review(s, plan.item, plan.cand.identity) {
+        if needs_script_review(s, plan) {
             needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             false
         } else {
@@ -543,12 +643,20 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Files under `root` by lower-case file name (breadth-first, at most `limit` files).
 pub fn index_folder(root: &Path, limit: usize) -> BTreeMap<String, Vec<PathBuf>> {
+    index_folder_with(root, limit, &mut DirectoryListings::default())
+}
+
+fn index_folder_with(root: &Path, limit: usize, directories: &mut DirectoryListings) -> BTreeMap<String, Vec<PathBuf>> {
     let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    let mut queue = std::collections::VecDeque::from([root.to_path_buf()]);
+    let mut queue = VecDeque::from([root.to_path_buf()]);
     let mut n = 0;
     while let Some(d) = queue.pop_front() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+        // Keep the full listing for sequence discovery, independent of the search's
+        // hidden-file and traversal limits.
+        let names = entries.iter().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        directories.0.insert(d, Some(Ok(names)));
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let p = e.path();
@@ -584,7 +692,8 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
         Some(i) => vec![ItemId(i)],
         None => scan(&s.project, &s.media, &*s.services).into_iter().filter(|m| m.status == "missing").map(|m| ItemId(m.item)).collect(),
     };
-    let index = index_folder(Path::new(folder), 20_000);
+    let mut directories = DirectoryListings::default();
+    let index = index_folder_with(Path::new(folder), 20_000, &mut directories);
     let mut out = Vec::new();
     for id in items {
         let Some(MediaRef::File { path }) = s.project.item(id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else { continue };
@@ -597,7 +706,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 continue;
             }
             for f in paths {
-                if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
+                if let Ok(mut c) = check_candidate_with(s, id, &f.to_string_lossy(), &o, &mut directories) {
                     // results are listed, not played: holding every candidate's decoder (and a
                     // decoded still for each alias of one image) kept them all in memory;
                     // relinking reopens the chosen file
@@ -622,8 +731,15 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
     if !filmcraft_media::is_importable(p) || !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
         return false;
     }
-    let recorded = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity);
-    recorded.is_some_and(|want| identity_of(&*s.services, path).is_ok_and(|have| have == want))
+    let Some(media) = s.project.item(id).and_then(|i| i.as_media()) else { return false };
+    let Some(want) = media.identity else { return false };
+    let services = &*s.services;
+    if media.info.kind == MediaKind::ImageSequence && is_sequence_identity(want) {
+        media_pool::image_sequence_frames(path, services)
+            .is_ok_and(|frames| frames.first().and_then(Option::as_deref) == Some(path) && sequence_identity(services, &frames) == Some(want))
+    } else {
+        identity_of(services, path).is_ok_and(|have| have == want)
+    }
 }
 
 /// `media.makeOffline {items?, deleteFiles?}`.
