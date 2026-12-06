@@ -10,7 +10,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
-craft_wingman::host! {
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod aaf_omf;
 pub mod autosave;
 pub mod captions;
@@ -1613,4 +1613,4 @@ mod private_temp_dir_tests {
         assert_eq!(d, super::private_temp_dir().unwrap());
     }
 }
-} // wingman:host
+}} // wingman:host

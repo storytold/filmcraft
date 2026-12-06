@@ -1,5 +1,7 @@
 # Wingman in FilmCraft
 
-In the desktop app, enable **Settings → General → Show Wingman pane**, then select **Wingman** in the header. The web build has no Wingman setting. Use `@sequence` to include the active timeline’s frame rate, playhead, and marks.
+Enable **Settings → General → Show Wingman pane**, then select **Wingman** in the header. Use `@sequence` to include the active timeline’s frame rate, playhead, and marks.
 
-The [FilmCraft Wingman guide](https://github.com/CommanderTurtle/craft-libs/blob/feat/wingman/integrations/wingman/editors/filmcraft/docs/wingman.md) describes the panel, tools, and supported commands. The [shared integration](https://github.com/CommanderTurtle/craft-libs/tree/feat/wingman/integrations/wingman) owns the implementation; this workspace’s Cargo pin selects the version compiled by `cargo build --release`.
+From this app checkout, run `cargo build --release`. Cargo includes Wingman when `../craft-ai-integrations/integrations/wingman` is present; without it the same command builds the regular app. No feature flag, model server, or prebuilt Wingman binary is required to build.
+
+The companion checkout contains this editor’s tool guide at `integrations/wingman/editors/filmcraft/docs/wingman.md`.

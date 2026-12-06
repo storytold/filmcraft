@@ -11,7 +11,11 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+#[path = "../../build-support/wingman.rs"]
+mod wingman_build;
+
 fn main() {
+    wingman_build::main();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string()))
         .unwrap_or(Value::Null);

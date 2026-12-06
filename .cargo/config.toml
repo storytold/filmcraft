@@ -1,2 +1,6 @@
+include = [
+    { path = "../../craft-ai-integrations/integrations/wingman/.cargo/editor.toml", optional = true },
+]
+
 [alias]
 xtask = "run --quiet --package xtask --"
