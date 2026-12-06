@@ -90,7 +90,8 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     params.push(Param::section_end("groupsEnd"));
     let form = HostedParamDialog::command(ctx, "addTracks", DialogFields::new(), move |fields| {
-        ParamDialog::command("addTracks", tl!("Add Tracks"), params.clone()).values(Bind::bound(fields))
+        // Production accented Add Tracks' OK.
+        ParamDialog::command("addTracks", tl!("Add Tracks"), params.clone()).values(Bind::bound(fields)).accent_ok(true)
     });
     // The menu route answers for the opener; a refused open leaves nothing to show.
     let _ = command_forms::open(app, ctx, form, Box::new(AddTracks));
@@ -122,7 +123,8 @@ pub(crate) fn open_delete(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     let form = HostedParamDialog::command(ctx, "deleteTracks", DialogFields::new(), move |fields| {
         let ready = ["video", "audio", "captions"].iter().any(|kind| fields.bool(kind).unwrap_or(false));
-        ParamDialog::command("deleteTracks", tl!("Delete Tracks"), params.clone()).ok_enabled(ready).values(Bind::bound(fields))
+        // Production accented Delete Tracks' OK.
+        ParamDialog::command("deleteTracks", tl!("Delete Tracks"), params.clone()).ok_enabled(ready).values(Bind::bound(fields)).accent_ok(true)
     });
     let _ = command_forms::open(app, ctx, form, Box::new(DeleteTracks { sequence }));
 }

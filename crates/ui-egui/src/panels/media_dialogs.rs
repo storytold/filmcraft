@@ -111,6 +111,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     ],
                 )
                 .values(Bind::bound(fields))
+                // Production accented Create Proxies' OK.
+                .accent_ok(true)
             });
             super::command_forms::open(app, ctx, form, Box::new(ProxiesForm { items }))
         })),
@@ -182,6 +184,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Param::new("excludeUnused", tl!("Exclude Unused Clips"), ParamKind::bool(true)),
                     Param::new("handles", tl!("Include Handles"), ParamKind::int(Some(0), Some(600), 30))
                         .unit(craft::ui::runtime::env::UnitKind::Frames)
+                        // Production wrote the unit out: "30 frames".
+                        .unit_label(tl!("frames"))
                         .enabled_when("mode", "consolidate"),
                     Param::new("includeProxies", tl!("Include Proxies"), ParamKind::bool(true)).enabled_when("mode", "collect"),
                     Param::new("includePreviews", tl!("Include Preview Files"), ParamKind::bool(false)),
@@ -190,11 +194,17 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Param::new("destination", tl!("Destination"), ParamKind::text(dest.clone()))
                         .browse(craft::ui::runtime::requests::PathKind::Folder)
                         .hide_caption(),
-                    Param::read_only_text("sizes", tl!("Disk space"), "—").action("calculate", tl!("Calculate")),
+                    // Production's "Disk space: —" stood at the row start, its caption part of the line: the row's
+                    // caption names it and the line carries the words.
+                    Param::read_only_text("sizes", tl!("Disk space"), tl!("Disk space: —")).hide_caption().action("calculate", tl!("Calculate")),
                 ]);
                 let valid_destination = fields.text("destination").map_or(!dest.is_empty(), |s| !s.is_empty());
                 let selected = sequences.iter().any(|(id, _)| fields.bool(&format!("seq.{id}")).unwrap_or(Some(*id) == active));
-                ParamDialog::command("pm", tl!("Project Manager"), rows).values(Bind::bound(fields)).ok_enabled(valid_destination && selected)
+                ParamDialog::command("pm", tl!("Project Manager"), rows)
+                    .values(Bind::bound(fields))
+                    .ok_enabled(valid_destination && selected)
+                    // Production accented Project Manager's OK.
+                    .accent_ok(true)
             });
             super::command_forms::open(app, ctx, form, Box::new(ProjectManagerForm { sequences: ids }))
         })),
@@ -259,7 +269,7 @@ impl super::command_forms::FormOwner for ProjectManagerForm {
             .iter()
             .any(|k| k.starts_with("seq.") || ["mode", "excludeUnused", "handles", "preset", "includeProxies", "includePreviews"].contains(&k.as_str()))
         {
-            form.set_param_text("sizes", "—");
+            form.set_param_text("sizes", tl!("Disk space: —"));
         }
     }
 
@@ -270,7 +280,7 @@ impl super::command_forms::FormOwner for ProjectManagerForm {
                     let original = mb(v["originalBytes"].as_u64().unwrap_or(0));
                     let result = mb(v["resultBytes"].as_u64().unwrap_or(0));
                     let n = v["files"].as_array().map_or(0, Vec::len);
-                    form.set_param_text("sizes", tlf!("original {original} · resulting {result} ({n} files)", original, result, n));
+                    form.set_param_text("sizes", tlf!("Disk space: original {original} · resulting {result} ({n} files)", original, result, n));
                 }
                 Err(e) => form.refuse(Some(e.to_string().into())),
             }
@@ -380,7 +390,9 @@ impl LinkMedia {
             .relink_others(true)
             .exact_names(true)
             .search_line(RelinkSearchLine::Single)
-            .rows_shown(LINK_ROWS);
+            .rows_shown(LINK_ROWS)
+            // Production's preview box was 192 by 108 points.
+            .preview_size(192, 108);
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
