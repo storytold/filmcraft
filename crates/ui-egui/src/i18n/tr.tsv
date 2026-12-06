@@ -158,7 +158,6 @@
 	Go to Previous Caption Segment	Önceki Altyazı Segmentine Git
 	Go to Previous Marker	Önceki İşaretçiye Git
 	Go to Split	Bölünmeye Git
-	Graphics and Titles	Grafikler ve Başlıklar
 	Graphics…	Grafikler…
 	Green	Yeşil
 	Group	Grupla
@@ -3623,6 +3622,7 @@
 	Open a sequence to search its graphics	Grafiklerinde arama yapmak için bir sekans açın
 	No text graphics in this sequence. Add text with the Type tool.	Bu sekansta metin grafiği yok. Yazım aracıyla metin ekleyin.
 	No matching text.	Eşleşen metin yok.
+	Set Playhead	Oynatma Kafasını Ayarla
 	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) bir donanım kodlayıcısı gerektirir (NVIDIA GPU'larda NVENC, macOS'ta VideoToolbox); bu makinede hiçbiri bulunamadı ve FilmCraft henüz yazılımsal H.265 kodlayıcıya sahip değil. Bunun yerine H.264 veya ProRes seçin.
 	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 bir donanım kodlayıcısı gerektirir; bu makinede hiçbiri bulunamadı ve FilmCraft henüz yazılımsal AV1 kodlayıcıya sahip değil.
 	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Donanım kod çözme: Otomatik, desteklediği akışlar için sistemin video kod çözücüsünü (macOS'ta VideoToolbox, Windows'ta Media Foundation, Linux'ta H.264 ve HEVC için VA-API), diğer her şey veya donanım başarısız olduğunda ise FilmCraft'ın kendi kod çözücüsünü kullanır. Zaten açık olan medya yeniden açılana kadar kod çözücüsünü korur.
@@ -3643,3 +3643,15 @@
 	Toggle Color Grading Section	Renk Derecelendirme Bölümünü Aç/Kapat
 	Color Grading Section	Renk Derecelendirme Bölümü
 	Read Video Scopes	Video Ölçümlerini Oku
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 geçiş, hedef 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 geçiş, hedef 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (sabit niceleyici)
+	Quantizer (QP)	Niceleyici (QP)
+	Multipass	Çok geçişli
+	Spatial AQ	Uzamsal AQ
+	Lookahead	İleri bakış
+	Enable hardware two-pass / multipass rate control	Donanımsal iki geçişli / çok geçişli bit hızı kontrolünü etkinleştir
+	Enable spatial adaptive quantization	Uzamsal uyarlamalı nicelemeyi etkinleştir
+	Enable lookahead frame analysis	İleri bakışlı kare analizini etkinleştir
