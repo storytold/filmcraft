@@ -184,6 +184,15 @@ fn probe(ffprobe: &Path, path: &str) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+fn probe_frames(ffprobe: &Path, path: &str, stream: &str) -> Value {
+    let out = Command::new(ffprobe)
+        .args(["-v", "error", "-select_streams", stream, "-show_frames", "-show_entries", "frame=best_effort_timestamp_time,nb_samples", "-of", "json", path])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ffprobe {path} {stream}: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 fn streams<'a>(j: &'a Value, kind: &str) -> Vec<&'a Value> {
     j["streams"].as_array().unwrap().iter().filter(|s| s["codec_type"] == kind).collect()
 }
@@ -250,6 +259,19 @@ fn onsets(x: &[f32]) -> Vec<f64> {
         }
     }
     out
+}
+
+/// Locate an onset from the concatenated PCM in the decoded audio's presentation timeline.
+fn audio_onset_time(ffprobe: &Path, input: &str, sample_rate: f64, mut offset: f64) -> f64 {
+    let info = probe_frames(ffprobe, input, "a:0");
+    for frame in info["frames"].as_array().unwrap() {
+        let duration = num(&frame["nb_samples"]) / sample_rate;
+        if offset < duration {
+            return num(&frame["best_effort_timestamp_time"]) + offset;
+        }
+        offset -= duration;
+    }
+    panic!("PCM onset falls outside the decoded audio frames of {input}");
 }
 
 fn rms(x: &[f32], from: f64, to: f64) -> f64 {
@@ -557,14 +579,30 @@ fn screen_recording_webm_extract_preserves_picture_and_sound() {
         let source_frame = if frame < 20 { frame } else { frame + 25 };
         assert_shows(picture, &source, source_frame, &format!("export frame {frame}"));
     }
-    assert!(rendered[25].iter().all(|&level| level > 200), "expected a white frame at 1 s");
+    assert!(rendered[25].iter().all(|&level| level > 200), "expected the source flash in export frame 25");
+    // Both decoders emit frames in presentation order, and the rawvideo decode preserves every frame.
+    let frame_info = probe_frames(&ffprobe, &out, "v:0");
+    let timestamps = frame_info["frames"].as_array().unwrap();
+    assert_eq!(timestamps.len(), rendered.len(), "one presentation timestamp per decoded picture");
+    let flashes: Vec<f64> = rendered
+        .iter()
+        .zip(timestamps)
+        .filter_map(|(picture, frame)| {
+            let mean = picture.iter().map(|&level| f64::from(level)).sum::<f64>() / picture.len() as f64;
+            (mean > 200.0).then(|| num(&frame["best_effort_timestamp_time"]))
+        })
+        .collect();
+    assert_eq!(flashes.len(), 1, "expected one flash, got {flashes:?}");
     let source_pcm = pcm(&ffmpeg, &src, 0);
     let exported_pcm = pcm(&ffmpeg, &out, 0);
     let beeps = onsets(&exported_pcm);
     assert_eq!(beeps.len(), 1, "expected one beep, got {beeps:?}");
-    // Raw PCM starts at the audio stream's first sample, which can have a nonzero timestamp.
-    let beep_in_video_time = beeps[0] + num(&audio[0]["start_time"]) - num(&video[0]["start_time"]);
-    assert!((beep_in_video_time - 1.0).abs() < 1.0 / 25.0, "beep at {beep_in_video_time:.3} s, flash at 1 s");
+    let beep_time = audio_onset_time(&ffprobe, &out, num(&audio[0]["sample_rate"]), beeps[0]);
+    let flash_time = flashes[0];
+    let frame_duration = 1.0 / 25.0;
+    assert!((beep_time - flash_time).abs() <= frame_duration, "beep at {beep_time:.3} s, flash at {flash_time:.3} s");
+    let beep_after_video_start = beep_time - num(&video[0]["start_time"]);
+    assert!((beep_after_video_start - 1.0).abs() < frame_duration, "beep at {beep_after_video_start:.3} s after video start, expected near 1 s");
     let gain = db(tone(&exported_pcm, 1.02, 880.0) / tone(&source_pcm, 2.02, 880.0));
     assert!(gain.abs() < 3.0, "880 Hz tone changed by {gain:.2} dB across the edit");
 }
