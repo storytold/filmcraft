@@ -76,6 +76,8 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
             .values(Bind::bound(fields))
             .remember(SaveKey::new("filmcraft.audioGain"))
             .remember_for(Lifetime::Saved)
+            // Production accented Audio Gain's OK.
+            .accent_ok(true)
     });
     command_forms::open(app, ctx, form, Box::new(AudioGain))
 }
