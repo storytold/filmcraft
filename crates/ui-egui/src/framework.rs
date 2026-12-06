@@ -114,8 +114,8 @@ pub fn install_web(ctx: &Context, services: HostServices) {
     install_runtime(ctx, spec);
 }
 
-/// Installs the runtime with no window services: the web shell, and every test harness that runs the app's UI.
-/// A context that has the runtime already keeps it.
+/// Installs the runtime with no window services, for every test harness that runs the app's UI: a link it opens
+/// reaches no browser ([`headless_link`]). A context that has the runtime already keeps it.
 pub fn install_headless(ctx: &Context) {
     install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless());
 }
@@ -143,13 +143,21 @@ pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static
     })
 }
 
+/// A harness's link opener: the link counts as opened and nothing is started, so a run never opens browser tabs on
+/// a desktop, and a machine without a URL handler (`xdg-open`) does not turn every opened link into the failed-link
+/// dialog. The command that opens a link reports its URL either way.
+fn headless_link(url: &str) -> Result<(), String> {
+    log::debug!("headless: not opening {url}");
+    Ok(())
+}
+
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft::window::system::FakeSystem`.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {
     let HostServices { files, clipboard } = services;
     start_font_catalog(craft::font_catalog::app::AppFonts::default());
     install_host(ctx, files);
-    install_runtime(ctx, InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard));
+    install_runtime(ctx, InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard).open_links(headless_link));
 }
 
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it
