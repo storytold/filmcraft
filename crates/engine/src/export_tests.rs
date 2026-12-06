@@ -82,6 +82,204 @@ fn an_export_does_not_read_the_monitors_source() {
     assert!(s.media.cached(items[0]).is_none(), "the export opened the monitors' source");
 }
 
+fn saved_interview(dir: &Scratch) -> (Session, PathBuf) {
+    saved_clip(dir, 2)
+}
+
+/// A saved project holding `Interview.mp4` of `frames` frames and the sequence its import made.
+fn saved_clip(dir: &Scratch, frames: i64) -> (Session, PathBuf) {
+    let path = dir.0.join("Interview.mp4");
+    crate::media_test_util::make_movie(&path, filmcraft_media::DemoScene::Dunes, 64, 36, frames);
+    let mut s = Session::default();
+    let imported = s.execute("file.import", json!({"paths": [path]})).unwrap();
+    s.execute("file.newSequence", json!({"fromItem": imported["items"][0]})).unwrap();
+    s.execute("file.saveAs", json!({"path": dir.path("Edit.fcproj")})).unwrap();
+    assert_eq!(s.project.item(s.state.active_sequence.unwrap()).unwrap().name, "Interview");
+    (s, path)
+}
+
+#[test]
+fn automatic_quick_export_skips_project_media() {
+    let dir = Scratch::new("automatic-collision");
+    let (mut s, source) = saved_interview(&dir);
+    let original = std::fs::read(&source).unwrap();
+    let second = dir.path("Interview export.mp4");
+    std::fs::copy(&source, &second).unwrap();
+    s.execute("file.import", json!({"paths": [second]})).unwrap();
+
+    let result = s.execute("export.quick", json!({"wait": true})).unwrap();
+    let output = result["path"].as_str().unwrap();
+    assert_eq!(output, dir.path("Interview export 2.mp4"));
+    assert!(std::fs::metadata(output).unwrap().len() > 0);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    assert_eq!(std::fs::read(second).unwrap(), original);
+}
+
+#[test]
+fn explicit_quick_export_rejects_project_media() {
+    let dir = Scratch::new("explicit-collision");
+    let (mut s, source) = saved_interview(&dir);
+    let original = std::fs::read(&source).unwrap();
+    let alias = dir.0.join("alias.mp4");
+    std::fs::hard_link(&source, &alias).unwrap();
+    for path in [&source, &alias, &dir.0.join("subdir/../Interview.mp4")] {
+        let result = s.execute("export.quick", json!({"path": path, "wait": true}));
+        assert!(result.is_err(), "accepted a project media file as output");
+        assert!(result.unwrap_err().to_string().contains("project media"));
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(s.jobs.is_empty());
+    }
+}
+
+fn write_still(path: &Path, rgb: [u8; 3]) {
+    image::RgbaImage::from_pixel(64, 36, image::Rgba([rgb[0], rgb[1], rgb[2], 255])).save(path).unwrap();
+}
+
+/// An image sequence writes `<name>NNN.<ext>` and never the path it is given: a numbered still
+/// that is project media is as exposed as the path itself, and the path itself is not exposed.
+#[test]
+fn image_sequence_export_guards_the_stills_it_writes() {
+    let dir = Scratch::new("sequence-collision");
+    let (mut s, _) = saved_clip(&dir, 6);
+    let export = json!({"path": dir.path("Interview.png"), "format": "png", "wait": true});
+    let frames = s.execute("export.resolve", export.clone()).unwrap()["frames"].as_u64().unwrap();
+    assert!(frames >= 4, "{frames} frames");
+
+    // Media named like the path, or like a still past the last frame, is not written to.
+    let (same_name, past_the_end) = (dir.0.join("Interview.png"), dir.0.join(format!("Interview{frames:03}.png")));
+    for path in [&same_name, &past_the_end] {
+        write_still(path, [10, 20, 30]);
+        s.execute("file.import", json!({"paths": [path]})).unwrap();
+    }
+    s.execute("file.exportMedia", export.clone()).unwrap();
+    assert_eq!(files_in(&dir.0).iter().filter(|f| f.ends_with(".png")).count() as u64, frames + 2);
+    for path in [&same_name, &past_the_end] {
+        assert_eq!(image::open(path).unwrap().to_rgba8().get_pixel(0, 0).0, [10, 20, 30, 255], "{path:?} was overwritten");
+    }
+
+    // Media named like one of the stills in the middle is.
+    let middle = dir.0.join(format!("Interview{:03}.png", frames / 2));
+    write_still(&middle, [200, 100, 50]);
+    s.execute("file.import", json!({"paths": [&middle]})).unwrap();
+    let jobs = s.jobs.len();
+    let error = s.execute("file.exportMedia", export).unwrap_err().to_string();
+    assert!(error.contains("project media") && error.contains(middle.file_name().unwrap().to_str().unwrap()), "{error}");
+    assert_eq!(image::open(&middle).unwrap().to_rgba8().get_pixel(0, 0).0, [200, 100, 50, 255], "project media was overwritten");
+    assert_eq!(s.jobs.len(), jobs, "a refused export is not a job");
+}
+
+/// An imported image sequence is project media in every one of its stills, though the item names
+/// only the first.
+#[test]
+fn an_imported_image_sequence_is_project_media_in_every_still() {
+    let dir = Scratch::new("sequence-source");
+    let mut s = Session::default();
+    let stills: Vec<PathBuf> = (3..7).map(|n| dir.0.join(format!("Frame{n:03}.png"))).collect();
+    for still in &stills {
+        write_still(still, [10, 20, 30]);
+    }
+    let imported = s.execute("file.import", json!({"paths": [&stills[0]], "imageSequence": true})).unwrap();
+    assert_eq!(imported["imageSequences"][0]["frames"], 4, "{imported}");
+    let item = s.project.item(filmcraft_project::ItemId(imported["items"][0].as_u64().unwrap())).unwrap();
+    let files = crate::export_tools::media_files(&s, item.as_media().unwrap());
+    assert_eq!(
+        files.iter().map(|f| Path::new(f).file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(),
+        ["Frame003.png", "Frame004.png", "Frame005.png", "Frame006.png"]
+    );
+}
+
+/// On a case-insensitive file system, `interview003.PNG` is the still `Interview003.png`.
+#[test]
+fn image_sequence_export_guards_stills_named_in_another_case() {
+    let dir = Scratch::new("sequence-case");
+    std::fs::write(dir.0.join("probe.txt"), b"").unwrap();
+    if !dir.0.join("PROBE.TXT").exists() {
+        return; // `A` and `a` are different files here: there is nothing to collide
+    }
+    let (mut s, _) = saved_clip(&dir, 4);
+    let export = json!({"path": dir.path("Interview.png"), "format": "png", "wait": true});
+    let frames = s.execute("export.resolve", export.clone()).unwrap()["frames"].as_u64().unwrap();
+    let still = dir.0.join(format!("interview{:03}.PNG", frames - 1));
+    write_still(&still, [200, 100, 50]);
+    s.execute("file.import", json!({"paths": [&still]})).unwrap();
+    let error = s.execute("file.exportMedia", export).unwrap_err().to_string();
+    assert!(error.contains("project media"), "{error}");
+    assert_eq!(image::open(&still).unwrap().to_rgba8().get_pixel(0, 0).0, [200, 100, 50, 255], "project media was overwritten");
+}
+
+/// An OP-Atom export writes `<name>_A1.mxf`, `<name>_A2.mxf` beside its picture file.
+#[test]
+fn op_atom_export_lists_the_audio_files_it_writes() {
+    use filmcraft_export::{ExportSettings, Format};
+    let dir = Scratch::new("op-atom-outputs");
+    let (s, _) = saved_interview(&dir);
+    let seq = s.state.active_sequence.unwrap();
+    let path = dir.path("Clip.mxf");
+    let mut settings = ExportSettings { format: Format::MxfOpAtom, path: path.clone(), ..ExportSettings::default() };
+    let outputs = |settings: &ExportSettings| crate::export_tools::export_outputs(&s.project, seq, settings);
+    assert_eq!(outputs(&settings), [path.clone(), dir.path("Clip_A1.mxf"), dir.path("Clip_A2.mxf")]);
+    settings.audio.channels = 1;
+    assert_eq!(outputs(&settings), [path.clone(), dir.path("Clip_A1.mxf")]);
+    settings.include_audio = false;
+    assert_eq!(outputs(&settings), std::slice::from_ref(&path), "no audio, no audio files");
+    settings.include_audio = true;
+    settings.format = Format::MxfOp1a;
+    assert_eq!(outputs(&settings), [path], "OP1a keeps its audio in the one file");
+}
+
+/// A suggestion avoids media at `~/…` as it would at the folder `~` stands for.
+#[cfg(unix)]
+#[test]
+fn suggested_export_path_looks_through_a_home_shorthand() {
+    let dir = Scratch::new("home-suggestion");
+    let (s, source) = saved_interview(&dir);
+    // Only where the workspace is under the home folder, as for `queue_folder_paths_expand_home…`.
+    let Some(under_home) = crate::media_browser::std_home_dir().and_then(|home| source.strip_prefix(home).ok().map(Path::to_path_buf)) else { return };
+    let typed = format!("~/{}", under_home.to_string_lossy());
+    let seq = s.state.active_sequence.unwrap();
+    let suggested = crate::export_tools::suggested_export_path(&s, seq, &filmcraft_export::ExportSettings::default(), typed.clone()).unwrap();
+    assert_eq!(suggested, typed.replace("Interview.mp4", "Interview export.mp4"));
+}
+
+/// A suggested name is one the export may write: a name whose numbered stills include project
+/// media is skipped, as the export would refuse it.
+#[test]
+fn suggested_export_path_skips_names_whose_stills_are_project_media() {
+    use filmcraft_export::{ExportSettings, Format};
+    let dir = Scratch::new("suggest-stills");
+    let (mut s, _) = saved_clip(&dir, 6);
+    let seq = s.state.active_sequence.unwrap();
+    let frames = s.execute("export.resolve", json!({"path": dir.path("Interview.png"), "format": "png"})).unwrap()["frames"].as_u64().unwrap();
+    let settings = ExportSettings { format: Format::PngSequence, ..ExportSettings::default() };
+    let suggest = |s: &Session| crate::export_tools::suggested_export_path(s, seq, &settings, dir.path("Interview.png")).unwrap();
+    assert_eq!(suggest(&s), dir.path("Interview.png"), "no still is project media");
+
+    let middle = dir.0.join(format!("Interview{:03}.png", frames / 2));
+    write_still(&middle, [200, 100, 50]);
+    s.execute("file.import", json!({"paths": [&middle]})).unwrap();
+    assert_eq!(suggest(&s), dir.path("Interview export.png"));
+}
+
+/// An OP-Atom export writes `Clip_A1.mxf` beside `Clip.mxf`: a name whose audio file is project
+/// media is skipped, while OP1a, which keeps its audio in the one file, may use it.
+#[test]
+fn suggested_export_path_skips_names_whose_op_atom_audio_is_project_media() {
+    use filmcraft_export::{ExportSettings, Format};
+    let dir = Scratch::new("suggest-op-atom");
+    let (mut s, source) = saved_interview(&dir);
+    let seq = s.state.active_sequence.unwrap();
+    // Only the name of the media matters to the guard.
+    let audio = dir.0.join("Clip_A1.mxf");
+    std::fs::copy(&source, &audio).unwrap();
+    s.execute("file.import", json!({"paths": [&audio]})).unwrap();
+    let suggest = |format| {
+        let settings = ExportSettings { format, ..ExportSettings::default() };
+        crate::export_tools::suggested_export_path(&s, seq, &settings, dir.path("Clip.mxf")).unwrap()
+    };
+    assert_eq!(suggest(Format::MxfOpAtom), dir.path("Clip export.mxf"));
+    assert_eq!(suggest(Format::MxfOp1a), dir.path("Clip.mxf"));
+}
+
 /// A scratch directory under the workspace `target/`, removed when dropped.
 struct Scratch(PathBuf);
 
