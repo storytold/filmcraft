@@ -61,18 +61,21 @@ pub(crate) fn export_webm_av1(job: WebmAv1Job<'_>) -> Result<(u64, u64)> {
     let mut av1 = Av1Encoder::new(av1_cfg).map_err(|e| ExportError::Encode(format!("av1 init: {e}")))?;
 
     let mut audio_out = if settings.include_audio {
+        if settings.audio.channels > 2 {
+            return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
+        }
         let mut audio_settings = settings.clone();
         audio_settings.audio.sample_rate = Some(OPUS_RATE);
-        if audio_settings.audio.channels > 2 {
-            audio_settings.audio.channels = 2;
-        }
-        let mut out = AudioOut::new(project, seq, &audio_settings, range).ok().filter(|a| a.remaining() > 0);
-        if let Some(ref mut a) = out {
+        let out = AudioOut::new(project, seq, &audio_settings, range)?;
+        if out.remaining() > 0 {
+            let mut out = out;
             let cancelled = || progress.cancel.load(Ordering::Relaxed);
-            a.measure(&audio_settings, sources, &cancelled)?;
-            *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
+            out.measure(&audio_settings, sources, &cancelled)?;
+            *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = out.loudness;
+            Some(out)
+        } else {
+            None
         }
-        out
     } else {
         None
     };
@@ -149,7 +152,10 @@ pub(crate) fn export_webm_av1(job: WebmAv1Job<'_>) -> Result<(u64, u64)> {
         }
 
         if let (Some(a), Some(enc)) = (audio_out.as_mut(), opus.as_mut()) {
-            let chunk = ((OPUS_FRAME_SAMPLES * 4) as u64).min(a.remaining());
+            let video_end_ns = ((end - f0) as u128 * u128::from(frame_ns)) as u64;
+            let target_samples = (video_end_ns * u64::from(OPUS_RATE)) / 1_000_000_000;
+            let pulled_so_far = audio_samples_written + (pcm_buf.len() / ch) as u64;
+            let chunk = target_samples.saturating_sub(pulled_so_far).min(a.remaining());
             if chunk > 0
                 && let Some(planar) = a.pull(a.out.saturating_add(chunk as i64), sources)
             {
