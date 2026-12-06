@@ -80,8 +80,12 @@ impl FilmcraftApp {
 
     /// Write the workspaces to the data directory.
     pub fn set_workspaces(&mut self) -> Result<(), String> {
+        let mut prefs = dock::WorkspacePrefs::from_set(&self.workspaces);
+        if prefs.last.is_none() && self.workspaces.current().is_none() {
+            prefs.last = self.unrestored_layout.clone();
+        }
         match self.workspaces_path() {
-            Some(p) => dock::WorkspacePrefs::from_set(&self.workspaces).save(&p).map_err(|e| format!("saving workspaces: {e}")),
+            Some(p) => prefs.save(&p).map_err(|e| format!("saving workspaces: {e}")),
             None => Ok(()),
         }
     }

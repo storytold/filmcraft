@@ -28,15 +28,15 @@ impl FilmcraftApp {
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
         let offer_recovery = !session.recovery_candidates().is_empty();
-        let workspaces = session
-            .prefs_path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE)))
-            .unwrap_or_default()
+        let workspace_prefs =
+            session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
+        let remembered_layout = workspace_prefs.last.clone();
+        let workspaces = workspace_prefs
             .into_set(&dock::builtin_set())
             .edits(craft::behavior::dock::WorkspaceEdits::UntilSaved)
             .order(craft::behavior::dock::WorkspaceOrder::ByName);
+        // a layout remembered for a workspace in use that names none is no edit of the set; it stays as written
+        let unrestored_layout = remembered_layout.filter(|_| workspaces.current().is_none());
         // The code of the saved language (`system` resolved); `i18n::apply_language` installs its fonts, and
         // falls back to English when none cover it, on the first logic pass.
         let language = i18n::code(i18n::lang_for_pref(&session.prefs.general.interface_language, &[])).to_owned();
@@ -147,6 +147,7 @@ impl FilmcraftApp {
             applied_prefs: None,
             applied_ui_scale: None,
             workspace_restored: false,
+            unrestored_layout,
             workspaces,
         }
     }

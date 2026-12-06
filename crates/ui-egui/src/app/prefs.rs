@@ -121,7 +121,7 @@ impl FilmcraftApp {
                 self.workspace_restored = true;
                 self.set_workspace(&w);
                 self.restore_remembered_layout(&w);
-            } else if self.workspaces.edited.is_empty() {
+            } else if self.unrestored_layout.is_none() {
                 self.workspace_restored = true;
             }
         }

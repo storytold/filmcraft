@@ -429,6 +429,9 @@ pub struct FilmcraftApp {
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
+    /// The layout `workspaces.json` remembered (`last`) when the workspace in use it names is none (an edited or
+    /// damaged file): no workspace's edit, so it is written back as it was while no workspace is current.
+    pub(crate) unrestored_layout: Option<dock::SavedWorkspace>,
     /// The app's workspaces: built with `.edits(WorkspaceEdits::UntilSaved)`.
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
