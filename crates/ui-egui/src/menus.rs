@@ -646,6 +646,11 @@ fn route(
     if matches!(id, "script.thumbnailBack" | "script.thumbnailForward") {
         return crate::panels::script::shuttle_thumbnail(app, ctx, if id == "script.thumbnailBack" { -1 } else { 1 });
     }
+    // A Script row paste that split the row into several is the panel's to undo, even with the row's editor still
+    // holding the keyboard: the field's own undo would only take back its last keystrokes.
+    if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
+        return crate::panels::script::undo_text_paste(app);
+    }
     // Undo, Redo, Cut and Copy while a text field holds the keyboard edit the field, as its own keys do: the menu's
     // click and an automation client's invoke reach the field, not the panel or project behind it. An explicit
     // `engine.execute` keeps the engine's.
@@ -657,9 +662,6 @@ fn route(
         host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
         ctx.request_repaint();
         return Ok(Value::Null);
-    }
-    if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
-        return crate::panels::script::undo_text_paste(app);
     }
     // Undo and Redo from a menu or a key undo Help's practice edits while Help shows, never the project's.
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
