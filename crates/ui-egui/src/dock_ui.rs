@@ -401,7 +401,15 @@ impl FilmcraftApp {
         // A focus the app set itself since the last pass (Source after `source.open`) stays: the key focus
         // left behind in another group is not a move to it.
         let focus_id = egui::Id::unique("filmcraft-dock-last-focused");
-        let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
+        // The frame the app last moved it in: a later pass of that frame can still bring key focus that predates the
+        // move (a Timeline clip's, from an access click), which must not undo it either.
+        let moved_frame_id = egui::Id::unique("filmcraft-dock-app-focus-frame");
+        let frame = ctx.cumulative_frame_nr();
+        let app_moved_now = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
+        if app_moved_now {
+            ctx.data_mut(|d| d.insert_temp(moved_frame_id, frame));
+        }
+        let app_moved_focus = app_moved_now || ctx.data(|d| d.get_temp::<u64>(moved_frame_id)) == Some(frame);
         // Only input moves it: a frame with no event leaves the focus where the app put it. The key focus
         // an access click gives a part arrives in the frame's next pass (a Timeline clip) or in the next
         // frame (a row of a bin panel), neither with events of its own, so the first pass of this frame
