@@ -2833,6 +2833,8 @@ mod tests {
         let clips = filmcraft_render::vfx::stabilizer_clips(&b.p, None);
         let first = clips.iter().find(|c| c.key == done).unwrap();
         assert_eq!(filmcraft_render::vfx::analyse_stabilizer(&b.p, first, &provider), filmcraft_render::vfx::AnalysisRun::Settled);
+        // the app shows its view first (each UI tick), the playhead past both clips
+        b.show(0, 1000);
         // a frame fetched ahead that went without the other clip's analysis
         let frame = super::FrameKey { target: Target::Sequence(b.seqs[0]), frame: 26, size: 1000, revision: 1, draft: false };
         let mut ahead = job(frame, &b.p);
@@ -2840,6 +2842,8 @@ mod tests {
         ahead.prio = 1;
         super::provisional(&b.server.shared, &ahead, vec![other]);
         assert!(b.server.shared.analyses.lock().unwrap().current.is_empty(), "not what the screen shows");
+        // while its analysis runs (or once it has), the view still doesn't want it now: it isn't stopped
+        assert!(b.until(60, |b| b.running() == Some(other) || b.settled(other)), "{:?}", b.started());
         b.show(0, 1000);
         assert!(b.until(60, |b| b.settled(done) && b.settled(other)), "{:?}", b.started());
         assert_eq!(b.started(), vec![other], "only the clip that needed it was analysed");
