@@ -182,22 +182,54 @@ fn generate_without_a_transcriber() {
 
 /// G19: the model Transcribe needs (Settings ▸ Speech model), disclosed with every licence its
 /// publishers state, and none once a host installed its own recogniser. Unknown models are
-/// refused, and so is a download in a build without downloads (whatever is on disk).
+/// refused, and so is a download of a model that isn't on disk in a build without downloads.
 #[test]
 fn the_selected_speech_model_and_download_refusals() {
     let mut s = Session::default();
-    let (m, _) = crate::transcript::selected_model(&s).expect("the default model is in the catalogue");
+    let (m, installed) = crate::transcript::selected_model(&s).expect("the default model is in the catalogue");
     assert_eq!(m.id, filmcraft_speech::models::DEFAULT_MODEL);
     assert!(m.size() > 0);
     assert!(!m.licences.is_empty() && m.licences.iter().all(|l| !l.name.is_empty() && l.url.starts_with("https://")), "every licence links its terms");
     assert!(s.execute("transcript.downloadModel", json!({"model": "no-such-model"})).is_err());
     assert!(s.execute("transcript.removeModel", json!({"model": "no-such-model"})).is_err());
-    if !cfg!(feature = "speech-download") {
+    // (a computer that already has it gets `installed` instead, by design)
+    if !cfg!(feature = "speech-download") && !installed {
         assert!(s.execute("transcript.downloadModel", json!({"wait": false})).is_err());
         assert!(s.jobs.is_empty(), "no job without downloads");
     }
     s.transcriber = Some(Arc::new(FixedTranscriber { transcript: Transcript::default(), id: "fixed".into() }));
     assert!(crate::transcript::selected_model(&s).is_none(), "an installed recogniser needs no model");
+}
+
+/// G19 (#5555 review): a model whose files all have the right size but fail their checksums is
+/// damaged. Loading it says so and marks it, the size check before Transcribe then counts it as
+/// missing (so the download dialog comes up to replace the file), and clearing the mark (a
+/// download or a removal does) counts it again. A model that is simply missing is not marked.
+#[test]
+fn a_damaged_model_is_offered_for_download_again() {
+    let m = crate::transcript::find_model("whisper-tiny").unwrap();
+    let root = std::env::temp_dir().join(format!("filmcraft-damaged-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let not_installed = || filmcraft_speech::SpeechError::NotInstalled(m.id.into());
+    std::fs::create_dir_all(&root).unwrap();
+    let missing = crate::transcript::load_error(&root, not_installed()).to_string();
+    assert!(missing.contains("not downloaded"), "{missing}");
+    assert!(!crate::transcript::damaged(m.id));
+    // every file at its size, but zeros: no checksum matches
+    let dir = filmcraft_speech::models::model_dir(&root, m);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in m.files {
+        std::fs::File::create(dir.join(f.name)).unwrap().set_len(f.size).unwrap();
+    }
+    assert!(crate::transcript::present_in(&root, m).1, "complete by size");
+    assert!(!filmcraft_speech::models::installed(&root, m), "but not by checksum");
+    let damaged = crate::transcript::load_error(&root, not_installed()).to_string();
+    assert!(damaged.contains("damaged") && damaged.contains("Transcribe again"), "{damaged}");
+    assert!(crate::transcript::damaged(m.id));
+    assert!(!crate::transcript::present_in(&root, m).1, "Transcribe offers the download");
+    crate::transcript::set_damaged(m.id, false);
+    assert!(crate::transcript::present_in(&root, m).1);
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// G19 (#2507 review): while a download of a model is running, or still stopping after Cancel, a

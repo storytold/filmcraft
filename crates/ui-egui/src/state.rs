@@ -873,6 +873,12 @@ pub struct SpeechDownload {
     /// The session's `document_epoch` when Transcribe was asked for: the transcription is not run
     /// in a project opened since.
     pub epoch: u64,
+    /// Another download of the model was running or stopping last frame.
+    #[serde(skip)]
+    pub waited: bool,
+    /// That wait has ended: the dialog says Download is available again, until it starts.
+    #[serde(skip)]
+    pub ready: bool,
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).

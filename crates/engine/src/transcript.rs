@@ -142,12 +142,40 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    filmcraft_speech::load(&dir, model).map_err(|e| match e {
-        SpeechError::NotInstalled(id) => EngineError::Other(format!(
-            "the speech model `{id}` is not downloaded: Transcribe in the Text panel offers to download it, or run transcript.downloadModel"
-        )),
-        e => speech_err(e),
-    })
+    filmcraft_speech::load(&dir, model).map_err(|e| load_error(&dir, e))
+}
+
+/// Catalogue models whose files all had the right size but failed their checksums when loaded:
+/// a damaged file. The size check Transcribe makes before offering the download
+/// ([`model_status`]) counts them as missing, so the dialog comes up and the download replaces
+/// the damaged file. A finished download or a removal clears the mark.
+static DAMAGED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn set_damaged(id: &'static str, damaged: bool) {
+    let mut list = DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|d| *d != id);
+    if damaged {
+        list.push(id);
+    }
+}
+
+pub(crate) fn damaged(id: &str) -> bool {
+    DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Why a catalogue model in `dir` could not be loaded. Every file there by size but the model
+/// still not installed means a checksum failed: the model is marked damaged (see [`DAMAGED`]).
+pub(crate) fn load_error(dir: &std::path::Path, e: SpeechError) -> EngineError {
+    let SpeechError::NotInstalled(id) = e else { return speech_err(e) };
+    if let Some(m) = filmcraft_speech::models::find(&id).filter(|m| filmcraft_speech::models::present(dir, m).1) {
+        set_damaged(m.id, true);
+        return EngineError::Other(format!(
+            "a file of the speech model `{id}` is damaged (its checksum does not match): Transcribe again to download it again, or run transcript.downloadModel"
+        ));
+    }
+    EngineError::Other(format!(
+        "the speech model `{id}` is not downloaded: Transcribe in the Text panel offers to download it, or run transcript.downloadModel"
+    ))
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -533,8 +561,14 @@ pub fn pinned_transcription(s: &Session, command: &str, p: &Value) -> Option<(St
 /// directory.
 pub fn model_status(id: &str) -> Option<(&'static filmcraft_speech::models::ModelInfo, u64, bool)> {
     let m = filmcraft_speech::models::find(id)?;
-    let (bytes, complete) = filmcraft_speech::models::present(&models_dir()?, m);
+    let (bytes, complete) = present_in(&models_dir()?, m);
     Some((m, bytes, complete))
+}
+
+/// [`filmcraft_speech::models::present`], except that a model found damaged is not complete.
+pub(crate) fn present_in(dir: &std::path::Path, m: &'static filmcraft_speech::models::ModelInfo) -> (u64, bool) {
+    let (bytes, complete) = filmcraft_speech::models::present(dir, m);
+    (bytes, complete && !damaged(m.id))
 }
 
 /// [`selected_model`] without the checksums: the chosen model, its bytes on disk and whether every
@@ -581,6 +615,7 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
     // the CLI) or this build can't download; the app's download checks in its job, where the
     // download skips every file already there
     if (wait || !cfg!(feature = "speech-download")) && filmcraft_speech::models::installed(&dir, m) {
+        set_damaged(m.id, false);
         return Ok(json!({"model": m.id, "job": null, "installed": true, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}));
     }
     if !cfg!(feature = "speech-download") {
@@ -594,6 +629,10 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
         let _in_flight = in_flight;
         let t0 = web_time::Instant::now();
         let r = fetch_model(&dir, m, &prog);
+        if r.is_ok() {
+            // every file was checked as it was written: a damaged one is replaced
+            set_damaged(m.id, false);
+        }
         crate::narration::finish(&prog, &res, r.map(|()| format!("{} installed", m.name)), t0);
     })?;
     if wait {
@@ -621,6 +660,7 @@ fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
     let r = filmcraft_speech::models::remove(&dir, m);
     // even a partial removal changed what is on disk
     models_changed();
+    set_damaged(m.id, false);
     let bytes = r.map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
     Ok(json!({"model": m.id, "bytes": bytes}))
 }

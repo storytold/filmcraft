@@ -3,7 +3,9 @@
 
 use std::sync::mpsc::{Sender, channel};
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
@@ -88,7 +90,9 @@ fn the_download_dialog_names_the_model_licence_and_can_be_cancelled() {
     assert_eq!(shown["model"], json!(model.id), "{shown}");
     // a build with downloads (the app's default features, unified into this test when built
     // together) would really download: only a build without them is checked here, offline
-    if d.app().session.is_enabled("transcript.downloadModel") {
+    // and so would a computer that already has the model (Download then transcribes)
+    let installed = filmcraft_engine::transcript::selected_model(&d.app().session).is_some_and(|(_, installed)| installed);
+    if d.app().session.is_enabled("transcript.downloadModel") || installed {
         d.click("speechModel.cancel");
         assert!(d.app().ui.speech_download.is_none(), "Cancel closes it");
         return;
@@ -125,11 +129,12 @@ fn a_download_still_ending_holds_back_another() {
     d.frames(3);
     assert!(d.label("speechModel.stopping").is_empty());
     assert!(!d.label("speechModel.download").is_empty(), "Download is offered again");
+    assert!(!d.label("speechModel.ready").is_empty(), "and the dialog says so");
     d.click("speechModel.cancel");
 }
 
 /// A finished download transcribes what was asked for, but not in a project opened meanwhile or
-/// after Cancel; a failed one shows its error instead of transcribing.
+/// after Cancel (even a click in the frame it finishes); a failed one shows its error instead.
 #[test]
 fn a_finished_download_transcribes_only_in_the_same_project() {
     let mut d = Driver::demo();
@@ -209,4 +214,47 @@ fn a_finished_download_transcribes_only_in_the_same_project() {
     assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
     assert!(d.app().ui.status.is_empty(), "nothing was started: {}", d.app().ui.status);
     assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed");
+    // success, read in the same frame as a click on Cancel: the click wins, nothing runs
+    let id = job(&mut d, None);
+    let progress = d.app().session.jobs.iter().find(|j| j.id == id).unwrap().progress.clone();
+    progress.finished.store(false, std::sync::atomic::Ordering::Release);
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        job: Some(id),
+        then_command: "transcript.generate".into(),
+        then_params: json!({"items": [item]}),
+        epoch,
+        ..Default::default()
+    });
+    d.frames(3);
+    assert!(d.app().ui.speech_download.is_some(), "still downloading");
+    // the button goes down while it downloads and comes up in the frame the download finishes
+    // (kittest's `click` would give each of its events a frame of its own)
+    let cancel = d.harness.get_by_role_and_label(Role::Button, "Cancel").rect().center();
+    let button = |pressed| egui::Event::PointerButton { pos: cancel, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    d.harness.input_mut().events.extend([egui::Event::PointerMoved(cancel), button(true)]);
+    d.frames(1);
+    assert!(d.app().ui.speech_download.is_some(), "still downloading");
+    progress.finished.store(true, std::sync::atomic::Ordering::Release);
+    d.harness.input_mut().events.push(button(false));
+    d.frames(1);
+    assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
+    assert!(d.app().ui.status.is_empty(), "nothing was started: {}", d.app().ui.status);
+    assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed");
+    // success in the same project: the transcription asked for runs, with the parameters it was
+    // pinned to (a model no build has, so it fails fast here instead of really transcribing)
+    let pinned = json!({"items": [item], "model": "no-such-model"});
+    let expected = d.app().session.execute("transcript.generate", pinned.clone()).unwrap_err().to_string();
+    let id = job(&mut d, None);
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        job: Some(id),
+        then_command: "transcript.generate".into(),
+        then_params: pinned,
+        epoch,
+        ..Default::default()
+    });
+    d.frames(3);
+    assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
+    assert_eq!(d.app().ui.status, expected, "the pinned transcription ran");
 }
