@@ -128,8 +128,8 @@ fn a_download_still_ending_holds_back_another() {
     d.click("speechModel.cancel");
 }
 
-/// A finished download transcribes what was asked for, but not in a project opened meanwhile;
-/// a failed one shows its error instead of transcribing.
+/// A finished download transcribes what was asked for, but not in a project opened meanwhile or
+/// after Cancel; a failed one shows its error instead of transcribing.
 #[test]
 fn a_finished_download_transcribes_only_in_the_same_project() {
     let mut d = Driver::demo();
@@ -171,4 +171,21 @@ fn a_finished_download_transcribes_only_in_the_same_project() {
     assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
     assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed in the other project");
     assert!(d.app().ui.status.contains("Another project"), "{}", d.app().ui.status);
+    // success, but Cancel was pressed as it finished: nothing more runs
+    let id = job(&mut d, None);
+    let progress = d.app().session.jobs.iter().find(|j| j.id == id).unwrap().progress.clone();
+    progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    d.app().ui.status.clear();
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        job: Some(id),
+        then_command: "transcript.generate".into(),
+        then_params: json!({"items": [item]}),
+        epoch,
+        ..Default::default()
+    });
+    d.frames(3);
+    assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
+    assert!(d.app().ui.status.is_empty(), "nothing was started: {}", d.app().ui.status);
+    assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed");
 }

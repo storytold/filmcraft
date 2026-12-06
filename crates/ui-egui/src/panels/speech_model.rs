@@ -23,7 +23,13 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     }
     // sizes only: loading the model checks every file's SHA-256 anyway, so hashing a model of up
     // to 1 GB here too would only freeze the editor twice
-    let Some((m, _, complete)) = filmcraft_engine::transcript::selected_model_present(&app.session) else { return false };
+    // the model the command names, else the one Settings names
+    let status = match params.get("model").and_then(Value::as_str) {
+        Some(id) if app.session.transcriber.is_none() => filmcraft_engine::transcript::model_status(id),
+        Some(_) => None,
+        None => filmcraft_engine::transcript::selected_model_present(&app.session),
+    };
+    let Some((m, _, complete)) = status else { return false };
     if complete {
         return false;
     }
@@ -79,7 +85,8 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if let Some((_, _, true, error, cancelled)) = &progress {
         d.job = None;
         match error {
-            Some(_) if *cancelled => {
+            // cancelled, even if the download finished as Cancel was pressed: nothing more runs
+            _ if *cancelled => {
                 app.ui.speech_download = None;
                 return;
             }
@@ -153,10 +160,13 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             if d.failed {
                 // the engine's text names the file and address: keep it for the tooltip
-                ui.colored_label(app.tokens.danger, tl!("The download failed. Check your connection and try again.")).on_hover_text(&d.error);
+                let r = ui.colored_label(app.tokens.danger, tl!("The download failed. Check your connection and try again.")).on_hover_text(&d.error);
+                // it appears away from focus: screen readers announce it
+                ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
             } else if !d.error.is_empty() {
                 // a refusal (no downloads in this build, one still stopping): say exactly why
-                ui.colored_label(app.tokens.danger, &d.error);
+                let r = ui.colored_label(app.tokens.danger, &d.error);
+                ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
             }
             if stopping {
                 let r = ui.label(egui::RichText::new(tl!("Another download of this model is still running or stopping…")).color(app.tokens.text_dim));
