@@ -195,6 +195,8 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Settings ▸ AI Integrations, persisted with the other user preferences.
+    pub integrations: craft_control::agents::AgentSettings,
 }
 
 impl Default for Preferences {
@@ -222,6 +224,7 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            integrations: Default::default(),
         }
     }
 }
@@ -1033,6 +1036,22 @@ pub enum WorkerEvent {
         fingerprint: [u8; 32],
     },
     Error(String),
+}
+
+pub(crate) fn saved_project_matches_document(current_path: Option<&str>, current_epoch: u64, event_path: &str, event_epoch: u64) -> bool {
+    current_epoch == event_epoch && current_path == Some(event_path)
+}
+
+#[cfg(test)]
+mod saved_project_document_tests {
+    use super::saved_project_matches_document;
+
+    #[test]
+    fn saved_event_from_previous_document_does_not_match_reopened_same_path() {
+        assert!(!saved_project_matches_document(Some("same.fcproj"), 8, "same.fcproj", 7));
+        assert!(saved_project_matches_document(Some("same.fcproj"), 8, "same.fcproj", 8));
+        assert!(!saved_project_matches_document(Some("other.fcproj"), 8, "same.fcproj", 8));
+    }
 }
 
 const WORKER_STOPPED: &str =

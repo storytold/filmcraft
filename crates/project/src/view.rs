@@ -65,6 +65,13 @@ pub struct ProjectView {
     pub timeline_ui: TimelineUiSettings,
 }
 
+fn lenient_pending_fits<'de, D>(deserializer: D) -> Result<BTreeSet<ItemId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 /// Open and active Lined Script tabs stored with the project view.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -316,11 +323,6 @@ impl ProjectView {
 fn lenient_timeline_ui<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TimelineUiSettings, D::Error> {
     let value = serde_json::Value::deserialize(d).unwrap_or(serde_json::Value::Null);
     Ok(TimelineUiSettings::deserialize(value).map(|s| s.checked()).unwrap_or_default())
-}
-
-fn lenient_pending_fits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<ItemId>, D::Error> {
-    let value = serde_json::Value::deserialize(d).unwrap_or(serde_json::Value::Null);
-    Ok(BTreeSet::deserialize(value).unwrap_or_default())
 }
 
 /// A colour string from a project file or the control channel, normalised to the canonical

@@ -4,7 +4,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver, launch, start};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_engine::project::{ItemKind, Label};
@@ -16,6 +16,11 @@ driver! {
 }
 
 impl Driver {
+    fn new() -> Self {
+        let (harness, tx) = launch(demo_session(), builder());
+        start(Self { harness, tx })
+    }
+
     fn v1(&mut self, i: usize) -> filmcraft_engine::project::TrackItem {
         self.app().session.active_sequence().unwrap().video_tracks[0].items[i].clone()
     }
