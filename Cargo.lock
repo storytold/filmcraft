@@ -2177,9 +2177,10 @@ dependencies = [
 [[package]]
 name = "craft-wingman"
 version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=6c11c19ed3dfdba1fc88d9484e31b42177daf692#6c11c19ed3dfdba1fc88d9484e31b42177daf692"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=9764175cb92c881cb5b06205a04370f961723b7d#9764175cb92c881cb5b06205a04370f961723b7d"
 dependencies = [
  "base64 0.22.1",
+ "craft-wingman-hosts",
  "egui",
  "egui_extras",
  "futures-util",
@@ -2197,6 +2198,11 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
 ]
+
+[[package]]
+name = "craft-wingman-hosts"
+version = "0.1.0"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=9764175cb92c881cb5b06205a04370f961723b7d#9764175cb92c881cb5b06205a04370f961723b7d"
 
 [[package]]
 name = "craft-xml"
