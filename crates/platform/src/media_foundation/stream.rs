@@ -24,9 +24,9 @@ use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
 fn mf_transfer(t: Transfer) -> MFVideoTransferFunction {
     use filmcraft_color::Transfer::*;
     match t {
-        Bt709 => MFVideoTransferFunction(5),  // MFVideoTransFunc_709
+        Bt709 => MFVideoTransferFunction(1),  // MFVideoTransFunc_709
         Srgb => MFVideoTransferFunction(7),   // MFVideoTransFunc_sRGB
-        Linear => MFVideoTransferFunction(8), // MFVideoTransFunc_18 (gamma 1.8) is closest, but no perfect match
+        Linear => MFVideoTransferFunction(0), // MFVideoTransFunc_Unknown (no linear 1.0 enum)
         Pq => MFVideoTransferFunction(15),    // MFVideoTransFunc_2084 (PQ / SMPTE ST 2084)
         Hlg => MFVideoTransferFunction(16),   // MFVideoTransFunc_HLG
     }
@@ -36,10 +36,11 @@ fn mf_transfer(t: Transfer) -> MFVideoTransferFunction {
 fn mf_primaries(p: Primaries) -> MFVideoPrimaries {
     use filmcraft_color::Primaries::*;
     match p {
-        Bt709 => MFVideoPrimaries(2),                 // MFVideoPrimaries_BT709
-        Bt601_625 | Bt601_525 => MFVideoPrimaries(5), // MFVideoPrimaries_SMPTE170M
-        Bt2020 => MFVideoPrimaries(9),                // MFVideoPrimaries_BT2020
-        P3D65 => MFVideoPrimaries(11),                // MFVideoPrimaries_DCI_P3
+        Bt709 => MFVideoPrimaries(1),     // MFVideoPrimaries_BT709
+        Bt601_625 => MFVideoPrimaries(3), // MFVideoPrimaries_BT470_2_SysBG
+        Bt601_525 => MFVideoPrimaries(4), // MFVideoPrimaries_SMPTE170M
+        Bt2020 => MFVideoPrimaries(9),    // MFVideoPrimaries_BT2020
+        P3D65 => MFVideoPrimaries(10),    // Display P3 (SMPTE 432, D65 white point)
     }
 }
 
@@ -193,10 +194,7 @@ impl Stream {
                 let (_, _, w, h) = info.crop;
                 let mut base_attrs = color_attrs(&info.color);
                 match info.codec {
-                    NalCodec::H264 => {
-                        base_attrs.push((MF_MT_MPEG2_PROFILE, Attr::U32(1))); // H.264 doesn't use MPEG2_PROFILE the same way
-                        Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: base_attrs }
-                    }
+                    NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: base_attrs },
                     NalCodec::Hevc => {
                         // the HEVC decoder lists P010 output only when told the stream is Main 10
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
@@ -417,10 +415,10 @@ mod tests {
         let transfer = attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION).unwrap();
         let matrix = attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX).unwrap();
         let nominal = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE).unwrap();
-        // BT.709 primaries = 2
-        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(2)));
-        // BT.709 transfer = 5
-        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(5)));
+        // BT.709 primaries = 1
+        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(1)));
+        // BT.709 transfer = 1
+        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(1)));
         // BT.709 matrix = 1
         assert_eq!(matrix, &(MF_MT_YUV_MATRIX, Attr::U32(1)));
         // Limited range = 2
@@ -487,11 +485,9 @@ mod tests {
         let info = nal(NalCodec::H264, 100, 8, 1);
         let stream: Stream = info.into();
         let spec = stream.spec(SurfaceFormat::Nv12);
-        // Should have 5 attributes: 4 color + 1 MPEG2_PROFILE
-        assert_eq!(spec.attrs.len(), 5);
-        // Check MPEG2_PROFILE for H.264 is 1
-        let mpeg2 = spec.attrs.iter().find(|(k, _)| *k == MF_MT_MPEG2_PROFILE).unwrap();
-        assert_eq!(mpeg2, &(MF_MT_MPEG2_PROFILE, Attr::U32(1)));
+        // Should have 4 color attributes (H.264 omits MPEG2_PROFILE so MFT parses SPS)
+        assert_eq!(spec.attrs.len(), 4);
+        assert!(!spec.attrs.iter().any(|(k, _)| *k == MF_MT_MPEG2_PROFILE));
     }
 
     #[test]
