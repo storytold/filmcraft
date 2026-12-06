@@ -382,6 +382,10 @@ struct CountingTranscriber {
     fail_on: Option<usize>,
 }
 
+fn ample_memory_for_transcription_test() -> Option<u64> {
+    Some(64_000_000_000)
+}
+
 impl filmcraft_speech::Transcriber for CountingTranscriber {
     fn id(&self) -> String {
         "counting".into()
@@ -411,7 +415,9 @@ fn a_long_recording_is_transcribed_in_parts_at_their_offsets() {
     let plan = s.execute("transcript.plan", json!({"items": [item]})).unwrap();
     assert_eq!(plan["askUser"], true, "{plan}");
     assert_eq!(plan["reasonCode"], "long", "no memory probe in tests: {plan}");
-    s.execute("transcript.generate", json!({"items": [item], "mode": "segmented"})).unwrap();
+    assert_eq!(plan["partSeconds"], 600, "unknown memory defaults to ten-minute parts: {plan}");
+    assert_eq!(plan["parts"], 3, "25 minutes uses three parts: {plan}");
+    s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600})).unwrap();
     let calls = counting.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 3, "{calls:?}");
     let t = &s.project.transcripts[&ItemId(item)];
@@ -431,19 +437,24 @@ fn a_stopped_run_in_parts_continues_where_it_stopped() {
     let (mut s, _, _) = session();
     let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
     s.transcriber = Some(Arc::new(CountingTranscriber { calls: Default::default(), fail_on: Some(2) }));
-    assert!(s.execute("transcript.generate", json!({"items": [item], "mode": "segmented"})).is_err(), "the second part fails");
+    assert!(s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600})).is_err(), "the second part fails");
     assert!(!s.project.transcripts.contains_key(&ItemId(item)));
     let plan = s.execute("transcript.plan", json!({"items": [item]})).unwrap();
     assert_eq!(plan["reasonCode"], "resume", "{plan}");
     assert!(plan["resume"]["doneSeconds"].as_f64().unwrap() > 9.0 * 60.0, "{plan}");
+    s.memory_probe = Some(ample_memory_for_transcription_test);
+    let resized = s.execute("transcript.plan", json!({"items": [item]})).unwrap();
+    assert!(resized["partSeconds"].as_u64().unwrap() > 600, "memory permits longer parts after restart: {resized}");
     // the same model id, so the same resume folder
     let again = Arc::new(CountingTranscriber { calls: Default::default(), fail_on: None });
     s.transcriber = Some(again.clone());
     // (the id is part of the key: keep it identical)
     s.execute("transcript.generate", json!({"items": [item]})).unwrap();
-    assert_eq!(again.calls.lock().unwrap().len(), 2, "only the two parts left are transcribed");
+    let resumed_calls = again.calls.lock().unwrap().clone();
+    assert_eq!(resumed_calls.len(), 1, "the remainder fits in one newly larger part");
+    assert!(resumed_calls[0] > 600 * 16_000, "resume uses the saved boundary and then the newly larger part size: {resumed_calls:?}");
     let words: Vec<String> = s.project.transcripts[&ItemId(item)].words.iter().map(|w| w.text.clone()).collect();
-    assert_eq!(words.len(), 3, "{words:?}");
+    assert_eq!(words.len(), 2, "one saved part and one larger resumed part: {words:?}");
     crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = None);
 }
 

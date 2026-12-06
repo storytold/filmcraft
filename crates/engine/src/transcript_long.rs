@@ -62,6 +62,10 @@ pub struct Plan {
     /// Memory available for it (physical memory free minus the "RAM reserved for other
     /// applications" setting), when the host can tell.
     pub available_bytes: Option<u64>,
+    /// Effective duration of each part (zero is never returned).
+    pub part_seconds: u64,
+    /// Number of parts at the selected duration.
+    pub parts: u64,
     pub recommended: Mode,
     /// `short`, `resume`, `memory`, `fits` or `long` (see [`plan`]).
     pub reason: &'static str,
@@ -99,11 +103,13 @@ pub fn need_bytes(samples: u64, model: &str) -> u64 {
 /// 3. `memory`: the one-pass estimate is over 60 % of the available memory → in parts;
 /// 4. `fits`: it fits that share and is under an hour → one pass;
 /// 5. `long`: otherwise (an hour or more, or the memory is unknown) → in parts.
-pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: Option<u64>) -> Plan {
+pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: Option<u64>, requested_part_seconds: u64) -> Plan {
     let duration_seconds = samples as f64 / RATE as f64;
     let need = need_bytes(samples, model);
     let resume = resumed_samples.filter(|&d| d > 0 && d <= samples).map(|d| (d as f64 / RATE as f64, duration_seconds));
     let seconds = samples / RATE;
+    let part_seconds = part_seconds(samples, model, available, requested_part_seconds);
+    let parts = samples.div_ceil(part_seconds.saturating_mul(RATE).max(1));
     let (recommended, reason) = if seconds < ASK_FROM_SECONDS {
         (Mode::Whole, "short")
     } else if resume.is_some() {
@@ -115,7 +121,44 @@ pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: 
     } else {
         (Mode::Segmented, "long")
     };
-    Plan { duration_seconds, need_bytes: need, available_bytes: available, recommended, reason, resume, ask_user: seconds >= ASK_FROM_SECONDS }
+    Plan {
+        duration_seconds,
+        need_bytes: need,
+        available_bytes: available,
+        part_seconds,
+        parts,
+        recommended,
+        reason,
+        resume,
+        ask_user: seconds >= ASK_FROM_SECONDS,
+    }
+}
+
+/// Largest automatic part whose estimate fits 60% of known available memory, with a 10-minute
+/// minimum. Unknown memory and explicit `600` use ten minutes; no part exceeds the recording.
+pub fn part_seconds(samples: u64, model: &str, available: Option<u64>, requested: u64) -> u64 {
+    let duration = (samples / RATE).max(1);
+    if requested == PART_SECONDS {
+        return duration.clamp(1, PART_SECONDS);
+    }
+    let Some(available) = available else { return duration.clamp(1, PART_SECONDS) };
+    let budget = available.saturating_mul(3) / 5;
+    let mut low = 0u64;
+    let mut high = duration;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if need_bytes(mid.saturating_mul(RATE), model) <= budget {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    if low == duration {
+        // `partSeconds` is whole seconds. Round up the final sub-second so the reader does not
+        // make a second, nearly empty part at the end of a clip.
+        return samples.div_ceil(RATE).max(1);
+    }
+    low.max(PART_SECONDS).min(duration).max(1)
 }
 
 /// Where a part ends: the quietest 100 ms of `audio` (one part's samples) within its last
@@ -332,21 +375,50 @@ mod tests {
     #[test]
     fn the_plan_follows_the_table() {
         let gb = 1_000_000_000u64;
-        assert_eq!(plan(10 * MIN, "whisper-small", Some(16 * gb), None).reason, "short");
-        assert!(!plan(10 * MIN, "whisper-small", Some(16 * gb), None).ask_user);
-        assert_eq!(plan(30 * MIN, "whisper-small", Some(16 * gb), Some(5 * MIN)).reason, "resume");
+        assert_eq!(plan(10 * MIN, "whisper-small", Some(16 * gb), None, 0).reason, "short");
+        assert!(!plan(10 * MIN, "whisper-small", Some(16 * gb), None, 0).ask_user);
+        assert_eq!(plan(30 * MIN, "whisper-small", Some(16 * gb), Some(5 * MIN), 0).reason, "resume");
         // a finished run kept for a retry is reused, not transcribed again in one pass
-        let done = plan(30 * MIN, "whisper-small", Some(64 * gb), Some(30 * MIN));
+        let done = plan(30 * MIN, "whisper-small", Some(64 * gb), Some(30 * MIN), 0);
         assert_eq!((done.recommended, done.reason), (Mode::Segmented, "resume"));
-        let tight = plan(100 * MIN, "whisper-small", Some(gb), None);
+        let tight = plan(100 * MIN, "whisper-small", Some(gb), None, 0);
         assert_eq!((tight.recommended, tight.reason), (Mode::Segmented, "memory"));
-        let fits = plan(40 * MIN, "whisper-small", Some(16 * gb), None);
+        let fits = plan(40 * MIN, "whisper-small", Some(16 * gb), None, 0);
         assert_eq!((fits.recommended, fits.reason, fits.ask_user), (Mode::Whole, "fits", true));
-        assert_eq!(plan(90 * MIN, "whisper-small", Some(64 * gb), None).reason, "long");
-        assert_eq!(plan(40 * MIN, "whisper-small", None, None).reason, "long", "unknown memory: the safe way");
+        assert_eq!(plan(90 * MIN, "whisper-small", Some(64 * gb), None, 0).reason, "long");
+        assert_eq!(plan(40 * MIN, "whisper-small", None, None, 0).reason, "long", "unknown memory: the safe way");
         // an hour of speech in one pass is about a gigabyte plus the model
         let hour = need_bytes(60 * MIN, "whisper-base");
         assert!(hour > gb && hour < 2 * gb, "{hour}");
+    }
+
+    #[test]
+    fn automatic_parts_fit_memory_and_fixed_or_unknown_size_is_ten_minutes() {
+        let samples = 90 * MIN;
+        let budget = need_bytes(30 * MIN, "whisper-small");
+        let available = budget.saturating_mul(5).div_ceil(3);
+        let automatic = plan(samples, "whisper-small", Some(available), None, 0);
+        let part_samples = automatic.part_seconds * RATE;
+        assert!(automatic.part_seconds > PART_SECONDS && automatic.part_seconds < samples / RATE);
+        assert!(need_bytes(part_samples, "whisper-small") <= available.saturating_mul(3) / 5);
+        assert!(need_bytes(part_samples + RATE, "whisper-small") > available.saturating_mul(3) / 5);
+        assert_eq!(automatic.parts, samples.div_ceil(part_samples));
+
+        let fixed = plan(samples, "whisper-small", Some(available), None, PART_SECONDS);
+        assert_eq!(fixed.part_seconds, PART_SECONDS);
+        let unknown = plan(samples, "whisper-small", None, None, 0);
+        assert_eq!(unknown.part_seconds, PART_SECONDS);
+        assert_eq!(plan(4 * MIN, "whisper-small", Some(available), None, 0).part_seconds, 4 * 60);
+    }
+
+    #[test]
+    fn auto_part_rounds_up_a_subsecond_final_remainder() {
+        let samples = 1_189 * RATE + RATE / 3;
+        let budget = need_bytes(1_189 * RATE, "whisper-small");
+        let available = budget.saturating_mul(5).div_ceil(3);
+        let planned = plan(samples, "whisper-small", Some(available), None, 0);
+        assert_eq!(planned.part_seconds, 1_190);
+        assert_eq!(planned.parts, 1);
     }
 
     #[test]

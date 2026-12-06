@@ -292,6 +292,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
+    let requested_part_seconds = requested_part_seconds(p, "transcript.generate")?;
     let t = transcriber(s, p)?;
     let opts = options(s, p);
     let model = t.id();
@@ -319,9 +320,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let key = store_key(&w, &model, &opts);
-        let mode = requested.unwrap_or_else(|| plan_for(&w, &key, &model, available).recommended);
+        let plan = plan_for(&w, &key, &model, available, requested_part_seconds);
+        let mode = requested.unwrap_or(plan.recommended);
         let (mut tr, store) = match mode {
-            crate::transcript_long::Mode::Segmented => match transcribe_in_parts(&w, &key, t.as_ref(), &opts) {
+            crate::transcript_long::Mode::Segmented => match transcribe_in_parts(&w, &key, t.as_ref(), &opts, plan.part_seconds) {
                 Ok(parts) => (parts.transcript, parts.store),
                 Err(PartsError::Speech(e)) => return Err(speech_err(e)),
                 Err(PartsError::Read(e)) => {
@@ -409,16 +411,27 @@ fn store_key(w: &TranscribeWork, model: &str, opts: &Options) -> String {
     crate::transcript_long::key(&[&w.identity, model, &language, &speakers, &w.len.to_string()])
 }
 
-fn plan_for(w: &TranscribeWork, key: &str, model: &str, available: Option<u64>) -> crate::transcript_long::Plan {
+fn plan_for(w: &TranscribeWork, key: &str, model: &str, available: Option<u64>, requested_part_seconds: u64) -> crate::transcript_long::Plan {
     let total = u64::try_from(w.len).unwrap_or(0);
     let resumed = crate::transcript_long::Store::open(key).and_then(|st| st.done_samples(total));
-    crate::transcript_long::plan(total, model, available, resumed)
+    crate::transcript_long::plan(total, model, available, resumed, requested_part_seconds)
+}
+
+fn requested_part_seconds(p: &Value, cmd: &str) -> Result<u64> {
+    match p.get("partSeconds") {
+        None => Ok(0),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| matches!(*seconds, 0 | crate::transcript_long::PART_SECONDS))
+            .ok_or_else(|| bad(cmd, format!("`partSeconds` must be 0 (automatic) or {}", crate::transcript_long::PART_SECONDS))),
+    }
 }
 
 /// `transcript.plan`: for the clips Transcribe would read, how long they are, the memory a one-pass
 /// run needs and has, whether an unfinished run can continue, and which way the table recommends.
 /// The top-level fields describe the longest clip (what a host asks about).
 fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let requested_part_seconds = requested_part_seconds(p, "transcript.plan")?;
     let model = match &s.transcriber {
         Some(t) => t.id(),
         None => str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string(),
@@ -440,12 +453,14 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let key = store_key(&w, &model, &opts);
-        let pl = plan_for(&w, &key, &model, available);
+        let pl = plan_for(&w, &key, &model, available, requested_part_seconds);
         let v = json!({
             "item": item.0,
             "durationSeconds": pl.duration_seconds,
             "needBytes": pl.need_bytes,
             "availableBytes": pl.available_bytes,
+            "partSeconds": pl.part_seconds,
+            "parts": pl.parts,
             "recommended": pl.recommended.name(),
             "reasonCode": pl.reason,
             "resume": pl.resume.map(|(done, total)| json!({"doneSeconds": done, "totalSeconds": total})),
@@ -483,8 +498,14 @@ struct CompletedParts {
 /// run that stops continues from its last saved part. With auto-detect, the language the first
 /// part finds is kept for the others. Completed part stores are returned and removed only after
 /// the project edit commits.
-fn transcribe_in_parts(w: &TranscribeWork, key: &str, t: &dyn Transcriber, opts: &Options) -> std::result::Result<CompletedParts, PartsError> {
-    use crate::transcript_long::{CUT_SEARCH_SECONDS, PART_SECONDS, Store, cut_point, merge_part};
+fn transcribe_in_parts(
+    w: &TranscribeWork,
+    key: &str,
+    t: &dyn Transcriber,
+    opts: &Options,
+    part_seconds: u64,
+) -> std::result::Result<CompletedParts, PartsError> {
+    use crate::transcript_long::{CUT_SEARCH_SECONDS, Store, cut_point, merge_part};
     let rate = u64::from(filmcraft_speech::SAMPLE_RATE);
     let total = u64::try_from(w.len).unwrap_or(0);
     let store = Store::open(key);
@@ -492,7 +513,8 @@ fn transcribe_in_parts(w: &TranscribeWork, key: &str, t: &dyn Transcriber, opts:
         Some(r) => (r.transcript, r.next_start, r.language),
         None => (Transcript::default(), 0, String::new()),
     };
-    let part = PART_SECONDS * rate;
+    // A resumed run starts at its manifest boundary even when today's memory estimate changes.
+    let part = part_seconds.saturating_mul(rate).max(1);
     while start < total {
         let span = (total - start).min(part);
         let audio = decode_range(w, i64::try_from(start).unwrap_or(i64::MAX), i64::try_from(span).unwrap_or(i64::MAX)).map_err(PartsError::Read)?;
@@ -804,7 +826,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"mode":"auto|whole|segmented"=auto}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"mode":"auto|whole|segmented"=auto,"partSeconds":0|600=0}"#,
             can_transcribe,
             generate,
             true,
@@ -826,7 +848,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.plan",
             "Plan Transcription",
             &[],
-            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?,"partSeconds":0|600=0}"#,
             always,
             plan_cmd,
             false,
@@ -896,7 +918,8 @@ mod tests {
             transcript: Transcript { words: vec![filmcraft_project::Word::new("saved", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() },
             id: "fixed".into(),
         };
-        let completed = transcribe_in_parts(&work, &key, &transcriber, &options).unwrap_or_else(|_| panic!("segmented recognition succeeds"));
+        let completed = transcribe_in_parts(&work, &key, &transcriber, &options, crate::transcript_long::PART_SECONDS)
+            .unwrap_or_else(|_| panic!("segmented recognition succeeds"));
         let store = crate::transcript_long::Store::open(&key).unwrap();
         assert_eq!(store.done_samples(work.len as u64), Some(work.len as u64));
         assert!(!completed.transcript.words.is_empty());
