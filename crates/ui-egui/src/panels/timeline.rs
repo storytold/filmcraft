@@ -54,8 +54,8 @@ use ruler::draw_top;
 pub use ruler::ruler_steps;
 pub(crate) use scrollbars::{capture_controls, reconcile_controls_capture};
 pub use scrollbars::{
-    controls_listening, flush_pending_zoombar_view_change, route_forwarded_slider_shortcut, route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden,
-    sync_slider_bindings, zoombar_cursor_watchdog,
+    controls_listening, flush_pending_zoombar_view_change, flush_pending_zoombar_view_change_before_document_replacement, route_forwarded_slider_shortcut,
+    route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden, sync_slider_bindings, zoombar_cursor_watchdog,
 };
 use scrollbars::{vertical_scrollbar, zoom_scrollbar};
 pub use snap::{hit_json, locate};
@@ -164,6 +164,8 @@ pub struct TlState {
     /// The pointer is on one of the zoom bar's end circles this frame: the cursor points like a
     /// link there. Overrides the tracks' grab cursors (which run later in the frame).
     pub zoombar_point_cursor: bool,
+    /// The pointer is on a track slider's end circle this frame: keep the hand cursor.
+    pub track_slider_point_cursor: bool,
     /// The confirmation dialog asking to keep the zoom scroll bar hidden is open.
     pub zoombar_hide_dialog_open: bool,
     /// The same "how to bring it back" dialog, for the side track sliders.
@@ -588,6 +590,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     // ---- scroll bars (the zoom bar is not even called while hidden: nothing of it may run)
     app.tl.zoombar_point_cursor = false;
+    app.tl.track_slider_point_cursor = false;
     app.tl.track_slider_dragging = false;
     if !bar_hidden {
         let bar = if bar_top {
@@ -889,7 +892,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             );
         }
     }
-    app.tl.zoombar_point_cursor |= on_side;
+    app.tl.track_slider_point_cursor |= on_side;
     scrollbars::promote_slider_dialogs(app, &ctx);
 
     // ---- interaction
@@ -899,6 +902,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     super::timeline_automation::show(app, ui, seq, &layout, aclip);
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout);
+    }
+    let slider_cursor_hidden = app.tl.zoombar_cursor_lock.is_some() && (app.tl.track_slider_dragging || matches!(app.tl.drag, Some(Drag::ZoomBar { .. })));
+    if slider_cursor_hidden {
+        ctx.set_cursor_icon(CursorIcon::None);
+    } else if app.tl.track_slider_point_cursor {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    } else if on_side {
+        ctx.set_cursor_icon(CursorIcon::Default);
     }
     let _ = TICKS_PER_SECOND;
 }
@@ -943,10 +954,11 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
     app.tl.playback_auto_scroll = None;
     let dt = ctx.input(|i| i.stable_dt).min(0.05) as f64;
     let empty = seq.duration().seconds() <= 0.0;
-    let dur_s = seq.duration().seconds().max(1.0);
+    let extent_s = timeline_extent(seq.duration().seconds()).max(1.0);
     let min_zoom_view = app.session.state.timeline_ui.max_zoom_secs();
     {
         let v = &mut app.ui.timeline;
+        let fit_first_content = !empty && v.fit_empty.is_some_and(|p| v.target_pps == p);
         if let Some(p) = v.fit_empty
             && (!empty || v.target_pps != p)
         {
@@ -958,7 +970,10 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
             // 0.05 floor stopped a long sequence from ever fitting
             let ceiling = max_pps(content.width(), min_zoom_view);
             let fit_floor = min_pps(seq.duration().seconds(), content.width()).min(ceiling);
-            v.target_pps = (content.width() as f64 * 0.94 / dur_s).clamp(fit_floor, ceiling);
+            // An untouched fit of a new empty sequence is a provisional 1-second view. When its
+            // first clip arrives, fit that content so the new edit is visible at a useful scale.
+            let fit_extent_s = if fit_first_content { seq.duration().seconds().max(1.0) } else { extent_s };
+            v.target_pps = (content.width() as f64 / fit_extent_s).clamp(fit_floor, ceiling);
             v.target_scroll = 0.0;
             v.fit_pending = false;
             v.fit_empty = empty.then_some(v.target_pps);

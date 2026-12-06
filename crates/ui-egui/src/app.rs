@@ -31,6 +31,7 @@ impl FilmcraftApp {
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
         let ime_document_epoch = session.document_epoch;
+        let timeline_document_epoch = session.document_epoch;
         let ime_active_sequence = session.state.active_sequence;
         Self {
             session,
@@ -112,6 +113,7 @@ impl FilmcraftApp {
             last_timeline_width: 1000.0,
             last_timeline_center_x: 500.0,
             timeline_view_of: None,
+            timeline_view_document_epoch: timeline_document_epoch,
             pending_timeline_drop: None,
             clip_mismatch: None,
             file_drag_hover: None,
@@ -492,7 +494,7 @@ impl eframe::App for FilmcraftApp {
             raw_input.focused = true;
         }
         if self.synthetic_pending_step.is_none() && !self.synthetic.is_empty() {
-            // Pointer events go one per frame so egui sees press → moves → release as a real drag
+            // Pointer events go one per frame so egui sees press â†’ moves â†’ release as a real drag
             // (all in one frame reads as a click); key/text runs go together up to a key release.
             let pointer = |e: &egui::Event| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. });
             let n = if pointer(&self.synthetic[0]) {
@@ -563,6 +565,7 @@ impl eframe::App for FilmcraftApp {
         let ctx = ui.ctx().clone();
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ctx, frame);
+        panels::timeline::flush_pending_zoombar_view_change(self, &ctx);
         self.ime_reset.begin_pass(&ctx);
         self.ime_drawn_editor = None;
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(input.focused));
