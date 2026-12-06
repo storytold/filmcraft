@@ -73,12 +73,21 @@ impl SilenceAnalysis {
             return Err(EngineError::Other("unlock all timeline tracks before ripple-deleting silence".into()));
         }
         if q.audio_tracks.iter().filter(|t| !t.muted).filter(|t| t.items.iter().any(|c| c.enabled)).count() > 1 {
-            return Err(EngineError::Other("silence detection currently supports one active audio track; mute or remove other audio tracks before editing".into()));
+            return Err(EngineError::Other(
+                "silence detection currently supports one active audio track; mute or remove other audio tracks before editing".into(),
+            ));
         }
         if q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter()).any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
             return Err(EngineError::Other("speed-changed or reversed audio clips are not supported for silence detection".into()));
         }
-        let clips: Vec<_> = q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter().filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).map(move |c| (c.clone(), filmcraft_render::mixer::width_of(t.channels)))).collect();
+        let clips: Vec<_> = q
+            .audio_tracks
+            .iter()
+            .filter(|t| !t.muted)
+            .flat_map(|t| {
+                t.items.iter().filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).map(move |c| (c.clone(), filmcraft_render::mixer::width_of(t.channels)))
+            })
+            .collect();
         if clips.is_empty() {
             return Err(EngineError::Other("no eligible audio clips in the sequence".into()));
         }
@@ -88,9 +97,17 @@ impl SilenceAnalysis {
         let mut ranges = Vec::new();
         for (clip, width) in &clips {
             check_cancel(cancel)?;
-            let source = self.media.analysis_source(&self.project, clip.item, &*self.services).map_err(|e| EngineError::Other(format!("cannot open audio for silence analysis: {e}")))?;
-            let sr = source.info().audio_streams.get(clip.audio_stream).map(|stream| stream.sample_rate)
-                .filter(|&rate| rate > 0).ok_or_else(|| EngineError::Other("audio stream has no valid sample rate".into()))?;
+            let source = self
+                .media
+                .analysis_source(&self.project, clip.item, &*self.services)
+                .map_err(|e| EngineError::Other(format!("cannot open audio for silence analysis: {e}")))?;
+            let sr = source
+                .info()
+                .audio_streams
+                .get(clip.audio_stream)
+                .map(|stream| stream.sample_rate)
+                .filter(|&rate| rate > 0)
+                .ok_or_else(|| EngineError::Other("audio stream has no valid sample rate".into()))?;
             let frames = clip.duration.to_units_floor(i64::from(sr)).max(0) as usize;
             let offset = clip.source_in.to_units_floor(i64::from(sr));
             // Chunk reads to keep decoding memory bounded for long recordings.
@@ -221,7 +238,7 @@ fn push_cut(ranges: &mut Vec<TimeRange>, clip_start: Tick, begin: usize, end: us
     let exact_end = clip_start + Tick::from_units(b as i64, i64::from(sr));
     let mut finish = rate.snap(exact_end);
     if finish > exact_end {
-        finish = finish - rate.frame_duration();
+        finish -= rate.frame_duration();
     }
     let exact = clip_start + Tick::from_units(a as i64, i64::from(sr));
     if start < exact {
@@ -252,8 +269,11 @@ impl Drop for PendingPreview {
 
 impl PendingPreview {
     fn current(&self, s: &Session, p: &Value) -> bool {
-        self.epoch == s.document_epoch && self.revision == s.revision && self.sequence == s.state.active_sequence
-            && Arc::ptr_eq(&self.project, &s.project) && self.settings == preview_settings(p)
+        self.epoch == s.document_epoch
+            && self.revision == s.revision
+            && self.sequence == s.state.active_sequence
+            && Arc::ptr_eq(&self.project, &s.project)
+            && self.settings == preview_settings(p)
     }
 }
 
@@ -271,13 +291,22 @@ fn start_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let worker_cancel = cancel.clone();
     let params = p.clone();
     let (sender, receiver) = mpsc::channel();
-    std::thread::Builder::new().name("filmcraft-silence".into()).spawn(move || {
-        let result = analysis.detect(&params, &worker_cancel).map_err(|e| e.to_string());
-        let _ = sender.send(result);
-    }).map_err(|e| EngineError::Other(e.to_string()))?;
+    std::thread::Builder::new()
+        .name("filmcraft-silence".into())
+        .spawn(move || {
+            let result = analysis.detect(&params, &worker_cancel).map_err(|e| e.to_string());
+            let _ = sender.send(result);
+        })
+        .map_err(|e| EngineError::Other(e.to_string()))?;
     s.silence_preview = Some(PendingPreview {
-        project: s.project.clone(), sequence: s.state.active_sequence, epoch: s.document_epoch, revision: s.revision,
-        settings: preview_settings(p), cancel, receiver, ranges: None,
+        project: s.project.clone(),
+        sequence: s.state.active_sequence,
+        epoch: s.document_epoch,
+        revision: s.revision,
+        settings: preview_settings(p),
+        cancel,
+        receiver,
+        ranges: None,
     });
     Ok(json!({"pending": true}))
 }
@@ -308,26 +337,50 @@ fn cancel_preview(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 pub fn commands() -> Vec<CommandSpec> {
-    vec![CommandSpec {
-        id: "audio.removeSilence",
-        label: "Remove Silence…",
-        menu: &["Sequence", "Audio"],
-        shortcut: None,
-        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?,"preview":true?,"usePreview":true?}"#,
-        enabled: has_seq,
-        run,
-        journal: true,
-        named: crate::commands::NamedKeys::NONE,
-    }, CommandSpec {
-        id: "audio.silencePreviewStart", label: "Analyze Silence", menu: &[], shortcut: None,
-        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#, enabled: has_seq,
-        run: start_preview, journal: false, named: crate::commands::NamedKeys::NONE,
-    }, CommandSpec {
-        id: "audio.silencePreviewPoll", label: "Silence Preview Status", menu: &[], shortcut: None,
-        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#, enabled: |_| Ok(()),
-        run: poll_preview, journal: false, named: crate::commands::NamedKeys::NONE,
-    }, CommandSpec {
-        id: "audio.silencePreviewCancel", label: "Cancel Silence Preview", menu: &[], shortcut: None,
-        params: "{}", enabled: |_| Ok(()), run: cancel_preview, journal: false, named: crate::commands::NamedKeys::NONE,
-    }]
+    vec![
+        CommandSpec {
+            id: "audio.removeSilence",
+            label: "Remove Silence…",
+            menu: &["Sequence", "Audio"],
+            shortcut: None,
+            params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?,"preview":true?,"usePreview":true?}"#,
+            enabled: has_seq,
+            run,
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "audio.silencePreviewStart",
+            label: "Analyze Silence",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#,
+            enabled: has_seq,
+            run: start_preview,
+            journal: false,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "audio.silencePreviewPoll",
+            label: "Silence Preview Status",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#,
+            enabled: |_| Ok(()),
+            run: poll_preview,
+            journal: false,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "audio.silencePreviewCancel",
+            label: "Cancel Silence Preview",
+            menu: &[],
+            shortcut: None,
+            params: "{}",
+            enabled: |_| Ok(()),
+            run: cancel_preview,
+            journal: false,
+            named: crate::commands::NamedKeys::NONE,
+        },
+    ]
 }

@@ -528,9 +528,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("menu-dialog-before-drag"), &mut d);
-    if d.command == "audio.removeSilence" && d.info.get("result").is_some()
-        && d.info.get("context") != Some(&silence_preview_context(&app.session))
-    {
+    if d.command == "audio.removeSilence" && d.info.get("result").is_some() && d.info.get("context") != Some(&silence_preview_context(&app.session)) {
         d.info = Value::Null;
         d.error.clear();
     }
@@ -571,7 +569,11 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 }
                 if let Some(result) = d.info.get("result") {
                     let count = result["removed"].as_u64().unwrap_or(0);
-                    ui.label(tlf!("{count} cuts, {seconds} seconds to remove", count = count, seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0))));
+                    ui.label(tlf!(
+                        "{count} cuts, {seconds} seconds to remove",
+                        count = count,
+                        seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0))
+                    ));
                     if count == 0 {
                         ui.label(tl!("No matching silence found. Try reducing padding, increasing the threshold, or shortening the minimum pause."));
                     }
@@ -1007,8 +1009,11 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
             params["preview"] = json!(false);
             params["usePreview"] = json!(true);
             let result = s.execute("audio.removeSilence", params).map_err(|e| e.to_string())?;
-            app.ui.status =
-                tlf!("Removed {count} silence ranges ({seconds} seconds)", count = result["removed"].as_u64().unwrap_or(0), seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0)));
+            app.ui.status = tlf!(
+                "Removed {count} silence ranges ({seconds} seconds)",
+                count = result["removed"].as_u64().unwrap_or(0),
+                seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0))
+            );
             Ok(None)
         }
         "edit.find" => {
