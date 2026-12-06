@@ -231,6 +231,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(LinkLook::Plain);
     // Production's preset menus named a built-in preset by its name alone (Essential Sound's "Podcast Voice").
     env.values.set(craft::ui::patterns::presets::BuiltInMark::Untagged);
+    // Production's Label Color Presets row ended with Delete, after the file buttons.
+    env.values.set(craft::ui::patterns::presets::NamedPresetIconOrder::DeleteLast);
     // Production drew a disabled primary button (Add to timeline with no text) as a disabled plain one (q836).
     env.values.set(craft::ui::style::DisabledSolidLook::Neutral);
     // Production's voice-over card said its phase words ('● Recording', 'Post-roll') at 20 px, the 14 px title at 143%.
