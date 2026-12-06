@@ -164,7 +164,7 @@ pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, S
 pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let bin = on_ui(|w, _| w.app.import_bin().0).await;
     let size = blob.size() as u64;
-    let path = fs::register_blob(&name, blob);
+    let path = fs::register_host_blob(&name, blob);
     prewarm(&path, size).await;
     match import_path(path, bin).await {
         Ok(v) => {
