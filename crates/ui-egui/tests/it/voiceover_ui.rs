@@ -100,6 +100,10 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
     ] {
         assert!(ids.iter().any(|x| x == id), "{id} missing in {ids:?}");
     }
+    // the Source options keep their numbered keys: 0 is Default Input
+    d.click("voiceover.source");
+    assert!(d.ids("voiceover.source.").iter().any(|id| id == "voiceover.source.0"), "{:?}", d.ids("voiceover.source."));
+    d.click("voiceover.source.0");
     // edit: countdown off, name appended, input channel 2 from the dropdown
     d.click("voiceover.countdown");
     d.click("voiceover.name");
@@ -113,6 +117,7 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
     assert_eq!(s["countdownSoundCues"], false);
     assert_eq!(s["name"], "Voice-over Take");
     assert_eq!(s["inputChannel"], 1);
+    assert_eq!(s["source"], "", "Default Input");
     // Cancel discards edits (opened through the UI command this time)
     d.ok("ui.menu.invoke", json!({"id": "voiceover.settingsDialog"}));
     d.frames(2);
