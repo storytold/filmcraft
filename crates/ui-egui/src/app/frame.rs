@@ -44,6 +44,7 @@ impl FilmcraftApp {
             crash::injected_fault("injected UI fault");
         }
         let ctx = ui.ctx().clone();
+        panels::projects::announce_pending(self, &ctx);
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);
@@ -67,6 +68,7 @@ impl FilmcraftApp {
         let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
         match self.ui.mode {
+            state::Mode::Projects => panels::projects::show(self, ui, body),
             state::Mode::Edit => self.dock_area(ui, body),
             state::Mode::Import => panels::import_mode::show(self, ui, body),
             state::Mode::Export => panels::export_mode::show(self, ui, body),
@@ -110,7 +112,15 @@ impl FilmcraftApp {
                 }
             }
         }
-        let hint = if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() };
+        let hint = if let Some(error) = &self.projects.save_error {
+            error.clone()
+        } else if !self.ui.status.is_empty() {
+            self.ui.status.clone()
+        } else if self.ui.mode == state::Mode::Projects {
+            String::new()
+        } else {
+            self.hint_text()
+        };
         // the bar goes under the text and the job's controls, so they get their own clicks
         let resp = ui.interact(sb, egui::Id::unique("status-bar"), egui::Sense::click());
         if resp.clicked() {

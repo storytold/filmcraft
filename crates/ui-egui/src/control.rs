@@ -151,12 +151,22 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         }
     }
     if let Some(m) = s("mode") {
-        let mode = match m.to_ascii_lowercase().as_str() {
-            "import" => Mode::Import,
-            "export" => Mode::Export,
-            _ => Mode::Edit,
-        };
-        app.set_mode(mode);
+        if m.eq_ignore_ascii_case("projects") {
+            if !app.session.project_library.enabled() {
+                return err("The Projects library is unavailable in this session.");
+            }
+            if let Err(e) = app.session.flush_library_project() {
+                return err(e.to_string());
+            }
+            app.enter_projects(app.ui.mode != Mode::Projects || app.projects.editor_available);
+        } else {
+            let mode = match m.to_ascii_lowercase().as_str() {
+                "import" => Mode::Import,
+                "export" => Mode::Export,
+                _ => Mode::Edit,
+            };
+            app.set_mode(mode);
+        }
     }
     if let Some(th) = s("theme") {
         match crate::theme::ThemeKind::from_name(th) {
@@ -618,6 +628,9 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         }
         "app.quit" => {
             // scripted quits don't wait on the save prompt; unsaved changes stay in the recovery journal
+            if let Err(e) = app.session.flush_library_project() {
+                return err(e.to_string());
+            }
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)

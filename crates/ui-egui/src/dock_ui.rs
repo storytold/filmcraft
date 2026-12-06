@@ -378,7 +378,7 @@ impl FilmcraftApp {
     /// the panels in native windows are disabled meanwhile.
     fn modal_open(&self, ctx: &egui::Context) -> bool {
         matches!(self.dialog, Some(crate::Dialog::Preferences | crate::Dialog::Recovery | crate::Dialog::RevertConfirm))
-            || self.ui.clip_dialog.as_ref().is_some_and(|dialog| matches!(dialog.command.as_str(), "app.quit" | "file.closeProject" | "file.open"))
+            || self.ui.clip_dialog.as_ref().is_some_and(|dialog| crate::panels::clip_dialogs::is_save_prompt(&dialog.command))
             || self.native_dialog_open()
             || ctx.memory(|memory| memory.top_modal_layer().is_some())
     }

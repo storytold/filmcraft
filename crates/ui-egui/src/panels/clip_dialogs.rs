@@ -68,6 +68,8 @@ fn meta(command: &str) -> Option<(&'static str, &'static str)> {
         "file.closeProject" => (tl!("Save Project"), "closeProject"),
         "app.quit" => (tl!("Save Project"), "quit"),
         "file.open" => (tl!("Save Project"), "openProject"),
+        "mode.projects" => (tl!("Save Project"), "projectsHome"),
+        "projects.new" | "file.newProject" | "file.openDemoProject" => (tl!("Save Project"), "newProject"),
         _ => return None,
     })
 }
@@ -119,6 +121,13 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     if id == "file.open" {
         return params.get("path").and_then(Value::as_str).map(str::to_string).and_then(|path| ask_before_open(app, &path));
     }
+    if matches!(id, "mode.projects" | "projects.new" | "file.newProject" | "file.openDemoProject") {
+        if !app.session.project_library.enabled() {
+            return None;
+        }
+        let managed = app.session.project_library.manages(app.session.path.as_deref());
+        return (id == "projects.new" || managed).then(|| ask_before_leaving(app, id, params.clone())).flatten();
+    }
     let empty = params.as_object().is_none_or(|m| m.is_empty());
     if !empty {
         return None;
@@ -132,7 +141,10 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     if id == "file.saveAll" && app.session.path.is_none() {
         return Some(app.file_dialog("file.save", params));
     }
-    if (id == "file.closeProject" && !app.session.is_dirty()) || id == "app.quit" {
+    if id == "file.closeProject" {
+        return ask_before_leaving(app, id, params.clone());
+    }
+    if id == "app.quit" {
         return None;
     }
     meta(id)?;
@@ -154,25 +166,33 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
 /// asked first, as for Close Project (#3843), and the project opens once the answer lets it.
 /// None when there is nothing unsaved, so the caller opens it now.
 pub fn ask_before_open(app: &mut FilmcraftApp, path: &str) -> Option<Result<Value, String>> {
+    ask_before_leaving(app, "file.open", json!({"path": path}))
+}
+
+fn ask_before_leaving(app: &mut FilmcraftApp, id: &str, params: Value) -> Option<Result<Value, String>> {
+    let error = app.session.flush_library_project().err().map(|e| e.to_string()).unwrap_or_default();
     if !app.session.is_dirty() {
         return None;
     }
-    app.ui.clip_dialog =
-        Some(ClipDialogDraft { command: "file.open".into(), params: json!({"path": path}), info: asked_over(&app.session), error: String::new() });
-    Some(Ok(json!({"dialog": "openProject"})))
+    app.ui.clip_dialog = Some(ClipDialogDraft { command: id.into(), params, info: asked_over(&app.session), error });
+    Some(Ok(json!({"dialog": meta(id).map(|m| m.1)})))
 }
 
 /// A request to close the window (Quit, the title bar's close button, the OS): with unsaved
 /// changes it is cancelled and Save / Don't Save / Cancel is asked first, as in Premiere (#266).
 /// Returns whether the close must be cancelled.
 pub fn intercept_quit(app: &mut FilmcraftApp) -> bool {
-    if app.quit_confirmed || !app.session.is_dirty() {
+    if app.quit_confirmed || (!app.session.is_dirty() && !app.session.trim_play.active()) {
         return false;
     }
     if app.ui.clip_dialog.as_ref().is_none_or(|d| d.command != "app.quit") {
-        app.ui.clip_dialog = Some(ClipDialogDraft { command: "app.quit".into(), params: json!({}), info: asked_over(&app.session), error: String::new() });
+        return ask_before_leaving(app, "app.quit", json!({})).is_some();
     }
     true
+}
+
+pub(crate) fn is_save_prompt(id: &str) -> bool {
+    matches!(id, "file.closeProject" | "app.quit" | "file.open" | "mode.projects" | "projects.new" | "file.newProject" | "file.openDemoProject")
 }
 
 /// Initial parameters (and display info) of a command's dialog.
@@ -389,9 +409,18 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let project_name = app.session.project.name.clone();
     // a never-saved project is saved through the Save dialog
     let can_save = app.session.path.is_some() || crate::native_dialogs::FileDialog::SaveProject { name: String::new() }.available(&app.hooks);
+    let can_save_as = crate::native_dialogs::FileDialog::SaveProject { name: String::new() }.available(&app.hooks);
+    let managed = app.session.project_library.manages(app.session.path.as_deref());
     // the title is translated; the window keeps one id whatever the interface language
     let id = egui::Id::unique(("clip-dialog", pre));
-    egui::Window::new(title).id(id).collapsible(false).resizable(false).default_width(360.0).centered(ctx).show(ctx, |ui| {
+    let native_save_prompt = app.session.project_library.enabled() && is_save_prompt(&d.command);
+    let focus_key = id.with("focus-before");
+    let first = native_save_prompt && ctx.data(|data| data.get_temp::<Option<egui::Id>>(focus_key).is_none());
+    if first {
+        let focus = ctx.memory(|memory| memory.focused());
+        ctx.data_mut(|data| data.insert_temp(focus_key, focus));
+    }
+    let mut draw = |ui: &mut egui::Ui| {
         let p = &mut d.params;
         let mut valid = true;
         match d.command.as_str() {
@@ -662,22 +691,39 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             }
-            "file.closeProject" | "app.quit" | "file.open" => {
+            id if is_save_prompt(id) => {
                 ui.label(tlf!("Save changes to “{project_name}” before closing?", project_name));
+                if !d.error.is_empty() {
+                    let error = &d.error;
+                    ui.label(tlf!("Could not save the project. {error}", error));
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let r = ui.button(tl!("Cancel"));
                     push(&mut elems, format!("{pre}.cancel"), &r, "Cancel");
+                    if first {
+                        r.request_focus();
+                    }
                     if r.clicked() {
                         action = Some("cancel");
                     }
-                    let r = ui.button(tl!("Don't Save"));
-                    push(&mut elems, format!("{pre}.dontSave"), &r, "Don't Save");
-                    if r.clicked() {
-                        action = Some("dontSave");
+                    if !managed {
+                        let r = ui.button(tl!("Don't Save"));
+                        push(&mut elems, format!("{pre}.dontSave"), &r, tl!("Don't Save"));
+                        if r.clicked() {
+                            action = Some("dontSave");
+                        }
                     }
-                    let r = ui.add_enabled(can_save, egui::Button::new(tl!("Save")));
-                    push(&mut elems, format!("{pre}.save"), &r, "Save");
+                    if !d.error.is_empty() && app.session.path.is_some() {
+                        let r = ui.add_enabled(can_save_as, egui::Button::new(tl!("Save As…")));
+                        push(&mut elems, format!("{pre}.saveAs"), &r, tl!("Save As…"));
+                        if r.clicked() {
+                            action = Some("saveAs");
+                        }
+                    }
+                    let save = if d.error.is_empty() { tl!("Save") } else { tl!("Retry Save") };
+                    let r = ui.add_enabled(can_save, egui::Button::new(save));
+                    push(&mut elems, format!("{pre}.save"), &r, save);
                     if r.clicked() {
                         action = Some("save");
                     }
@@ -702,24 +748,36 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 action = Some("ok");
             }
         });
-    });
+    };
+    if native_save_prompt {
+        egui::Modal::new(id).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading(title);
+            draw(ui);
+        });
+    } else {
+        egui::Window::new(title).id(id).collapsible(false).resizable(false).default_width(360.0).centered(ctx).show(ctx, draw);
+    }
     for (id, r, l) in elems {
         app.auto.add_response(&id, &r, &l);
     }
     if crate::widgets::escape_closes(ctx) {
         action = Some("cancel");
     }
-    if action.is_none()
-        && ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.pointer.any_down())
-        && !matches!(d.command.as_str(), "file.closeProject" | "app.quit" | "file.open")
-    {
+    if action.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.pointer.any_down()) && !is_save_prompt(&d.command) {
         action = Some("ok");
     }
     if action.is_some() {
-        ctx.data_mut(|d| {
+        let saved_focus = ctx.data_mut(|d| {
             d.remove::<bool>(egui::Id::unique("nest-name-focused"));
             d.remove::<bool>(egui::Id::unique("rename-name-focused"));
+            if matches!(action, Some("cancel" | "dontSave")) { d.remove_temp::<Option<egui::Id>>(focus_key).flatten() } else { None }
         });
+        if action == Some("cancel")
+            && let Some(focus) = saved_focus
+        {
+            ctx.memory_mut(|memory| memory.request_focus(focus));
+        }
     }
     match action {
         Some("cancel") => {
@@ -740,11 +798,11 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             leave(app, ctx, &d);
             return;
         }
-        Some("save") => {
-            if app.session.path.is_some() {
-                // the save failed: the prompt stays, with the reason in the status bar
+        Some(option @ ("save" | "saveAs")) => {
+            if option == "save" && app.session.path.is_some() {
                 if let Err(e) = app.session.execute("file.save", json!({})) {
-                    app.ui.status = e.to_string();
+                    d.error = e.to_string();
+                    app.ui.status = d.error.clone();
                     app.ui.clip_dialog = Some(d);
                     return;
                 }
@@ -765,8 +823,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 }
                 // a newer prompt (Quit asked while Close Project's dialog was open) is the one to
                 // finish or to show again
-                let newer = matches!(app.ui.clip_dialog.as_ref().map(|c| c.command.as_str()), Some("app.quit" | "file.closeProject" | "file.open"));
-                let prompt = if newer { app.ui.clip_dialog.take().unwrap_or(prompt) } else { prompt };
+                let newer = app.ui.clip_dialog.as_ref().is_some_and(|c| is_save_prompt(&c.command));
+                let mut prompt = if newer { app.ui.clip_dialog.take().unwrap_or(prompt) } else { prompt };
                 let Some(path) = paths.into_iter().next() else {
                     // cancelled: the prompt again, unless another dialog is open now
                     if app.ui.clip_dialog.is_none() {
@@ -781,6 +839,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     // the save failed: the prompt stays, with the reason in the status bar
                     Err(e) => {
                         app.ui.status = e.clone();
+                        prompt.error = e.clone();
                         app.ui.clip_dialog = Some(prompt);
                     }
                 }
@@ -788,7 +847,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             });
             // no dialog shown (another one is open): the prompt stays, with the reason
             if let Err(e) = r {
-                app.ui.status = e;
+                d.error = e;
+                app.ui.status = d.error.clone();
                 app.ui.clip_dialog = Some(d);
             }
             return;
@@ -802,11 +862,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// then for Quit close the window; for Open open the chosen project instead of closing.
 fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) {
     let command = prompt.command.as_str();
+    if let Some((_, prefix)) = meta(command) {
+        ctx.data_mut(|data| data.remove::<Option<egui::Id>>(egui::Id::unique(("clip-dialog", prefix)).with("focus-before")));
+    }
     // Quit ▸ Don't Save discards the changes: closing the project also clears their recovery
     // snapshot, so the next launch doesn't offer them back. Open replaces the project only once
     // the chosen one has loaded (which leaves the session as clean as closing does), so a file
     // that fails to open keeps the current project and its changes.
-    let close = command == "file.closeProject" || (command == "app.quit" && app.session.is_dirty());
+    let close = command == "file.closeProject" || (matches!(command, "app.quit" | "mode.projects") && app.session.is_dirty());
     if close && let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
         app.ui.status = e.to_string();
     }
@@ -815,12 +878,22 @@ fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) 
         app.quit_confirmed = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
-    if command == "file.open"
-        && let Some(path) = prompt.params["path"].as_str()
-    {
-        match app.session.execute("file.open", json!({"path": path})) {
-            Ok(_) => edit_after_open(app, prompt),
-            Err(e) => app.ui.status = e.to_string(),
+    if matches!(command, "file.closeProject" | "mode.projects") {
+        app.enter_projects(command == "mode.projects" && !close);
+    }
+    if matches!(command, "file.open" | "projects.new" | "file.newProject" | "file.openDemoProject") {
+        let mut params = prompt.params.clone();
+        params["force"] = json!(true);
+        match app.session.execute(command, params) {
+            Ok(_) if command == "file.open" => edit_after_open(app, prompt),
+            Ok(_) => (),
+            Err(error) => {
+                let error = error.to_string();
+                app.ui.status = error.clone();
+                if app.ui.mode == crate::state::Mode::Projects {
+                    app.projects.action_error = Some(error);
+                }
+            }
         }
     }
 }

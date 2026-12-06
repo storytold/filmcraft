@@ -43,6 +43,7 @@ pub mod perf;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
+pub mod project_library;
 pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
@@ -554,6 +555,8 @@ pub struct Session {
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
+    /// Opt-in native Projects library (desktop sessions only).
+    pub project_library: project_library::Library,
     /// Render preview files + render-bar segments (shared with the frontend's frame workers).
     pub previews: Arc<previews::PreviewStore>,
     /// Audio Track Mixer automation pass in progress.
@@ -679,6 +682,7 @@ impl Session {
             prefs_path: None,
             persistence: None,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
+            project_library: Default::default(),
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
             mcrec: Default::default(),
@@ -774,12 +778,17 @@ impl Session {
     pub fn sync_persistence(&mut self) {
         let dirty = self.is_dirty();
         let Some(p) = self.persistence.as_mut() else { return };
-        let cur = autosave::Sent { revision: self.revision, saved_revision: self.saved_revision, path: self.path.clone() };
+        let cur = autosave::Sent {
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            path: self.path.clone(),
+            library_managed: self.project_library.manages(self.path.as_deref()),
+        };
         if p.last_sent.as_ref() == Some(&cur) {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), &cur);
         } else {
             p.send_clean();
         }
@@ -870,6 +879,22 @@ impl Session {
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
         }
+        if self.exec_depth == 0
+            && matches!(
+                id,
+                "projects.new"
+                    | "file.open"
+                    | "file.newProject"
+                    | "file.newProjectFromTemplate"
+                    | "file.openDemoProject"
+                    | "file.closeProject"
+                    | "file.closeAllProjects"
+                    | "file.recover"
+            )
+            && params["force"].as_bool() != Some(true)
+        {
+            self.flush_library_project()?;
+        }
         if let Err(why) = self.enabled_for(spec, &params) {
             let e = EngineError::Disabled(id.to_string(), why);
             if self.exec_depth == 0 {
@@ -883,7 +908,10 @@ impl Session {
             && spec.journal
             && self.prefs.media_analysis.auto_transcribe
             && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
-            && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
+            && !matches!(
+                id,
+                "edit.undo" | "edit.redo" | "projects.new" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"
+            ))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
         if outermost {

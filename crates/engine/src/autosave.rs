@@ -449,6 +449,9 @@ impl Preferences {
 
     /// Set one key (type-checked against the schema, values clamped to their ranges).
     pub fn set(&mut self, key: &str, value: Value) -> Result<(), String> {
+        if key == crate::project_library::FOLDER_PREF {
+            return Err("Use Projects to change the library folder.".into());
+        }
         let mut v = self.to_value();
         let mut slot = &mut v;
         for k in key.split('.') {
@@ -664,6 +667,7 @@ pub(crate) struct Sent {
     pub revision: u64,
     pub saved_revision: u64,
     pub path: Option<String>,
+    pub library_managed: bool,
 }
 
 struct Snapshot {
@@ -672,6 +676,7 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    library_managed: bool,
 }
 
 enum Msg {
@@ -819,8 +824,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, state: &Sent) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision: state.revision, path: state.path.clone(), library_managed: state.library_managed }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1137,6 +1142,7 @@ impl Worker {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
                 if self.prefs.save_current_project
+                    && !s.library_managed
                     && let Some(p) = &s.path
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
