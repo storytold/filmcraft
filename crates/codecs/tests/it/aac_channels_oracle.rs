@@ -41,6 +41,12 @@ fn rewrap(path: &std::path::Path, name: &str, channel_config: u8, channels: u32)
     out
 }
 
+/// The channel configuration in the header of an ADTS stream's first frame, which may follow an
+/// ID3 tag: all three bits, as the header parser reads them.
+fn adts_channel_config(data: &[u8]) -> Option<u8> {
+    (0..data.len()).find_map(|at| craft_audio::aac::AdtsHeader::parse(data.get(at..)?).ok()).map(|h| h.channel_config)
+}
+
 /// Our decode of the whole file, channel by channel.
 fn ours(path: &std::path::Path, name: &str) -> (u32, Vec<Vec<f32>>) {
     let src = filmcraft_codecs::open_bytes(name, bytes(path)).unwrap();
@@ -123,7 +129,7 @@ fn aac_program_config_element_in_the_stream_matches_ffmpeg() {
     let input = m4a.to_str().unwrap();
     let copy = |name, format| fixture(&ff, name, &["-i", input, "-c", "copy", "-f", format]).unwrap();
     let adts = copy("aac_pce.aac", "adts");
-    if bytes(&adts).get(3).is_none_or(|b| b >> 6 != 0) {
+    if adts_channel_config(&bytes(&adts)) != Some(0) {
         eprintln!("SKIPPED: this ffmpeg writes 5.1(side) AAC with a channel configuration");
         return;
     }
@@ -138,4 +144,20 @@ fn aac_program_config_element_in_the_stream_matches_ffmpeg() {
             assert!(peak(a) > 0.05 && d < 0.01, "{name}, channel {c}: off ffmpeg's decode by {d}");
         }
     }
+}
+
+/// The header check reads all three bits of the channel configuration (configuration 4 is not 0)
+/// and finds the header after an ID3 tag.
+#[test]
+fn the_adts_header_check_reads_the_whole_channel_configuration() {
+    let frame = |config: u8| craft_audio::aac::AdtsHeader::write(2, 3, config, 16, 0x7FF).unwrap().to_vec();
+    for config in 0..=7 {
+        assert_eq!(adts_channel_config(&frame(config)), Some(config));
+    }
+    let mut tagged = b"ID3".to_vec();
+    tagged.extend([4, 0, 0, 0, 0, 0, 10]);
+    tagged.extend(b"tenbytes..");
+    tagged.extend(frame(4));
+    assert_eq!(adts_channel_config(&tagged), Some(4));
+    assert_eq!(adts_channel_config(b"not adts"), None);
 }
