@@ -530,40 +530,37 @@ fn focused_panel_outline_is_not_covered_by_child_backgrounds() {
         }
     }
     let mut d = Driver::demo();
-    for theme in ["dark", "light"] {
-        d.ok("ui.set", json!({"theme": theme}));
-        for panel in ["Program", "Text", "LumetriScopes", "EssentialSound", "Timeline", "TextToSpeech", "MediaBrowser"] {
-            d.ok("ui.panel.show", json!({"panel": panel}));
-            d.ok("ui.set", json!({"focused": panel}));
-            d.frames(3);
-            d.snapshot(&format!("focus-{theme}-{panel}"), None);
-            let mut rects = Vec::new();
-            for shape in &d.harness.output().shapes {
-                rectangles(&shape.shape, shape.clip_rect, &mut rects);
-            }
-            let focus = d.harness.state().tokens.focus;
-            let outlines: Vec<_> = rects
-                .iter()
-                .enumerate()
-                .filter(|(_, (r, _))| r.stroke.color == focus && r.stroke.width == 1.0 && r.rect.width() > 100.0 && r.rect.height() > 80.0)
-                .collect();
-            assert_eq!(outlines.len(), 1, "{theme} {panel}: one focus outline for the whole parent group");
-            let (at, (outline, _)) = outlines[0];
-            let bounds = outline.rect;
-            let strips = [
-                egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.max.x, bounds.min.y + 1.0)),
-                egui::Rect::from_min_max(egui::pos2(bounds.min.x, bounds.max.y - 1.0), bounds.max),
-                egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.min.x + 1.0, bounds.max.y)),
-                egui::Rect::from_min_max(egui::pos2(bounds.max.x - 1.0, bounds.min.y), bounds.max),
-            ];
-            for (child, clip) in &rects[at + 1..] {
-                if child.fill.a() != 0 {
-                    let painted = child.rect.intersect(*clip);
-                    assert!(
-                        strips.iter().all(|edge| !edge.intersect(painted).is_positive()),
-                        "{theme} {panel}: a later child background {painted:?} covers the focus outline {bounds:?}"
-                    );
-                }
+    for panel in ["Program", "Text", "LumetriScopes", "EssentialSound", "Timeline", "TextToSpeech", "MediaBrowser"] {
+        d.ok("ui.panel.show", json!({"panel": panel}));
+        d.ok("ui.set", json!({"focused": panel}));
+        d.frames(3);
+        d.snapshot(&format!("focus-dark-{panel}"), None);
+        let mut rects = Vec::new();
+        for shape in &d.harness.output().shapes {
+            rectangles(&shape.shape, shape.clip_rect, &mut rects);
+        }
+        let focus = d.harness.state().tokens.focus;
+        let outlines: Vec<_> = rects
+            .iter()
+            .enumerate()
+            .filter(|(_, (r, _))| r.stroke.color == focus && r.stroke.width == 1.0 && r.rect.width() > 100.0 && r.rect.height() > 80.0)
+            .collect();
+        assert_eq!(outlines.len(), 1, "{panel}: one focus outline for the whole parent group");
+        let (at, (outline, _)) = outlines[0];
+        let bounds = outline.rect;
+        let strips = [
+            egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.max.x, bounds.min.y + 1.0)),
+            egui::Rect::from_min_max(egui::pos2(bounds.min.x, bounds.max.y - 1.0), bounds.max),
+            egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.min.x + 1.0, bounds.max.y)),
+            egui::Rect::from_min_max(egui::pos2(bounds.max.x - 1.0, bounds.min.y), bounds.max),
+        ];
+        for (child, clip) in &rects[at + 1..] {
+            if child.fill.a() != 0 {
+                let painted = child.rect.intersect(*clip);
+                assert!(
+                    strips.iter().all(|edge| !edge.intersect(painted).is_positive()),
+                    "{panel}: a later child background {painted:?} covers the focus outline {bounds:?}"
+                );
             }
         }
     }
@@ -681,10 +678,10 @@ fn inspectors_follow_reselected_project_items_and_clear_without_stale_targets() 
     assert_eq!(d.label("info.item"), b_name);
     d.click("panel.tab.Metadata");
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"));
-    d.ok("ui.set", json!({"theme":"light"}));
+    d.exec("prefs.set", json!({"key": "appearance.accessibleContrast", "value": true}));
     d.click("panel.tab.Info");
-    assert_eq!(d.label("info.item"), b_name, "theme and inspector changes keep the selection source");
-    d.snapshot("panels-info-timeline-selection-light", Some("info."));
+    assert_eq!(d.label("info.item"), b_name, "appearance and inspector changes keep the selection source");
+    d.snapshot("panels-info-timeline-selection-contrast", Some("info."));
 
     d.click(&format!("timeline.clip.{}", clip.0));
     d.ok("ui.key", json!({"key":"Cmd+Shift+A"}));

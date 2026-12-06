@@ -1123,7 +1123,7 @@ mod key_label_tests {
         use filmcraft_engine::shortcuts::BUILTIN_PRESETS;
         filmcraft_text::fonts::scan_system();
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        crate::theme::install(&ctx, &Tokens::default());
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         let mut session = filmcraft_engine::Session::default();
         let mut keyed: std::collections::BTreeSet<(&'static str, String)> = std::collections::BTreeSet::new();

@@ -659,13 +659,12 @@ pub fn tabular_label(ui: &mut egui::Ui, text: &str, font: &egui::FontId, color: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::ThemeKind;
 
     /// The vertical centres of the text shapes `search_field` draws, for a field 22 points tall
     /// drawn at the top of the Ui (its centre is at y = 11).
     fn search_text_centres(text: &str) -> Vec<f32> {
         let ctx = egui::Context::default();
-        let t = Tokens::for_kind(ThemeKind::Dark);
+        let t = Tokens::default();
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))), ..Default::default() }, |ui| {
             let mut value = text.to_string();
             search_field(ui, &mut value, "Search", 200.0, &t);
@@ -686,7 +685,7 @@ mod tests {
     #[test]
     fn tabular_text_gives_every_digit_the_same_room() {
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &Tokens::for_kind(ThemeKind::Dark)); // the app's UI font
+        crate::theme::install(&ctx, &Tokens::default()); // the app's UI font
         let mut widths = Vec::new();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             for s in ["Exporting… 11% · 11:11 left", "Exporting… 88% · 88:08 left"] {
@@ -712,7 +711,7 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>, id: egui::Id) {
-        let t = Tokens::for_kind(ThemeKind::Dark);
+        let t = Tokens::default();
         let input = egui::RawInput { events, ..Default::default() };
         // no renderer takes the font atlas upload here; drop it explicitly (epaint panics otherwise)
         ctx.run_ui(input, |ui| {
@@ -747,7 +746,7 @@ mod tests {
         let id = egui::Id::unique("hot-labelled");
         let mut harness = Harness::builder().with_size(egui::vec2(240.0, 60.0)).build_ui_state(
             move |ui, _: &mut ()| {
-                let t = Tokens::for_kind(ThemeKind::Dark);
+                let t = Tokens::default();
                 ui.data_mut(|d| {
                     d.insert_temp(id.with("editing"), "12.5".to_string());
                     d.insert_temp(id.with("select-all"), false);
@@ -767,7 +766,7 @@ mod tests {
     /// draws stays inside the clip, and nothing is drawn once it is out entirely.
     #[test]
     fn a_clipped_letter_toggle_draws_only_inside_its_clip() {
-        let t = Tokens::for_kind(ThemeKind::Dark);
+        let t = Tokens::default();
         let ctx = egui::Context::default();
         crate::theme::install(&ctx, &t); // the letters' semibold font
         let clip = Rect::from_min_max(pos2(0.0, 100.0), pos2(200.0, 300.0));

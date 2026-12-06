@@ -946,17 +946,7 @@ mod tests {
             ..Default::default()
         };
         e.layer = Some(Box::new(LayerExtra { runs: apply_char_style(&[], 11, 6, 11, &red), ..Default::default() }));
-        let cx = |range| Ctx {
-            clip: ClipId(1),
-            layer: 0,
-            eidx: 0,
-            e: &e,
-            mt: Tick(0),
-            t: Tokens::for_kind(crate::theme::ThemeKind::Dark),
-            actions: Vec::new(),
-            autos: Vec::new(),
-            range,
-        };
+        let cx = |range| Ctx { clip: ClipId(1), layer: 0, eidx: 0, e: &e, mt: Tick(0), t: Tokens::default(), actions: Vec::new(), autos: Vec::new(), range };
         // "Drive" selected: its own colour, size and bold
         let sel = cx(Some((6, 11)));
         assert_eq!(sel.value("fill_color").as_color(), Some([1.0, 0.0, 0.0, 1.0]));
@@ -980,17 +970,8 @@ mod tests {
     #[test]
     fn stroke_controls_write_and_read_the_selected_characters() {
         let mut e = graphic::new_text_layer("1234", Vec2::new(100.0, 100.0), 72.0);
-        let mut cx = Ctx {
-            clip: ClipId(1),
-            layer: 0,
-            eidx: 0,
-            e: &e,
-            mt: Tick(0),
-            t: Tokens::for_kind(crate::theme::ThemeKind::Dark),
-            actions: Vec::new(),
-            autos: Vec::new(),
-            range: Some((0, 2)),
-        };
+        let mut cx =
+            Ctx { clip: ClipId(1), layer: 0, eidx: 0, e: &e, mt: Tick(0), t: Tokens::default(), actions: Vec::new(), autos: Vec::new(), range: Some((0, 2)) };
         for (id, key, value) in [
             ("stroke_color", "strokeColor", json!("#ff0000")),
             ("stroke2_color", "stroke2Color", json!("#00ff00")),
@@ -1021,17 +1002,7 @@ mod tests {
         .unwrap();
         e.layer = Some(Box::new(LayerExtra { runs: apply_char_style(&[], 4, 0, 2, &red), ..Default::default() }));
         for range in [Some((0, 2)), Some((2, 4)), None] {
-            let cx = Ctx {
-                clip: ClipId(1),
-                layer: 0,
-                eidx: 0,
-                e: &e,
-                mt: Tick(0),
-                t: Tokens::for_kind(crate::theme::ThemeKind::Dark),
-                actions: Vec::new(),
-                autos: Vec::new(),
-                range,
-            };
+            let cx = Ctx { clip: ClipId(1), layer: 0, eidx: 0, e: &e, mt: Tick(0), t: Tokens::default(), actions: Vec::new(), autos: Vec::new(), range };
             for (id, colour) in [("stroke_color", [1.0, 0.0, 0.0, 1.0]), ("stroke2_color", [0.0, 1.0, 0.0, 1.0])] {
                 let expected = if range == Some((0, 2)) { Some(colour) } else { pv(&e, id, Tick(0)).as_color() };
                 assert_eq!(cx.value(id).as_color(), expected, "{id} {range:?}");

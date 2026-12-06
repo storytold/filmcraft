@@ -89,10 +89,6 @@ pub struct HostHooks {
     /// screen). Without it, or when it fails, links go through `egui::Context::open_url`, which
     /// opens a new tab on the web (the native egui backend is built without its `links` feature).
     pub open_url: Option<Box<dyn FnMut(&str) -> Result<(), String>>>,
-    /// The operating system's light or dark appearance when egui cannot report it (Linux desktops
-    /// whose Wayland compositor sends no theme to winit). Without it, or without an answer, Auto
-    /// uses `egui::Context::system_theme`.
-    pub system_theme: Option<SystemThemeFn>,
     /// Files or an image on the system clipboard, for Paste in the Timeline and the Project panel
     /// (#611). Without it Paste only pastes clips copied in FilmCraft.
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
@@ -107,9 +103,6 @@ pub enum ClipboardMedia {
     /// An image (a screenshot, an image copied in a browser): 8-bit RGBA, row by row.
     Image { width: usize, height: usize, rgba: Vec<u8> },
 }
-
-/// Reads the system appearance (Settings ▸ Appearance ▸ Appearance Mode ▸ Sync with system).
-pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 
 /// The command a [`HostHooks::pick_file_for_relink`] caller runs with the chosen file, for hosts
 /// that can only run it later.

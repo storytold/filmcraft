@@ -1,5 +1,4 @@
 use super::labels::parse_hex;
-use super::prefs::AppearancePrefs;
 use super::{CACHE_MGMT, LANGUAGES, SPEAKERS, Value, json};
 
 // ------------------------------------------------------------------ schema
@@ -126,10 +125,6 @@ const BIN_OPEN: &[(&str, &str)] = &[("openInPlace", "Open in place"), ("openNewT
 
 const PROJECT_OPEN: &[(&str, &str)] = &[("openNewTab", "Open new tab"), ("openNewWindow", "Open in new window")];
 
-const THEMES: &[(&str, &str)] = &[("darkest", "Darkest"), ("dark", "Dark"), ("light", "Light")];
-
-pub const APPEARANCE_MODES: &[(&str, &str)] = &[("auto", "Sync with system"), ("dark", "Dark"), ("light", "Light")];
-
 pub const UI_SCALES: &[(&str, &str)] = &[
     ("auto", "Auto (system)"),
     ("75", "75%"),
@@ -141,10 +136,6 @@ pub const UI_SCALES: &[(&str, &str)] = &[
     ("250", "250%"),
     ("300", "300%"),
 ];
-
-pub const DARK_THEMES: &[(&str, &str)] = &[("darkest", "Darkest"), ("dark", "Dark")];
-
-pub const LIGHT_THEMES: &[(&str, &str)] = &[("light", "Light")];
 
 const MIXDOWN: &[(&str, &str)] = &[("front", "Front Only"), ("frontRear", "Front + Rear"), ("frontLfe", "Front + LFE"), ("frontRearLfe", "Front + Rear + LFE")];
 
@@ -274,13 +265,6 @@ pub(super) static CATEGORIES: &[Category] = &[
         id: "appearance",
         title: "Appearance",
         rows: &[
-            // Drawn by the dialog as the Appearance Mode selector above the light and dark theme
-            // cards; the fields below keep their keys, validation and `prefs.schema` entries.
-            Row::Custom("appearanceModes"),
-            f("appearance.appearanceMode", "Appearance Mode", Kind::Choice(APPEARANCE_MODES), true),
-            f("appearance.lightTheme", "Light Theme", Kind::Choice(LIGHT_THEMES), true),
-            f("appearance.darkTheme", "Dark Theme", Kind::Choice(DARK_THEMES), true),
-            f("appearance.colorTheme", "Color Theme", Kind::Choice(THEMES), true),
             b("appearance.accessibleContrast", "Accessible color contrast", true),
             f("appearance.highlightColor", "Highlight Color", Kind::Color, true),
             f("appearance.uiScale", "UI Scale", Kind::Choice(UI_SCALES), true),
@@ -619,18 +603,6 @@ pub fn field(key: &str) -> Option<Field> {
 
 /// Check a value for `key` against the schema (choices, colours). Ranges are clamped later.
 pub fn validate(key: &str, v: &Value) -> std::result::Result<(), String> {
-    if key == "appearance.favoriteThemes" {
-        let items = v.as_array().ok_or("favorite themes must be a list")?;
-        let mut seen = Vec::new();
-        for item in items {
-            let id = item.as_str().ok_or("favorite theme ids must be strings")?;
-            if !LIGHT_THEMES.iter().chain(DARK_THEMES).any(|(theme, _)| *theme == id) || seen.contains(&id) {
-                return Err(format!("unknown or duplicate favorite theme `{id}`"));
-            }
-            seen.push(id);
-        }
-        return Ok(());
-    }
     let kind = match field(key) {
         Some(f) => f.kind,
         None if is_unit_key(key) => Kind::Choice(DURATION_UNITS),
@@ -663,11 +635,6 @@ pub fn is_unit_key(key: &str) -> bool {
 /// Repair a preferences value in place against the schema: unknown choices and bad colours go back
 /// to their defaults, numbers are clamped to their ranges.
 pub fn sanitize(v: &mut Value, defaults: &Value) {
-    if let Some(slot) = v.pointer_mut("/appearance/favoriteThemes")
-        && validate("appearance.favoriteThemes", slot).is_err()
-    {
-        *slot = json!([]);
-    }
     for (_, f) in fields() {
         if let Kind::Duration { unit_key } = f.kind {
             let ptr = format!("/{}", unit_key.replace('.', "/"));
@@ -716,23 +683,14 @@ pub fn sanitize(v: &mut Value, defaults: &Value) {
 pub fn migrate(v: &mut Value) {
     let Some(m) = v.as_object_mut() else { return };
     let ver = m.get("version").and_then(Value::as_u64).unwrap_or(1);
-    if ver < 2 {
-        // v1 kept the Trim Monitor's loop choice and pre/postroll; v2 adds every other category
-        // (filled in from defaults by serde). The v1 "Auto Save" dialog wrote integer seconds for
-        // pre/postroll; v2 stores them as reals, which serde reads either way.
-        m.insert("version".into(), json!(2));
-    }
-    // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
-    // Light mode, instead of switching established users to another theme or to Auto.
-    if let Some(a) = m.get_mut("appearance").and_then(Value::as_object_mut)
-        && !a.contains_key("appearanceMode")
-        && let Some(theme) = a.get("colorTheme").and_then(Value::as_str).map(str::to_string)
-    {
-        let mut p = AppearancePrefs::default();
-        p.select_theme(&theme);
-        a.insert("appearanceMode".into(), json!(p.appearance_mode));
-        a.insert("darkTheme".into(), json!(p.dark_theme));
-        a.insert("lightTheme".into(), json!(p.light_theme));
+    if ver < 3 {
+        // Older versions wrote their default blue even if Highlight Color was never changed.
+        if let Some(highlight) = m.get_mut("appearance").and_then(|appearance| appearance.get_mut("highlightColor"))
+            && highlight.as_str().and_then(parse_hex) == Some([0x2f, 0x6b, 0xdf])
+        {
+            *highlight = json!(super::DEFAULT_HIGHLIGHT);
+        }
+        m.insert("version".into(), json!(3));
     }
 }
 

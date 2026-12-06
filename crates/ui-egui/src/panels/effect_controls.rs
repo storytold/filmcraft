@@ -1857,7 +1857,7 @@ mod lane_tests {
     /// A context with the app's fonts (the panels use the semibold family).
     fn context() -> egui::Context {
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &Tokens::for_kind(Default::default()));
+        crate::theme::install(&ctx, &Tokens::default());
         ctx
     }
 
@@ -1896,7 +1896,7 @@ mod lane_tests {
         s.execute("file.openDemoProject", json!({})).unwrap();
         let mut it = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
         let ctx = context();
-        let t = Tokens::for_kind(Default::default());
+        let t = Tokens::default();
         let big = i64::from(u32::MAX);
         let rates = [(24000, 1001), (30, 1), (1000, 1), (1, 1), (1, big), (big, big), (0, 0), (-25, 1)];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1926,7 +1926,7 @@ mod lane_tests {
         it.start = rate.tick_of(24 * 60);
         it.duration = rate.tick_of(24 * 5);
         let ctx = context();
-        let t = Tokens::for_kind(Default::default());
+        let t = Tokens::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             paint_ruler(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, RULER_H)), &it, rate, false, &t);
         });

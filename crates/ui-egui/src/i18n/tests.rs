@@ -681,7 +681,7 @@ fn system_language_preference_uses_the_host_languages() {
 /// Every non-ASCII character of `text` renders with the bundled interface fonts, in every family.
 fn assert_bundled_fonts_cover(text: impl Iterator<Item = char>) {
     let ctx = egui::Context::default();
-    crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::default()));
+    crate::theme::install(&ctx, &crate::theme::Tokens::default());
     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
     output.textures_delta.clear();
     let chars: std::collections::BTreeSet<_> = text.filter(|ch| !ch.is_ascii()).collect();
@@ -772,7 +772,7 @@ fn czech_renders_with_bundled_fonts() {
 fn japanese_needs_an_installed_font() {
     let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
     let ctx = egui::Context::default();
-    crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::default()));
+    crate::theme::install(&ctx, &crate::theme::Tokens::default());
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.japanese", serde_json::json!({}));
     let craft = craft_japanese_font();
     if !craft && system_japanese_font().is_none() {

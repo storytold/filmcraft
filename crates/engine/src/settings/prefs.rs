@@ -1,4 +1,4 @@
-use super::schema::{DARK_THEMES, LIGHT_THEMES, UI_SCALES};
+use super::schema::UI_SCALES;
 use super::{Deserialize, FrameRate, Serialize, Tick};
 
 // ------------------------------------------------------------------ category values
@@ -61,24 +61,10 @@ impl Default for GeneralPrefs {
     }
 }
 
-/// Settings ▸ Appearance.
+/// Settings ▸ Appearance. Serde ignores theme options saved by older versions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearancePrefs {
-    /// Legacy single "Color Theme": `darkest` | `dark` | `light`. Setting it (old settings files,
-    /// automation, View ▸ Appearance) selects that theme and fixes the mode to its family. It is
-    /// kept in line with the fields below ([`AppearancePrefs::sync_color_theme`]): the light or
-    /// dark theme of a fixed mode, and the dark theme in Auto (whose shown theme depends on the
-    /// system; read `appearanceMode` for that).
-    pub color_theme: String,
-    /// "Appearance Mode": `auto` (follow the operating system) | `dark` (default) | `light`.
-    pub appearance_mode: String,
-    /// The theme shown in dark mode: `darkest` (default) | `dark`.
-    pub dark_theme: String,
-    /// The theme shown in light mode: `light`.
-    pub light_theme: String,
-    /// Theme shortcuts for the header context menu.
-    pub favorite_themes: Vec<String>,
     /// "Accessible color contrast": brighter secondary text and borders.
     pub accessible_contrast: bool,
     /// Highlight (accent) colour of selections, focus and primary buttons (`#rrggbb`).
@@ -93,17 +79,7 @@ pub struct AppearancePrefs {
 
 impl Default for AppearancePrefs {
     fn default() -> Self {
-        Self {
-            color_theme: "darkest".into(),
-            appearance_mode: "dark".into(),
-            dark_theme: "darkest".into(),
-            light_theme: "light".into(),
-            favorite_themes: Vec::new(),
-            accessible_contrast: false,
-            highlight_color: DEFAULT_HIGHLIGHT.into(),
-            ui_scale: "auto".into(),
-            animations: true,
-        }
+        Self { accessible_contrast: false, highlight_color: DEFAULT_HIGHLIGHT.into(), ui_scale: "auto".into(), animations: true }
     }
 }
 
@@ -113,45 +89,6 @@ impl AppearancePrefs {
     pub fn ui_scale_factor(&self) -> Option<f32> {
         // `auto` doesn't parse; every other listed value is a positive whole percentage
         UI_SCALES.iter().any(|(k, _)| *k == self.ui_scale).then(|| self.ui_scale.parse::<f32>().ok()).flatten().map(|pct| pct / 100.0)
-    }
-
-    /// The theme to show (`darkest` | `dark` | `light`): the light or dark theme of the mode. Auto
-    /// follows `system_light` (the operating system's appearance) and is dark without an answer.
-    pub fn shown_theme(&self, system_light: Option<bool>) -> &str {
-        let light = match self.appearance_mode.as_str() {
-            "light" => true,
-            "auto" => system_light == Some(true),
-            _ => false,
-        };
-        if light { &self.light_theme } else { &self.dark_theme }
-    }
-
-    /// Select `theme` (a Color Theme value) as the theme of its family and fix the mode to that
-    /// family. Unknown names are ignored.
-    pub fn select_theme(&mut self, theme: &str) {
-        if LIGHT_THEMES.iter().any(|(v, _)| *v == theme) {
-            self.light_theme = theme.into();
-            self.appearance_mode = "light".into();
-        } else if DARK_THEMES.iter().any(|(v, _)| *v == theme) {
-            self.dark_theme = theme.into();
-            self.appearance_mode = "dark".into();
-        }
-    }
-
-    /// Bring the legacy `color_theme` in line with the mode and theme choices, so clients that
-    /// still read it get the theme a fixed mode shows (the dark theme in Auto).
-    pub fn sync_color_theme(&mut self) {
-        let theme = self.shown_theme(None).to_string();
-        self.color_theme = theme;
-    }
-
-    /// The mode after this one in the header button's cycle: Auto, Light, Dark, Auto…
-    pub fn next_mode(&self) -> &'static str {
-        match self.appearance_mode.as_str() {
-            "auto" => "light",
-            "light" => "dark",
-            _ => "auto",
-        }
     }
 }
 

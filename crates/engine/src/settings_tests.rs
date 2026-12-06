@@ -173,7 +173,7 @@ fn prefs_persist_through_the_data_directory() {
     s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
     s.execute(
         "prefs.set",
-        json!({"values": {"timeline.stillImageDuration": 3, "appearance.colorTheme": "light", "labels.colors.rose.name": "Hero", "audioHardware.sampleRate": "96000"}}),
+        json!({"values": {"timeline.stillImageDuration": 3, "appearance.uiScale": "125", "labels.colors.rose.name": "Hero", "audioHardware.sampleRate": "96000"}}),
     )
     .unwrap();
     s.shutdown();
@@ -184,7 +184,7 @@ fn prefs_persist_through_the_data_directory() {
     let mut s2 = Session::default();
     s2.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
     assert_eq!(s2.prefs.timeline.still_image_duration, 3.0);
-    assert_eq!(s2.prefs.appearance.color_theme, "light");
+    assert_eq!(s2.prefs.appearance.ui_scale, "125");
     assert_eq!(s2.prefs.labels.name(Label::Rose), "Hero");
     assert_eq!(s2.prefs.audio_hardware.sample_rate, 96_000);
     let got = s2.execute("prefs.get", json!({"key": "labels.colors.rose.name"})).unwrap();
@@ -927,89 +927,38 @@ fn drop_import_to_timeline_is_in_the_settings_registry() {
     assert_eq!(settings::field("timeline.dropImportToTimeline").map(|f| f.key), Some("timeline.dropImportToTimeline"));
 }
 
-/// New users keep the dark Darkest theme (following the system is opt-in); a file saved before
-/// appearance modes keeps showing its Color Theme as a fixed Dark or Light mode.
 #[test]
-fn appearance_defaults_and_legacy_theme_migrate() {
-    let a = Preferences::default().appearance;
-    assert_eq!((a.appearance_mode.as_str(), a.dark_theme.as_str(), a.light_theme.as_str()), ("dark", "darkest", "light"));
-    assert_eq!(a.shown_theme(Some(true)), "darkest", "Dark mode ignores a light system");
+fn legacy_theme_settings_do_not_discard_current_preferences() {
     let dir = tmp_dir("prefs-appearance-migrate");
     let path = dir.join("preferences.json");
-    for (theme, mode, dark, light) in [("darkest", "dark", "darkest", "light"), ("dark", "dark", "dark", "light"), ("light", "light", "darkest", "light")] {
-        std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": theme}}).to_string()).unwrap();
-        let a = Preferences::load(&path).appearance;
-        assert_eq!((a.appearance_mode.as_str(), a.dark_theme.as_str(), a.light_theme.as_str()), (mode, dark, light), "{theme}");
-        assert_eq!(a.shown_theme(None), theme);
+    for legacy in [
+        json!({"colorTheme": "light"}),
+        json!({"colorTheme": "dark", "appearanceMode": "auto", "darkTheme": "dark", "lightTheme": "light", "favoriteThemes": ["light"]}),
+        json!({"appearanceMode": 7, "darkTheme": null, "favoriteThemes": "dark"}),
+    ] {
+        let mut file = json!({"appearance": legacy});
+        file["appearance"]["highlightColor"] = json!("#e0457b");
+        file["timeline"]["stillImageDuration"] = json!(3);
+        std::fs::write(&path, file.to_string()).unwrap();
+
+        let loaded = Preferences::load(&path);
+        assert_eq!(loaded.appearance.highlight_color, "#e0457b");
+        assert_eq!(loaded.timeline.still_image_duration, 3.0);
+        for key in ["colorTheme", "appearanceMode", "darkTheme", "lightTheme", "favoriteThemes"] {
+            assert!(loaded.get(&format!("appearance.{key}")).is_none(), "{key} is retired");
+        }
     }
-    // a v1 file without an appearance section, and a hostile theme, get the defaults
-    std::fs::write(&path, r#"{"autoSave":{"enabled":true}}"#).unwrap();
-    assert_eq!(Preferences::load(&path).appearance, settings::AppearancePrefs::default());
-    std::fs::write(&path, r#"{"appearance":{"colorTheme":"neon","appearanceMode":7,"darkTheme":"light"}}"#).unwrap();
-    assert_eq!(Preferences::load(&path).appearance, settings::AppearancePrefs::default());
-    // a file with a mode keeps it
-    std::fs::write(&path, r#"{"appearance":{"colorTheme":"darkest","appearanceMode":"auto","lightTheme":"light","darkTheme":"dark"}}"#).unwrap();
-    let a = Preferences::load(&path).appearance;
-    assert_eq!((a.appearance_mode.as_str(), a.shown_theme(Some(true)), a.shown_theme(Some(false)), a.shown_theme(None)), ("auto", "light", "dark", "dark"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn appearance_choices_validate_and_legacy_theme_still_selects() {
-    let mut s = Session::default();
-    s.execute("prefs.set", json!({"values": {"appearance.appearanceMode": "auto", "appearance.darkTheme": "dark"}})).unwrap();
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.dark_theme.as_str()), ("auto", "dark"));
-    for (key, value) in [
-        ("appearance.darkTheme", json!("light")),
-        ("appearance.lightTheme", json!("darkest")),
-        ("appearance.appearanceMode", json!("system")),
-        ("appearance.appearanceMode", json!(1)),
-    ] {
-        assert!(s.execute("prefs.set", json!({"key": key, "value": value})).is_err(), "{key} {value}");
-    }
-    // the single Color Theme of older clients selects that theme and fixes the mode to its family
-    set(&mut s, "appearance.colorTheme", json!("light"));
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.light_theme.as_str()), ("light", "light"));
-    assert_eq!(s.prefs.appearance.dark_theme, "dark", "the dark choice is kept");
-    set(&mut s, "appearance.colorTheme", json!("darkest"));
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.dark_theme.as_str()), ("dark", "darkest"));
-    // the legacy Color Theme follows the mode and theme choices, so clients reading it aren't stale
-    assert_eq!(s.prefs.appearance.color_theme, "darkest");
-    set(&mut s, "appearance.appearanceMode", json!("light"));
-    assert_eq!(s.prefs.appearance.color_theme, "light");
-    set(&mut s, "appearance.appearanceMode", json!("dark"));
-    set(&mut s, "appearance.darkTheme", json!("dark"));
-    assert_eq!(s.prefs.appearance.color_theme, "dark");
-    set(&mut s, "appearance.appearanceMode", json!("auto"));
-    assert_eq!(s.prefs.appearance.color_theme, "dark", "Auto: the dark theme");
-    set(&mut s, "appearance.colorTheme", json!("light"));
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.color_theme.as_str()), ("light", "light"));
-    // the header button's cycle
-    let mut a = settings::AppearancePrefs::default();
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        a.appearance_mode = a.next_mode().into();
-        seen.push(a.appearance_mode.clone());
-    }
-    assert_eq!(seen, ["auto", "light", "dark", "auto"]);
-}
-
-#[test]
-fn favorite_themes_validate_and_persist_without_changing_other_settings() {
-    let dir = tmp_dir("theme-favorites");
-    let path = dir.join("preferences.json");
-    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
-    set(&mut s, "appearance.favoriteThemes", json!(["dark", "light"]));
-    assert_eq!(Preferences::load(&path).appearance.favorite_themes, vec!["dark", "light"]);
-    for value in [json!("light"), json!(["unknown"]), json!(["dark", "dark"]), json!([3]), json!(null)] {
-        assert!(s.execute("prefs.set", json!({"key": "appearance.favoriteThemes", "value": value})).is_err());
-        assert_eq!(s.prefs.appearance.favorite_themes, vec!["dark", "light"]);
-    }
-    let mut corrupt = s.prefs.to_value();
-    corrupt["appearance"]["favoriteThemes"] = json!(["invalid", "invalid"]);
-    let repaired = Preferences::from_value(corrupt);
-    assert!(repaired.appearance.favorite_themes.is_empty());
-    assert_eq!(repaired.appearance.dark_theme, s.prefs.appearance.dark_theme);
+fn older_default_highlight_migrates_and_custom_highlights_survive() {
+    let load = |version, highlight| Preferences::from_value(json!({"version": version, "appearance": {"highlightColor": highlight}}));
+    let upgraded = load(2, "#2F6BDF");
+    assert_eq!(upgraded.appearance.highlight_color, settings::DEFAULT_HIGHLIGHT);
+    assert_eq!(upgraded.version, settings::PREFS_VERSION);
+    assert_eq!(load(2, "#e0457b").appearance.highlight_color, "#e0457b");
+    assert_eq!(load(settings::PREFS_VERSION, "#2f6bdf").appearance.highlight_color, "#2f6bdf");
 }
 
 fn preset_json(name: &str, n: usize, color: &str) -> Vec<u8> {

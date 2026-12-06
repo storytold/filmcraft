@@ -36,7 +36,7 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             ui: UiState { language, ..UiState::default() },
-            tokens: Tokens::for_kind(ThemeKind::Dark),
+            tokens: Tokens::default(),
             frames,
             scope_worker: scope_worker::ScopeWorker::new(),
             playback: Playback { speed: 1.0, ..Default::default() },

@@ -293,7 +293,7 @@ mod job_status_tests {
         progress.total.store(1_000_000, Ordering::Relaxed);
         progress.done.store(460_000, Ordering::Relaxed);
         app.session.jobs.push(job);
-        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let (ctx, t) = (egui::Context::default(), Tokens::default());
         let sb = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 24.0));
         let draw = |app: &mut FilmcraftApp, now: f64| {
             app.set_now_for_test(now);

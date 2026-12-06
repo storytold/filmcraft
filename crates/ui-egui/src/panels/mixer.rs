@@ -1168,25 +1168,23 @@ mod tests {
 
     #[test]
     fn meter_well_and_inactive_clip_light_follow_theme() {
-        for kind in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Medium, crate::theme::ThemeKind::Light] {
-            let t = Tokens::for_kind(kind);
-            let ctx = egui::Context::default();
-            let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(40.0, 100.0));
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_meters(ui, area, &[[-90.0; 2]], 1, &t));
-            out.textures_delta.clear();
-            let rectangles: Vec<_> = out
-                .shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) => Some(r),
-                    _ => None,
-                })
-                .collect();
-            let well = rectangles.iter().find(|r| r.rect == area).expect("painted meter well");
-            assert_eq!(well.fill, t.meter_bg, "meter well did not follow {kind:?}");
-            let light = rectangles.iter().find(|r| r.rect.height() == 4.0).expect("painted clip light");
-            assert_eq!(light.fill, t.meter_clip_off, "clip light did not follow {kind:?}");
-        }
+        let t = Tokens::default();
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(40.0, 100.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_meters(ui, area, &[[-90.0; 2]], 1, &t));
+        out.textures_delta.clear();
+        let rectangles: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        let well = rectangles.iter().find(|r| r.rect == area).expect("painted meter well");
+        assert_eq!(well.fill, t.meter_bg, "meter well did not use the theme color");
+        let light = rectangles.iter().find(|r| r.rect.height() == 4.0).expect("painted clip light");
+        assert_eq!(light.fill, t.meter_clip_off, "clip light did not use the theme color");
     }
 
     #[test]

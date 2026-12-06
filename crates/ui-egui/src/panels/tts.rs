@@ -467,7 +467,8 @@ fn button(ui: &mut egui::Ui, t: &Tokens, r: Rect, icon: Icon, text: &str, primar
     let p = ui.painter();
     let (bg, fg) = match (primary, active) {
         (true, true) => {
-            (if resp.hovered() { t.accent_hover } else { t.accent }, crate::theme::accent_ink(if resp.hovered() { t.accent_hover } else { t.accent }))
+            let fill = if resp.hovered() { t.accent_hover } else { t.accent };
+            (fill, crate::theme::accent_ink(fill))
         }
         (_, false) => (t.field_bg, t.text_faint),
         (false, true) => (if resp.hovered() { t.hover } else { t.field_bg }, t.text),
