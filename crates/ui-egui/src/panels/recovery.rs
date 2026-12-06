@@ -6,9 +6,15 @@ use craft::ui::dialog::{DialogResult, RecoveredDocument, RecoveryAnswer, Recover
 use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Where the offer keeps the ids of the sessions it lists, in its order: its answer names a session by its place there.
+fn offered_id() -> egui::Id {
+    egui::Id::unique("filmcraft.recovery.offered")
+}
+
 /// Offer every recoverable session, the first chosen.
 pub(crate) fn offer(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let offered: Vec<String> = app.session.recovery_candidates().iter().map(|candidate| candidate.id.clone()).collect();
     let documents = app.session.recovery_candidates().iter().map(|candidate| {
         let saved = u64::try_from(candidate.meta.saved_unix).unwrap_or(0);
         let age = Duration::from_secs(elapsed.saturating_sub(saved));
@@ -22,14 +28,23 @@ pub(crate) fn offer(app: &mut FilmcraftApp, ctx: &egui::Context) {
         RecoveredDocument::new(&candidate.id, name, age).note(note).location(location)
     });
     let Some(dialog) = RecoveryDialog::sessions(documents.collect::<Vec<_>>()) else { return };
+    ctx.data_mut(|data| data.insert_temp(offered_id(), offered));
     super::dialogs::host(ctx).with(|host| host.open(dialog));
 }
 
 /// Take the offer's answer for the chosen session; after a discard, offer the sessions left. Not Now leaves them all.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(result) = super::dialogs::host(ctx).with(|host| host.take_by_id::<RecoveryDialog>(dialog_id("recovery"))) else { return };
+    let offered: Vec<String> = ctx.data_mut(|data| data.remove_temp(offered_id())).unwrap_or_default();
     let DialogResult::Ok(choice) = result else { return };
-    let Some(candidate) = app.session.recovery_candidates().get(choice.document).map(|candidate| candidate.id.clone()) else { return };
+    // The session the user chose from the list as it was offered: another command may have recovered or discarded an
+    // earlier one meanwhile, which moves the places in the live list.
+    let Some(candidate) = offered.get(choice.document).cloned() else { return };
+    if !app.session.recovery_candidates().iter().any(|live| live.id == candidate) {
+        app.ui.status = tl!("That session was already recovered or discarded.").into();
+        offer(app, ctx);
+        return;
+    }
     let (command, advance) = match choice.answer {
         RecoveryAnswer::Recover => ("file.recover", false),
         RecoveryAnswer::Discard => ("file.discardRecovery", true),
