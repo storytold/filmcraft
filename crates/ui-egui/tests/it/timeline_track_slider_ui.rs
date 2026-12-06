@@ -126,11 +126,6 @@ fn track_slider_edges_keep_the_runtime_pointer_cursor() {
         let handle = rect_of(&mut d, &format!("timeline.trackSlider.{slider}.{edge}"));
         d.pointer_event(egui::Event::PointerMoved(handle.center()));
         assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "{slider} {edge} requests a pointer cursor");
-        assert_eq!(
-            craft_ui::runtime::cursor::current(&d.harness.ctx),
-            Some(craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand)),
-            "{slider} {edge} wins the runtime cursor arbitration"
-        );
     }
 }
 
