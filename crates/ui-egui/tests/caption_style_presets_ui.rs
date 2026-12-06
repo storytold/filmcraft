@@ -23,7 +23,9 @@ impl Driver {
         session.caption_style_presets.set_dir(data.path());
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
+        let builder = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
+        let builder = if std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").is_some() { builder.wgpu() } else { builder };
+        let harness = builder.build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
             app
         });
@@ -95,6 +97,21 @@ fn caption_style_menu_copies_and_saves_reusable_styles() {
     d.ok("ui.click", json!({"id": "text.captions.style.preset.name"}));
     d.ok("ui.type", json!({"text": "Broadcast Blue"}));
     d.frames(2);
+    let elements = d.ok("ui.elements", json!({"prefix": "text.captions.style.preset."}));
+    let rect = |id: &str| {
+        let element = elements.as_array().unwrap().iter().find(|e| e["id"] == id).expect("dialog action");
+        [0, 1, 2, 3].map(|i| element["rect"][i].as_f64().expect("action coordinate"))
+    };
+    let save = rect("text.captions.style.preset.save");
+    let cancel = rect("text.captions.style.preset.cancel");
+    assert!(save[0] + save[2] <= cancel[0], "primary Save precedes Cancel in the shared action row");
+    if let Some(dir) = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        d.frames(4);
+        std::fs::create_dir_all(&dir).unwrap();
+        d.harness.render().expect("render caption preset dialog").save(dir.join("caption-style-preset.png")).unwrap();
+        std::fs::write(dir.join("caption-style-preset-accessibility.txt"), format!("{:#?}", d.harness.root())).unwrap();
+    }
     d.ok("ui.click", json!({"id": "text.captions.style.preset.save"}));
     d.frames(3);
     d.ok("engine.execute", json!({"command": "captions.setStyle", "params": {"track": track, "size": 22.0}}));

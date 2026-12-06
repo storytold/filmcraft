@@ -842,7 +842,7 @@ fn caption_style_preset_save_dialog(app: &mut FilmcraftApp, ctx: &egui::Context,
     let mut open = true;
     let mut name = ctx.data(|d| d.get_temp::<String>(name_id)).unwrap_or_default();
     let mut close = false;
-    egui::Window::new(tl!("Save Caption Style Preset"))
+    crate::dialog_style::Window::new(&app.tokens, tl!("Save Caption Style Preset"))
         .id(egui::Id::unique("caption-style-preset-save-window"))
         .collapsible(false)
         .resizable(false)
@@ -850,18 +850,18 @@ fn caption_style_preset_save_dialog(app: &mut FilmcraftApp, ctx: &egui::Context,
         .show(ctx, |ui| {
             let edit = ui.add(egui::TextEdit::singleline(&mut name).hint_text(tl!("Preset name")).desired_width(240.0));
             app.auto.add("text.captions.style.preset.name", edit.rect, "Caption style preset name");
-            ui.horizontal(|ui| {
-                let save = ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tl!("Save")));
+            crate::dialog_style::actions(ui, |ui| {
+                let cancel = ui.add(crate::dialog_style::secondary(&app.tokens, tl!("Cancel")));
+                app.auto.add("text.captions.style.preset.cancel", cancel.rect, "Cancel saving caption style preset");
+                if cancel.clicked() {
+                    close = true;
+                }
+                let save = ui.add_enabled(!name.trim().is_empty(), crate::dialog_style::primary(&app.tokens, tl!("Save")));
                 app.auto.add("text.captions.style.preset.save", save.rect, "Save caption style preset");
                 if save.clicked() {
                     actions.push(("captions.stylePreset.save".into(), json!({"track": track, "name": name.trim()})));
                     close = true;
                     name.clear();
-                }
-                let cancel = ui.button(tl!("Cancel"));
-                app.auto.add("text.captions.style.preset.cancel", cancel.rect, "Cancel saving caption style preset");
-                if cancel.clicked() {
-                    close = true;
                 }
             });
         });
