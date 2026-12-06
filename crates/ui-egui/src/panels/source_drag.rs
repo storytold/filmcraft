@@ -5,6 +5,7 @@ use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::contract::{DragPreview, Props as _, Show as _};
 use craft::ui::primitives::Draw;
+use craft::ui::style::GlyphRole;
 use filmcraft_engine::clip_ops::source_view;
 use filmcraft_project::ItemId;
 use filmcraft_time::TimeRange;
@@ -81,6 +82,11 @@ pub(crate) fn buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ] {
         let source = payload(app, v, a);
         let mut button = IconButton::new(IconId::new(icon)).label(label).automation_key(id).enabled(enabled && source.is_some());
+        if v && a {
+            // Production drew the filmstrip and the waveform side by side across its 32 px button, each glyph as large
+            // as the single ones: the pair takes the large glyph side, so neither shrinks to half a control glyph.
+            button = button.glyphs(GlyphRole::ToolRail);
+        }
         if let Some(source) = source {
             let drag = DragPayload::Source(source);
             let preview = drag.preview(app);
