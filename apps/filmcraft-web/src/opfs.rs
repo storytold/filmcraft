@@ -106,9 +106,21 @@ pub fn write_then(rel: String, data: Vec<u8>, done: Option<Done>) {
     });
 }
 
+fn is_not_found(e: &JsValue) -> bool {
+    js_sys::Reflect::get(e, &"name".into()).ok().and_then(|n| n.as_string()).as_deref() == Some("NotFoundError")
+}
+
 /// Read a file (None when missing).
 pub async fn read(rel: &str) -> Option<Vec<u8>> {
-    let fh = file_handle(rel, false).await.ok()?;
+    let fh = match file_handle(rel, false).await {
+        Ok(fh) => fh,
+        Err(e) => {
+            if !is_not_found(&e) {
+                log::warn!("OPFS open {rel}: {e:?}");
+            }
+            return None;
+        }
+    };
     let file: web_sys::File = JsFuture::from(fh.get_file()).await.ok()?.dyn_into().ok()?;
     let buf = JsFuture::from(file.array_buffer()).await.ok()?;
     Some(js_sys::Uint8Array::new(&buf).to_vec())
@@ -146,7 +158,13 @@ pub async fn files_in(dir_rel: &str) -> Vec<(String, web_sys::File)> {
     };
     let it = dir.values();
     while let Ok(next) = it.next() {
-        let Ok(r) = JsFuture::from(next).await else { break };
+        let r = match JsFuture::from(next).await {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("OPFS listing {dir_rel}: {e:?}");
+                break;
+            }
+        };
         let r: js_sys::IteratorNext = r.unchecked_into();
         if r.done() {
             break;

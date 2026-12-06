@@ -137,7 +137,13 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
         let fs = fs.borrow();
         match fs.entries.get(path)? {
             Entry::Blob { id, .. } => fs.blobs.get(id).cloned(),
-            Entry::Mem(b) => bytes_to_blob(b, "application/octet-stream").ok(),
+            Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
+                Ok(blob) => Some(blob),
+                Err(e) => {
+                    log::warn!("blob for {path}: {e:?}");
+                    None
+                }
+            },
         }
     })
 }
