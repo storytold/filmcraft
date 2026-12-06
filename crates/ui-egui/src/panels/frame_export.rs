@@ -2,7 +2,7 @@
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{Dialog, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::memory::{Lifetime, SaveKey};
 use craft::ui::runtime::requests::PathKind;
@@ -76,7 +76,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .ok_enabled(ready)
             .ok_key("export")
             .ok_reason(tl!("Enter a name and path").into())
-            .shaped(Dialog::modeless)
+            // Production's Export Frame stood its rows 15 px off the window's edges.
+            .shaped(|dialog| dialog.modeless().roomy(true))
             .values(Bind::bound(fields))
     });
     form.set_notes(vec![
