@@ -33,8 +33,13 @@ fn forward_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>) {
 /// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
 fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
     if let Picked::Handles(handles) = picked {
-        // a picked project is imported into the current one, where a dropped project opens
-        app.pending_import = app.intake.is_some();
+        // a picked project is imported into the current one, where a dropped project opens; the files go into the
+        // bin the request named, as picked paths do
+        let bin = bin.as_ref().and_then(Value::as_u64).map_or_else(|| app.import_bin(), filmcraft_project::BinId);
+        if app.intake.is_some() {
+            // each picked file is known by its handle, so a drop that reaches the intake first still opens
+            app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin)));
+        }
         return forward_handles(app, handles);
     }
     let paths = picked_paths(&picked);
@@ -172,5 +177,31 @@ impl FilmcraftApp {
                 Err(e) => e,
             };
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::host::{FileHandle, Picked, Wake};
+    use craft::platform::open::FileIntake;
+    use serde_json::json;
+
+    use crate::FilmcraftApp;
+
+    /// A browser pick from a bin's New Item ▸ Import names that bin; the intake imports the handles into it, as
+    /// File ▸ Import's path picks do. A dropped file (another handle) is no pick, whichever batch comes first.
+    #[test]
+    fn browser_picked_files_keep_the_requested_bin() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let (_intake, sender) = FileIntake::new(Wake::new(|| {}));
+        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_intake(sender);
+        let bin = app.session.execute("file.newBin", json!({"name": "Picked"})).unwrap()["bin"].as_u64().unwrap();
+        assert_ne!(app.import_bin().0, bin, "the request names a bin other than the shown one");
+        let handle = FileHandle { name: "clip.mp4".into(), size: 1, key: 7 };
+        super::import_picked(&mut app, Picked::Handles(vec![handle]), Some(json!(bin)));
+        assert_eq!(app.take_pending_import(8), None, "a dropped file is no pick");
+        assert_eq!(app.take_pending_import(7), Some(filmcraft_project::BinId(bin)));
+        assert_eq!(app.take_pending_import(7), None, "taken once");
     }
 }

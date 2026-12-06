@@ -378,3 +378,22 @@ fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     WINDOW.with(|w| w.borrow_mut().events.extend(events));
     d.frames(1);
 }
+
+/// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
+/// rather than refusing it for not being in the main window.
+#[test]
+fn a_screenshot_names_a_panel_in_its_own_window() {
+    let mut d = Driver::new(5);
+    d.float("Info", [900.0, 120.0, 680.0, 420.0]);
+    assert!(d.element("panel.Info")["window"].is_u64(), "the Info panel is in its own window");
+    let (req, reply) = ControlRequest::new("ui.screenshot", json!({"panel": "Info"}));
+    d.tx.send(req).unwrap();
+    for _ in 0..30 {
+        d.frames(1);
+        if let Ok(v) = reply.try_recv() {
+            let error = v["error"].as_str().unwrap_or_default();
+            assert!(!error.contains("no element"), "the floating panel is found: {v}");
+            return;
+        }
+    }
+}

@@ -336,6 +336,9 @@ fn a_current_workspace_that_names_none_keeps_the_remembered_layout() {
     std::fs::write(data.join("workspaces.json"), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
 
     let mut d = Driver::launch(&data);
+    // a write of the workspaces in the session keeps it too
+    d.app().set_workspaces().unwrap();
+    assert_eq!(saved_file(&data)["last"], file["last"], "a write keeps the remembered layout");
     eframe::App::on_exit(d.app());
     drop(d);
     let after = saved_file(&data);

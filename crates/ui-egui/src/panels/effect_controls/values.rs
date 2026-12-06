@@ -241,7 +241,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (ParamKind::Text, ParamValue::Text(current)) => {
             let events = TextField::new(label, Bind::given(current.clone())).select_on_focus().submits().automation_key(text_key).show(ui).events;
             for event in events {
-                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+                // a commit that changed nothing (the field lost focus) makes no undo step
+                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) && event.value() != Some(current) {
                     apply(app, target, pd.id, event.map(|v| json!(v)).into(), json!(current));
                 }
             }

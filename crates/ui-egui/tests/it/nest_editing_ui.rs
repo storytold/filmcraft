@@ -142,3 +142,31 @@ fn the_clip_menu_offers_multi_camera_and_reveal_in_project() {
     d.click("timeline.clipMenu.clip.revealInProject");
     assert_eq!(d.app().session.state.project_selection, vec![item]);
 }
+
+/// Reveal in Project from a Project panel that shows another bin: an open bin tab, a list rooted in a sibling bin and
+/// a selected bin all give way, so the project's own tab shows the item alone selected.
+#[test]
+fn reveal_in_project_leaves_another_bins_tab_list_root_and_selection() {
+    use filmcraft_engine::project_panel::ViewMode;
+    use filmcraft_ui_egui::panels::project::ProjectKey;
+    let mut d = Driver::demo();
+    d.app().session.prefs.project_panel.view.mode = ViewMode::List;
+    let (clip, item) = {
+        let it = &d.app().session.active_sequence().unwrap().video_tracks[0].items[2];
+        (it.id.0, it.item)
+    };
+    let other = d.exec("file.newBin", json!({"name": "Elsewhere"}))["bin"].as_u64().unwrap();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": other, "how": "newTab"}}));
+    d.frames(2);
+    assert!(d.app().ui.project_panel.active_tab.is_some(), "the bin's tab is in front");
+    d.app().ui.project_panel.main.shown = Some(ProjectKey::Bin(other));
+    d.app().ui.project_panel.selected_bin = Some(other);
+    d.exec("clip.revealInProject", json!({"clip": clip}));
+    d.frames(3);
+    let pp = &d.app().ui.project_panel;
+    assert_eq!(pp.active_tab, None, "the project's own tab shows the item");
+    assert_eq!(pp.main.shown, None, "the list starts from the project's top");
+    assert_eq!(pp.selected_bin, None, "the bin selected before is not selected beside the item");
+    assert!(d.has(&format!("project.item.{}", item.0)), "the item is on show");
+}

@@ -111,6 +111,8 @@ pub struct CaptureHolds {
     pub source_waveform_pending: bool,
     /// Held render-bar spans.
     pub render_bar: Option<Vec<BarSpan>>,
+    /// The ids of the stand-in jobs `ui.debug.job` holds: only these does it replace or clear.
+    pub debug_jobs: std::collections::BTreeSet<u64>,
 }
 
 impl FilmcraftApp {
@@ -351,6 +353,13 @@ pub fn set_tts_hold(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
         }
         (download, synth)
     };
+    // A stand-in takes the place of the panel's job: while a real download or synthesis runs (its
+    // continuation creates the narration), a hold would cut the panel off from it.
+    let real_download = app.ui.tts.download_job.is_some_and(|job| job != TTS_DOWNLOAD_JOB);
+    let real_synth = app.ui.tts.pending.as_ref().is_some_and(|p| p.job != TTS_SYNTH_JOB);
+    if (download.is_some() && real_download) || (synth && real_synth) {
+        return Err("`ttsHold`: a real text-to-speech job is running; hold after it ends".into());
+    }
     app.session.jobs.retain(|j| j.id != TTS_DOWNLOAD_JOB && j.id != TTS_SYNTH_JOB);
     if app.ui.tts.download_job == Some(TTS_DOWNLOAD_JOB) {
         app.ui.tts.download_job = None;
@@ -412,9 +421,13 @@ fn set_audio(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     let audio = app.audio.as_ref().ok_or("`audio`: no audio output to simulate")?;
     let before = audio.note();
     let holding = note.is_some();
-    audio.simulate_note(note);
+    audio.simulate_note(note.clone());
     let after = audio.note();
     if holding {
+        // an output that keeps no stand-in (the browser's) shows no note: say so rather than reply success
+        if after.is_none() || after != note {
+            return Err("`audio.simulate`: this audio output cannot stand in a hardware note".into());
+        }
         if let Some(note) = after {
             app.ui.status = note;
         }
@@ -470,13 +483,14 @@ fn set_recovery_candidates(app: &mut FilmcraftApp, v: &Value) -> Result<(), Stri
 /// Holds a stand-in job for `ui.debug.job`.
 pub fn debug_job(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String> {
     let id = p.get("id").and_then(Value::as_u64).ok_or("`id` must be a non-negative integer")?;
+    // Only a job this request holds is replaced or cleared: a live one's tracking and queue item stay.
+    if !app.holds.debug_jobs.contains(&id) && app.session.jobs.iter().any(|job| job.id == id) {
+        return Err(format!("job {id} is a live job, not a stand-in"));
+    }
     if p.get("clear").and_then(Value::as_bool) == Some(true) {
-        app.session.jobs.retain(|job| job.id != id);
-        for item in &mut app.session.export_queue.items {
-            if item.job == Some(id) {
-                item.status = QueueStatus::Ready;
-                item.job = None;
-            }
+        if app.holds.debug_jobs.remove(&id) {
+            app.session.jobs.retain(|job| job.id != id);
+            detach_queue_items(app, id);
         }
         return Ok(Value::Null);
     }
@@ -528,12 +542,26 @@ pub fn debug_job(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String> {
     progress.hold_eta(eta);
     app.session.jobs.retain(|old| old.id != id);
     if let Some(index) = queue_index {
-        let item = &mut app.session.export_queue.items[index];
-        item.status = QueueStatus::Encoding;
-        item.job = Some(id);
+        // one stand-in encodes one queue item: an item it encoded before goes back to Ready
+        detach_queue_items(app, id);
+        if let Some(item) = app.session.export_queue.items.get_mut(index) {
+            item.status = QueueStatus::Encoding;
+            item.job = Some(id);
+        }
     }
     app.session.jobs.push(job);
+    app.holds.debug_jobs.insert(id);
     Ok(Value::Null)
+}
+
+/// Returns the queue items stand-in job `id` encodes to Ready.
+fn detach_queue_items(app: &mut FilmcraftApp, id: u64) {
+    for item in &mut app.session.export_queue.items {
+        if item.job == Some(id) {
+            item.status = QueueStatus::Ready;
+            item.job = None;
+        }
+    }
 }
 
 /// Schedules the injected fault for the next UI pass.
@@ -595,6 +623,32 @@ mod tests {
         fn simulate_note(&self, note: Option<String>) {
             *self.0.borrow_mut() = note;
         }
+    }
+
+    /// An output with the trait's no-op stand-in, as the browser's is.
+    struct Silent;
+
+    impl crate::AudioOut for Silent {
+        fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+            Ok(48_000)
+        }
+        fn stop(&mut self) {}
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn played_frames(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    /// A simulated note an output cannot hold is refused, not answered as a success that shows nothing.
+    #[test]
+    fn an_audio_note_the_output_cannot_hold_is_refused() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.audio = Some(Box::new(Silent));
+        let error = set(&mut app, &json!({"audio": {"simulate": "noDevice"}})).expect_err("no stand-in is held");
+        assert!(error.contains("audio"), "{error}");
+        set(&mut app, &json!({"audio": null})).unwrap();
     }
 
     fn held(app: &FilmcraftApp, key: &str) -> bool {

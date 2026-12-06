@@ -11,11 +11,17 @@ pub enum JobPhase {
     Running,
     /// It finished.
     Done,
-    /// It was cancelled: the flag `cancel` sets decides, never the message text.
+    /// It was cancelled: the user asked (`cancel` set the flag) and the job ended on that request
+    /// ([`CANCELLED`]). A job that failed on its own after the request (an internal error) failed.
     Cancelled,
     /// It failed, with the reason.
     Failed(String),
 }
+
+/// The result a job ends with when it stopped on a cancel request: the engine's cancellation
+/// outcome (an export's `Error::Cancelled`, previews, proxies, the Project Manager), which the
+/// export queue classifies by too.
+pub const CANCELLED: &str = "cancelled";
 
 /// One `session.jobs` entry as the panels show it.
 #[derive(Clone, Debug)]
@@ -50,13 +56,14 @@ pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
             let phase = match &*job.result.lock().unwrap_or_else(|e| e.into_inner()) {
                 None => JobPhase::Running,
                 Some(Ok(_)) => JobPhase::Done,
-                Some(Err(_)) if progress.cancel.load(Relaxed) => JobPhase::Cancelled,
+                Some(Err(e)) if e == CANCELLED && progress.cancel.load(Relaxed) => JobPhase::Cancelled,
                 Some(Err(e)) => JobPhase::Failed(e.clone()),
             };
             let detail = match &phase {
                 JobPhase::Running => {
                     let status = progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let pct = progress.fraction() * 100.0;
+                    // from the counts read above, so the share and the counts are one reading
+                    let pct = if total == 0 { 0.0 } else { done as f64 / total as f64 * 100.0 };
                     let left = eta.map(crate::panels::left_text).unwrap_or_default();
                     let text = if status.is_empty() { format!("{pct:.0} %  ({done} / {total}){left}") } else { format!("{pct:.0} %  {status}{left}") };
                     app.steady_texts.sample::<String>(&format!("job.{}", job.id), now, || text)
@@ -109,19 +116,40 @@ mod tests {
     use std::sync::atomic::Ordering::Relaxed;
 
     #[test]
-    fn a_finished_job_is_cancelled_only_when_its_cancel_flag_is_set() {
+    fn a_finished_job_is_cancelled_only_when_it_stopped_on_a_cancel_request() {
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
-        for id in 0..4 {
+        for id in 0..6 {
             app.session.jobs.push(Job::new(id, "Job".into(), JobKind::Other));
         }
         *app.session.jobs[0].result.lock().unwrap() = Some(Err("cancel was mentioned".into()));
-        *app.session.jobs[1].result.lock().unwrap() = Some(Err("stopped".into()));
+        *app.session.jobs[1].result.lock().unwrap() = Some(Err(CANCELLED.into()));
         app.session.jobs[1].progress.cancel.store(true, Relaxed);
         *app.session.jobs[2].result.lock().unwrap() = Some(Ok(Default::default()));
+        // the worker failed on its own after Cancel was pressed: its error stays visible
+        *app.session.jobs[4].result.lock().unwrap() = Some(Err("internal error (see the crash log); the job was stopped".into()));
+        app.session.jobs[4].progress.cancel.store(true, Relaxed);
+        // the cancellation outcome without a request is no cancel of the user's
+        *app.session.jobs[5].result.lock().unwrap() = Some(Err(CANCELLED.into()));
         let views = job_views(&mut app);
         assert!(matches!(&views[0].phase, JobPhase::Failed(message) if message.contains("cancel")));
         assert_eq!(views[1].phase, JobPhase::Cancelled);
         assert_eq!(views[2].phase, JobPhase::Done);
         assert_eq!(views[3].phase, JobPhase::Running);
+        assert!(matches!(&views[4].phase, JobPhase::Failed(message) if message.contains("internal error")), "{:?}", views[4].phase);
+        assert!(matches!(&views[5].phase, JobPhase::Failed(_)), "{:?}", views[5].phase);
+    }
+
+    /// The running text's share and counts are one reading: a worker that moves on in between does not pair one
+    /// reading's share with another's counts.
+    #[test]
+    fn the_running_text_reads_its_share_from_its_counts() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let job = Job::new(0, "Job".into(), JobKind::Other);
+        job.progress.total.store(100, Relaxed);
+        job.progress.done.store(10, Relaxed);
+        app.session.jobs.push(job);
+        let views = job_views(&mut app);
+        assert!(views[0].detail.starts_with("10 %"), "{}", views[0].detail);
+        assert!(views[0].detail.contains("(10 / 100)"), "{}", views[0].detail);
     }
 }

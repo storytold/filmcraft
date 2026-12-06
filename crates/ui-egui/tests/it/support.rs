@@ -67,7 +67,12 @@ pub fn build(b: HarnessBuilder<FilmcraftApp>, app: FilmcraftApp) -> AppHarness {
 /// The app on `session`, listening on a control channel; returns the harness and the sender.
 pub fn launch(session: Session, b: HarnessBuilder<FilmcraftApp>) -> (AppHarness, Sender<ControlRequest>) {
     let (tx, rx) = channel();
-    (build(b, FilmcraftApp::new(session, &egui::Context::default()).with_control(rx)), tx)
+    // built on the harness's own context: what the app keeps of it (the theme store's repaint) wakes this harness
+    let harness = b.build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+    });
+    (harness, tx)
 }
 
 /// Run the first frames (theme and fonts installed) of a freshly built driver.

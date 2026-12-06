@@ -36,9 +36,16 @@ pub(crate) fn selection(app: &FilmcraftApp, clip: u64, layer: usize) -> Option<(
 }
 
 /// Set or clear the session from a control request.
+///
+/// The control channel names `caret` and `anchor` as UTF-8 byte offsets into the layer's text, as it
+/// always has; the editor keeps char offsets. [`control_offsets`] gives them back as bytes.
 pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     let mut edit: Option<GfxEdit> = serde_json::from_value(v.clone()).map_err(|e| format!("bad `gfxEdit`: {e}"))?;
     if let Some(edit) = &mut edit {
+        if let Some(text) = current_layer_text(&app.session, edit.clip, edit.layer) {
+            let chars = |byte: usize| text.char_indices().take_while(|(start, _)| *start < byte).count();
+            (edit.caret, edit.anchor) = (chars(edit.caret), chars(edit.anchor));
+        }
         let (uid, fingerprint) = current_layer_identity(&app.session, edit.clip, edit.layer).unwrap_or((0, 0));
         edit.uid = uid;
         edit.fingerprint = fingerprint;
@@ -47,6 +54,15 @@ pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), 
     }
     app.ui.gfx_edit = edit;
     Ok(())
+}
+
+/// The text session's `(caret, anchor)` as the control channel names them: UTF-8 byte offsets into
+/// the layer's text.
+pub(crate) fn control_offsets(app: &FilmcraftApp) -> Option<(usize, usize)> {
+    let edit = app.ui.gfx_edit.as_ref()?;
+    let text = current_layer_text(&app.session, edit.clip, edit.layer)?;
+    let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+    Some((byte(edit.caret), byte(edit.anchor)))
 }
 
 fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)> {

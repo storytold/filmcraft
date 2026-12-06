@@ -162,6 +162,7 @@ impl FilmcraftApp {
         self.playback.stopping_by_itself = Some(ctx.cumulative_frame_nr());
         self.stop();
         self.playback.stopping_by_itself = None;
+        self.playback.stop_end = None;
     }
 
     /// [`stop`](Self::stop) for a press or drag that moves the playhead (a scrub bar, a ruler).
@@ -355,7 +356,9 @@ impl FilmcraftApp {
         };
         let reverse_end = if exporting { lo } else { Tick::ZERO };
         if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
-            self.session.set_playhead(self.playback.rest_at.unwrap_or(end));
+            let rest = self.playback.rest_at;
+            self.session.set_playhead(rest.unwrap_or(end));
+            self.playback.stop_end = rest.is_none().then_some(end);
             self.stop_by_itself(ctx);
         } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end

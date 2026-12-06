@@ -80,9 +80,12 @@ impl FilmcraftApp {
 
     /// Write the workspaces to the data directory.
     pub fn set_workspaces(&mut self) -> Result<(), String> {
+        let mut prefs = dock::WorkspacePrefs::from_set(&self.workspaces);
+        if prefs.last.is_none() && self.workspaces.current().is_none() {
+            prefs.last = self.unrestored_layout.clone();
+        }
         match self.workspaces_path() {
             Some(p) => {
-                let mut prefs = dock::WorkspacePrefs::from_set(&self.workspaces);
                 // the set holds only the entries this version reads; the others stay in the file
                 prefs.keep_unreadable(&dock::WorkspacePrefs::load(&p));
                 prefs.save(&p).map_err(|e| format!("saving workspaces: {e}"))
@@ -190,8 +193,14 @@ impl FilmcraftApp {
         // the list opens the bins on the way down; the icon views go into the bin that holds the item
         let list = self.session.prefs.project_panel.view.mode == filmcraft_engine::project_panel::ViewMode::List;
         use crate::panels::project::ProjectKey;
+        // the project's own tab shows the item (an open bin tab would keep it out of view), and the
+        // item alone is selected: a bin selected before would come back beside it
+        self.ui.project_panel.active_tab = None;
+        self.ui.project_panel.selected_bin = None;
         let main = &mut self.ui.project_panel.main;
         if list {
+            // the list starts from the project's top, so the rows reach a bin beside the one shown
+            main.shown = None;
             for bin in bins {
                 main.expanded.set(&ProjectKey::Bin(bin), true);
             }
