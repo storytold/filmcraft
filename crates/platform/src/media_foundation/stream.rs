@@ -36,44 +36,49 @@ fn mf_transfer(t: Transfer) -> MFVideoTransferFunction {
 }
 
 /// Convert filmcraft_color::Primaries to Media Foundation MFVideoPrimaries.
-fn mf_primaries(p: Primaries) -> MFVideoPrimaries {
+/// `windows-rs` 0.62 has no Display P3 (D65) enumerator, so `P3D65` is omitted.
+fn mf_primaries(p: Primaries) -> Option<MFVideoPrimaries> {
     use filmcraft_color::Primaries::*;
     use windows::Win32::Media::MediaFoundation::{MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoPrimaries_SMPTE170M};
     match p {
-        Bt709 => MFVideoPrimaries_BT709,
-        Bt601_625 => MFVideoPrimaries_BT470_2_SysBG,
-        Bt601_525 => MFVideoPrimaries_SMPTE170M,
-        Bt2020 => MFVideoPrimaries_BT2020,
-        P3D65 => MFVideoPrimaries(13), // MFVideoPrimaries_Display_P3 (D65 white point)
+        Bt709 => Some(MFVideoPrimaries_BT709),
+        Bt601_625 => Some(MFVideoPrimaries_BT470_2_SysBG),
+        Bt601_525 => Some(MFVideoPrimaries_SMPTE170M),
+        Bt2020 => Some(MFVideoPrimaries_BT2020),
+        P3D65 => None,
     }
 }
 
 /// Convert filmcraft_color::Matrix to Media Foundation MFVideoTransferMatrix.
 fn mf_matrix(m: Matrix) -> MFVideoTransferMatrix {
     use filmcraft_color::Matrix::*;
+    use windows::Win32::Media::MediaFoundation::{MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10};
     match m {
-        Bt601 => MFVideoTransferMatrix(2),     // MFVideoTransferMatrix_BT601
-        Bt709 => MFVideoTransferMatrix(1),     // MFVideoTransferMatrix_BT709
-        Bt2020Ncl => MFVideoTransferMatrix(4), // MFVideoTransferMatrix_BT2020_10
+        Bt601 => MFVideoTransferMatrix_BT601,
+        Bt709 => MFVideoTransferMatrix_BT709,
+        Bt2020Ncl => MFVideoTransferMatrix_BT2020_10,
     }
 }
 
 /// Convert filmcraft_color::Range to Media Foundation MFNominalRange.
 fn mf_nominal_range(r: Range) -> MFNominalRange {
+    use windows::Win32::Media::MediaFoundation::{MFNominalRange_0_255, MFNominalRange_16_235};
     match r {
-        Range::Limited => MFNominalRange(2), // MFNominalRange_16_235
-        Range::Full => MFNominalRange(1),    // MFNominalRange_0_255
+        Range::Limited => MFNominalRange_16_235,
+        Range::Full => MFNominalRange_0_255,
     }
 }
 
 /// Build the color metadata attributes for the Media Foundation input type.
 fn color_attrs(color: &ColorInfo) -> Vec<(GUID, Attr)> {
-    vec![
-        (MF_MT_VIDEO_PRIMARIES, Attr::U32(mf_primaries(color.primaries).0 as u32)),
-        (MF_MT_TRANSFER_FUNCTION, Attr::U32(mf_transfer(color.transfer).0 as u32)),
-        (MF_MT_YUV_MATRIX, Attr::U32(mf_matrix(color.matrix).0 as u32)),
-        (MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(mf_nominal_range(color.range).0 as u32)),
-    ]
+    let mut attrs = Vec::with_capacity(4);
+    if let Some(p) = mf_primaries(color.primaries) {
+        attrs.push((MF_MT_VIDEO_PRIMARIES, Attr::U32(p.0 as u32)));
+    }
+    attrs.push((MF_MT_TRANSFER_FUNCTION, Attr::U32(mf_transfer(color.transfer).0 as u32)));
+    attrs.push((MF_MT_YUV_MATRIX, Attr::U32(mf_matrix(color.matrix).0 as u32)));
+    attrs.push((MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(mf_nominal_range(color.range).0 as u32)));
+    attrs
 }
 
 /// Largest picture the backend takes (as the VideoToolbox one).
@@ -410,77 +415,65 @@ mod tests {
     }
 
     #[test]
-    fn color_attrs_rec709_limited() {
-        let color = filmcraft_color::ColorInfo::REC709;
-        let attrs = color_attrs(&color);
-        assert_eq!(attrs.len(), 4);
-        // Check all 4 attributes are present
-        let primaries = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES).unwrap();
-        let transfer = attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION).unwrap();
-        let matrix = attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX).unwrap();
-        let nominal = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE).unwrap();
-        use windows::Win32::Media::MediaFoundation::{MFVideoPrimaries_BT709, MFVideoTransFunc_709};
-        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(MFVideoPrimaries_BT709.0 as u32)));
-        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(MFVideoTransFunc_709.0 as u32)));
-        // BT.709 matrix = 1
-        assert_eq!(matrix, &(MF_MT_YUV_MATRIX, Attr::U32(1)));
-        // Limited range = 2
-        assert_eq!(nominal, &(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(2)));
-    }
-
-    #[test]
-    fn color_attrs_rec2100_pq() {
-        let color = filmcraft_color::ColorInfo {
-            primaries: filmcraft_color::Primaries::Bt2020,
-            transfer: filmcraft_color::Transfer::Pq,
-            matrix: filmcraft_color::Matrix::Bt2020Ncl,
-            range: filmcraft_color::Range::Limited,
+    fn color_attrs_maps_all_color_spaces_and_omits_p3d65_primaries() {
+        use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
+        use windows::Win32::Media::MediaFoundation::{
+            MFNominalRange_0_255, MFNominalRange_16_235, MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020,
+            MFVideoPrimaries_SMPTE170M, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransFunc_sRGB, MFVideoTransferMatrix_BT601,
+            MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
         };
-        let attrs = color_attrs(&color);
-        let primaries = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES).unwrap();
-        let transfer = attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION).unwrap();
-        let matrix = attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX).unwrap();
-        let nominal = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE).unwrap();
-        // BT.2020 primaries = 9
-        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(9)));
-        // PQ transfer = 15
-        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(15)));
-        // BT.2020 matrix = 4
-        assert_eq!(matrix, &(MF_MT_YUV_MATRIX, Attr::U32(4)));
-        // Limited range = 2
-        assert_eq!(nominal, &(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(2)));
-    }
-
-    #[test]
-    fn color_attrs_rec2100_hlg() {
-        let color = filmcraft_color::ColorInfo {
-            primaries: filmcraft_color::Primaries::Bt2020,
-            transfer: filmcraft_color::Transfer::Hlg,
-            matrix: filmcraft_color::Matrix::Bt2020Ncl,
-            range: filmcraft_color::Range::Limited,
-        };
-        let attrs = color_attrs(&color);
-        let primaries = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES).unwrap();
-        let transfer = attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION).unwrap();
-        let matrix = attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX).unwrap();
-        let nominal = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE).unwrap();
-        // BT.2020 primaries = 9
-        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(9)));
-        // HLG transfer = 16
-        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(16)));
-        // BT.2020 matrix = 4
-        assert_eq!(matrix, &(MF_MT_YUV_MATRIX, Attr::U32(4)));
-        // Limited range = 2
-        assert_eq!(nominal, &(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(2)));
-    }
-
-    #[test]
-    fn color_attrs_full_range() {
-        let color = filmcraft_color::ColorInfo { range: filmcraft_color::Range::Full, ..filmcraft_color::ColorInfo::REC709 };
-        let attrs = color_attrs(&color);
-        let nominal = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE).unwrap();
-        // Full range = 1
-        assert_eq!(nominal, &(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(1)));
+        let cases = [
+            (
+                ColorInfo::REC709,
+                Some(MFVideoPrimaries_BT709.0 as u32),
+                MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT709.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt2020, transfer: Transfer::Pq, matrix: Matrix::Bt2020Ncl, range: Range::Limited },
+                Some(MFVideoPrimaries_BT2020.0 as u32),
+                MFVideoTransFunc_2084.0 as u32,
+                MFVideoTransferMatrix_BT2020_10.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt2020, transfer: Transfer::Hlg, matrix: Matrix::Bt2020Ncl, range: Range::Limited },
+                Some(MFVideoPrimaries_BT2020.0 as u32),
+                MFVideoTransFunc_HLG.0 as u32,
+                MFVideoTransferMatrix_BT2020_10.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt601_525, transfer: Transfer::Bt709, matrix: Matrix::Bt601, range: Range::Limited },
+                Some(MFVideoPrimaries_SMPTE170M.0 as u32),
+                MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT601.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt601_625, transfer: Transfer::Bt709, matrix: Matrix::Bt601, range: Range::Full },
+                Some(MFVideoPrimaries_BT470_2_SysBG.0 as u32),
+                MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT601.0 as u32,
+                MFNominalRange_0_255.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::P3D65, transfer: Transfer::Srgb, matrix: Matrix::Bt709, range: Range::Full },
+                None,
+                MFVideoTransFunc_sRGB.0 as u32,
+                MFVideoTransferMatrix_BT709.0 as u32,
+                MFNominalRange_0_255.0 as u32,
+            ),
+        ];
+        for (color, exp_prim, exp_tr, exp_mat, exp_rng) in cases {
+            let attrs = color_attrs(&color);
+            let prim = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES).map(|(_, v)| v);
+            assert_eq!(prim, exp_prim.map(Attr::U32).as_ref(), "{color:?}");
+            assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION), Some(&(MF_MT_TRANSFER_FUNCTION, Attr::U32(exp_tr))), "{color:?}");
+            assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX), Some(&(MF_MT_YUV_MATRIX, Attr::U32(exp_mat))), "{color:?}");
+            assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE), Some(&(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(exp_rng))), "{color:?}");
+        }
     }
 
     #[test]
