@@ -325,3 +325,104 @@ fn speed_up_with_ripple_on_a_split_edit_moves_a_sync_locked_track_with_the_marke
         assert_eq!((range(&s, later).0, marker), (f(76), Some(f(76))), "the V2 clip and its marker move together, sound picked: {pick_sound}");
     }
 }
+
+/// A pair and two unlinked clips on V2, which has Sync Lock on: `split` makes the pair's sound run
+/// 12 frames past its picture (48–96 and 48–108), `long` puts CodeRabbit's single 100-frame clip at
+/// 0 with its sound running to 112 instead of the three 48-frame clips. Returns the picture, its
+/// sound and the V2 clips, in the order given.
+fn pair_with_v2(s: &mut Session, split: bool, long: bool, v2: &[(i64, i64)]) -> (ClipId, ClipId, Vec<ClipId>) {
+    let (picture, sound) = if long {
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Speed", "video": 2, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": item.0, "frame": 0, "sourceIn": 0, "duration": rate.tick_of(100).0})).unwrap();
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id)
+    } else {
+        let [_, pair, _] = three_clips_on(s, 2);
+        pair
+    };
+    if split || long {
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        if !long {
+            let sound3 = s.active_sequence().unwrap().audio_tracks[0].items[2].id;
+            s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+        }
+        s.execute("timeline.trim", json!({"clip": sound.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    }
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let mut placed = Vec::new();
+    for (a, b) in v2 {
+        let before: Vec<ClipId> = s.active_sequence().unwrap().video_tracks[1].items.iter().map(|i| i.id).collect();
+        s.execute(
+            "timeline.place",
+            json!({"item": item.0, "frame": a, "track": "V2", "audio": false, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(b - a).0}),
+        )
+        .unwrap();
+        placed.push(s.active_sequence().unwrap().video_tracks[1].items.iter().map(|i| i.id).find(|i| !before.contains(i)).unwrap());
+    }
+    assert!(s.active_sequence().unwrap().video_tracks[1].sync_lock, "V2 has Sync Lock on");
+    (picture, sound, placed)
+}
+
+/// A ripple speed-up with an unlinked clip on sync-locked V2 across the stretch the pair's tail
+/// closes refuses with a sync-lock conflict, as a ripple trim does, whichever clip of the pair is
+/// picked. The V2 clip stayed put while the clip after it moved past it (CodeRabbit's case and a
+/// pair without a split edit), or the edit failed with a bare overlap error.
+#[test]
+fn speed_up_with_ripple_is_refused_when_a_sync_locked_clip_crosses_the_closing_stretch() {
+    let cases = [
+        ("one 100-frame clip, sound to 112", false, true, [(80, 105), (110, 120)]),
+        ("a pair without a split edit", false, false, [(90, 100), (100, 110)]),
+        ("a split edit", true, false, [(90, 100), (100, 110)]),
+        ("a split edit, the later clip landing on the earlier", true, false, [(80, 105), (110, 120)]),
+    ];
+    for (name, split, long, v2) in cases {
+        for pick_sound in [false, true] {
+            let mut s = Session::default();
+            let (picture, sound, _) = pair_with_v2(&mut s, split, long, &v2);
+            s.state.ripple_sequence_markers = true;
+            let before = s.project.clone();
+            let pick = if pick_sound { sound } else { picture };
+            let e = s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap_err();
+            let label = format!("{name}, sound picked: {pick_sound}");
+            assert!(e.to_string().contains("would break sync: V2 is sync-locked"), "{label}: {e}");
+            assert_eq!(*s.project, *before, "{label}: a refused edit changes nothing");
+        }
+    }
+}
+
+/// A clip on sync-locked V2 that ends where the closing stretch starts is not in the way: the
+/// speed-up goes ahead and the later V2 clip moves back with the next picture.
+#[test]
+fn speed_up_with_ripple_goes_ahead_when_a_sync_locked_clip_ends_before_the_stretch() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let (picture, sound, v2) = pair_with_v2(&mut s, true, false, &[(40, 72), (100, 110)]);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        let pick = if pick_sound { sound } else { picture };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        assert_eq!((range(&s, v2[0]), range(&s, v2[1]).0), ((f(40), f(72)), f(76)), "sound picked: {pick_sound}");
+    }
+}
+
+/// A ripple slow-down closes nothing, so a clip on sync-locked V2 across the pair's old end stays
+/// put and the later V2 clip moves on by the pair's added length.
+#[test]
+fn slow_down_with_ripple_leaves_a_sync_locked_clip_across_the_old_end() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let (picture, sound, v2) = pair_with_v2(&mut s, false, false, &[(90, 100), (100, 110)]);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        let pick = if pick_sound { sound } else { picture };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 50, "ripple": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        assert_eq!((range(&s, v2[0]).0, range(&s, v2[1]).0), (f(90), f(148)), "sound picked: {pick_sound}");
+    }
+}
