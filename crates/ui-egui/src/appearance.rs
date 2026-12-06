@@ -230,6 +230,18 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::display::StatusCardTitleSize::new(143));
     // Production's job status read 'Exporting… 40%' before its bar, then the cancel cross.
     env.values.set(craft::ui::bars::StatusProgressLayout::Caption);
+    // Production's menus set a row's shortcut at its label's size, as a native menu does.
+    env.values.set(craft::ui::menu::MenuShortcutType::Label);
+    // Its pick lists headed a group with a muted caption, as its menus did.
+    env.values.set(craft::ui::pickers::PickListHeading::Caption);
+    // A dialog's paragraphs ran across the width other content gave the dialog, not the line length.
+    env.values.set(craft::ui::layout::ParagraphSpan::Column);
+    // Its panel menus named what a command acts on: Undock Panel, Close Panel Group.
+    env.values.set(craft::ui::docking::DockCommandNames::Panel);
+    // A collapsible section's automation key names its disclosure, the part a click toggles.
+    env.values.set(craft::ui::sections::SectionKeyOn::Disclosure);
+    // The update dialog's head: the app's mark beside both lines, and "v1 to v2".
+    env.values.set(craft::update::stack_dialogs::UpdateHeadLook::Thumbnail);
     env
 }
 

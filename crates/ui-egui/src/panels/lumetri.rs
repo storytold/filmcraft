@@ -66,6 +66,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let Some((clip, it)) = selected(app) else {
         craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
             .layout(craft::ui::notices::NoticeLayout::Centred)
+            .sizing(craft::ui::contract::Sizing::Fill)
             .show(ui);
         return;
     };
