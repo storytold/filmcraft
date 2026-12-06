@@ -112,3 +112,25 @@ fn a_reset_that_cannot_be_saved_says_why_and_keeps_the_button() {
     assert!(d.app().graphics_notice.as_ref().is_some_and(|n| !n.reset_done));
     assert!(d.ids().iter().any(|i| i == "graphics.notice.reset"));
 }
+
+/// Three newer sticky cards drop the notice's card for the window's card limit: that is no close, so Use Default
+/// Graphics comes back once a card leaves, and the repost drops none of the others.
+#[test]
+fn a_dropped_notice_comes_back_when_there_is_room() {
+    use craft::ui::runtime::env::WindowKey;
+    use craft::ui::runtime::toast::{self, Toast};
+    let notice = GraphicsNotice::new("software rendering".to_string(), Arc::new(|| Ok(())));
+    let mut d = Driver::new(Some(notice));
+    assert!(d.ids().iter().any(|i| i == "graphics.notice.reset"));
+    let ctx = d.harness.ctx.clone();
+    let others: Vec<_> = (0..3).map(|n| toast::post(&ctx, &WindowKey::main(), Toast::new(format!("other {n}")).timeout(None))).collect();
+    d.frames(3);
+    assert!(!d.ids().iter().any(|i| i == "graphics.notice.reset"), "the limit dropped the card");
+    assert!(d.app().graphics_notice.as_ref().is_some_and(|n| !n.closed), "a drop is no close");
+    assert_eq!(toast::cards(&ctx, &WindowKey::main()).len(), 3, "no repost while the window is full");
+    toast::dismiss(&ctx, others[0]);
+    d.frames(3);
+    assert!(d.ids().iter().any(|i| i == "graphics.notice.reset"), "the action is offered again");
+    let ids: Vec<_> = toast::cards(&ctx, &WindowKey::main()).into_iter().map(|card| card.id).collect();
+    assert!(others[1..].iter().all(|id| ids.contains(id)), "the repost dropped no other card");
+}

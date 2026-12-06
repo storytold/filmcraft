@@ -25,12 +25,15 @@ pub struct GraphicsNotice {
     pub closed: bool,
     /// The card the notice center shows, while one is posted.
     posted: Option<ToastId>,
+    /// The window's card limit dropped the card: it is posted again once there is room, so Use
+    /// Default Graphics stays reachable.
+    dropped: bool,
 }
 
 impl GraphicsNotice {
     /// The notice for the fallback mode named `label`, whose Use Default Graphics runs `reset`.
     pub fn new(label: String, reset: ResetFn) -> Self {
-        Self { mode: label, reset, reset_done: false, closed: false, posted: None }
+        Self { mode: label, reset, reset_done: false, closed: false, posted: None, dropped: false }
     }
 
     /// Use Default Graphics: save the default mode for the next start.
@@ -58,7 +61,8 @@ impl GraphicsNotice {
 }
 
 /// Acts on the ends the one `NoticeCenter` reported this pass, for the notice's own `ToastId`
-/// only: `Action` resets and posts again, `Closed`, `Expired` and `Dropped` close it. A failed
+/// only: `Action` resets and posts again, `Closed` and `Expired` close it, and a card the window's
+/// limit `Dropped` (no choice of the user's) is posted again once there is room. A failed
 /// reset shows its reason in the status line and keeps the action. `NoticeCenter::show` hands each
 /// end over once (`toast::end` removes it), so a second pass of the frame acts on nothing again.
 pub(crate) fn ends(app: &mut FilmcraftApp, ctx: &egui::Context, ends: &[NoticeEnd]) {
@@ -75,7 +79,12 @@ pub(crate) fn ends(app: &mut FilmcraftApp, ctx: &egui::Context, ends: &[NoticeEn
                 notice.post(ctx);
                 return;
             }
-            NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Dropped(ended) | NoticeEnd::Silenced { id: ended, .. } if *ended == id => {
+            NoticeEnd::Dropped(ended) if *ended == id => {
+                notice.posted = None;
+                notice.dropped = true;
+                return;
+            }
+            NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Silenced { id: ended, .. } if *ended == id => {
                 notice.posted = None;
                 notice.closed = true;
                 return;
@@ -104,12 +113,14 @@ pub(crate) fn retranslate(app: &mut FilmcraftApp, ctx: &egui::Context) {
     notice.post(ctx);
 }
 
-/// Posts the notice once, while it is neither posted nor closed. The card stays until it is
-/// closed; [`ends`] acts on how it ended.
+/// Posts the notice while it is neither posted nor closed: once, and after the window's card limit
+/// dropped it, again once a card left (a repost never drops another card). The card stays until it
+/// is closed; [`ends`] acts on how it ended.
 pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(notice) = app.graphics_notice.as_mut() else { return };
-    if notice.closed || notice.posted.is_some() {
+    if notice.closed || notice.posted.is_some() || (notice.dropped && !crate::notices::has_room(ctx)) {
         return;
     }
+    notice.dropped = false;
     notice.post(ctx);
 }
