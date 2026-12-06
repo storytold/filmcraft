@@ -31,6 +31,7 @@ impl FilmcraftApp {
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
         let ime_document_epoch = session.document_epoch;
+        let timeline_document_epoch = session.document_epoch;
         let ime_active_sequence = session.state.active_sequence;
         Self {
             session,
@@ -67,8 +68,6 @@ impl FilmcraftApp {
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             control_rx: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            agents: Default::default(),
             control_notice: None,
             control_status: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
@@ -86,7 +85,6 @@ impl FilmcraftApp {
             synthetic_pending_step: None,
             synthetic_step_offered: false,
             synthetic_modifiers_offered: false,
-            synthetic_pass: false,
             pasted_image: None,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
@@ -115,6 +113,7 @@ impl FilmcraftApp {
             last_timeline_width: 1000.0,
             last_timeline_center_x: 500.0,
             timeline_view_of: None,
+            timeline_view_document_epoch: timeline_document_epoch,
             pending_timeline_drop: None,
             clip_mismatch: None,
             file_drag_hover: None,
@@ -391,11 +390,7 @@ impl FilmcraftApp {
         // Only an actual pass counts toward screenshot settlement; hidden logic ticks do not draw.
         self.timeline_still = if self.ui.timeline.animating() { 0 } else { self.timeline_still.saturating_add(1) };
         // This is a real UI pass: the one synthetic step offered to raw_input_hook has been fed to
-        // egui now. A hidden logic tick never reaches this point and keeps it pending. Later passes
-        // of the same frame get no new events, so they keep the first pass's answer.
-        if ctx.current_pass_index() == 0 {
-            self.synthetic_pass = self.control_input_only || (self.synthetic_pending_step.is_some() && self.synthetic_step_offered);
-        }
+        // egui now. A hidden logic tick never reaches this point and keeps it pending.
         self.synthetic_pending_step = None;
         self.synthetic_step_offered = false;
         self.synthetic_modifiers_offered = false;
