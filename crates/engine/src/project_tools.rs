@@ -675,6 +675,8 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
+    let fence_arc = s.project_file_fence.clone();
+    let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let name = str_p(p, "name").unwrap_or("Untitled").to_string();
     proj.name = name.clone();
     proj.root.name = name;
@@ -686,6 +688,12 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     s.state = Session::default().state;
     s.state.active_sequence = s.project.sequences().next().map(|i| i.id);
     s.state.open_sequences = s.state.active_sequence.into_iter().collect();
+    if let Some(view) = loaded.view {
+        s.state.timeline_ui = view.timeline_ui.clone().checked();
+        if s.prefs.timeline.restore_open_sequences {
+            s.restore_project_view(view);
+        }
+    }
     if s.path.take().is_some() {
         s.previews.reset_temp();
     }
@@ -694,6 +702,11 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     s.media.add_stored(&s.project, Some(path.as_str()));
     s.revision += 1;
     s.saved_revision = s.revision;
+    s.saved_view_epoch = s.view_epoch;
+    fence.revision = s.revision;
+    fence.view_epoch = s.view_epoch;
+    fence.path.clone_from(&s.path);
+    fence.fingerprint = None;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });
     if let Some(q) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(q));
@@ -1135,7 +1148,7 @@ fn edit_original(s: &mut Session, p: &Value) -> Result<Value> {
             paths.push(path.to_string());
         }
     }
-    // the files as media access resolves them: a stored path it refuses is not handed to the system
+    // The files as media access resolves them: a stored path it refuses is not handed to the system.
     let paths = paths
         .iter()
         .map(|path| s.media.follow(path).map_err(|why| bad("edit.editOriginal", format!("{path} is not opened: {why}"))))
@@ -1210,7 +1223,8 @@ fn update_metadata(s: &mut Session, p: &Value) -> Result<Value> {
     for id in targets(s, p) {
         let Some(it) = s.project.item(id) else { continue };
         let Some(path) = media_of(&s.project, id).and_then(|(_, m)| file_path(m)) else { continue };
-        // the media file as media access resolves it: a refused stored path gets no sidecar written beside it
+        // Resolve through media access before writing beside the media file. A refused stored path
+        // must not cause a sidecar write at an arbitrary URL-like path.
         let file = match s.media.follow(path) {
             Ok(file) => file,
             Err(why) => {
