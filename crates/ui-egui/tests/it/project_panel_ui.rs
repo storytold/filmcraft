@@ -810,6 +810,80 @@ fn file_dialog_import_uses_shown_bin_unless_explicit() {
 }
 
 #[test]
+fn choosing_a_project_in_the_import_dialog_adds_its_sequence_to_the_current_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+
+    let mut app = FilmcraftApp::new(Session::default());
+    let bin = app.session.execute("file.newBin", json!({"name":"Selects"})).unwrap()["bin"].as_u64().unwrap();
+    let name = app.session.project.name.clone();
+    app.ui.project_panel.bin = Some(bin);
+    app.hooks.pick_files = Some(Box::new(move |exts| {
+        assert!(exts.contains(&"fcproj"));
+        vec![path.to_string_lossy().into_owned()]
+    }));
+    let result = app.file_dialog("file.import", &json!({})).unwrap();
+    let sequence = ItemId(result["sequences"][0].as_u64().unwrap());
+    assert_eq!(app.session.project.item(sequence).unwrap().name, "Reusable cut");
+    assert_eq!(app.session.project.root.parent_of(sequence).unwrap().0, bin);
+    assert_eq!(app.session.project.name, name);
+    assert!(app.session.path.is_none());
+}
+
+#[test]
+fn media_browser_project_menu_imports_into_the_shown_project_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut d = Driver::with(Session::default());
+    let bin = d.exec("file.newBin", json!({"name":"Selects"}))["bin"].as_u64().unwrap();
+    d.ok("ui.set", json!({"projectPanel":{"bin":bin}}));
+    d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
+    d.wait_for("mediaBrowser.entry.Reusable.fcproj");
+    d.click("mediaBrowser.entry.Reusable.fcproj");
+    d.click("panel.menu.MediaBrowser");
+    d.ok("ui.scroll", json!({"id":"panel.menu.scroll","dy":-1200}));
+    d.frames(4);
+    d.click("mediaBrowser.menu.import");
+    let project = &d.app().session.project;
+    let sequence = project.sequences().find(|sequence| sequence.name == "Reusable cut").unwrap();
+    assert_eq!(project.root.parent_of(sequence.id).unwrap().0, bin);
+}
+
+#[test]
+fn dragging_a_project_file_from_the_media_browser_leaves_the_project_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut d = Driver::with(demo_session());
+    d.ok("ui.set", json!({"workspace":"Editing"}));
+    d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
+    d.wait_for("mediaBrowser.entry.Reusable.fcproj");
+    let before = d.app().session.project.items.len();
+    let entry = d.rect("mediaBrowser.entry.Reusable.fcproj");
+    let timeline = d.rect("panel.Timeline");
+    d.ok(
+        "ui.drag",
+        json!({
+            "from":{"x":entry[0] + 40.0,"y":entry[1] + entry[3] / 2.0},
+            "to":{"x":timeline[0] + timeline[2] * 0.6,"y":timeline[1] + timeline[3] * 0.75},
+            "steps":20
+        }),
+    );
+    d.frames(6);
+    assert_eq!(d.app().session.project.items.len(), before);
+}
+
+#[test]
 fn media_browser_navigation_import_and_columns() {
     let dir = media_dir("nav");
     let d0 = dir.to_string_lossy().to_string();
@@ -1377,6 +1451,24 @@ fn escape_takes_back_a_media_browser_drag() {
     assert_eq!(d.app().session.project.items.len(), n0, "the import was taken back");
     assert_eq!(d.app().session.project.to_json(), before, "nothing was placed on the Timeline");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metadata_columns_keep_distinct_headers_and_sort_targets() {
+    let mut d = project_driver();
+    let (bin, items) = d.footage();
+    d.exec("metadata.set", json!({"item": items[0], "fields": {"metadata:Name": "Camera name", "metadata:scene": "lower", "metadata:Scene": "upper"}}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.exec("project.columns.set", json!({"columns": ["Name", {"name": "metadata:Name", "width": 190}, "Scene", {"name": "metadata:scene", "width": 180}]}));
+    d.frames(3);
+    d.click(&format!("project.bin.{bin}.toggle"));
+    d.frames(3);
+    for c in ["Name", "metadata:Name", "Scene", "metadata:scene"] {
+        assert!(d.has(&format!("project.list.header.{c}")), "{c}");
+    }
+    d.click("project.list.header.metadata:scene");
+    assert_eq!(d.app().session.prefs.project_panel.view.sort.column, "metadata:scene");
+    d.snapshot("project-metadata-identities", Some("panel.Project"));
 }
 
 /// A clip dragged onto the New Item button makes a sequence from it, as File ▸ New ▸ Sequence

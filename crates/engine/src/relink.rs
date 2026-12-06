@@ -106,9 +106,13 @@ fn split_ext(name: &str) -> (&str, &str) {
 /// Every media item whose file is missing (or that was made offline), in project order. A
 /// stored path the media pool does not follow ([`MediaPool::follow`]) counts as missing.
 pub fn scan(p: &Project, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
+    scan_items(p.items.values(), pool, services)
+}
+
+pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_project::ProjectItem>, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
     let exists = |path: &str| pool.follow(path).is_ok_and(|file| services.file_size(&file).is_ok());
     let mut out = Vec::new();
-    for it in p.items.values() {
+    for it in items {
         let ItemKind::Media(m) = &it.kind else { continue };
         let MediaRef::File { path } = &m.media else { continue };
         let status = if m.offline {
@@ -398,7 +402,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         s.media.allow(&p.cand.path);
     }
     for (item, path, src) in sources {
-        s.media.insert_file(item, &path, src);
+        let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
+        s.media.insert_reopened_file(item, &path, src, raw);
     }
     let gone: Vec<ItemId> = plans.iter().map(|p| p.item).collect();
     s.offline.missing.retain(|i| !gone.contains(i));
