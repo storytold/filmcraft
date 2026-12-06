@@ -62,9 +62,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     "makeOffline",
                     tl!("Make Offline"),
                     vec![
-                        Param::read_only_text(
+                        // The question is the dialog's content, in body text as production's, not a muted note.
+                        Param::content_line(
                             "count",
-                            "",
                             tlf!("Make {n} selected clip(s) offline. Their clips show the offline slate until you link them again.", n = count),
                         )
                         .full_width(),
@@ -155,6 +155,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 rows.extend(sequences.iter().map(|(id, name)| Param::new(format!("seq.{id}"), name.clone(), ParamKind::bool(Some(*id) == active))));
                 let presets = filmcraft_engine::proxies::PRESETS.iter().filter(|p| !p.proxy).map(|p| (p.id.to_string(), p.label.into())).collect();
                 rows.extend([
+                    Param::separator("resultRule"),
                     Param::section(tl!("Resulting Project")),
                     Param::new(
                         "mode",
@@ -170,6 +171,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Param::new("preset", "", ParamKind::radio(presets, Some("prores_lt".into())))
                         .under_option("consolidate")
                         .visible_when("mode", "consolidate"),
+                    Param::separator("optionsRule"),
                     Param::section(tl!("Options")),
                     Param::new("excludeUnused", tl!("Exclude Unused Clips"), ParamKind::bool(true)),
                     Param::new("handles", tl!("Include Handles"), ParamKind::int(Some(0), Some(600), 30))
@@ -177,6 +179,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         .enabled_when("mode", "consolidate"),
                     Param::new("includeProxies", tl!("Include Proxies"), ParamKind::bool(true)).enabled_when("mode", "collect"),
                     Param::new("includePreviews", tl!("Include Preview Files"), ParamKind::bool(false)),
+                    Param::separator("destinationRule"),
                     Param::section(tl!("Destination Path")),
                     Param::new("destination", tl!("Destination"), ParamKind::text(dest.clone()))
                         .browse(craft::ui::runtime::requests::PathKind::Folder)

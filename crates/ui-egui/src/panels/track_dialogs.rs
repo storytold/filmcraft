@@ -62,6 +62,8 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut params = Vec::new();
     for (kind, title, tracks) in groups {
         params.push(Param::section(title));
+        // Production framed each group's rows in a box under its heading.
+        params.push(Param::framed(""));
         let amount = if kind == "submix" { 0 } else { 1 };
         params.push(Param::new(format!("{kind}.amount"), tl!("Amount"), ParamKind::int(Some(0), Some(99), amount)));
         // Placement n means n existing tracks precede the new tracks: 0 is before the first,
@@ -79,6 +81,7 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
             params.push(Param::new(format!("{kind}.type"), tl!("Track type"), ParamKind::choice(options, Some(first.0.into()))));
         }
     }
+    params.push(Param::section_end("groupsEnd"));
     let form = HostedParamDialog::command(ctx, "addTracks", DialogFields::new(), move |fields| {
         ParamDialog::command("addTracks", tl!("Add Tracks"), params.clone()).values(Bind::bound(fields))
     });
@@ -106,7 +109,8 @@ pub(crate) fn open_delete(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let name = format!("{prefix}{index}");
             (name.clone(), name.into())
         }));
-        params.push(Param::new(format!("{kind}.target"), "", ParamKind::choice(options, Some("empty".into()))).enabled_when(kind, true));
+        // Production indented each choice under its check box's label.
+        params.push(Param::new(format!("{kind}.target"), "", ParamKind::choice(options, Some("empty".into()))).enabled_when(kind, true).under_row(kind));
     }
     let form = HostedParamDialog::command(ctx, "deleteTracks", DialogFields::new(), move |fields| {
         let ready = ["video", "audio", "captions"].iter().any(|kind| fields.bool(kind).unwrap_or(false));

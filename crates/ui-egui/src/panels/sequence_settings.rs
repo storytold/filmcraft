@@ -308,6 +308,8 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             // Production lists every rate in the open Timebase list (q841).
             .lists_every_option(),
             Param::section(tl!("Video")),
+            // Production framed each group's rows in a box under its heading.
+            Param::framed(""),
             // Production's frame size: "[1920] horizontal [1080] vertical 16:9", the words after the bare numbers.
             Param::new("width", tl!("Frame Size"), ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.width))),
             Param::content_line("width.label", tl!("horizontal")).beside_previous(),
@@ -320,6 +322,7 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             fixed("fields", tl!("Fields"), tl!("No Fields (Progressive Scan)").into()),
             Param::new("videoDisplay", tl!("Display Format"), ParamKind::choice(formats, None)),
             Param::section(tl!("Audio")),
+            Param::framed(""),
             Param::new(
                 "channelFormat",
                 tl!("Channel Format"),
@@ -333,6 +336,7 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             ),
             fixed("audioDisplay", tl!("Display Format"), if audio_samples { tl!("Audio Samples") } else { tl!("Milliseconds") }.into()),
             Param::section(tl!("Video Previews")),
+            Param::framed(""),
             // Configure… and Reset sit after their rows' values, disabled with the rows: FilmCraft has no
             // preview codec options to configure nor a preview size apart from the frame size to reset.
             fixed("previewFormat", tl!("Preview File Format"), "QuickTime".into()).action("configurePreview", tl!("Configure…")),
@@ -343,6 +347,7 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             // Production set the two preview checks on one row.
             Param::new("maxRenderQuality", tl!("Maximum Render Quality"), ParamKind::bool(build_cur.max_render_quality)).beside_previous(),
             Param::new("linearColor", tl!("Composite in Linear Color"), ParamKind::bool(true)).disabled().tooltip(t(LINEAR).to_string()),
+            Param::section_end("previewsEnd"),
         ];
         let mut tabs = vec![ParamTab::new(tl!("General"), general).key("general")];
         if new_sequence {
