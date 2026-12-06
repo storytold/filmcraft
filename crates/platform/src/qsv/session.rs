@@ -264,9 +264,10 @@ impl QsvSession {
     pub fn new(config: Config) -> Result<Self, String> {
         ensure_com()?;
         let gpu = IntelGpu::shared()?;
-        // The first P010 encode fault was observed on device 0x5917. Session creation succeeded.
-        if gpu.info.device_id == 0x5917 && config.codec == Codec::Hevc && config.ten_bit {
-            return Err("Intel UHD 620 HEVC Main 10 is disabled because the driver can crash during encoding".into());
+        // Guard against driver access violation during P010 encode on Skylake/Kaby Lake GPUs (observed on 0x5917).
+        let is_skylake_or_kaby_lake = matches!(gpu.info.device_id, 0x1900..=0x193F | 0x5900..=0x593F);
+        if is_skylake_or_kaby_lake && config.codec == Codec::Hevc && config.ten_bit {
+            return Err(format!("Intel GPU (0x{:04x}) HEVC Main 10 is disabled because older drivers can crash during encoding", gpu.info.device_id));
         }
         let mf_api = api()?;
 
