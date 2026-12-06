@@ -6,12 +6,15 @@ use std::cell::RefCell;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::menu::MenuBarUi;
+use craft::theme::variant::Tone;
+use craft::theme::{CustomVariant, Emphasis, RadiusStep, Tokens, VariantLook};
+use craft::ui::buttons::button::ButtonStyleKey;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{BodyCx, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{Title, TitleBar, TitleCentre};
-use craft::ui::style::{TypeRole, Variant};
+use craft::ui::style::{GlyphRole, TypeRole, Variant};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
 use crate::FilmcraftApp;
@@ -46,6 +49,13 @@ fn mode_key(mode: Mode) -> &'static str {
         Mode::Edit => "edit",
         Mode::Export => "export",
     }
+}
+
+/// Production's Discord button: the solid accent face as a full pill, apart from the app's squarer buttons.
+const DISCORD_PILL: CustomVariant = CustomVariant::new::<ButtonStyleKey>("filmcraft.discord-pill", discord_pill);
+
+fn discord_pill(tokens: &Tokens) -> VariantLook {
+    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Full)
 }
 
 /// Draws the header in the title slot: Home, the mode tabs and the menus at the start, the
@@ -104,7 +114,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             // Community: a labelled Discord button, always one click away.
             let discord = Button::new("Discord")
                 .icon(IconId::new("chat"))
-                .variant(Variant::PRIMARY)
+                .variant(Variant::Custom(DISCORD_PILL))
                 .tooltip(tl!("Join the ArtCraft Discord (discord.gg/artcraft)").to_string())
                 .automation_key("header.discord")
                 .show(ui);
@@ -132,7 +142,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 _ => ("moon", tl!("Dark")),
             };
             let tip = format!("{}: {mode}", tl!("Appearance Mode"));
-            let appearance = IconButton::new(IconId::new(icon)).label(tip.clone()).tooltip(tip).automation_key("header.appearance").show(ui);
+            let appearance =
+                IconButton::new(IconId::new(icon)).label(tip.clone()).tooltip(tip).glyphs(GlyphRole::Header).automation_key("header.appearance").show(ui);
             let _ =
                 craft::ui::menu::Menu::context(tl!("Appearance Mode"), &appearance).show(ui, |ui, _| crate::panels::settings::appearance_context_menu(app, ui));
             if clicked(&appearance) {
@@ -146,12 +157,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .popup(PopupKind::Dialog)
                 .expanded(quick_open)
                 .selected(quick_open)
+                .glyphs(GlyphRole::Header)
                 .automation_key("header.quickExport")
                 .show(ui);
             crate::panels::export_mode::quick_export(app, ui, &quick);
             let progress = IconButton::new(IconId::new("bell"))
                 .label(tl!("Progress").to_string())
                 .tooltip(tl!("Progress").to_string())
+                .glyphs(GlyphRole::Header)
                 .automation_key("header.notifications")
                 .show(ui);
             if clicked(&progress) {
@@ -160,6 +173,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             let search = IconButton::new(IconId::new("search"))
                 .label(tl!("Search").to_string())
                 .tooltip(tl!("Search").to_string())
+                .glyphs(GlyphRole::Header)
                 .automation_key("header.search")
                 .show(ui);
             if clicked(&search) {
@@ -168,6 +182,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             let volume = IconButton::new(IconId::new("volume"))
                 .label(tl!("Volume").to_string())
                 .tooltip(tl!("Volume").to_string())
+                .glyphs(GlyphRole::Header)
                 .automation_key("header.volume")
                 .show(ui);
             if clicked(&volume) {
@@ -176,6 +191,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             let full = IconButton::new(IconId::new("maximize_2"))
                 .label(tl!("Full screen").to_string())
                 .tooltip(tl!("Full screen").to_string())
+                .glyphs(GlyphRole::Header)
                 .automation_key("header.fullscreen")
                 .show(ui);
             if clicked(&full) {
