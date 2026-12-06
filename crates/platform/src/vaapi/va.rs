@@ -662,24 +662,24 @@ impl Accel for Session {
         data: &[u8],
     ) -> Result<(), String> {
         let surface = *self.surfaces.get(target).ok_or("target surface out of range")?;
-        let mut buffers = vec![
-            self.value_buffer(ffi::VAPictureParameterBufferType, pic)?,
-            self.value_buffer(ffi::VAIQMatrixBufferType, iq)?,
-            self.value_buffer(ffi::VAProbabilityBufferType, prob)?,
-            self.value_buffer(ffi::VASliceParameterBufferType, slice)?,
-            self.buffer(ffi::VASliceDataBufferType, data.as_ptr().cast(), data.len())?,
-        ];
+        let mut buffers = Vec::with_capacity(5);
         let api = self.display.api;
-        // SAFETY: `surface` is one of this context's render targets.
-        let st = unsafe { (api.begin_picture)(self.display.dpy, self.context, surface) };
-        let r = self.display.check(st, "vaBeginPicture").and_then(|()| {
+        let r = (|| -> Result<(), String> {
+            buffers.push(self.value_buffer(ffi::VAPictureParameterBufferType, pic)?);
+            buffers.push(self.value_buffer(ffi::VAIQMatrixBufferType, iq)?);
+            buffers.push(self.value_buffer(ffi::VAProbabilityBufferType, prob)?);
+            buffers.push(self.value_buffer(ffi::VASliceParameterBufferType, slice)?);
+            buffers.push(self.buffer(ffi::VASliceDataBufferType, data.as_ptr().cast(), data.len())?);
+            // SAFETY: `surface` is one of this context's render targets.
+            let st = unsafe { (api.begin_picture)(self.display.dpy, self.context, surface) };
+            self.display.check(st, "vaBeginPicture")?;
             let rendered = self.render(&mut buffers);
             // SAFETY: `vaBeginPicture` succeeded above.
             let end = self.display.check(unsafe { (api.end_picture)(self.display.dpy, self.context) }, "vaEndPicture");
             rendered.and(end)
-        });
+        })();
         for id in buffers {
-            // SAFETY: each id is a buffer made above on this display, destroyed once after vaEndPicture.
+            // SAFETY: each id is a buffer made above on this display, destroyed once.
             unsafe { (api.destroy_buffer)(self.display.dpy, id) };
         }
         r
