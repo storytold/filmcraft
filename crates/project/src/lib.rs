@@ -25,6 +25,7 @@ pub mod mask;
 pub mod mixer;
 pub mod multicam;
 pub mod narration;
+pub mod script;
 pub mod transcript;
 pub mod vtransition;
 
@@ -45,6 +46,10 @@ pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
 pub use narration::{Narration, VocalPitch};
+pub use script::{
+    ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
+    ScriptTakeId,
+};
 pub use transcript::{Speaker, Transcript, Word};
 
 macro_rules! id_type {
@@ -75,7 +80,7 @@ pub use source::resolve_auto_points;
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
-pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, SequenceView, TimelineUiSettings, normalize_hex_color};
+pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView, TimelineUiSettings, normalize_hex_color};
 id_type!(ItemId);
 id_type!(BinId);
 id_type!(TrackId);
@@ -408,15 +413,30 @@ impl Project {
             return;
         }
         let mut users = vec![item];
-        for it in self.items.values_mut() {
-            if let ItemKind::Subclip { parent, range, .. } = &mut it.kind
-                && *parent == item
-            {
-                range.start -= delta;
-                users.push(it.id);
+        let mut next = 0;
+        while let Some(parent) = users.get(next).copied() {
+            let children: Vec<ItemId> = self
+                .items
+                .values()
+                .filter_map(|it| match it.kind {
+                    ItemKind::Subclip { parent: p, .. } if p == parent && !users.contains(&it.id) => Some(it.id),
+                    _ => None,
+                })
+                .collect();
+            for child in children {
+                users.push(child);
             }
+            next += 1;
         }
         for it in self.items.values_mut() {
+            if let Some(script) = it.as_script_mut() {
+                script.shift_source_time(&users, delta);
+            }
+            if users.contains(&it.id)
+                && let ItemKind::Subclip { range, .. } = &mut it.kind
+            {
+                range.start -= delta;
+            }
             if let ItemKind::Sequence(seq) = &mut it.kind {
                 let seq = std::sync::Arc::make_mut(seq);
                 for t in seq.all_tracks_mut() {
