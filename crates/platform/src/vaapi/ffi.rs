@@ -84,7 +84,7 @@ pub const VAPictureParameterBufferType: VABufferType = 0;
 pub const VAIQMatrixBufferType: VABufferType = 1;
 pub const VASliceParameterBufferType: VABufferType = 4;
 pub const VASliceDataBufferType: VABufferType = 5;
-pub const VAProbabilityBufferType: VABufferType = 47;
+pub const VAProbabilityBufferType: VABufferType = 13;
 
 /// `VASliceParameterBuffer*::slice_data_flag`: the whole slice is in the buffer.
 pub const VA_SLICE_DATA_FLAG_ALL: u32 = 0x00;

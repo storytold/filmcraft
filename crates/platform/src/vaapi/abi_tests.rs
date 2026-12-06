@@ -481,7 +481,7 @@ fn drm_prime_export_matches_the_header() {
 fn vp8_constants_and_layouts_match_the_header() {
     use std::mem::{offset_of, size_of};
     assert_eq!(VAProfileVP8Version0_3, 14);
-    assert_eq!(VAProbabilityBufferType, 47);
+    assert_eq!(VAProbabilityBufferType, 13);
 
     assert_eq!(size_of::<VABoolCoderContextVPX>(), 3);
     assert_eq!(size_of::<VAPictureParameterBufferVP8>(), 112);

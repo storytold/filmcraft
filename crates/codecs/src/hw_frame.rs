@@ -10,6 +10,8 @@ use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use crate::video::primaries_from_code;
 use crate::{CodecError, Result};
 
+pub(crate) const VP8_COLOR: ColorInfo = ColorInfo { matrix: filmcraft_color::Matrix::Bt601, ..ColorInfo::REC709 };
+
 /// The frame-coded codecs hardware decoders take besides H.264 / HEVC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameCodec {
@@ -173,7 +175,7 @@ impl FrameStreamInfo {
                 size,
                 config_obus: Vec::new(),
                 sequence_header: None,
-                color: Some(ColorInfo::REC709),
+                color: Some(VP8_COLOR),
                 transfer: None,
                 primaries: None,
             })),
@@ -249,7 +251,7 @@ impl FrameStreamInfo {
                 }
                 let w = u32::from(u16::from_le_bytes([sample[6], sample[7]]) & 0x3fff);
                 let h = u32::from(u16::from_le_bytes([sample[8], sample[9]]) & 0x3fff);
-                Some(PictureParams { size: (w, h), bit_depth: 8, subsampling: (1, 1), color: ColorInfo::REC709 })
+                Some(PictureParams { size: (w, h), bit_depth: 8, subsampling: (1, 1), color: VP8_COLOR })
             }
             FrameCodec::Vp9 => {
                 let k = craft_video::vp9::decode::keyframe_info(sample)?;

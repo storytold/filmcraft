@@ -85,6 +85,9 @@ mod linux {
         if let Some(nal) = NalStreamInfo::from_entry(entry) {
             return nal.ok().map(StreamInfo::Nal);
         }
+        if entry.format.0 != *b"vp08" {
+            return None;
+        }
         FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame)
     }
 
