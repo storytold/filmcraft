@@ -551,6 +551,19 @@ pub fn source_cannot_keep_up(source_cost: f64, fps: f64) -> bool {
     source_cost * fps > 1.0
 }
 
+/// Whether a worker cannot both decode and render the sequence's frame rate: `source_cost` plus
+/// `render_cost` over a frame interval.
+///
+/// Two workers overlap the stages — one renders the previous picture while the other decodes the
+/// next — so each of them only has to be quick enough for its own half. One worker cannot: a job
+/// that has started decoding a frame it will not finish before the playhead moves on is work that
+/// has already been paid for, and cancelling it throws that work away along with the picture. Such a
+/// job is therefore left to finish and shown late (the look-back path, #2696) instead of being
+/// cancelled, while nothing new is started for frames already behind: the pace is still the clock's.
+pub fn occupancy_cannot_keep_up(source_cost: f64, render_cost: f64, fps: f64) -> bool {
+    (source_cost + render_cost) * fps > 1.0
+}
+
 /// The most frames [`FrameServer::plan_lookback`] reaches back: a second at 240 fps. The monitors
 /// probe each frame in that range, so a hostile frame rate (zero frame duration: infinite fps)
 /// must not turn it into an endless loop.
@@ -657,9 +670,16 @@ impl FrameServer {
         Self { shared, pool, services, previews, repaint }
     }
 
-    /// The default number of frame workers for this machine.
+    /// The default number of frame workers for this machine: one.
+    ///
+    /// A source decodes in one stream, and the hardware block behind 4:2:2 HEVC on an integrated
+    /// GPU is one engine too, so a second worker asking for a picture near the first does not add
+    /// throughput — it makes the decoder start over from a sync sample. Measured on a 6K 4:2:2 clip
+    /// played at Full: 127–145 pictures shown in 6 s with one worker, 100 with two, 38 with six.
+    /// `FILMCRAFT_FRAME_WORKERS` overrides it, for machines and clips where the decoder is not the
+    /// one bottleneck.
     pub fn default_workers() -> usize {
-        std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(3)
+        std::env::var("FILMCRAFT_FRAME_WORKERS").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n.max(1)).unwrap_or(1)
     }
 
     pub fn set_context(&self, ctx: &egui::Context) {
@@ -684,6 +704,11 @@ impl FrameServer {
     /// Collect a [`JobRecord`] per finished job (benchmarks); `take_records` drains them.
     pub fn set_profiling(&self, on: bool) {
         self.shared.profiling.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether per-job records are being collected ([`Self::set_profiling`]).
+    pub fn profiling_enabled(&self) -> bool {
+        self.shared.profiling.load(Ordering::Relaxed)
     }
 
     pub fn take_records(&self) -> Vec<JobRecord> {
@@ -857,7 +882,14 @@ impl FrameServer {
         let dir = if speed < 0.0 { -1 } else { 1 };
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
-        let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
+        let render_cost = self.render_cost();
+        let (lead, stride) = if preroll { (1, 1) } else { playback_plan(render_cost, fps, self.shared.workers) };
+        // During preroll the clock has not started: only the frames that gate start, not a
+        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
+        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
+        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
+        let source_cost = self.source_cost(key.target);
+        let source_bound = !preroll && source_cannot_keep_up(source_cost, shown_fps);
         if lead <= 1 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
@@ -871,11 +903,6 @@ impl FrameServer {
                 view: 0,
             });
         }
-        // During preroll the clock has not started: only the frames that gate start, not a
-        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
-        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
-        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
-        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
         let ahead = if preroll {
             (PREROLL_FRAMES - 1).max(0)
         } else if source_bound {
@@ -902,7 +929,11 @@ impl FrameServer {
         }
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         let span = playback_span(lead, ahead, stride, step, source_bound);
-        let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
+        // One worker also cannot overlap decoding with rendering, so a frame whose two stages
+        // together overrun the interval is cancelled before it can be shown. Its work is already
+        // paid for: let it finish and show late, as the source-bound path does (#2696).
+        let one_worker_bound = self.shared.workers <= 1 && !preroll && occupancy_cannot_keep_up(source_cost, render_cost, shown_fps);
+        let behind = if source_bound || one_worker_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
         // ahead is left to finish (#1673): a value dragged during playback asks for a new
@@ -1405,7 +1436,8 @@ fn same_view(a: (&FrameKey, u32), b: (&FrameKey, u32)) -> bool {
 mod tests {
     use super::{
         FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, background_work, current_source_samples, keeps_playback_job,
-        lookback_frames, playback_plan, playback_span, prefetch_depth, recent_keys, same_view, source_cannot_keep_up,
+        lookback_frames, occupancy_cannot_keep_up, playback_plan, playback_span, prefetch_depth, recent_keys, same_view,
+        source_cannot_keep_up,
     };
     use filmcraft_project::ItemId;
 
@@ -1558,6 +1590,20 @@ mod tests {
         assert!((cost - 0.028).abs() < 1e-6 && (latency - 0.028).abs() < 1e-6, "cost {cost}, latency {latency}");
         // Nothing ran yet.
         assert!(source_estimate(&[]).is_none());
+    }
+
+    #[test]
+    fn one_worker_cannot_overlap_decoding_with_rendering() {
+        // CodeRabbit on #5380: 24 fps gives 41.67 ms per frame; 31.25 ms of source work plus
+        // 31.25 ms of rendering is 62.5 ms of one worker's time, so the frame it started cannot be
+        // finished before the playhead passes it. Neither half alone is over the interval, so
+        // `source_cannot_keep_up` is false and only this check keeps the job alive to be shown.
+        assert!(occupancy_cannot_keep_up(0.03125, 0.03125, 24.0));
+        assert!(!source_cannot_keep_up(0.03125, 24.0));
+        // the 6K 4:2:2 case measured for the worker change: 27 ms decode, 0.1 ms render at 25 fps
+        assert!(!occupancy_cannot_keep_up(0.027, 0.0001, 25.0));
+        // two workers overlap the stages, so neither half has to fit the whole interval
+        assert!(!occupancy_cannot_keep_up(0.020, 0.010, 25.0));
     }
 
     #[test]

@@ -571,6 +571,34 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
             ok(json!({"playing": app.playback.playing, "playhead": app.session.playhead().0}))
         }
+        "ui.jobRecords" => {
+            // Turn the per-job timing collection on or off and return what it has collected so
+            // far: each frame job as queue wait / source wait / render, in ms. `enable: true`
+            // starts a fresh window (the records drained here belong to the previous one).
+            if let Some(on) = p.get("enable").and_then(Value::as_bool) {
+                app.frames.set_profiling(on);
+            }
+            let rows: Vec<Value> = app
+                .frames
+                .take_records()
+                .into_iter()
+                .map(|r| {
+                    let wall = r.finished.duration_since(r.started);
+                    json!({
+                        "frame": r.key.frame,
+                        "target": format!("{:?}", r.key.target),
+                        "queuedMs": r.started.duration_since(r.queued).as_secs_f64() * 1e3,
+                        "sourceMs": r.source_wall.as_secs_f64() * 1e3,
+                        "renderMs": wall.saturating_sub(r.source_wall).as_secs_f64() * 1e3,
+                        "wallMs": wall.as_secs_f64() * 1e3,
+                        "cpuMs": r.cpu.as_secs_f64() * 1e3,
+                        "preview": r.preview,
+                        "cancelled": r.cancelled,
+                    })
+                })
+                .collect();
+            ok(json!({ "records": rows, "profiling": app.frames.profiling_enabled() }))
+        }
         "ui.screenshot" => {
             // Keep the target symbolic: the crop must come from the layout that is actually
             // captured, not from whatever the registry held when this control request arrived.
