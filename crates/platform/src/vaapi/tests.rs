@@ -20,7 +20,7 @@ use super::h264::Front;
 use crate::biplanar::{self, Biplanar, Geometry};
 
 /// Records what it is asked to do and checks it; "decodes" nothing.
-struct Recorder {
+pub struct Recorder {
     ids: Vec<ffi::VASurfaceID>,
     decoded: Vec<bool>,
     pictures: usize,
@@ -122,6 +122,21 @@ impl Accel for Recorder {
                 assert!(list[n..].iter().all(|p| !valid(p)), "nothing past the active entries");
                 assert!(list[..n].iter().all(|p| ref_ids.contains(&p.picture_id)), "list entries are reference frames");
             }
+        }
+        self.decoded[target] = true;
+        self.pictures += 1;
+        Ok(())
+    }
+
+    fn decode_vp9(
+        &mut self,
+        target: usize,
+        _pic: &ffi::VAPictureParameterBufferVP9,
+        slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
+    ) -> Result<(), String> {
+        assert!(!slices.is_empty());
+        for (_s, data) in slices {
+            assert!(!data.is_empty());
         }
         self.decoded[target] = true;
         self.pictures += 1;
