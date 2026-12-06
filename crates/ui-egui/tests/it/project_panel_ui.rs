@@ -810,6 +810,80 @@ fn file_dialog_import_uses_shown_bin_unless_explicit() {
 }
 
 #[test]
+fn choosing_a_project_in_the_import_dialog_adds_its_sequence_to_the_current_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+
+    let mut app = FilmcraftApp::new(Session::default());
+    let bin = app.session.execute("file.newBin", json!({"name":"Selects"})).unwrap()["bin"].as_u64().unwrap();
+    let name = app.session.project.name.clone();
+    app.ui.project_panel.bin = Some(bin);
+    app.hooks.pick_files = Some(Box::new(move |exts| {
+        assert!(exts.contains(&"fcproj"));
+        vec![path.to_string_lossy().into_owned()]
+    }));
+    let result = app.file_dialog("file.import", &json!({})).unwrap();
+    let sequence = ItemId(result["sequences"][0].as_u64().unwrap());
+    assert_eq!(app.session.project.item(sequence).unwrap().name, "Reusable cut");
+    assert_eq!(app.session.project.root.parent_of(sequence).unwrap().0, bin);
+    assert_eq!(app.session.project.name, name);
+    assert!(app.session.path.is_none());
+}
+
+#[test]
+fn media_browser_project_menu_imports_into_the_shown_project_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut d = Driver::with(Session::default());
+    let bin = d.exec("file.newBin", json!({"name":"Selects"}))["bin"].as_u64().unwrap();
+    d.ok("ui.set", json!({"projectPanel":{"bin":bin}}));
+    d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
+    d.wait_for("mediaBrowser.entry.Reusable.fcproj");
+    d.click("mediaBrowser.entry.Reusable.fcproj");
+    d.click("panel.menu.MediaBrowser");
+    d.ok("ui.scroll", json!({"id":"panel.menu.scroll","dy":-1200}));
+    d.frames(4);
+    d.click("mediaBrowser.menu.import");
+    let project = &d.app().session.project;
+    let sequence = project.sequences().find(|sequence| sequence.name == "Reusable cut").unwrap();
+    assert_eq!(project.root.parent_of(sequence.id).unwrap().0, bin);
+}
+
+#[test]
+fn dragging_a_project_file_from_the_media_browser_leaves_the_project_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut d = Driver::with(demo_session());
+    d.ok("ui.set", json!({"workspace":"Editing"}));
+    d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
+    d.wait_for("mediaBrowser.entry.Reusable.fcproj");
+    let before = d.app().session.project.items.len();
+    let entry = d.rect("mediaBrowser.entry.Reusable.fcproj");
+    let timeline = d.rect("panel.Timeline");
+    d.ok(
+        "ui.drag",
+        json!({
+            "from":{"x":entry[0] + 40.0,"y":entry[1] + entry[3] / 2.0},
+            "to":{"x":timeline[0] + timeline[2] * 0.6,"y":timeline[1] + timeline[3] * 0.75},
+            "steps":20
+        }),
+    );
+    d.frames(6);
+    assert_eq!(d.app().session.project.items.len(), before);
+}
+
+#[test]
 fn media_browser_navigation_import_and_columns() {
     let dir = media_dir("nav");
     let d0 = dir.to_string_lossy().to_string();
@@ -2289,33 +2363,27 @@ fn a_bin_in_the_selection_does_not_stop_the_items_being_placed() {
 #[test]
 fn escape_takes_back_a_media_browser_drag() {
     let dir = media_dir("drag-escape");
-    let session = demo_session();
-    let mut d = Driver::with(session);
+    let mut d = Driver::with(demo_session());
     d.ok("ui.set", json!({"workspace": "Editing"}));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
     d.frames(3);
     d.wait_for("mediaBrowser.entry.b-roll.wav");
+    d.exec("mediaBrowser.select", json!({"paths": [dir.join("a-interview.wav"), dir.join("b-roll.wav")]}));
+    d.frames(2);
     let (n0, before) = (d.app().session.project.items.len(), d.app().session.project.to_json());
     let e = d.rect("mediaBrowser.entry.b-roll.wav");
     let tl = d.rect("panel.Timeline");
     let (from, to) = (egui::pos2(e[0] + 40.0, e[1] + e[3] / 2.0), egui::pos2(tl[0] + tl[2] * 0.6, tl[1] + tl[3] * 0.75));
-    let mut send = |e: egui::Event| {
-        d.harness.input_mut().events.push(e);
-        d.frames(1);
-    };
-    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    send(egui::Event::PointerMoved(from));
-    send(button(from, true));
+    project_drag_pointer(&mut d, from, Some(true));
     for k in 1..=20 {
-        send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 20.0)));
-        if k == 10 {
-            send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-        }
+        project_drag_pointer(&mut d, from.lerp(to, k as f32 / 20.0), None);
     }
-    send(button(to, false));
+    assert_eq!(d.app().session.project.items.len(), n0 + 2, "both files were provisionally imported");
+    d.key("Escape");
+    project_drag_pointer(&mut d, to, Some(false));
     d.frames(6);
-    assert_eq!(d.app().session.project.items.len(), n0, "the import was taken back");
+    assert_eq!(d.app().session.project.items.len(), n0, "both imports were taken back");
     assert_eq!(d.app().session.project.to_json(), before, "nothing was placed on the Timeline");
     assert!(!d.app().session.history.can_redo(), "a canceled import did not create a redo step");
     let _ = std::fs::remove_dir_all(&dir);

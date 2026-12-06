@@ -917,6 +917,9 @@ fn menu_commands() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 let path = str_p(p, "path").ok_or_else(|| bad("graphics.newFromFile", "need `path`"))?.to_string();
+                if crate::project_import::is_project_file(&path) {
+                    return Err(bad("graphics.newFromFile", format!("{path}: choose an image or video file")));
+                }
                 let r = s.execute("file.import", json!({"paths": [path]}))?;
                 let item = r["items"].as_array().and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId).ok_or_else(|| {
                     bad(

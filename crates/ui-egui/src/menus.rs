@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use filmcraft_project::ClipId;
+
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::state::{Mode, Tool};
@@ -129,6 +131,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
     uic!("script.playTake", "Play Lined Script Take", [], None),
@@ -208,7 +211,73 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
     if text_field_window(ctx).is_some() && edits_text(id) {
         return activate_native(app, ctx, id);
     }
+    if let Some(reply) = open_marker_at_playhead(app, id, &params) {
+        return Ok(reply);
+    }
     invoke_command(app, ctx, id, params)
+}
+
+/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
+/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
+/// always adds, so scripts and agents get the marker they ask for.
+fn open_marker_at_playhead(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Value> {
+    if id != "markers.add" {
+        return None;
+    }
+    let mut params = params.clone();
+    if params.get("target").is_none() && targets_source(app, &params) {
+        params.as_object_mut()?.insert("target".into(), json!("source"));
+    }
+    let marker = crate::panels::marker_properties::open_at_playhead(app, &params)?;
+    Some(json!({"dialog": "editMarker", "marker": marker}))
+}
+
+/// The selected clips, in selection order, each with its link before a `clip.link`.
+fn selected_links(app: &FilmcraftApp) -> Vec<(ClipId, Option<u64>)> {
+    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
+    app.session.state.selection.iter().map(|c| (*c, seq.find_item(*c).and_then(|(_, i)| i.link))).collect()
+}
+
+/// Unlink from a menu or a shortcut (#220, #1296): the clips were selected together because they
+/// were linked, so after the unlink only the first selected clip of each link stays selected,
+/// with any unlinked clip that was selected too. That is the clip that was clicked (linked
+/// selection adds its partners after it), so the break shows and a drag moves it alone. The
+/// command itself leaves the selection alone, for scripts and agents (`engine.execute`).
+fn keep_one_clip_per_broken_link(app: &mut FilmcraftApp, before: &[(ClipId, Option<u64>)]) {
+    let (mut links, mut keep) = (Vec::new(), Vec::new());
+    for (clip, link) in before {
+        if let Some(l) = link {
+            if links.contains(l) {
+                continue;
+            }
+            links.push(*l);
+        }
+        keep.push(*clip);
+    }
+    select_clips_exactly(app, &keep);
+}
+
+/// After an Unlink, make `keep` the clip selection without linked selection (a partner that shares
+/// a group would come back) and without touching the selected captions (replacing the selection
+/// would clear them): deselect the other clips and add any of `keep` not yet selected.
+pub(crate) fn select_clips_exactly(app: &mut FilmcraftApp, keep: &[ClipId]) {
+    let ids = |v: Vec<ClipId>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+    let selected = app.session.state.selection.clone();
+    let off = ids(selected.iter().copied().filter(|c| !keep.contains(c)).collect());
+    let on = ids(keep.iter().copied().filter(|c| !selected.contains(c)).collect());
+    let mut steps = Vec::new();
+    if !off.is_empty() {
+        steps.push(json!({"clips": off, "toggle": true, "linked": false}));
+    }
+    if !on.is_empty() {
+        steps.push(json!({"clips": on, "add": true, "linked": false}));
+    }
+    for p in steps {
+        if let Err(e) = app.session.execute("timeline.select", p) {
+            app.ui.status = e.to_string();
+            return;
+        }
+    }
 }
 
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
@@ -293,11 +362,18 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
         return Ok(json!({"settings": seq["settings"]}));
     }
-    // New Item and File ▸ New make their item in the bin the Project panel shows (the dialogs of
-    // Sequence and Color Matte take it when they open); a `bin` of the caller wins, null included
-    // (the engine's root)
-    if matches!(id, "file.newAdjustmentLayer" | "file.newBarsAndTone" | "file.newBlackVideo" | "file.newCountingLeader" | "file.newTransparentVideo")
-        && params.get("bin").is_none()
+    // Create items and import from the Media Browser into the shown Project bin. An explicit
+    // `bin`, including null for the project root, takes precedence.
+    if matches!(
+        id,
+        "file.newAdjustmentLayer"
+            | "file.newBarsAndTone"
+            | "file.newBlackVideo"
+            | "file.newCountingLeader"
+            | "file.newTransparentVideo"
+            | "file.importFromMediaBrowser"
+            | "mediaBrowser.import"
+    ) && params.get("bin").is_none()
         && let Some(bin) = crate::panels::project::shown_bin(app)
         && let Some(object) = params.as_object_mut()
     {
@@ -803,7 +879,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         app.stop();
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
+    let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    if let (Some(before), Ok(v)) = (unlink_from, &r)
+        && v["linked"] == json!(false)
+    {
+        keep_one_clip_per_broken_link(app, &before);
+    }
     if let Err(e) = &r {
         app.ui.status = e.clone();
     }
@@ -864,6 +946,9 @@ pub fn activate_native(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) ->
         return Ok(graphic_text_command(app, ctx, id));
     }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
+        if let Some(reply) = open_marker_at_playhead(app, id, &json!({})) {
+            return Ok(reply);
+        }
         return invoke_command(app, ctx, id, json!({}));
     };
     // Retain main's immediate Select All for the root window, including Project search. Floating
@@ -1028,7 +1113,13 @@ fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<
         },
     };
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
-    Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
+    let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
+    if let Ok(value) = &result
+        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+    {
+        app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    }
+    Some(result)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image
@@ -1185,10 +1276,14 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
         if c.menu.is_empty() {
             continue;
         }
-        // Edit ▸ Label items carry the names from Settings ▸ Labels
-        let label = match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
-            Some(l) => session.prefs.labels.name(l),
-            None => c.label.into(),
+        let label = match c.id {
+            // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does
+            "clip.link" if filmcraft_engine::commands::link_unlinks(session, &session.state.selection) => "Unlink".into(),
+            // Edit ▸ Label items carry the names from Settings ▸ Labels
+            _ => match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
+                Some(l) => session.prefs.labels.name(l),
+                None => c.label.into(),
+            },
         };
         out.push(MenuItem {
             id: c.id.into(),
@@ -1580,7 +1675,29 @@ pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Opt
 
 #[cfg(test)]
 mod parse_shortcut_tests {
-    use super::{chord_held, label_menu_swatch, parse_shortcut};
+    use super::{chord_held, label_menu_swatch, menu_items_for, parse_shortcut};
+
+    /// Clip ▸ Link shows "Unlink" while any selected clip is linked (#1103), so the label says
+    /// what Cmd+L will do; an unlinked selection shows "Link" again.
+    #[test]
+    fn clip_link_menu_label_follows_the_selection() {
+        use filmcraft_engine::Session;
+        use serde_json::json;
+
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let label = |s: &Session| menu_items_for(s).iter().find(|it| it.id == "clip.link").map(|it| it.label.clone()).unwrap_or_default();
+        assert_eq!(label(&s), "Link", "nothing selected yet");
+        let q = s.active_sequence().unwrap().clone();
+        let linked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_some()).unwrap().id;
+        let unlinked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_none()).unwrap().id;
+        s.execute("timeline.select", json!({"clips": [linked.0]})).unwrap();
+        assert_eq!(label(&s), "Unlink", "a linked selection unlinks");
+        s.execute("timeline.select", json!({"clips": [unlinked.0], "add": true})).unwrap();
+        assert_eq!(label(&s), "Unlink", "an unlinked clip among them still unlinks (#1103)");
+        s.execute("timeline.select", json!({"clips": [unlinked.0]})).unwrap();
+        assert_eq!(label(&s), "Link", "an unlinked selection links");
+    }
 
     #[test]
     fn edit_label_menu_swatch_uses_current_custom_palette() {
@@ -1734,7 +1851,7 @@ mod tests {
             let id = format!("window.workspace.{}", crate::dock::slug(name));
             assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
-        assert!(!ws.iter().any(|it| it.id == "window.workspace.script"));
+        assert!(ws.iter().any(|it| it.id == "window.workspace.linedscript" && it.label == "Lined Script"));
         assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");

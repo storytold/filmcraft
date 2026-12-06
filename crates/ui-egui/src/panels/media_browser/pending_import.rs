@@ -28,20 +28,22 @@ impl PendingImport {
         self.document_epoch == session.document_epoch
     }
 
-    pub(super) fn finish(self, session: &mut Session, landed: bool) {
-        if !self.belongs_to(session) {
-            return;
-        }
-        if !landed
-            && session.history_epoch == self.history_epoch
-            && session.undo_mark() == self.mark
-            && Arc::ptr_eq(&session.project, &self.project)
-            && self.items.iter().all(|i| session.project.item(ItemId(*i)).is_some())
-            && session.undo().is_some()
+    pub(super) fn finish(self, session: &mut Session, landed: bool) -> bool {
+        if landed
+            || !self.belongs_to(session)
+            || session.history_epoch != self.history_epoch
+            || session.undo_mark() != self.mark
+            || !Arc::ptr_eq(&session.project, &self.project)
+            || !self.items.iter().all(|i| session.project.item(ItemId(*i)).is_some())
+            || session.undo().is_none()
         {
-            // This provisional import was canceled rather than undone by the user.
-            session.history.redo.pop();
+            return false;
         }
+        // This provisional import was canceled rather than undone by the user.
+        session.history.redo.pop();
+        session.sync_persistence();
+        session.previews.live.publish_project(session.project.clone());
+        true
     }
 }
 
@@ -88,7 +90,7 @@ mod tests {
         let history = (session.history.undo.len(), session.history.redo.len());
         // A release over the Media Browser is not an accepted target, independently of the
         // shared cancellation latch. Run the same deferred cleanup that show() consumes.
-        pending.finish(&mut session, false);
+        assert!(!pending.finish(&mut session, false), "a stale import must leave Escape available to the current gesture");
         assert_eq!(session.project, before, "stale MediaBrowser import cleanup undid B edit");
         assert_eq!((session.history.undo.len(), session.history.redo.len()), history);
         let _ = std::fs::remove_dir_all(dir);
@@ -112,14 +114,17 @@ mod tests {
     fn same_document_cancellation_undoes_only_its_own_import() {
         let (dir, path) = wave("same-document");
         let mut session = Session::default();
+        session.start_autosave(filmcraft_engine::autosave::AutosaveConfig::new(dir.join("autosave"))).unwrap();
         session.execute("file.newBin", json!({"name": "earlier work"})).unwrap();
         let before = session.project.clone();
         let history = session.history.undo.len();
         let pending = import(&mut session, &path);
         assert!(session.project.items.len() > before.items.len());
-        pending.finish(&mut session, false);
+        assert!(pending.finish(&mut session, false));
         assert_eq!(session.project, before, "the canceled import is removed but earlier work stays");
         assert_eq!(session.history.undo.len(), history);
+        assert_eq!(session.persistence.as_ref().unwrap().flush().unwrap(), Some(session.revision));
+        drop(session);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

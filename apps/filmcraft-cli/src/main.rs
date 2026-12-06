@@ -62,7 +62,7 @@ fn stdout_failed(e: std::io::Error) {
 }
 
 const HELP: &str = "\
-filmcraft-cli: drive FilmCraft from the shell (headless engine, or the live app with --bridge)
+filmcraft-cli: drive FilmCraft from the shell (headless engine, or the open app)
 
 USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
@@ -76,7 +76,7 @@ SUBCOMMANDS
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
-  import <file>...              import media into the project
+  import <file>...              import media or FilmCraft projects into the current project
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
@@ -98,7 +98,14 @@ SUBCOMMANDS
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
   bench-decode <media> [--frames N]
-  mcp                           MCP server on stdio (headless, or --bridge to the live app)
+  mcp [--headless] [--when-closed launch|headless|error]
+                                MCP server on stdio. While ArtCraft Launcher › Settings › AI agents
+                                lets agents use FilmCraft, each tool call goes to the open window
+                                (found by itself: no port or token to configure); otherwise, and
+                                with --headless, --project or --demo, to a session without a window.
+                                While FilmCraft is closed, Settings › AI Integrations › When FilmCraft
+                                Is Closed decides (--when-closed overrides it): open it, work without
+                                a window, or report an error. `mcp --bridge` is deprecated
   help                          this text
   --version                     print the version
 
@@ -573,19 +580,66 @@ async fn cli_render(a: &Args) {
 }
 
 async fn cli_mcp(a: &Args) {
-    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir"]) {
+    use filmcraft_automation::live;
+    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed"]) {
         usage(format!("unknown mcp option `{opt}`"));
     }
-    let server = match a.opt("--bridge") {
-        Some(addr) => filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e)),
-        None => match Backend::open(a) {
+    let when_closed = match (a.flag("--when-closed"), a.opt("--when-closed")) {
+        (false, _) => None,
+        (true, Some(name)) => {
+            Some(live::WhenAppClosed::parse(name).unwrap_or_else(|| usage(format!("--when-closed takes launch, headless or error, not `{name}`"))))
+        }
+        (true, None) => usage("--when-closed takes launch, headless or error"),
+    };
+    // A session with a project of its own (--project, --demo) works without a window, as --headless does.
+    let headless = a.flag("--headless") || a.opt("--project").is_some() || a.flag("--demo");
+    let server = if let Some(addr) = a.opt("--bridge") {
+        if a.flag("--headless") || when_closed.is_some() {
+            usage("mcp: --bridge drives one app started with --control; it takes neither --headless nor --when-closed");
+        }
+        diag(format_args!(
+            "filmcraft-cli: `mcp --bridge` is deprecated and goes away in the next release: turn on ArtCraft Launcher › Settings › AI agents for FilmCraft and run plain `filmcraft-cli mcp`, which finds the open window by itself"
+        ));
+        filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e))
+    } else if !headless && live::mcp_flag() {
+        filmcraft_automation::FilmcraftMcp::live(live_config(a, when_closed))
+    } else {
+        if when_closed.is_some() {
+            usage(
+                "mcp: --when-closed decides what happens while FilmCraft is closed; this session works without a window (--headless, --project, --demo, or no AI-MCP flag)",
+            );
+        }
+        match Backend::open(a) {
             Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
             Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
-        },
+        }
     };
     if let Err(e) = server.serve_stdio().await {
         fail(format!("mcp: {e}"));
     }
+}
+
+/// Plain `mcp`: the app's data folder (its connection file, token and settings), the closed-app
+/// override, the app beside this CLI to start, and the headless session for calls without the window.
+fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenAppClosed>) -> filmcraft_automation::live::LiveConfig {
+    use filmcraft_automation::live;
+    let data_dir = a
+        .opt("--data-dir")
+        .map(std::path::PathBuf::from)
+        .or_else(filmcraft_engine::autosave::default_data_dir)
+        .unwrap_or_else(|| fail("mcp: can't find FilmCraft's data folder (no home folder); pass --data-dir"));
+    let presets = data_dir.clone();
+    let mut config = live::LiveConfig::new(
+        data_dir,
+        Box::new(move || {
+            let mut s = Session::default();
+            s.export_presets.set_dir(&presets);
+            Ok(s)
+        }),
+    );
+    config.when_closed = when_closed;
+    config.launch = std::env::current_exe().ok().and_then(|exe| live::launcher(&exe));
+    config
 }
 
 /// The files an export wrote, from its result: `path` of a direct export, or each queued item's
