@@ -37,6 +37,15 @@ pub fn premul_linear_lerp(start: [f32; 4], end: [f32; 4], t: f32) -> [f32; 4] {
 /// Composite `color` (premultiplied linear) through coverage `m` placed at (`x0`, `y0`), scaled by
 /// `opacity`, over `img`.
 pub fn paint_mask(img: &mut Image, m: &Mask, x0: i32, y0: i32, color: [f32; 4], opacity: f32) {
+    paint_mask_rows(img, m, x0, y0, color, opacity, true);
+}
+
+/// Paint a slate while its cache holds the generation lock, without entering the frame worker pool.
+pub(crate) fn paint_slate_mask(img: &mut Image, m: &Mask, x0: i32, y0: i32, color: [f32; 4]) {
+    paint_mask_rows(img, m, x0, y0, color, 1.0, false);
+}
+
+fn paint_mask_rows(img: &mut Image, m: &Mask, x0: i32, y0: i32, color: [f32; 4], opacity: f32, parallel: bool) {
     if m.w == 0 || m.h == 0 || color[3] <= 0.0 || opacity <= 0.0 {
         return;
     }
@@ -50,7 +59,7 @@ pub fn paint_mask(img: &mut Image, m: &Mask, x0: i32, y0: i32, color: [f32; 4], 
         return;
     }
     let rows = &mut img.px[ys.start * w * 4..ys.end * w * 4];
-    rows.par_chunks_mut(w * 4).enumerate().for_each(|(ry, row)| {
+    let paint_row = |(ry, row): (usize, &mut [f32])| {
         let my = (ys.start + ry) as i32 - y0;
         let mrow = &m.a[my as usize * m.w..(my as usize + 1) * m.w];
         for x in xs.clone() {
@@ -64,7 +73,12 @@ pub fn paint_mask(img: &mut Image, m: &Mask, x0: i32, y0: i32, color: [f32; 4], 
                 p[c] = color[c] * cov + p[c] * k;
             }
         }
-    });
+    };
+    if parallel {
+        rows.par_chunks_mut(w * 4).enumerate().for_each(paint_row);
+    } else {
+        rows.chunks_mut(w * 4).enumerate().for_each(paint_row);
+    }
 }
 
 /// Draw `text` centred on `pos` (layer pixels) at `px` pixels in white over a black box of

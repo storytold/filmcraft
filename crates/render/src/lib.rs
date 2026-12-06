@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use filmcraft_frame::{PixelData, VideoFrame, pool};
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_media::{FrameRequest, SharedSource};
+use filmcraft_media::{FrameRequest, RenderFrame, SharedSource};
 use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
@@ -573,34 +573,38 @@ pub(crate) fn item_layer_ex(
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
-    // plain media: nothing but the frame itself reaches the output
-    let plain_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
+    let is_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. });
+    // Plain media with its original geometry can bypass resampling.
+    let fetched = if is_media { Some(media_frame(item, t, sources, want, src_size)?) } else { None };
+    if allow_region
+        && let Some((src, RenderFrame { frame, offline_slate: false }, n)) = &fetched
         && !(opts.effects && item.has_standard_effects())
-        && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
-    let mut fetched = None;
-    if allow_region && plain_media {
-        let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-        let (lw, lh) = frame.decimated_size(n);
+        && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty())
+    {
+        let (lw, lh) = frame.decimated_size(*n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
             Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
-        if (lw, lh) == (w, h) && identity_placement(&m) && media_interpolation(item, t, &src, seq.settings.frame_rate).is_none() {
-            let cs = colorman::source_space(project, item.item, &frame);
-            if !colorman::needs_management(&seq.settings.color, cs, &frame) {
+        if (lw, lh) == (w, h) && identity_placement(&m) && media_interpolation(item, t, src, seq.settings.frame_rate).is_none() {
+            let cs = colorman::source_space(project, item.item, frame);
+            if !colorman::needs_management(&seq.settings.color, cs, frame) {
                 let (op, bl) = opacity_blend(item, mt);
-                return Some(plain_layer(&frame, n, op, bl));
+                return Some(plain_layer(frame, *n, op, bl));
             }
         }
-        // anything else takes the general path below, with the frame already fetched
-        fetched = Some((src, frame, n));
     }
-    let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
+    let (mut layer, offline_slate) = match fetched {
+        Some((src, RenderFrame { frame, offline_slate }, n)) => {
+            (media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want), offline_slate)
+        }
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
-    let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
+    if layer.w == 0 || layer.h == 0 {
+        return None;
+    }
+    let [px_scale, y_scale] = placement_scale(&layer, src_size, offline_slate);
     // layer px → source px → sequence px → output px
-    let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
+    let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / y_scale as f64));
     // Effect sizes scale with the picture actually decoded over the width the project stored for the
     // media; a stored width far off the file's (a damaged or crafted project) must not blow them up.
     let mask_scale = px_scale;
@@ -623,11 +627,17 @@ pub(crate) fn item_layer_ex(
             if filmcraft_media::cancel::cancelled() {
                 return None;
             }
-            mask::apply_effect(&mut layer, e, &cx);
+            mask::apply_effect_scaled(&mut layer, e, &cx, [mask_scale, y_scale]);
         }
     }
-    mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
-    let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
+    mask::apply_opacity_masks_scaled(&mut layer, item, mt, [mask_scale, y_scale]);
+    let placed = if layer.w == w && layer.h == h && identity_placement(&m) {
+        layer
+    } else if offline_slate {
+        layer.transform_slate(w, h, &m)
+    } else {
+        layer.transformed(w, h, &m)
+    };
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }
@@ -660,10 +670,10 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
 
 /// The source frame of a media clip at timeline `t` (at `want` of its size), and the decimation to
 /// convert it with.
-fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f32, src_size: (u32, u32)) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
+fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f32, src_size: (u32, u32)) -> Option<(SharedSource, RenderFrame, usize)> {
     let src = sources.source(item.item)?;
-    let frame = src.video_frame(FrameRequest { time: video_source_time(item, t, src.info().frame_rate()), scale: want }).ok()?;
-    let n = decimation(frame.width as f32, src_size.0 as f32 * want);
+    let frame = src.video_frame_for_render(FrameRequest { time: video_source_time(item, t, src.info().frame_rate()), scale: want }).ok()?;
+    let n = decimation(frame.frame.width as f32, src_size.0 as f32 * want);
     Some((src, frame, n))
 }
 
@@ -705,8 +715,16 @@ fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf:
     }
 }
 
+/// Working pixels per source pixel. The bounded slate dimensions can round independently.
+pub(crate) fn placement_scale(image: &Image, source: (u32, u32), offline_slate: bool) -> [f32; 2] {
+    let sx = image.w as f32 / source.0.max(1) as f32;
+    let sy = if offline_slate { image.h as f32 / source.1.max(1) as f32 } else { sx };
+    [sx, sy]
+}
+
 /// A track item's picture at timeline `t` before any effect (decoded, colour managed, frame
 /// blended; nested sequences rendered; graphics rasterised), at `want` of its source size.
+/// The second value records whether that particular media read produced an offline slate.
 pub(crate) fn base_layer(
     project: &Project,
     seq: &Sequence,
@@ -715,16 +733,17 @@ pub(crate) fn base_layer(
     opts: RenderOptions,
     sources: &dyn SourceProvider,
     want: f32,
-) -> Option<Image> {
+) -> Option<(Image, bool)> {
     // `ft`: the media time of the frame shown
     let ft = item.source_time_at(t);
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let pi = project.item(item.item)?;
-    Some(match &pi.kind {
+    let image = match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
+            let (src, RenderFrame { frame, offline_slate }, n) = media_frame(item, t, sources, want, src_size)?;
+            let image = media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want);
+            return Some((image, offline_slate));
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
@@ -751,7 +770,8 @@ pub(crate) fn base_layer(
             graphic_clip::render_graphic(item, mt, src_size, &Affine::scale(want as f64, want as f64), &mut img);
             img
         }
-    })
+    };
+    Some((image, false))
 }
 
 /// The layer of one clip at timeline `t` with its effects applied, on a canvas the size of the

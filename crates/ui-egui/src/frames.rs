@@ -352,6 +352,12 @@ impl filmcraft_media::MediaSource for TimedSource {
     fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
         timed_source_of(Some(self.1), || self.0.video_frame(req))
     }
+    fn video_frame_for_render(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<filmcraft_media::RenderFrame> {
+        timed_source_of(Some(self.1), || self.0.video_frame_for_render(req))
+    }
+    fn video_frame_unturned_for_render(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<(filmcraft_media::RenderFrame, u8)> {
+        timed_source(|| self.0.video_frame_unturned_for_render(req))
+    }
     /// The inner source's unturned frame, timed like [`Self::video_frame`].
     fn video_frame_unturned(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<(Arc<filmcraft_frame::VideoFrame>, u8)> {
         timed_source(|| self.0.video_frame_unturned(req))
@@ -1332,9 +1338,18 @@ fn plan_job(
         // captions (they are not part of the preview hash), so captions are layered on live.
         let (w, h) = filmcraft_render::output_size(q, job.scale);
         let matrix = filmcraft_geom::Affine::scale(w as f64 / frame.width.max(1) as f64, h as f64 / frame.height.max(1) as f64);
-        let mut layers = vec![filmcraft_render::plan::PlanLayer { frame, matrix, opacity: 1.0, blend: filmcraft_render::Blend::Normal, fx: None, input: None }];
+        let mut layers = vec![filmcraft_render::plan::PlanLayer {
+            offline_slate: false,
+            frame,
+            matrix,
+            opacity: 1.0,
+            blend: filmcraft_render::Blend::Normal,
+            fx: None,
+            input: None,
+        }];
         for o in filmcraft_render::caption_overlays(q, job.time, w, h) {
             layers.push(filmcraft_render::plan::PlanLayer {
+                offline_slate: false,
                 frame: Arc::new(filmcraft_frame::VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
                 matrix: filmcraft_geom::Affine::translate(o.x as f64, o.y as f64),
                 opacity: 1.0,

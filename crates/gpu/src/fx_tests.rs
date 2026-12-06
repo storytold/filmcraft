@@ -731,6 +731,7 @@ fn gpu_effect_layers_match_cpu_plan() {
             layers: vec![
                 // YUV source decoded at half size (decimation 2) with effects, filling the output
                 PlanLayer {
+                    offline_slate: false,
                     frame: yuv_frame(640, 360),
                     matrix: Affine::IDENTITY,
                     opacity: 1.0,
@@ -739,6 +740,7 @@ fn gpu_effect_layers_match_cpu_plan() {
                     input: None,
                 },
                 PlanLayer {
+                    offline_slate: false,
                     frame: ramp.clone(),
                     matrix: Affine::motion(Vec2::new(170.0, 95.0), Vec2::new(1.1, 1.1), 17.0, Vec2::new(80.0, 60.0)),
                     opacity: 0.8,
@@ -748,6 +750,7 @@ fn gpu_effect_layers_match_cpu_plan() {
                 },
                 PlanLayer::new(ramp.clone(), Affine::translate(10.0, 20.0), 0.5, Blend::Normal),
                 PlanLayer {
+                    offline_slate: false,
                     frame: yuv_frame(320, 180),
                     matrix: Affine::motion(Vec2::new(250.0, 70.0), Vec2::new(0.45, 0.45), -9.0, Vec2::new(160.0, 90.0)),
                     opacity: 0.7,
