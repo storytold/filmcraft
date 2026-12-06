@@ -143,10 +143,13 @@ pub fn rgba_to_yuv420_8(rgba: &[u8], w: usize, h: usize, y: &mut Vec<u8>, u: &mu
         (std::array::from_fn(|c| 0.2126 * unit[c]), std::array::from_fn(|c| 0.7152 * unit[c]), std::array::from_fn(|c| 0.0722 * unit[c]));
     // Per row: gather the luma sums, then the vectorisable part (codes, chroma differences) over
     // whole rows, then add the differences pairwise in the order the per-pixel loop added them.
-    let rows_init = || (vec![0f32; w], vec![0f32; w], vec![0f32; w], vec![0f32; cw], vec![0f32; cw]);
-    y.par_chunks_mut(w * 2).zip(u.par_chunks_mut(cw).zip(v.par_chunks_mut(cw))).enumerate().for_each_init(
-        rows_init,
-        |(ty, tb, tr, us, vs), (cy, (yr, (ur, vr)))| {
+    y.chunks_mut(w * 2).zip(u.chunks_mut(cw).zip(v.chunks_mut(cw))).enumerate().for_each(
+        |(cy, (yr, (ur, vr)))| {
+            let mut ty = vec![0f32; w];
+            let mut tb = vec![0f32; w];
+            let mut tr = vec![0f32; w];
+            let mut us = vec![0f32; cw];
+            let mut vs = vec![0f32; cw];
             let rows = yr.len() / w;
             us.fill(0.0);
             vs.fill(0.0);
@@ -211,7 +214,7 @@ pub fn rgba_to_yuv420_10(rgba: &[u8], w: usize, h: usize, y: &mut Vec<u16>, u: &
     v.clear();
     v.resize(cw * ch, 0);
     let code = |x: f32| x.round().clamp(4.0, 1019.0) as u16;
-    y.par_chunks_mut(w * 2).zip(u.par_chunks_mut(cw).zip(v.par_chunks_mut(cw))).enumerate().for_each(|(cy, (yr, (ur, vr)))| {
+    y.chunks_mut(w * 2).zip(u.chunks_mut(cw).zip(v.chunks_mut(cw))).enumerate().for_each(|(cy, (yr, (ur, vr)))| {
         let mut us = vec![0f32; cw];
         let mut vs = vec![0f32; cw];
         let mut cnt = vec![0f32; cw];
@@ -253,7 +256,7 @@ pub fn rgbf_to_yuv420_8(rgb: &[f32], w: usize, h: usize, m: Matrix, y: &mut Vec<
     y.resize(w * h, 0);
     u.resize(cw * ch, 0);
     v.resize(cw * ch, 0);
-    y.par_chunks_mut(w * 2).zip(u.par_chunks_mut(cw).zip(v.par_chunks_mut(cw))).enumerate().for_each(|(cy, (yr, (ur, vr)))| {
+    y.chunks_mut(w * 2).zip(u.chunks_mut(cw).zip(v.chunks_mut(cw))).enumerate().for_each(|(cy, (yr, (ur, vr)))| {
         let rows = yr.len() / w;
         let mut us = vec![0f32; cw];
         let mut vs = vec![0f32; cw];
@@ -302,7 +305,7 @@ pub fn rgbf_to_yuv420_10(rgb: &[f32], w: usize, h: usize, m: Matrix, y: &mut Vec
     v.resize(cw * ch, 0);
     let unit = |x: f32| if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
     let code = |x: f32| x.round().clamp(4.0, 1019.0) as u16;
-    y.par_chunks_mut(w * 2).zip(u.par_chunks_mut(cw).zip(v.par_chunks_mut(cw))).enumerate().for_each(|(cy, (yr, (ur, vr)))| {
+    y.chunks_mut(w * 2).zip(u.chunks_mut(cw).zip(v.chunks_mut(cw))).enumerate().for_each(|(cy, (yr, (ur, vr)))| {
         let rows = yr.len() / w;
         let mut us = vec![0f32; cw];
         let mut vs = vec![0f32; cw];
