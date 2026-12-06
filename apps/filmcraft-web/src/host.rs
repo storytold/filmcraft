@@ -66,10 +66,27 @@ pub struct Bridge {
     host: Rc<Host>,
     /// Files written since the last frame: their paths (the bytes stay in the file table,
     /// [`crate::fs::mem_bytes`], so a large export is never copied a second time).
-    written: Rc<RefCell<Vec<String>>>,
+    written: Rc<RefCell<Vec<PendingHandoff>>>,
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PendingHandoff {
+    path: String,
+    /// Captured on the first flush so a retry retains the document that made this a Save As.
+    current_document: Option<String>,
+    document_captured: bool,
+}
+
+impl PendingHandoff {
+    fn capture_document(&mut self, current: &Option<String>) {
+        if !self.document_captured {
+            self.current_document.clone_from(current);
+            self.document_captured = true;
+        }
+    }
 }
 
 impl Bridge {
@@ -94,7 +111,7 @@ impl Bridge {
     /// does not repeat a state it already reported).
     pub fn sync(&self, session: &Session) {
         self.flush_saves(session);
-        self.host.post_dirty(session.is_dirty());
+        self.host.post_dirty(session.has_unsaved_changes() || !self.written.borrow().is_empty());
     }
 
     pub fn post_ready(&self) {
@@ -115,7 +132,7 @@ impl Bridge {
     /// A file the app wrote (saved project, export, …): queued for [`Bridge::sync`], and a
     /// repaint in case the write happened outside a frame.
     fn wrote(&self, path: &str) {
-        self.written.borrow_mut().push(path.to_string());
+        self.written.borrow_mut().push(PendingHandoff { path: path.to_string(), current_document: None, document_captured: false });
         crate::repaint();
     }
 
@@ -129,31 +146,37 @@ impl Bridge {
             return;
         }
         let current = session.path.clone();
-        for path in written {
-            let Some(bytes) = crate::fs::mem_bytes(&path) else {
-                log::warn!("host save {path}: the written bytes are gone");
-                continue;
+        let retry = retain_failed_handoffs(written, |handoff| {
+            handoff.capture_document(&current);
+            let Some(bytes) = crate::fs::mem_bytes(&handoff.path) else {
+                log::warn!("host save {}: the written bytes are gone", handoff.path);
+                return false;
             };
-            let name = file_name(&path);
+            let name = file_name(&handoff.path);
             // Each save is classified against the host's document as it is now, after the
             // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
             // sending: in page mode a host listener reacts to a save synchronously, and may open
             // a file right back.
             let before = self.host_document.borrow().clone();
-            let save_as = is_save_as(&path, before.as_deref(), current.as_deref());
+            let save_as = is_save_as(&handoff.path, before.as_deref(), handoff.current_document.as_deref());
             match self.host.post_save(&name, &bytes, None, save_as) {
                 // The host has this file as the document now, unless it opened another one while
                 // handling the save; a failed hand-over changes nothing, so a retry is still a Save As.
                 Ok(()) if save_as => {
                     let mut document = self.host_document.borrow_mut();
                     if *document == before {
-                        *document = Some(path);
+                        *document = Some(handoff.path.clone());
                     }
+                    true
                 }
-                Ok(()) => {}
-                Err(e) => log::error!("couldn't hand {name} to the host: {e}"),
+                Ok(()) => true,
+                Err(e) => {
+                    log::error!("couldn't hand {name} to the host: {e}");
+                    false
+                }
             }
-        }
+        });
+        self.written.borrow_mut().extend(retry);
     }
 
     /// Hear `filmcraft:open` and open or import the file like one the user picked or dropped.
@@ -164,6 +187,40 @@ impl Bridge {
                 deliver_open(&bridge, &name, &data);
             }
         });
+    }
+}
+
+fn retain_failed_handoffs(paths: Vec<PendingHandoff>, mut handoff: impl FnMut(&mut PendingHandoff) -> bool) -> Vec<PendingHandoff> {
+    let mut failed = Vec::new();
+    for mut path in paths {
+        if !handoff(&mut path) {
+            failed.push(path);
+        }
+    }
+    failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PendingHandoff, is_save_as, retain_failed_handoffs};
+
+    #[test]
+    fn failed_host_handoff_stays_queued_until_a_later_success() {
+        let queued = vec![PendingHandoff { path: "project.fcproj".into(), current_document: None, document_captured: false }];
+        let original_document = Some("project.fcproj".to_string());
+        let failed = retain_failed_handoffs(queued, |handoff| {
+            handoff.capture_document(&original_document);
+            false
+        });
+        assert_eq!(failed[0].path, "project.fcproj");
+        assert_eq!(failed[0].current_document.as_deref(), Some("project.fcproj"));
+        assert!(is_save_as(&failed[0].path, None, failed[0].current_document.as_deref()));
+        let changed_document = Some("another-project.fcproj".to_string());
+        let retried = retain_failed_handoffs(failed, |handoff| {
+            handoff.capture_document(&changed_document);
+            true
+        });
+        assert!(retried.is_empty());
     }
 }
 
