@@ -751,3 +751,29 @@ fn a_tts_hold_leaves_a_real_synthesis_attached() {
     d.ok("ui.set", json!({"ttsHold": null}));
     assert_eq!(d.app().ui.tts.pending.as_ref().map(|p| (p.cmd.clone(), p.job)), Some(("tts.create".into(), 4_242)));
 }
+
+/// A request queued behind a layout change in the same pass reads the layout drawn after the change: a client that
+/// pipelines `ui.panel.show` and `ui.elements` finds the shown panel's widgets.
+#[test]
+fn a_request_behind_a_layout_change_reads_the_new_layout() {
+    use filmcraft_ui_egui::control::ControlRequest;
+    let mut d = Driver::demo();
+    assert!(d.ids("timecode.row.").is_empty(), "the demo layout shows no Timecode panel");
+    let (show, show_reply) = ControlRequest::new("ui.panel.show", json!({"panel": "Timecode"}));
+    let (elements, elements_reply) = ControlRequest::new("ui.elements", json!({"prefix": "timecode.row."}));
+    let (_, tx) = d.parts();
+    tx.send(show).unwrap();
+    tx.send(elements).unwrap();
+    let mut replies = (None, None);
+    for _ in 0..600 {
+        d.frames(1);
+        replies.0 = replies.0.take().or_else(|| show_reply.try_recv().ok());
+        replies.1 = replies.1.take().or_else(|| elements_reply.try_recv().ok());
+        if replies.0.is_some() && replies.1.is_some() {
+            break;
+        }
+    }
+    assert_eq!(replies.0.expect("ui.panel.show answered")["ok"], json!(true));
+    let elements = replies.1.expect("ui.elements answered");
+    assert!(!elements["result"].as_array().expect("element rows").is_empty(), "the pipelined read sees the shown panel: {elements}");
+}

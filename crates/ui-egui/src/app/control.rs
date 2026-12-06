@@ -56,8 +56,16 @@ impl FilmcraftApp {
             if req.method.starts_with("ui.") {
                 self.raise_for_control(ctx);
             }
+            // A panel, dock or size change lays the window out anew: the requests after it wait for
+            // a pass that drew the new layout, rather than read the access tree drawn before it.
+            let changes_layout = matches!(req.method.as_str(), "ui.set" | "ui.panel.show" | "ui.panel.close" | "ui.resize");
             let reply = control::handle(self, ctx, &req);
             channel.settle(req, reply, Some(self.control_document()), craft::automation::screenshot::settle_ms(ctx.global_style().animation_time));
+            if changes_layout {
+                host.paint_while_hidden();
+                ctx.request_repaint();
+                break;
+            }
         }
         channel.poll_access_trees(ctx);
         let document = Some(self.control_document());
