@@ -8,7 +8,7 @@
 use crate::support::{Drive, builder, demo_session, driver, launch, save_snapshot, start, with_snapshots};
 use filmcraft_project::BinEntry;
 use filmcraft_time::FrameRate;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The empty sequence the tests open, and the demo's movies, which don't match it.
 const SEQUENCE: (u32, u32, FrameRate) = (1280, 720, FrameRate::FPS_25);
@@ -175,4 +175,21 @@ fn overwrite_from_the_source_monitor_asks_too() {
     d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
     d.frames(3);
     assert_eq!((d.settings(), d.clips()), (CLIP, 2));
+}
+
+/// Delete Redoable Actions asked while the Clip Mismatch Warning is open (a prompt of the same kind) still opens its
+/// own question, so its `{"dialog": "deleteRedoable"}` reply names a prompt there is to answer.
+#[test]
+fn delete_redoable_opens_its_question_over_the_mismatch_warning() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    d.exec("edit.undo", json!({}));
+    d.exec("source.open", json!({"item": movie}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}})), json!({"dialog": "clipMismatch"}));
+    d.frames(2);
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "history.deleteRedoable", "params": {}})), json!({"dialog": "deleteRedoable"}));
+    d.frames(3);
+    let keys: Vec<Value> = d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().map(|dialog| dialog["key"].clone()).collect();
+    assert!(keys.contains(&json!("history.deleteRedoable")) && keys.contains(&json!("clipMismatch")), "both questions are open: {keys:?}");
 }

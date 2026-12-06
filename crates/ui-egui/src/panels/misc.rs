@@ -123,9 +123,11 @@ pub fn route_history(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, para
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .automation_key("history.deleteRedoable")
         .instance("history.deleteRedoable");
-    if let Some(id) = super::dialogs::host(ctx).with(|host| host.open_unless_open(prompt).ok()) {
-        app.history_prompt = Some(id);
-    }
+    // Another prompt open (the Clip Mismatch Warning, of the same type) is no reason to refuse: only this prompt's
+    // own instance already open is.
+    let host = super::dialogs::host(ctx);
+    let open = app.history_prompt.filter(|id| host.with(|h| h.get_by_id::<StandardPrompt>(*id).is_some()));
+    app.history_prompt = Some(open.unwrap_or_else(|| host.with(|h| h.open(prompt))));
     Some(Ok(serde_json::json!({"dialog": "deleteRedoable"})))
 }
 
