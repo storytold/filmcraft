@@ -112,16 +112,28 @@ Element ids are stable, e.g. `timeline.clip.<id>`, `timeline.track.V1.lock`, `to
 Audio mixing: `mixer.*` commands (strips `"A1"`, `"S1"`, `"Mix"` or ids; lanes `volume`, `pan`,
 `mute`, `send.<i>.level`, `fx.<slot>.<param>`): `mixer.inspect`, `mixer.setStrip` (volume, pan, mute,
 solo, record arm, solo safe, mode Off/Read/Latch/Touch/Write, output, input map, channels),
-`mixer.setValue`, `mixer.touch` / `mixer.release` (a fader gesture; recorded during an automation pass),
+`mixer.setValue`, `mixer.touch` / `mixer.release` (a fader gesture; recorded during an automation pass;
+`release` with `cancel: true` takes the touch back, as Escape does: its samples in the pass and its live
+override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 `mixer.recordStart` / `mixer.recordStop` (playback runs them), `mixer.addSubmix`, `mixer.deleteSubmix`,
 `mixer.addInsert` / `removeInsert` / `setInsert`, `mixer.addSend` / `setSend` / `removeSend`,
-`mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`;
+`mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`
+(`setKeyframe` takes `keys: [[ticks, value]]` instead of `time` and `value` to write several keyframes in one
+step; `moveKeyframe` moves the key at `time` to `newTime` and replies `{"time"}`, where the key landed;
+both take a gesture's `merge` key and `begin`, so a drag is one undo step);
 `clipMixer.set`; `clip.audioGain {clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak`;
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,
 `clipMixer.A1.<fader|pan|mute|solo|keyframe|value>`, `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
+
+`captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts
+another in, leaving the other captions and the clip selection as they are. `graphics.template.set`,
+`graphics.setRoll` and `graphics.setResponsiveTime` take a gesture's `merge` key (or `true`) and `begin`, as
+the other value commands do. `ui.menu.invoke` of `clip.synchronize`, `clip.mergeClips` and
+`clip.createMulticam` replies `{"dialog": "synchronize"|"merge"|"multicam"}`; of `mixer.showHideTracks`,
+`{"dialog": "showHideTracks", "popover": "showHideTracks"}`.
 
 Essential Sound: `essentialSound.inspect`, `essentialSound.setType {type: dialogue|music|sfx|ambience}`,
 `essentialSound.clearType`, `essentialSound.set {key, value}` or `{values: {key: value}}` (keys such as
