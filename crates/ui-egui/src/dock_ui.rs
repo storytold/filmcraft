@@ -599,7 +599,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
 
     fn panel_rows(&mut self, panel: &PanelKind) -> Vec<PanelRow> {
         let app: &FilmcraftApp = self.app;
-        let mut rows = vec![PanelRow::Command("window.workspace.restore".into())];
+        let mut rows = vec![PanelRow::Command("window.restoreWorkspace".into())];
         match panel {
             PanelKind::Timeline => rows.extend(self.timeline_rows()),
             PanelKind::History => rows.extend(panels::misc::history_panel_rows()),

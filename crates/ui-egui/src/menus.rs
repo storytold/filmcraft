@@ -38,7 +38,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("timeline.audioWaveforms", "Show Audio Waveforms", [], None),
     uic!("timeline.videoNames", "Show Video Names", [], None),
     uic!("timeline.audioNames", "Show Audio Names", [], None),
-    uic!("window.workspace.restore", "Restore Workspace", [], None),
+    uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
     // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
@@ -771,7 +771,7 @@ fn route(
         app.show_panel(p);
         return Ok(Value::Null);
     }
-    if id == "window.workspace.restore" {
+    if id == "window.restoreWorkspace" {
         let current = app.ui.workspace.clone();
         app.set_workspace(&current);
         return Ok(json!({"restored": current}));

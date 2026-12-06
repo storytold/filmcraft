@@ -1501,7 +1501,7 @@ fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     d.key("Escape");
     d.exec("project.view.set", json!({"view": "list"}));
     d.exec("project.select", json!({"items": []}));
-    d.call("ui.menu.invoke", json!({"id": "window.workspace.restore"}));
+    d.call("ui.menu.invoke", json!({"id": "window.restoreWorkspace"}));
     d.call("ui.menu.invoke", json!({"id": "projectPanel.up"}));
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.frames(2);
