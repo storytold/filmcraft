@@ -170,7 +170,7 @@ pub(crate) fn export_webm_vp8(job: WebmJob<'_>) -> Result<(u64, u64)> {
     let out = writer.finish().map_err(|e| ExportError::Encode(format!("webm finish: {e}")))?;
     let bytes = out.finish(settings)?;
     if settings.part_of_batch {
-        progress.done.store(1, Ordering::Relaxed);
+        progress.done.fetch_add(count, Ordering::Relaxed);
     }
     Ok((bytes, count))
 }
@@ -226,6 +226,35 @@ mod tests {
         let file = std::fs::File::open(&path).expect("open webm");
         let mkv = open(file).expect("demux webm");
         assert!(mkv.tracks.iter().any(|t| t.codec_id == "V_VP8"), "missing V_VP8 track");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn vp8_webm_export_with_audio_produces_vp8_and_opus_tracks() {
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 1, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_vp8_audio_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::Vp8,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: true,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            ..Default::default()
+        };
+
+        let progress = Progress::default();
+        let report = export(&project, seq_id, &settings, &NoSources, &progress).expect("export vp8 with audio");
+        assert!(report.bytes > 0);
+        assert_eq!(report.frames, 3);
+
+        let file = std::fs::File::open(&path).expect("open webm");
+        let mkv = open(file).expect("demux webm");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "V_VP8"), "missing V_VP8 track");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "A_OPUS"), "missing A_OPUS track");
 
         let _ = std::fs::remove_file(&path);
     }
