@@ -244,6 +244,7 @@ mod tests {
 
     #[test]
     fn a_panicking_job_leaves_the_last_result_and_the_worker_running() {
+        let _guard = crate::crash::PANIC_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let w = ScopeWorker::new();
         let ctx = egui::Context::default();
         w.submit(&ctx, "img", 1, || Some(Arc::new("first") as Done));

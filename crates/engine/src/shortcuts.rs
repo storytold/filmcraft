@@ -1149,9 +1149,9 @@ fn convert(bindings: Vec<Binding>, platform: Option<Platform>) -> Vec<Binding> {
     bindings
         .into_iter()
         .filter_map(|b| {
-            let c = Chord::parse_for(&b.keys, p).ok()?;
             let panel = check_panel(b.panel.as_deref()).ok()?.map(str::to_string);
-            Some(Binding { command: b.command, keys: c.canonical(), panel })
+            let keys = if is_controls_gesture(&b.keys) { b.keys.trim().to_string() } else { Chord::parse_for(&b.keys, p).ok()?.canonical() };
+            Some(Binding { command: b.command, keys, panel })
         })
         .collect()
 }
@@ -1287,6 +1287,17 @@ pub fn commands() -> Vec<CommandSpec> {
             let n = s.shortcuts.clear(id, str_p(p, "keys"), str_p(p, "panel")).map_err(err("shortcuts.clear"))?;
             Ok(json!({"removed": n}))
         }),
+        sc!("shortcuts.setGesture", "Assign Pointer Gesture", r#"{"command":id,"gesture":str}"#, true, |s, p| {
+            let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.setGesture", "need `command`"))?;
+            let gesture = str_p(p, "gesture").ok_or_else(|| bad("shortcuts.setGesture", "need `gesture`"))?;
+            s.shortcuts.set_gesture(id, gesture).map_err(err("shortcuts.setGesture"))?;
+            Ok(json!({"command": id, "gesture": s.shortcuts.primary(id)}))
+        }),
+        sc!("shortcuts.resetCommandToDefault", "Restore Default Shortcuts", r#"{"command":id}"#, true, |s, p| {
+            let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.resetCommandToDefault", "need `command`"))?;
+            s.shortcuts.reset_command_to_default(id).map_err(err("shortcuts.resetCommandToDefault"))?;
+            Ok(json!({"command": id, "restored": true}))
+        }),
         sc!("shortcuts.undo", "Undo Shortcut Change", "{}", true, |s, _| Ok(json!({"undone": s.shortcuts.undo()}))),
         sc!("shortcuts.redo", "Redo Shortcut Change", "{}", true, |s, _| Ok(json!({"redone": s.shortcuts.redo()}))),
         sc!("shortcuts.conflicts", "Shortcut Conflicts", r#"{"platform":"mac|windows|linux"?}"#, false, |s, p| {
@@ -1376,6 +1387,17 @@ mod reset_default_tests {
     use super::{CommandInfo, Shortcuts};
 
     #[test]
+    fn pointer_gesture_assignment_and_reset_are_registered_commands() {
+        let mut session = crate::Session::default();
+        session.shortcuts.register_external(vec![CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click"))]);
+
+        session.execute("shortcuts.setGesture", serde_json::json!({"command": "timeline.sliderCenter", "gesture": "Triple Click"})).unwrap();
+        assert_eq!(session.shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"));
+        session.execute("shortcuts.resetCommandToDefault", serde_json::json!({"command": "timeline.sliderCenter"})).unwrap();
+        assert_eq!(session.shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+    }
+
+    #[test]
     fn reset_command_restores_a_declared_pointer_gesture_and_is_undoable() {
         let mut shortcuts = Shortcuts::new();
         shortcuts.register_external(vec![CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click"))]);
@@ -1407,6 +1429,27 @@ mod reset_default_tests {
         assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"));
         assert!(shortcuts.undo());
         assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+    }
+
+    #[test]
+    fn saved_pointer_gestures_survive_loading_the_active_shortcut_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let commands = vec![
+            CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click")),
+            CommandInfo::new("playback.toggle", "Play / Stop", &["Playback"], Some("Space")),
+        ];
+        let mut original = Shortcuts::new();
+        original.register_external(commands.clone());
+        original.set_dir(dir.path());
+        original.set("playback.toggle", "Ctrl+K", None, false, true).unwrap();
+        original.set_gesture("timeline.sliderCenter", "Triple Click").unwrap();
+
+        let mut reopened = Shortcuts::new();
+        reopened.register_external(commands);
+        reopened.set_dir(dir.path());
+
+        assert_eq!(reopened.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"));
+        assert_eq!(reopened.primary("playback.toggle").as_deref(), Some("Ctrl+K"));
     }
 
     #[test]

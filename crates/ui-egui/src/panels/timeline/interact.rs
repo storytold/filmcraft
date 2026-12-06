@@ -302,8 +302,8 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         let extra = &app.session.state.timeline_ui.timeline_control_bindings;
         let wheel_name =
             format!("{}{}{}Scroll", if w.command { "Ctrl + " } else { "" }, if w.shift { "Shift + " } else { "" }, if w.alt { "Alt + " } else { "" });
-        let track_height_wheel = extra.first().is_some_and(|s| !s.is_empty() && s == &wheel_name);
-        let fast_scroll = extra.get(1).is_some_and(|s| !s.is_empty() && s == &wheel_name);
+        let track_height_wheel = extra.first().is_some_and(|s| wheel_binding_matches(s, &wheel_name));
+        let fast_scroll = extra.get(1).is_some_and(|s| wheel_binding_matches(s, &wheel_name));
         if track_height_wheel && !fast_scroll && wdy != 0.0 {
             let video = p.y < layout.split_y;
             let (height, scroll, window, slots) = if video {
@@ -334,10 +334,10 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         let zoom_binding = extra.get(3).map_or("", String::as_str);
         let default_track_scroll = w.command && !w.shift && !w.alt;
         let default_zoom = w.alt && !w.command && !w.shift;
-        let track_scroll = if track_scroll_binding.is_empty() { default_track_scroll } else { track_scroll_binding == wheel_name };
+        let track_scroll = if track_scroll_binding.is_empty() { default_track_scroll } else { wheel_binding_matches(track_scroll_binding, &wheel_name) };
         let swap = app.session.prefs.timeline.mouse_scrolling == "horizontal";
         let selected_track_scroll = track_scroll && (!track_scroll_binding.is_empty() || (default_track_scroll && swap));
-        let zoom_scroll = if zoom_binding.is_empty() { default_zoom } else { zoom_binding == wheel_name };
+        let zoom_scroll = if zoom_binding.is_empty() { default_zoom } else { wheel_binding_matches(zoom_binding, &wheel_name) };
         if (default_track_scroll && !track_scroll && !zoom_scroll) || (default_zoom && !zoom_scroll && !track_scroll) {
             return;
         }
@@ -404,6 +404,10 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
 
 fn selected_wheel_component(delta: egui::Vec2) -> f32 {
     if delta.y == 0.0 { delta.x } else { delta.y }
+}
+
+fn wheel_binding_matches(binding: &str, wheel_name: &str) -> bool {
+    binding.chars().filter(|character| !character.is_whitespace()).eq(wheel_name.chars().filter(|character| !character.is_whitespace()))
 }
 
 fn is_alt_horizontal_swipe(alt: bool, command: bool, shift: bool, delta: egui::Vec2) -> bool {
@@ -872,18 +876,26 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                 Drag::Roll { left, right, delta, from }
             }),
             Drag::Slip { clip, delta: was, preview } => {
-                let start = resp.interact_pointer_pos().map(|_| ()).and(ctx.input(|i| i.pointer.press_origin()));
-                let origin = start.map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
-                let delta = -(rate.snap_nearest(t_here - origin));
-                // the four-up follows the drag frame by frame; a pointer still within one frame keeps it
-                let preview = if delta == was && preview.is_some() {
-                    preview
+                // egui can report the press origin for `interact_pointer_pos` on the release
+                // frame when the pointer has left the timeline response. The drag already
+                // computed and showed its last preview on the preceding move, so preserve that
+                // exact offset for commit instead of snapping it back to zero on release.
+                if resp.drag_stopped() {
+                    Some(Drag::Slip { clip, delta: was, preview })
                 } else {
-                    // the Program monitor may have been drawn already this frame: show it on the next
-                    ctx.request_repaint();
-                    crate::panels::slip_monitor::preview(app, clip, delta)
-                };
-                Some(Drag::Slip { clip, delta, preview })
+                    let start = resp.interact_pointer_pos().map(|_| ()).and(ctx.input(|i| i.pointer.press_origin()));
+                    let origin = start.map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
+                    let delta = -(rate.snap_nearest(t_here - origin));
+                    // the four-up follows the drag frame by frame; a pointer still within one frame keeps it
+                    let preview = if delta == was && preview.is_some() {
+                        preview
+                    } else {
+                        // the Program monitor may have been drawn already this frame: show it on the next
+                        ctx.request_repaint();
+                        crate::panels::slip_monitor::preview(app, clip, delta)
+                    };
+                    Some(Drag::Slip { clip, delta, preview })
+                }
             }
             Drag::Slide { clip, .. } => {
                 let origin = ctx.input(|i| i.pointer.press_origin()).map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
