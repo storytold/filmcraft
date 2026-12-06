@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use craft_audio::opus::Encoder as OpusEncoder;
 use craft_media::matroska::{LacingMode, MkvWriter, MuxOptions, TrackKind, TrackSpec};
-use craft_video::av1::{Encoder as Av1Encoder, EncoderConfig as Av1Config, Frame as Av1Frame};
+use craft_video::av1::{Encoder as Av1Encoder, EncoderConfig as Av1Config, Frame as Av1Frame, RateControl as Av1RateControl};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::{FrameRate, TimeRange};
@@ -16,7 +16,7 @@ use super::audio_out::{AudioOut, interleave};
 use super::convert::rgba_to_yuv420_8;
 use super::output::Out;
 use super::pipeline::Pipeline;
-use super::{ExportError, ExportSettings, Progress, Result, frame_span};
+use super::{BitrateMode, ExportError, ExportSettings, Progress, Result, frame_span};
 
 const OPUS_RATE: u32 = 48_000;
 const OPUS_FRAME_SAMPLES: usize = 960; // 20 ms at 48 kHz
@@ -49,6 +49,15 @@ pub(crate) fn export_webm_av1(job: WebmAv1Job<'_>) -> Result<(u64, u64)> {
 
     let mut av1_cfg = Av1Config::new(w, h, rate.num.max(1) as u32, rate.den.max(1) as u32);
     av1_cfg.bit_depth = 8;
+    if let Some(kd) = settings.keyframe_distance.filter(|&k| k > 0) {
+        av1_cfg.keyint = kd;
+    }
+    av1_cfg.rate = match settings.bitrate_mode {
+        BitrateMode::Cbr | BitrateMode::Vbr1Pass => Av1RateControl::Bitrate { kbps: settings.bitrate_kbps.max(50) },
+        BitrateMode::Crf => Av1RateControl::ConstantQ(settings.crf.round().clamp(0.0, 63.0) as u8),
+        BitrateMode::Vbr2Pass => return Err(ExportError::Unsupported("WebM (AV1) does not support 2-pass VBR".into())),
+        BitrateMode::Cqp => return Err(ExportError::Unsupported("WebM (AV1) does not support CQP".into())),
+    };
     let mut av1 = Av1Encoder::new(av1_cfg).map_err(|e| ExportError::Encode(format!("av1 init: {e}")))?;
 
     let mut audio_out = if settings.include_audio {
@@ -183,7 +192,7 @@ pub(crate) fn export_webm_av1(job: WebmAv1Job<'_>) -> Result<(u64, u64)> {
     let out = writer.finish().map_err(|e| ExportError::Encode(format!("webm finish: {e}")))?;
     let bytes = out.finish(settings)?;
     if settings.part_of_batch {
-        progress.done.store(1, Ordering::Relaxed);
+        progress.done.fetch_add(count, Ordering::Relaxed);
     }
     Ok((bytes, count))
 }
@@ -240,6 +249,35 @@ mod tests {
         let mkv = open(file).expect("demux webm");
         let vtrack = mkv.tracks.iter().find(|t| t.codec_id == "V_AV1").expect("missing V_AV1 track");
         assert!(!vtrack.codec_private.is_empty(), "missing av1C CodecPrivate");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn av1_webm_export_with_audio_produces_av1_and_opus_tracks() {
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 1, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_av1_audio_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::WebmAv1,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: true,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            ..Default::default()
+        };
+
+        let progress = Progress::default();
+        let report = export(&project, seq_id, &settings, &NoSources, &progress).expect("export webm av1 with audio");
+        assert!(report.bytes > 0);
+        assert_eq!(report.frames, 3);
+
+        let file = std::fs::File::open(&path).expect("open webm");
+        let mkv = open(file).expect("demux webm");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "V_AV1"), "missing V_AV1 track");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "A_OPUS"), "missing A_OPUS track");
 
         let _ = std::fs::remove_file(&path);
     }
