@@ -262,6 +262,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::timeline::ui::GraphKeyDrag::Preview);
     // Production's keyframes: small grey diamonds, filled-triangle navigators, an accent diamond at a key, a stopwatch.
     env.values.set(craft::timeline::ui::KeyframeLook::Video);
+    // Production's effect switches: the large `fx` beside each effect's name in Effect Controls.
+    env.values.set(craft::timeline::ui::GateGlyph::Large);
     // Production's timecode fields gave up the focus on Enter, and its Timecode panel captions named the monitor first.
     env.values.set(craft::timeline::ui::TimecodeLook::Video);
     // Production's canvases drew the lines a transform box snapped to themselves, over the picture.
