@@ -151,11 +151,29 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
 /// the damaged file. A finished download or a removal clears the mark.
 static DAMAGED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
+/// Marks or clears model `id` as damaged. A change bumps [`models_generation`], so an open
+/// Settings page shows the model as incomplete (or complete again) at once.
 pub(crate) fn set_damaged(id: &'static str, damaged: bool) {
     let mut list = DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = list.contains(&id) != damaged;
     list.retain(|d| *d != id);
     if damaged {
         list.push(id);
+    }
+    drop(list);
+    if changed {
+        models_changed();
+    }
+}
+
+/// After `transcript.removeModel` tried to delete model `m` from `dir`: the models on disk may
+/// have changed, even after a partial failure. The damage mark goes unless every file is still
+/// there by size, as when the removal failed before deleting anything; then the next Transcribe
+/// still offers the repair download.
+pub(crate) fn removal_done(dir: &std::path::Path, m: &'static filmcraft_speech::models::ModelInfo, removed: bool) {
+    models_changed();
+    if removed || !filmcraft_speech::models::present(dir, m).1 {
+        set_damaged(m.id, false);
     }
 }
 
@@ -658,9 +676,7 @@ fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     let r = filmcraft_speech::models::remove(&dir, m);
-    // even a partial removal changed what is on disk
-    models_changed();
-    set_damaged(m.id, false);
+    removal_done(&dir, m, r.is_ok());
     let bytes = r.map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
     Ok(json!({"model": m.id, "bytes": bytes}))
 }

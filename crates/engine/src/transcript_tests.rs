@@ -204,7 +204,8 @@ fn the_selected_speech_model_and_download_refusals() {
 /// G19 (#5555 review): a model whose files all have the right size but fail their checksums is
 /// damaged. Loading it says so and marks it, the size check before Transcribe then counts it as
 /// missing (so the download dialog comes up to replace the file), and clearing the mark (a
-/// download or a removal does) counts it again. A model that is simply missing is not marked.
+/// download or a removal does) counts it again. A removal that fails before deleting anything
+/// keeps the mark. A model that is simply missing is not marked.
 #[test]
 fn a_damaged_model_is_offered_for_download_again() {
     let m = crate::transcript::find_model("whisper-tiny").unwrap();
@@ -227,9 +228,40 @@ fn a_damaged_model_is_offered_for_download_again() {
     assert!(damaged.contains("damaged") && damaged.contains("Transcribe again"), "{damaged}");
     assert!(crate::transcript::damaged(m.id));
     assert!(!crate::transcript::present_in(&root, m).1, "Transcribe offers the download");
+    // a removal that failed before deleting anything (#5555 review) leaves every file at its
+    // size: the mark stays, so the next Transcribe still offers the repair download
+    let before = crate::transcript::models_generation();
+    crate::transcript::removal_done(&root, m, false);
+    assert!(crate::transcript::damaged(m.id), "nothing was deleted: still damaged");
+    assert!(!crate::transcript::present_in(&root, m).1, "Transcribe still offers the download");
+    assert!(crate::transcript::models_generation() > before, "Settings looks again");
     crate::transcript::set_damaged(m.id, false);
-    assert!(crate::transcript::present_in(&root, m).1);
-    std::fs::remove_dir_all(&root).unwrap();
+    assert!(crate::transcript::present_in(&root, m).1, "unmarked: complete by size again");
+    crate::transcript::set_damaged(m.id, true);
+    // a partial failure: a file went, so the size check offers the download without the mark
+    std::fs::remove_file(dir.join(m.files[0].name)).unwrap();
+    crate::transcript::removal_done(&root, m, false);
+    assert!(!crate::transcript::damaged(m.id), "a file went: the mark goes");
+    // a removal that worked clears it too
+    crate::transcript::set_damaged(m.id, true);
+    assert!(filmcraft_speech::models::remove(&root, m).unwrap() > 0);
+    crate::transcript::removal_done(&root, m, true);
+    assert!(!crate::transcript::damaged(m.id), "removed: the mark goes");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G19 (#5555 review): marking a model damaged, or clearing the mark, bumps the models
+/// generation, so an open Settings page looks at the model again instead of still saying it is
+/// downloaded.
+#[test]
+fn marking_a_model_damaged_refreshes_settings() {
+    let id = crate::transcript::find_model("whisper-small").unwrap().id;
+    let before = crate::transcript::models_generation();
+    crate::transcript::set_damaged(id, true);
+    let marked = crate::transcript::models_generation();
+    assert!(marked > before, "marked: Settings looks again");
+    crate::transcript::set_damaged(id, false);
+    assert!(crate::transcript::models_generation() > marked, "cleared: Settings looks again");
 }
 
 /// G19 (#2507 review): while a download of a model is running, or still stopping after Cancel, a
