@@ -33,32 +33,66 @@ pub struct Draft {
     focus_name: bool,
 }
 
+/// Resolve a preset marker's RGB color: uses the curated high-contrast marker palette unless the
+/// user explicitly customized that label color in Settings ▸ Labels.
+pub(crate) fn marker_preset_rgb(app: &FilmcraftApp, label: Label) -> [u8; 3] {
+    let pref = app.session.prefs.labels.rgb(label);
+    if pref == label.rgb() { label.marker_rgb() } else { pref }
+}
+
+/// Resolve any marker's RGB color (custom hex if set, else its marker preset color).
+pub(crate) fn marker_rgb(app: &FilmcraftApp, marker: &Marker) -> [u8; 3] {
+    marker.custom_color.map_or_else(|| marker_preset_rgb(app, marker.color), |c| c.0)
+}
+
+/// Whether `marker` passes the Markers panel's active color filter.
+pub(crate) fn marker_visible(app: &FilmcraftApp, marker: &Marker) -> bool {
+    match marker.custom_color {
+        Some(c) => !app.session.state.hidden_custom_marker_colors.contains(&c),
+        None => !app.session.state.hidden_marker_colors.contains(&marker.color),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Owner {
     Sequence(u64),
     Source(u64),
+    Clip { sequence: u64, clip: u64 },
 }
 impl Owner {
     pub fn params(self) -> serde_json::Value {
         match self {
             Self::Sequence(id) => json!({"target":"program","sequence":id}),
             Self::Source(id) => json!({"target":"source","item":id}),
+            Self::Clip { sequence, clip } => json!({"target":"clip","sequence":sequence,"clip":clip}),
         }
     }
     pub fn current(app: &FilmcraftApp, source: bool) -> Option<Self> {
         if source { app.session.state.source_item.map(|id| Self::Source(id.0)) } else { app.session.state.active_sequence.map(|id| Self::Sequence(id.0)) }
     }
-    pub fn details(self, app: &FilmcraftApp) -> Option<(String, filmcraft_time::FrameRate, bool, Vec<Marker>)> {
-        let id = filmcraft_project::ItemId(match self {
-            Self::Sequence(id) | Self::Source(id) => id,
-        });
-        let item = app.session.project.item(id)?;
+    /// Convert a marker's stored start tick into the display/timeline time shown in Edit Marker.
+    pub fn display_start(self, app: &FilmcraftApp, stored: filmcraft_time::Tick) -> filmcraft_time::Tick {
         match self {
-            Self::Sequence(_) => {
+            Self::Clip { sequence, clip } => app
+                .session
+                .project
+                .sequence(filmcraft_project::ItemId(sequence))
+                .and_then(|q| q.find_item(filmcraft_project::ClipId(clip)))
+                .map_or(stored, |(_, it)| it.timeline_time_of(stored)),
+            Self::Sequence(_) | Self::Source(_) => stored,
+        }
+    }
+    pub fn details(self, app: &FilmcraftApp) -> Option<(String, filmcraft_time::FrameRate, bool, Vec<Marker>)> {
+        match self {
+            Self::Sequence(raw) => {
+                let id = filmcraft_project::ItemId(raw);
+                let item = app.session.project.item(id)?;
                 let q = app.session.project.sequence(id)?;
                 Some((tlf!("Sequence: {name}", name = &item.name), q.settings.frame_rate, q.settings.drop_frame, q.markers.clone()))
             }
-            Self::Source(_) => {
+            Self::Source(raw) => {
+                let id = filmcraft_project::ItemId(raw);
+                let item = app.session.project.item(id)?;
                 let v = filmcraft_engine::clip_ops::source_view(&app.session, id)?;
                 Some((
                     if v.media != id { tlf!("Source: {name} (shared source markers)", name = &item.name) } else { tlf!("Source: {name}", name = &item.name) },
@@ -66,6 +100,11 @@ impl Owner {
                     app.session.project.sequence(v.media).is_some_and(|q| q.settings.drop_frame),
                     v.markers,
                 ))
+            }
+            Self::Clip { sequence, clip } => {
+                let q = app.session.project.sequence(filmcraft_project::ItemId(sequence))?;
+                let (_, it) = q.find_item(filmcraft_project::ClipId(clip))?;
+                Some((tlf!("Clip: {name}", name = &it.name), q.settings.frame_rate, q.settings.drop_frame, it.markers.clone()))
             }
         }
     }
@@ -78,7 +117,7 @@ pub fn open(app: &mut FilmcraftApp, marker: &Marker) {
 pub fn open_owned(app: &mut FilmcraftApp, marker: &Marker, owner: Owner) {
     let Some((_, rate, drop, _)) = owner.details(app) else { return };
     let format = |ticks| filmcraft_time::format_time(ticks, rate, drop, filmcraft_time::TimeDisplay::Timecode, 48000).replace(';', ":");
-    let time = format(marker.start);
+    let time = format(owner.display_start(app, marker.start));
     let duration = format(marker.duration);
     app.ui.marker_properties = Some(Draft {
         project: app.session.project_instance.clone(),
@@ -96,7 +135,7 @@ pub fn open_owned(app: &mut FilmcraftApp, marker: &Marker, owner: Owner) {
         name: marker.name.clone(),
         comment: marker.comment.clone(),
         author: marker.author.clone(),
-        hex: HexColor(marker.custom_color.map_or_else(|| app.session.prefs.labels.rgb(marker.color), |c| c.0)).hex(),
+        hex: HexColor(marker_rgb(app, marker)).hex(),
         custom: marker.custom_color.is_some(),
         preset: marker.color,
         color_editor: None,
@@ -402,14 +441,14 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, draft: &mut Draft, rate: fi
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                for preset in Label::ALL {
-                    let response =
-                        swatch(ui, app.session.prefs.labels.rgb(preset), !draft.custom && draft.preset == preset).on_hover_text(crate::i18n::t(preset.name()));
+                for preset in Label::MARKER_PALETTE {
+                    let rgb = marker_preset_rgb(app, preset);
+                    let response = swatch(ui, rgb, !draft.custom && draft.preset == preset).on_hover_text(crate::i18n::t(preset.name()));
                     app.auto.add_response(&format!("markerProperties.preset.{}", preset.name()), &response, crate::i18n::t(preset.name()));
                     if response.clicked() {
                         draft.preset = preset;
                         draft.custom = false;
-                        draft.hex = HexColor(app.session.prefs.labels.rgb(preset)).hex();
+                        draft.hex = HexColor(rgb).hex();
                     }
                 }
             });
@@ -437,7 +476,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, draft: &mut Draft, rate: fi
                     app.auto.add_response("markerProperties.addColor", &response, tl!("Add custom color"));
                     if response.clicked() {
                         draft.error.clear();
-                        draft.color_editor = Some(ColorDraft::new(HexColor::parse(&draft.hex).map_or(app.session.prefs.labels.rgb(draft.preset), |c| c.0)));
+                        draft.color_editor = Some(ColorDraft::new(HexColor::parse(&draft.hex).map_or_else(|| marker_preset_rgb(app, draft.preset), |c| c.0)));
                     }
                 });
             });
@@ -494,6 +533,8 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, draft: &mut Draft, rate: fi
 fn save(app: &mut FilmcraftApp, draft: &Draft) -> Result<(), String> {
     let params = edit_params(app, draft)?;
     let original = &draft.original;
+    let color_changed = draft.custom != original.custom_color.is_some()
+        || if draft.custom { HexColor::parse(&draft.hex) != original.custom_color } else { draft.preset != original.color };
     let changed = draft.name != original.name
         || draft.author != original.author
         || draft.comment != original.comment
@@ -502,9 +543,12 @@ fn save(app: &mut FilmcraftApp, draft: &Draft) -> Result<(), String> {
         || draft.time != draft.initial_time
         || draft.range != (original.duration > filmcraft_time::Tick::ZERO)
         || (draft.range && draft.duration != draft.initial_duration)
-        || draft.custom != original.custom_color.is_some()
-        || if draft.custom { HexColor::parse(&draft.hex) != original.custom_color } else { draft.preset != original.color };
+        || color_changed;
     if changed {
+        let mut params = params;
+        if color_changed {
+            params["setDefault"] = json!(true);
+        }
         app.session.execute("markers.edit", params).map_err(|e| e.to_string())?;
     }
     Ok(())

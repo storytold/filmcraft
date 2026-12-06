@@ -3176,6 +3176,13 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("colors.addCustom", "Add Custom Color", [], None, r#"{"color":hex,"name":str?}"#, always, crate::palette::add),
+        cmd!("markers.setDefaultColor", "Set Default Marker Color", [], None, r#"{"color":label_or_hex}"#, always, |s, p| {
+            let (preset, custom) = marker_color_p(p, "markers.setDefaultColor")?.ok_or_else(|| bad("markers.setDefaultColor", "need color"))?;
+            s.state.default_marker_color = Some(preset);
+            s.state.default_marker_custom_color = custom;
+            let value = custom.map_or_else(|| preset.name().to_string(), filmcraft_project::HexColor::hex);
+            Ok(json!({"color": value}))
+        }),
         cmd!(
             "markers.add",
             "Add Marker",
@@ -3191,7 +3198,7 @@ fn build() -> Vec<CommandSpec> {
                 let t = sequence_time_p(s, p, "", "markers.add")?.unwrap_or(ph);
                 let name = str_p(p, "name").unwrap_or("").to_string();
                 let comment = str_p(p, "comment").unwrap_or("").to_string();
-                let (color, custom_color) = marker_color_p(p, "markers.add")?.unwrap_or((Label::Green, None));
+                let (color, custom_color) = marker_color_p(p, "markers.add")?.unwrap_or_else(|| s.default_marker_color());
                 let author = marker_author_p(p, "markers.add")?.unwrap_or_default();
                 let dur = match p.get("durationFrames").filter(|v| !v.is_null()) {
                     None => Tick::ZERO,

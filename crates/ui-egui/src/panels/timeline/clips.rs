@@ -308,6 +308,8 @@ pub(super) fn draw_clip(
         let tr = pos2(body.max.x, body.min.y);
         clip_p.add(egui::Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], Color32::from_white_alpha(220), Stroke::NONE));
     }
+    // clip markers along the top of the clip body
+    draw_clip_markers(app, &clip_p, body, it);
     // 1 pt black separator at the clip's left edge
     p.line_segment([pos2(body.min.x + 0.5, body.min.y), pos2(body.min.x + 0.5, body.max.y)], Stroke::new(1.0, Color32::BLACK));
     if selected {
@@ -316,6 +318,66 @@ pub(super) fn draw_clip(
     }
 }
 
+/// Draw clip markers stored on `it` along the top of `body`, mapping each marker's media time
+/// through `it`'s speed and reverse clock so it stays on its source frame across moves, trims
+/// and speed changes.
+fn draw_clip_markers(app: &mut FilmcraftApp, clip_p: &egui::Painter, body: Rect, it: &TrackItem) {
+    if it.markers.is_empty() || it.duration.0 <= 0 {
+        return;
+    }
+    let dur_f = it.duration.0 as f64;
+    let x_of = |t: Tick| body.min.x + ((t.0 - it.start.0) as f64 / dur_f) as f32 * body.width();
+    let y = body.min.y + 1.0;
+    let h = 11.0_f32.min((body.height() - 2.0).max(5.0));
+    let clip_rect = clip_p.clip_rect();
+    for m in &it.markers {
+        if !super::super::marker_properties::marker_visible(app, m) {
+            continue;
+        }
+        let Some((base_t0, base_t1)) = it.marker_timeline_range(m.start, m.duration) else { continue };
+        let dragged = match app.tl.drag {
+            Some(super::Drag::Marker { target: crate::state::SelectedMarker::Clip { clip, marker }, current, .. }) if clip == it.id.0 && marker == m.id.0 => {
+                Some(current)
+            }
+            _ => None,
+        };
+        let (t0, t1) = match dragged {
+            Some(cur) => (cur, cur + (base_t1 - base_t0)),
+            None => (base_t0, base_t1),
+        };
+        let selected = app.ui.selected_marker == Some(crate::state::SelectedMarker::Clip { clip: it.id.0, marker: m.id.0 }) || dragged.is_some();
+        let c = super::super::marker_properties::marker_rgb(app, m);
+        let col = Color32::from_rgb(c[0], c[1], c[2]);
+        let x0 = x_of(t0);
+        let x1 = x_of(t1);
+        if selected {
+            let guide_col = Color32::from_rgba_unmultiplied(251, 191, 36, 175);
+            let mut gy = y + h;
+            while gy < body.max.y - 2.0 {
+                clip_p.line_segment([pos2(x0, gy), pos2(x0, (gy + 3.0).min(body.max.y - 1.0))], Stroke::new(1.2, guide_col));
+                gy += 6.0;
+            }
+        }
+        let glyph = |x: f32| Rect::from_min_size(pos2(x - 4.0, y), vec2(8.0, h));
+        if t1 > t0 && x1 - x0 >= 2.0 {
+            let band = Rect::from_min_max(pos2(x0, y), pos2(x1, y + h));
+            clip_p.rect_filled(band, 0.0, col.gamma_multiply(0.55));
+            crate::widgets::marker_glyph_styled(clip_p, glyph(x0), 3.5, crate::widgets::MarkerPart::Left, col, selected);
+            crate::widgets::marker_glyph_styled(clip_p, glyph(x1), 3.5, crate::widgets::MarkerPart::Right, col, selected);
+            let shown = band.intersect(clip_rect);
+            if shown.is_positive() {
+                app.auto.add(&format!("timeline.clip.{}.marker.{}", it.id.0, m.id.0), shown, &m.name);
+            }
+        } else {
+            let g = glyph(x0);
+            crate::widgets::marker_glyph_styled(clip_p, g, 3.5, crate::widgets::MarkerPart::Whole, col, selected);
+            let shown = g.intersect(clip_rect);
+            if shown.is_positive() {
+                app.auto.add(&format!("timeline.clip.{}.marker.{}", it.id.0, m.id.0), shown, &m.name);
+            }
+        }
+    }
+}
 /// 45° hatching over `r` (transitions, and the empty end of a nested sequence clip).
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
     let cp = p.with_clip_rect(r.intersect(p.clip_rect()));

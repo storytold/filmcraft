@@ -197,28 +197,44 @@ fn draw_markers(app: &mut FilmcraftApp, ui: &egui::Ui, clip: &egui::Painter, lay
     let marker_y = ruler.min.y + 2.0;
     // Point flags stay whole; ranges split the same glyph across their endpoints.
     for m in &seq.markers {
-        let x = layout.x_of(m.start);
-        let c = m.custom_color.map_or_else(|| app.session.prefs.labels.rgb(m.color), |c| c.0);
-        let c = Color32::from_rgb(c[0], c[1], c[2]);
-        let glyph = |x| Rect::from_min_size(pos2(x - 4.0, marker_y), vec2(8.0, 12.0));
-        if let Some(band) = marker_range_rect(layout, m).filter(|r| r.width() > 0.0) {
-            clip.rect_filled(band, 0.0, c.gamma_multiply(0.6));
-            app.auto.add(&format!("timeline.markerRange.{}", m.id.0), band, &m.name);
+        if !super::super::marker_properties::marker_visible(app, m) {
+            continue;
         }
-        let end = marker_end_rect(layout, m);
-        if let Some(end) = end {
-            crate::widgets::marker_glyph(clip, glyph(x), 4.0, crate::widgets::MarkerPart::Left, c);
-            crate::widgets::marker_glyph(clip, glyph(end.center().x), 4.0, crate::widgets::MarkerPart::Right, c);
-            let visible = end.intersect(ruler);
-            if visible.is_positive() {
-                app.auto.add(&format!("timeline.markerEnd.{}", m.id.0), visible, &m.name);
+        let dragged_start = match app.tl.drag {
+            Some(Drag::Marker { target: crate::state::SelectedMarker::Sequence(id), current, .. }) if id == m.id.0 => Some(current),
+            _ => None,
+        };
+        let shown_start = dragged_start.unwrap_or(m.start);
+        let selected = app.ui.selected_marker == Some(crate::state::SelectedMarker::Sequence(m.id.0)) || dragged_start.is_some();
+        let x = layout.x_of(shown_start);
+        let c = super::super::marker_properties::marker_rgb(app, m);
+        let c = Color32::from_rgb(c[0], c[1], c[2]);
+        let glyph = |x| Rect::from_min_size(pos2(x - 4.5, marker_y), vec2(9.0, 12.0));
+        if selected {
+            let guide_col = Color32::from_rgba_unmultiplied(251, 191, 36, 170);
+            clip.line_segment([pos2(x, marker_y + 12.0), pos2(x, ruler.max.y)], Stroke::new(1.2, guide_col));
+        }
+        if m.duration > Tick::ZERO {
+            let mut preview_m = m.clone();
+            preview_m.start = shown_start;
+            if let Some(band) = marker_range_rect(layout, &preview_m).filter(|r| r.width() > 0.0) {
+                clip.rect_filled(band, 0.0, c.gamma_multiply(0.6));
+                app.auto.add(&format!("timeline.markerRange.{}", m.id.0), band, &m.name);
+            }
+            if let Some(end) = marker_end_rect(layout, &preview_m) {
+                crate::widgets::marker_glyph_styled(clip, glyph(x), 4.0, crate::widgets::MarkerPart::Left, c, selected);
+                crate::widgets::marker_glyph_styled(clip, glyph(end.center().x), 4.0, crate::widgets::MarkerPart::Right, c, selected);
+                let visible = end.intersect(ruler);
+                if visible.is_positive() {
+                    app.auto.add(&format!("timeline.markerEnd.{}", m.id.0), visible, &m.name);
+                }
             }
         } else {
-            crate::widgets::marker_glyph(clip, glyph(x), 4.0, crate::widgets::MarkerPart::Whole, c);
+            crate::widgets::marker_glyph_styled(clip, glyph(x), 4.0, crate::widgets::MarkerPart::Whole, c, selected);
         }
-        let mr = marker_rect(layout, m.start);
+        let mr = marker_rect(layout, shown_start);
         app.auto.add(&format!("timeline.marker.{}", m.id.0), mr, &m.name);
-        if (ui.rect_contains_pointer(mr) || end.is_some_and(|r| ui.rect_contains_pointer(r))) && !m.name.is_empty() {
+        if ui.rect_contains_pointer(mr) && !m.name.is_empty() {
             egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique(("mk", m.id.0)), egui::PopupAnchor::Pointer).show(|ui| {
                 ui.label(&m.name);
             });

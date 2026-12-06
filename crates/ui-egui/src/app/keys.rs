@@ -72,9 +72,12 @@ impl FilmcraftApp {
         let text_focused = ctx.text_edit_focused();
         // read before `input_mut`: the plugin lock must not be taken inside the input lock
         let label_selected = ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
-        // Esc cancels a dynamic trim in progress
+        // Esc cancels a dynamic trim in progress, or clears Timeline marker selection
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
+        } else if self.ui.focused == PanelKind::Timeline && self.ui.selected_marker.is_some() && crate::framework::take_window_cancel(ctx) {
+            self.ui.selected_marker = None;
+            return;
         }
         panels::masks::pen_take_back(self, ctx, text_focused);
         // A focused dock divider or floating-window grip takes the arrow keys to nudge it, but no
@@ -200,6 +203,22 @@ impl FilmcraftApp {
                 }
                 continue;
             }
+            // When a Timeline marker is selected, Delete/Backspace removes only that marker (never the clip).
+            if self.ui.focused == PanelKind::Timeline
+                && id == "edit.clear"
+                && let Some(sm) = self.ui.selected_marker
+            {
+                let p = match sm {
+                    crate::state::SelectedMarker::Sequence(mid) => json!({"target": "program", "marker": mid}),
+                    crate::state::SelectedMarker::Clip { clip, marker } => json!({"target": "clip", "clip": clip, "marker": marker}),
+                };
+                if let Err(e) = self.session.execute("markers.delete", p) {
+                    self.ui.status = e.to_string();
+                } else {
+                    self.ui.selected_marker = None;
+                }
+                continue;
+            }
             // Mark In/Out in the Source monitor when it has focus.
             let params = if let Some(p) = clear {
                 p
@@ -212,8 +231,23 @@ impl FilmcraftApp {
             } else {
                 json!({})
             };
-            if let Err(e) = menus::invoke(self, ctx, &id, params) {
-                self.ui.status = e;
+            match menus::invoke(self, ctx, &id, params) {
+                Ok(v) if id == "markers.add" => {
+                    if let Some(mid) = v["marker"].as_u64() {
+                        let sel = if v["target"] == "clip"
+                            && let Some(cid) = v["clips"].as_array().and_then(|a| a.first()).and_then(|x| x.as_u64())
+                        {
+                            crate::state::SelectedMarker::Clip { clip: cid, marker: mid }
+                        } else {
+                            crate::state::SelectedMarker::Sequence(mid)
+                        };
+                        self.ui.selected_marker = Some(sel);
+                        self.ui.markers_panel.selected = std::collections::BTreeSet::from([mid]);
+                        self.ui.markers_panel.anchor = Some(mid);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => self.ui.status = e,
             }
         }
         // Only the paste action of this pass may consume the event's image.

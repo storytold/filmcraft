@@ -272,6 +272,51 @@ impl EdgeKind {
 
 /// What a press of a tool at a point grabs: a clip edge and the trim it starts, or whatever else
 /// is there.
+/// The clip marker under `pos`, if any (topmost visible clip marker on the row under `pos`).
+pub fn clip_marker_at(seq: &Sequence, layout: &Layout, pos: Pos2) -> Option<(TrackId, ClipId, filmcraft_project::MarkerId, Tick)> {
+    if !layout.content.contains(pos) {
+        return None;
+    }
+    let row = layout.row_at(pos.y)?;
+    let tr = seq.track(row.track)?;
+    if tr.locked {
+        return None;
+    }
+    let shown = layout.shown(row);
+    if !shown.contains(pos) {
+        return None;
+    }
+    let body_y = row.rect.shrink2(vec2(0.0, 1.0));
+    for it in &tr.items {
+        if it.markers.is_empty() || it.duration.0 <= 0 {
+            continue;
+        }
+        let x0_clip = layout.x_of(it.start);
+        let x1_clip = layout.x_of(it.end());
+        if x1_clip < layout.content.min.x || x0_clip > layout.content.max.x {
+            continue;
+        }
+        let body = Rect::from_min_max(pos2(x0_clip, body_y.min.y), pos2(x1_clip, body_y.max.y));
+        if !body.expand2(vec2(5.0, 2.0)).contains(pos) {
+            continue;
+        }
+        let dur_f = it.duration.0 as f64;
+        let x_of = |t: Tick| body.min.x + ((t.0 - it.start.0) as f64 / dur_f) as f32 * body.width();
+        let y = body.min.y + 1.0;
+        let h = 11.0_f32.min((body.height() - 2.0).max(6.0));
+        for m in it.markers.iter().rev() {
+            let Some((t0, t1)) = it.marker_timeline_range(m.start, m.duration) else { continue };
+            let mx0 = x_of(t0);
+            let mx1 = x_of(t1);
+            let hit_head = Rect::from_min_size(pos2(mx0 - 5.5, y - 1.0), vec2(11.0, h + 3.0)).contains(pos);
+            let hit_band = t1 > t0 && mx1 - mx0 >= 2.0 && Rect::from_min_max(pos2(mx0 - 4.0, y - 1.0), pos2(mx1 + 4.0, y + h + 2.0)).contains(pos);
+            if hit_head || hit_band {
+                return Some((row.track, it.id, m.id, t0));
+            }
+        }
+    }
+    None
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Grab {
     Edge {
@@ -279,6 +324,12 @@ pub enum Grab {
         clip: ClipId,
         edge: Edge,
         kind: EdgeKind,
+    },
+    /// A sequence ruler marker or on-clip marker (click to select, drag to reposition).
+    Marker {
+        target: crate::state::SelectedMarker,
+        start: Tick,
+        under: Hit,
     },
     /// An audio clip's Volume line (Selection and Pen tools): a drag changes the level, a Pen or
     /// Cmd/Ctrl click adds a keyframe.
@@ -297,6 +348,7 @@ impl Grab {
     pub fn hit(self) -> Hit {
         match self {
             Grab::Edge { track, clip, edge, .. } => Hit::Clip { track, clip, edge: Some(edge) },
+            Grab::Marker { under, .. } => under,
             Grab::Volume { track, clip } => Hit::Clip { track, clip, edge: None },
             Grab::Other(h) => h,
         }
@@ -308,6 +360,14 @@ impl Grab {
 /// Selection tool to choose Roll and Ripple trims without modifier key".
 pub fn grab_at(seq: &Sequence, layout: &Layout, pos: Pos2, tool: Tool, mods: Modifiers, roll_ripple: bool) -> Grab {
     let h = hit(seq, layout, pos);
+    if tool == Tool::Selection && !mods.command && !mods.shift {
+        if let Some(m) = marker_under_pointer(seq, layout, pos) {
+            return Grab::Marker { target: crate::state::SelectedMarker::Sequence(m.id.0), start: m.start, under: h };
+        }
+        if let Some((_, clip, mid, start)) = clip_marker_at(seq, layout, pos) {
+            return Grab::Marker { target: crate::state::SelectedMarker::Clip { clip: clip.0, marker: mid.0 }, start, under: h };
+        }
+    }
     if let Hit::Clip { track, clip, edge: None } = h
         && matches!(tool, Tool::Selection | Tool::Pen)
         && super::timeline_volume::on_line(seq, layout, clip, pos)
