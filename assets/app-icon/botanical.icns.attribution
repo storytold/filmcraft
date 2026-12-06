@@ -1,7 +1,7 @@
 asset:        botanical.icns
 title:        Botanical application logo
 author:       Botanical
-source:       macOS icon with PNG sizes 16–1024 px generated from assets/app-icon/botanical.png.
+source:       macOS icon with PNG sizes 16–1024 px from the recentered Night Garden artwork documented in assets/app-icon/README.md.
 license:      MIT OR Apache-2.0
 license-file: LICENSE-MIT, LICENSE-APACHE
 added:        2026-12-03

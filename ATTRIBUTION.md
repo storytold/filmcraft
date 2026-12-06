@@ -12,10 +12,10 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 
 | `assets/app-icon/botanical.png` | Botanical | Original 2000 × 2000 owner-supplied Canva PNG with its Night Garden background. | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical.svg` | Botanical | Canva SVG export with the original #141316 background restored from the owner-supplied PNG. | MIT OR Apache-2.0 |
-| `assets/app-icon/botanical.icns` | Botanical | macOS icon with PNG sizes 16–1024 px generated from assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
+| `assets/app-icon/botanical.icns` | Botanical | macOS icon with PNG sizes 16–1024 px from the [recentered Night Garden artwork](assets/app-icon/README.md#botanical-macos-artwork). | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical.ico` | Botanical | Windows icon containing PNG sizes 16–256 px derived from assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
-| `assets/app-icon/botanical-macos-512.png` | Botanical | 512 px rendering of assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
-| `assets/app-icon/botanical-nightly-macos-512.png` | Botanical | 512 px rendering of assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
+| `assets/app-icon/botanical-macos-512.png` | Botanical | 512 px rendering of the [recentered Night Garden artwork](assets/app-icon/README.md#botanical-macos-artwork). | MIT OR Apache-2.0 |
+| `assets/app-icon/botanical-nightly-macos-512.png` | Botanical | Copy of assets/app-icon/botanical-macos-512.png for Nightly. | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical-nightly.png` | Botanical | 256 px rendering of assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
 | `assets/app-icon/hicolor/16x16/apps/io.github.aryank1511.botanical.png` | Botanical | 16 px rendering of assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
 | `assets/app-icon/hicolor/24x24/apps/io.github.aryank1511.botanical.png` | Botanical | 24 px rendering of assets/app-icon/botanical.png. | MIT OR Apache-2.0 |
@@ -28,7 +28,7 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `assets/app-icon/botanical-nightly.ico` | Botanical | Botanical Nightly icon, derived from assets/app-icon/botanical.ico. | MIT OR Apache-2.0 |
 | `assets/app-icon/botanical-nightly.icns` | Botanical | Botanical Nightly icon, derived from assets/app-icon/botanical.icns. | MIT OR Apache-2.0 |
 | `assets/app-icon/hicolor/scalable/apps/io.github.aryank1511.botanical.svg` | Botanical | Copy of assets/app-icon/botanical.svg for the Linux hicolor theme. | MIT OR Apache-2.0 |
-| `docs/images/botanical-logo.png` | Botanical | First-party Botanical logo supplied by the project owner for the README, original PNG | MIT OR Apache-2.0 |
+| `docs/images/botanical-logo.png` | Botanical | 320 px rendering of the [recentered Night Garden artwork](assets/app-icon/README.md#botanical-macos-artwork) for the README. | MIT OR Apache-2.0 |
 | `crates/codecs/tests/fixtures/mjpeg-avi1-baseline.jpg` | libjpeg-turbo contributors | `testorig.jpg` from [libjpeg-turbo 3.0.0 testimages](https://github.com/libjpeg-turbo/libjpeg-turbo/tree/3.0.0/testimages) | IJG License (`README.ijg` in the source distribution) |
 | `crates/codecs/tests/fixtures/mjpeg-cmyk.jpg` | craft-libs contributors | Original CMYK test fixture from [craft-libs prepress tests](https://github.com/storytold/craft-libs/tree/24a472717/crates/prepress/tests/fixtures) | MIT OR Apache-2.0 (craft-libs) |
 | `crates/codecs/tests/fixtures/mjpeg-progressive-huffman.jpg` | libjpeg-turbo contributors; FilmCraft contributors | Derived from `testorig.jpg` in [libjpeg-turbo 3.0.0 testimages](https://github.com/libjpeg-turbo/libjpeg-turbo/tree/3.0.0/testimages), decoded by FFmpeg and re-encoded with libjpeg-turbo `cjpeg -progressive -quality 88` | IJG License (`README.ijg` in the source distribution) |

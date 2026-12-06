@@ -1,8 +1,19 @@
 # Botanical app icon
 
-`botanical.png` and `botanical.svg` carry the original Night Garden background. The runtime logo,
-macOS `.icns`, Windows `.ico`, Linux hicolor assets, and browser favicon all use this artwork.
-The Nightly bundle uses the same artwork and identifies its channel in the app name.
+`botanical.png` and `botanical.svg` carry the original Night Garden background used by the Windows
+`.ico`, Linux hicolor assets, and browser favicon.
+
+## Botanical macOS artwork
+
+The macOS icon is the recentered Night Garden design (option 2), made in December 2026
+from Botanical's original five petal outlines and rendered from the layered
+`Night Garden centered.icon` document. The selected 4096 × 4096 export
+(`Botanical 2 - Icon Composer 4K.png`, SHA-256
+`a616ab6eb81b838ba7fd36b54716a5b579a6fbe5c312462ebcc64513c749a93d`)
+was converted from Display P3 to sRGB and resized with macOS `sips`.
+`iconutil` packed the 16–1024 px representations into `.icns`.
+The same export supplies the 512 px runtime PNG and 320 px README PNG.
+Stable and Nightly share this artwork. License is MIT OR Apache-2.0.
 
 ## Upstream FilmCraft artwork
 
