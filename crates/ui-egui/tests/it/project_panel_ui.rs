@@ -206,6 +206,10 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     assert!((o.0 as f64 / dur - 0.75).abs() < 0.05, "Out at {}", o.0 as f64 / dur);
     d.frames(2);
     assert!(d.has(&card), "the marked card remains visible");
+    // the scrub ends when the pointer leaves the card: its time no longer stands for the card
+    d.ok("ui.move", json!({"id": "project.breadcrumb", "fx": 0.5, "fy": 0.5}));
+    d.frames(5);
+    assert_eq!(d.app().ui.project_panel.hover, None, "a scrub that ended leaves no hovered time");
     // the sequence's marks are untouched
     assert!(d.app().session.active_sequence().unwrap().mark_in.is_none());
     d.snapshot("project-icon", Some("panel.Project"));
@@ -877,6 +881,16 @@ fn media_browser_drag_imports_into_the_project_panel() {
     d.frames(6);
     assert_eq!(d.app().session.project.items.len(), n0 + 1, "kept after a drop on the Timeline");
     assert_eq!(timeline_items(&mut d), clips0 + 1, "one item placed on the Timeline");
+    // dropped on the Project panel: imported into the bin it shows, and placed nowhere
+    let e = d.rect("mediaBrowser.entry.a-interview.wav");
+    let from = (e[0] + 40.0, e[1] + e[3] / 2.0);
+    let project = d.rect("project.view");
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": project[0] + project[2] / 2.0, "y": project[1] + project[3] / 2.0}, "steps": 20}));
+    d.frames(6);
+    let imported = d.app().session.project.items.values().find(|item| item.name == "a-interview.wav").map(|item| item.id);
+    let imported = imported.expect("a drop on the Project panel imports the file");
+    assert_eq!(d.app().session.project.root.parent_of(imported), Some(d.app().session.project.root.id), "into the bin the panel shows");
+    assert_eq!(timeline_items(&mut d), clips0 + 1, "nothing more placed on the Timeline");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

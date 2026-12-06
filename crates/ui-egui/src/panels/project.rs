@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use craft::behavior::DropOperation;
 use craft::behavior::dock::Action;
 use craft::behavior::{ColumnKey, ColumnWidth, GesturePhase, IconId, Selection};
 use craft::browse::ui::bin::{BinEvent, BinSettings, BinState, BinView, MediaBin, OpenHow};
@@ -32,6 +33,7 @@ use craft::ui::list::{OpenSet, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
+use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
 use craft::ui::sections::FooterAction;
 use craft::ui::style::Span;
 use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
@@ -858,6 +860,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     let new_item = out.footer.get(NEW_ITEM).map(|button| button.rect);
     apply_events(app, &ctx, panel, width, out.events, new_item, &mut actions);
+    forget_stale_hover(app, &ctx);
+    // Media Browser files dropped on the bin import into the bin it shows, once the drop lands: a drag let go
+    // elsewhere imports nothing.
+    let zone = DropZone::new(ui.layer_id(), out.response.rect);
+    if let Some(paths) = zone_target::<DragPayload, _>(ui, ui.scope_id().with(("project-files-drop", prefix.as_str())), zone, &FilesTarget(out.response.rect)) {
+        let bin = shown_bin_of(app, panel).0;
+        actions.push(("mediaBrowser.import".into(), json!({"paths": paths, "bin": bin, "includeProjects": false})));
+    }
     match panel {
         // the settings are the preferences', written through the events
         Panel::Main => {
@@ -886,6 +896,43 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     }
     show_menu(app, ui, panel, &out.response, width);
     run(app, &ctx, actions);
+}
+
+/// A card scrubs every pass the pointer is over its picture: a hover older than that is a scrub that ended when the
+/// pointer left, and it goes, so the thumbnail shows its poster frame again and a later Set Poster Frame does not take
+/// the old time. A context menu opened on the card keeps it while it shows (its Set Poster Frame is that time). The
+/// frames keep coming while one is held, so it goes even when nothing else moves.
+fn forget_stale_hover(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(hover) = app.ui.project_panel.hover else { return };
+    if app.ui.project_panel.menu.is_some() {
+        return;
+    }
+    if ctx.cumulative_frame_nr().saturating_sub(hover.frame) > HOVER_FRESH_FRAMES {
+        app.ui.project_panel.hover = None;
+    } else {
+        ctx.request_repaint();
+    }
+}
+
+/// How many frames a hover-scrubbed time stays current after the pass that scrubbed it.
+const HOVER_FRESH_FRAMES: u64 = 2;
+
+/// The bin as a drop target of Media Browser files.
+struct FilesTarget(egui::Rect);
+
+impl DropTarget<DragPayload> for FilesTarget {
+    type Drop = Vec<String>;
+
+    fn accept(&self, payload: &DragPayload, _at: egui::Pos2, _op: DropOperation) -> Option<Vec<String>> {
+        match payload {
+            DragPayload::Files(paths) if !paths.is_empty() => Some(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+            _ => None,
+        }
+    }
+
+    fn mark(&self, _drop: &Vec<String>) -> DropMark {
+        DropMark::Into(self.0)
+    }
 }
 
 /// Shows the context menu open in `panel`, hung from the bin's response.
@@ -1279,7 +1326,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
 /// I / O over a hover-scrubbed card set that item's In / Out at the hovered time; otherwise the
 /// keys keep their usual meaning (Mark In / Out).
 fn hover_mark(app: &mut FilmcraftApp, ctx: &egui::Context, is_in: bool) -> Result<Value, String> {
-    let fresh = app.ui.project_panel.hover.filter(|h| ctx.cumulative_frame_nr().saturating_sub(h.frame) <= 2);
+    let fresh = app.ui.project_panel.hover.filter(|h| ctx.cumulative_frame_nr().saturating_sub(h.frame) <= HOVER_FRESH_FRAMES);
     let Some(h) = fresh else {
         let id = if is_in { "markers.markIn" } else { "markers.markOut" };
         return app.session.execute(id, json!({})).map_err(|e| e.to_string());
