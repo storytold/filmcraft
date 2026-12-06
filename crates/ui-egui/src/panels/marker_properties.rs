@@ -18,6 +18,8 @@ pub struct Held {
     pub original: Marker,
     pub project: Arc<()>,
     pub dialog: DialogId,
+    /// The frame rate and drop-frame setting the dialog shows its times in.
+    pub format: (filmcraft_time::FrameRate, bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -150,7 +152,8 @@ fn open_with(app: &mut FilmcraftApp, ctx: &egui::Context, marker: &Marker, owner
         dialog = dialog.error(UiLabel::from(error));
     }
     let id = super::dialogs::host(ctx).with(|host| host.open(dialog));
-    app.ui.marker_properties = Some(Held { owner, marker: marker.id.0, original: marker.clone(), project: app.session.project_instance.clone(), dialog: id });
+    app.ui.marker_properties =
+        Some(Held { owner, marker: marker.id.0, original: marker.clone(), project: app.session.project_instance.clone(), dialog: id, format: (rate, drop) });
 }
 
 /// Add Marker on the frame of a marker opens that marker's Edit Marker dialog instead of stacking a
@@ -182,9 +185,14 @@ fn stale(app: &FilmcraftApp, held: &Held) -> Option<Option<&'static str>> {
     if !Arc::ptr_eq(&held.project, &app.session.project_instance) {
         return Some(None);
     }
-    let Some((_, _, _, markers)) = held.owner.details(app) else {
+    let Some((_, rate, drop, markers)) = held.owner.details(app) else {
         return Some(Some(tl!("Marker owner is unavailable")));
     };
+    // The dialog's times are frames at the rate it opened with; saved at another rate they would
+    // land somewhere other than shown.
+    if (rate, drop) != held.format {
+        return Some(Some(tl!("The frame rate changed. Reopen the marker to continue.")));
+    }
     (markers.iter().find(|m| m.id.0 == held.marker) != Some(&held.original)).then(|| Some(tl!("Marker changed or was removed. Reopen it to continue.")))
 }
 

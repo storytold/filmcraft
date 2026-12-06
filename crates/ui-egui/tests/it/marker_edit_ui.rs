@@ -188,3 +188,43 @@ fn ok_keeps_a_duration_that_was_not_edited() {
         assert_eq!((m.name.as_str(), m.duration), ("Renamed", want), "only the name changed");
     }
 }
+
+/// A marker menu's Edit Marker… and Custom Color… open the marker of the owner the menu names, a
+/// source clip's marker included, whichever panel has the focus.
+#[test]
+fn edit_marker_from_a_menu_opens_the_named_owners_marker() {
+    use filmcraft_ui_egui::panels::marker_properties::Owner;
+    for extra in [json!({}), json!({"customColor": true})] {
+        let mut d = Driver::demo();
+        d.exec("source.open", json!({"item": 5}));
+        d.frames(4);
+        let id = d.exec("markers.add", json!({"target": "source"}))["marker"].as_u64().unwrap();
+        // the Timeline (not the Source monitor) has the focus, as with the Markers panel scoped to Source
+        d.ok("ui.set", json!({"focused": "Timeline"}));
+        d.frames(2);
+        let mut params = json!({"target": "source", "item": 5, "marker": id});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        d.ok("ui.menu.invoke", json!({"id": "markers.properties", "params": params}));
+        d.frames(2);
+        let draft = d.harness.state().ui.marker_properties.as_ref().map(|m| (m.marker, m.owner));
+        assert_eq!(draft, Some((id, Owner::Source(5))), "the clip marker's dialog for {params}");
+    }
+}
+
+/// The sequence's frame rate changing under an open Edit Marker closes it with a word: its times are
+/// frames at the old rate, and a save would put the marker somewhere other than shown.
+#[test]
+fn a_frame_rate_change_closes_edit_marker() {
+    let mut d = Driver::demo();
+    let id = d.setup();
+    d.double_click_marker(id);
+    assert!(d.harness.state().ui.marker_properties.is_some(), "the double click opened Edit Marker");
+    let before = d.marker(id);
+    let fps = d.harness.state().session.sequence_rate().as_f64();
+    d.exec("sequence.settings", json!({"fps": if (fps - 30.0).abs() < 0.5 { 25.0 } else { 30.0 }}));
+    d.frames(4);
+    assert!(d.harness.state().ui.marker_properties.is_none(), "the dialog closed");
+    let status = d.harness.state().ui.status.to_string();
+    assert!(status.contains("frame rate"), "and said why: {status}");
+    assert_eq!(d.marker(id), before, "the marker did not move");
+}
