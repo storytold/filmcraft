@@ -13,8 +13,13 @@ fn range(s: &Session, c: ClipId) -> (Tick, Tick) {
 
 /// Three 48-frame clips in a row, pictures on V1 and their linked sounds on A1: [(picture, sound); 3].
 fn three_clips(s: &mut Session) -> [(ClipId, ClipId); 3] {
+    three_clips_on(s, 1)
+}
+
+/// [`three_clips`] in a sequence with `video` video tracks.
+fn three_clips_on(s: &mut Session, video: usize) -> [(ClipId, ClipId); 3] {
     s.execute("file.openDemoProject", json!({})).unwrap();
-    s.execute("file.newSequence", json!({"name": "Speed", "video": 1, "audio": 1})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Speed", "video": video, "audio": 1})).unwrap();
     let rate = s.sequence_rate();
     let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
     for n in 0..3 {
@@ -287,5 +292,36 @@ fn speed_up_with_ripple_on_a_split_edit_moves_markers_whichever_clip_is_picked()
         let q = s.active_sequence().unwrap();
         let marks: Vec<_> = q.markers.iter().map(|m| (m.name.as_str(), m.start)).collect();
         assert_eq!(marks, [("m100", f(76)), ("m130", f(106))], "sound picked: {pick_sound}");
+    }
+}
+
+/// A split edit sped up with ripple, with an unlinked clip and a marker at frame 100 on V2. V2 has
+/// Sync Lock on and holds no member, so its later clip moves from the same point as the markers,
+/// whichever clip of the pair is picked. Picking the sound moved the markers from the picture's end
+/// and V2 from the sound's end, so the marker left the clip it sat on.
+#[test]
+fn speed_up_with_ripple_on_a_split_edit_moves_a_sync_locked_track_with_the_markers() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let [_, (picture2, sound2), (picture3, sound3)] = three_clips_on(&mut s, 2);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+        let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": item.0, "frame": 100, "track": "V2", "audio": false, "sourceIn": f(48).0, "duration": f(10).0})).unwrap();
+        let later = s.active_sequence().unwrap().video_tracks[1].items[0].id;
+        assert!(s.active_sequence().unwrap().video_tracks[1].sync_lock, "V2 has Sync Lock on");
+        s.state.ripple_sequence_markers = true;
+        s.execute("markers.add", json!({"time": f(100).0, "name": "m100"})).unwrap();
+        let pick = if pick_sound { sound2 } else { picture2 };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap();
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        let marker = q.markers.iter().find(|m| m.name == "m100").map(|m| m.start);
+        assert_eq!(range(&s, picture3).0, f(72), "the next picture moves back 24 frames");
+        assert_eq!((range(&s, later).0, marker), (f(76), Some(f(76))), "the V2 clip and its marker move together, sound picked: {pick_sound}");
     }
 }

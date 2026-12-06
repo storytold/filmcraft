@@ -2490,7 +2490,8 @@ fn build() -> Vec<CommandSpec> {
                         let lens = |q: &filmcraft_project::Sequence| -> Vec<Tick> {
                             unlocked.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.duration)).collect()
                         };
-                        // the earliest old end of a member, whichever clip of the pair was picked
+                        // the earliest old end of a member, whichever clip of the pair was picked, as
+                        // set_speed_group uses for sync-locked tracks
                         let from = unlocked.iter().filter_map(|c| q.find_item(*c)).map(|(_, i)| i.end()).min();
                         let before = lens(q);
                         edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;

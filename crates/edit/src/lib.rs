@@ -1228,7 +1228,9 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         }
         origins.push((tid, old_end, delta));
     }
-    let main_from = origins.first().map(|o| o.1).unwrap_or_default();
+    // a sync-locked track with no member moves from the earliest old end of a member, whichever
+    // clip of the group comes first
+    let main_from = origins.iter().map(|o| o.1).min().unwrap_or_default();
     let shift = origins.iter().map(|o| o.2).max().unwrap_or_default();
     if ripple && shift != Tick::ZERO {
         for tr in work.all_tracks_mut() {
