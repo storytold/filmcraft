@@ -1127,3 +1127,30 @@ fn pasting_before_a_word_that_starts_late_in_a_frame_does_not_split_it() {
     let v = inspect(&mut s);
     assert!(v["words"].as_array().unwrap().iter().any(|w| w["text"] == "Second" && Tick(w["start"].as_i64().unwrap()) >= at), "{v}");
 }
+
+/// Renaming a speaker in one clip's transcript renames it there only. An `item` that names no
+/// transcript, or is not an item id, is refused: read as absent, the rename would go to every
+/// transcript.
+#[test]
+fn renaming_a_speaker_of_one_clip_leaves_the_other_transcripts() {
+    let (mut s, a) = session();
+    let b = s.active_sequence().unwrap().audio_tracks[0].items[1].item;
+    assert_ne!(a, b);
+    // the same speakers in the other clip's transcript
+    let t = serde_json::to_value(&*s.project.transcripts[&a]).unwrap();
+    s.execute("transcript.set", json!({"item": b.0, "transcript": t})).unwrap();
+    let names = |s: &Session, i: ItemId| s.project.transcripts[&i].speakers.iter().map(|k| k.name.clone()).collect::<Vec<_>>();
+    let (before_a, before_b) = (names(&s, a), names(&s, b));
+    assert!(before_a.contains(&"Speaker 1".to_string()) && before_b.contains(&"Speaker 1".to_string()));
+
+    s.execute("transcript.renameSpeaker", json!({"item": b.0, "speaker": "Speaker 1", "name": "Ann"})).unwrap();
+    assert_eq!(names(&s, a), before_a, "the other clip keeps its Speaker 1");
+    assert_eq!(names(&s, b)[0], "Ann");
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let unknown = 999_999;
+    for item in [json!(unknown), json!(b.0.to_string()), json!(1.5)] {
+        assert!(s.execute("transcript.renameSpeaker", json!({"item": item, "speaker": "Speaker 1", "name": "Ann"})).is_err(), "{item}");
+        assert_eq!((names(&s, a), names(&s, b)), (before_a.clone(), before_b.clone()), "{item}");
+    }
+}

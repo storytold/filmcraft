@@ -528,7 +528,14 @@ fn move_words(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("transcript.renameSpeaker", "`name` is required"))?.to_string();
-    let item = u64_p(p, "item").map(ItemId).and_then(|i| media_item(s, i));
+    // `item`: that clip's transcript only. One that names no transcript is refused: read as
+    // absent, the rename would go to every transcript.
+    let item = match item_p(p, "transcript.renameSpeaker")? {
+        Some(i) => Some(
+            media_item(s, i).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad("transcript.renameSpeaker", "the item has no transcript"))?,
+        ),
+        None => None,
+    };
     // `speaker`: the current name (every transcript), or an index (needs `item`)
     let (old_name, index) = match p.get("speaker") {
         Some(Value::String(n)) => (Some(n.clone()), None),
