@@ -36,7 +36,13 @@ fn be32(b: &[u8]) -> u64 {
 async fn prewarm(path: &str, size: u64) {
     let head_len = size.min(64 << 10);
     fs::prefetch(path, 0, head_len).await;
-    let Ok(head) = fs::WebServices.read_range(path, 0, head_len as usize) else { return };
+    let head = match fs::WebServices.read_range(path, 0, head_len as usize) {
+        Ok(head) => head,
+        Err(e) => {
+            log::warn!("prewarm {path}: reading the head failed: {e}");
+            return;
+        }
+    };
     if filmcraft_codecs::mp4::sniff(&head) {
         // walk the top-level boxes to the `moov`
         let mut off = 0u64;
@@ -45,7 +51,13 @@ async fn prewarm(path: &str, size: u64) {
                 break;
             }
             fs::prefetch(path, off, off + 16).await;
-            let Ok(h) = fs::WebServices.read_range(path, off, 16) else { break };
+            let h = match fs::WebServices.read_range(path, off, 16) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("prewarm {path}: reading the box header at {off} failed: {e}");
+                    break;
+                }
+            };
             if h.len() < 8 {
                 break;
             }
