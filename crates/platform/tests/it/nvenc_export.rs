@@ -237,7 +237,7 @@ fn amf_available() -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn vulkan_rgba_and_host_rgba_match_after_nvenc_reorders_pictures() {
     use filmcraft_export::EncoderFrame;
@@ -307,7 +307,7 @@ fn vulkan_rgba_and_host_rgba_match_after_nvenc_reorders_pictures() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn nvenc_keeps_the_oldest_packet_when_a_gpu_picture_is_declined() {
     use filmcraft_export::EncoderFrame;

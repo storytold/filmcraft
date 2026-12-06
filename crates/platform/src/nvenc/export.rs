@@ -29,7 +29,7 @@ use super::{Codec, Config, Nvenc, Profile, Sei, Signal};
 /// The NVENC export encoder.
 struct NvencEncoder {
     enc: Nvenc,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     gpu_input: bool,
     w: u32,
     h: u32,
@@ -66,7 +66,7 @@ pub fn nvenc_signal(signal: &ColorSignal) -> Signal {
 
 fn new_encoder(enc: Nvenc, w: u32, h: u32, rate: FrameRate, signal: ColorSignal) -> NvencEncoder {
     NvencEncoder {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         gpu_input: enc.codec() == Codec::H264 && enc.takes_rgba() && super::gpu::enabled(),
         enc,
         w,
@@ -168,12 +168,12 @@ impl VideoEncoder for NvencEncoder {
         Some("NVENC")
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn accepts_gpu_rgba8(&self) -> bool {
         self.gpu_input
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn encode_gpu_rgba8(&mut self, frame: &dyn std::any::Any, index: u64) -> Option<Result<Vec<EncodedPacket>>> {
         if !self.gpu_input {
             return None;

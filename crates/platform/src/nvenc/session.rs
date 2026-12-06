@@ -8,7 +8,7 @@ use std::ffi::{CStr, c_void};
 use std::sync::OnceLock;
 
 use super::device::Device;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod gpu_input;
 use super::ffi::{
     AV1_CHROMA_FORMAT_MASK, AV1_CHROMA_FORMAT_SHIFT, AV1_DISABLE_SEQ_HDR, AV1_INPUT_DEPTH_MASK, AV1_INPUT_DEPTH_SHIFT, AV1_OUTPUT_ANNEX_B,
@@ -220,7 +220,7 @@ pub enum Submitted {
 struct Slot {
     input: *mut c_void,
     output: *mut c_void,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     gpu: Option<gpu_input::GpuSlot>,
 }
 
@@ -231,7 +231,7 @@ pub struct Session {
     // Keeps the Direct3D device / retained CUDA context alive through session destruction.
     _device: Device,
     slots: Vec<Slot>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     gpu_transfer: Option<super::gpu::Transfer>,
     size: (u32, u32),
     out_size: u32,
@@ -306,7 +306,7 @@ impl Session {
             enc,
             _device: device,
             slots: Vec::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             gpu_transfer: None,
             size: (0, 0),
             out_size: 0,
@@ -555,7 +555,7 @@ impl Session {
             self.slots.push(Slot {
                 input: i.inputBuffer,
                 output: o.bitstreamBuffer,
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
                 gpu: None,
             });
         }
@@ -705,7 +705,7 @@ impl Session {
             }
             out
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         self.unmap_gpu(slot)?;
         Ok(picture)
     }
@@ -713,7 +713,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let allocations = self.unregister_gpu_inputs();
         // SAFETY: every handle was created by this session and is destroyed once, buffers first.
         let destroyed = unsafe {
@@ -727,9 +727,9 @@ impl Drop for Session {
             }
             self.api.list.nvEncDestroyEncoder.is_some_and(|d| d(self.enc) == NV_ENC_SUCCESS)
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         self.free_gpu_inputs(allocations, destroyed);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
         let _ = destroyed;
     }
 }

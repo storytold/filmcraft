@@ -22,7 +22,7 @@
 //!    ──► P010 input buffer ──NVENC──► same path; VUI BT.2020 + transfer, HDR10 SEI on every IDR (PQ)
 //! ```
 //!
-//! `unsafe` is confined to `ffi` (data), `device` (the device's lifetime), `gpu` (Linux interop)
+//! `unsafe` is confined to `ffi` (data), `device` (the device's lifetime), `gpu` (64-bit Linux interop)
 //! and `session` (encoder driver calls); this module is safe
 //! code. Hardware H.264 encoding never replaces an export that works in software: the factory
 //! declines what NVENC cannot do (no NVIDIA GPU or driver, sizes, HDR, two-pass, MXF...) and the
@@ -34,7 +34,7 @@ pub(crate) mod device;
 pub mod export;
 #[allow(unsafe_code)]
 mod ffi;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[allow(unsafe_code)]
 pub mod gpu;
 pub mod hevc;
@@ -159,7 +159,7 @@ pub struct Nvenc {
     /// Slots submitted and not read yet, in submission order, and how many of them are ready.
     pending: VecDeque<usize>,
     ready: usize,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     gpu_fallback_packet: Option<Packet>,
     emitted: i64,
     size: (u32, u32),
@@ -515,7 +515,7 @@ impl Nvenc {
             free: (0..slots).rev().collect(),
             pending: VecDeque::new(),
             ready: 0,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             gpu_fallback_packet: None,
             emitted: 0,
             size: (w, h),
@@ -578,7 +578,7 @@ impl Nvenc {
         self.submit_picture(index, |l| fill_rgba(l, rgba, w, h))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn encode_gpu_rgba(&mut self, frame: &gpu::Frame, index: u64) -> Option<Result<Vec<Packet>, String>> {
         let (slot, oldest) = match self.reserve_slot() {
             Ok(slot) => slot,
@@ -634,7 +634,7 @@ impl Nvenc {
     fn submit_picture(&mut self, index: u64, fill: impl FnOnce(Locked<'_>)) -> Result<Vec<Packet>, String> {
         let (slot, oldest) = self.reserve_slot()?;
         let mut out = Vec::new();
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         out.extend(self.gpu_fallback_packet.take());
         out.extend(oldest);
         let st = self.session.submit(slot, index, fill);
@@ -678,7 +678,7 @@ impl Nvenc {
             out.push(self.read_oldest()?);
         }
         // A declined GPU picture may have freed a slot by reading the oldest accepted packet.
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         if let Some(oldest) = self.gpu_fallback_packet.take() {
             out.insert(0, oldest);
         }
@@ -704,7 +704,7 @@ impl Nvenc {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 impl Drop for Nvenc {
     fn drop(&mut self) {
         // Cancellation must drain pictures before destroying mapped GPU slots.
