@@ -57,31 +57,11 @@ impl VideoEncoder for Vp9Encoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
-        // Convert RGBA8 to YUV420 8-bit limited range BT.709
-        let mut y = vec![0u8; f.width as usize * f.height as usize];
-        let mut u = vec![128u8; (f.width as usize / 2) * (f.height as usize / 2)];
-        let mut v = vec![128u8; (f.width as usize / 2) * (f.height as usize / 2)];
-        // Manual BT.709 limited-range conversion
-        for j in 0..f.height as usize {
-            for i in 0..f.width as usize {
-                let idx = (j * f.width as usize + i) * 4;
-                let r = f.rgba[idx] as f32;
-                let g = f.rgba[idx + 1] as f32;
-                let b = f.rgba[idx + 2] as f32;
-                // BT.709 limited range
-                let yy = (0.2126 * r + 0.7152 * g + 0.0722 * b + 16.0).round().clamp(0.0, 255.0) as u8;
-                let uu = (-0.1146 * r - 0.3854 * g + 0.5 * b + 128.0).round().clamp(0.0, 255.0) as u8;
-                let vv = (0.5 * r - 0.4542 * g - 0.0458 * b + 128.0).round().clamp(0.0, 255.0) as u8;
-                y[j * f.width as usize + i] = yy;
-                if j % 2 == 0 && i % 2 == 0 {
-                    u[(j / 2) * (f.width as usize / 2) + i / 2] = uu;
-                    v[(j / 2) * (f.width as usize / 2) + i / 2] = vv;
-                }
-            }
-        }
+        let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+        super::convert::rgba_to_yuv420_8(f.rgba, f.width as usize, f.height as usize, &mut y, &mut u, &mut v);
         let frame = self.enc.encode_frame(&y, &u, &v, f.index as i64 == 0);
         let data = frame.data;
-        Ok(vec![EncodedPacket { data, key: f.index as i64 == 0, duration: self.rate.den as u32, composition_offset: 0 }])
+        Ok(vec![EncodedPacket { data, key: frame.key, duration: self.rate.den as u32, composition_offset: 0 }])
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
         Ok(Vec::new())
@@ -92,7 +72,7 @@ pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, _s: &
     if format != Format::Vp9 {
         return None;
     }
-    let cfg = craft_video::vp9::EncoderConfig::default();
+    let cfg = craft_video::vp9::EncoderConfig { width: w, height: h, ..Default::default() };
     let enc = craft_video::vp9::Vp9Encoder::new(cfg);
     Some(Ok(Box::new(Vp9Encoder { enc, w, h, rate }) as Box<dyn VideoEncoder>))
 }

@@ -82,7 +82,7 @@ pub enum Format {
     MxfOpAtom,
     /// WebM (Matroska), VP9 video + Opus audio. No hardware encoder: offered where a registered
     /// encoder says so.
-    #[serde(rename = "webm", alias = "Vp9")]
+    #[serde(rename = "vp9", alias = "webm", alias = "Vp9")]
     Vp9,
 }
 
