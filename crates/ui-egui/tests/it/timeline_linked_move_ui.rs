@@ -30,7 +30,10 @@ impl Driver {
         session.execute("sequence.snap", json!({"on": false})).expect("snapping off");
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
+        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
         let mut d = Driver { harness, tx };
         d.frames(4);
         // `ui.elements` answers once the timeline has finished fitting the sequence
@@ -322,4 +325,59 @@ fn an_insert_copy_up_a_track_keeps_its_partner() {
     assert_ne!(partner.id.0, audio_clip);
     assert_eq!(partner.start, copy.start, "in sync with it");
     assert_eq!(d.span(city).0 - video_start0, d.span(audio_clip).0 - audio_start0, "the original pair stays in sync");
+}
+
+/// The preview shows what the drop makes: an Option-drag of two linked pairs up a track shows the
+/// video copies, and no copy of the audio partners it leaves out nor of the crossfade between them.
+#[test]
+fn an_option_drag_up_a_track_previews_only_the_copies_it_makes() {
+    let mut d = Driver::demo();
+    d.exec("sequence.addTracks", json!({"video": 2, "audio": 2}));
+    d.frames(4);
+    let (trn, audio, video, a1_items, a1_transitions) = {
+        let seq = d.app().session.active_sequence().unwrap();
+        let a1 = &seq.audio_tracks[0];
+        let trn = a1.transitions.iter().find(|t| t.from.is_some() && t.to.is_some()).expect("a crossfade on A1");
+        let audio = [trn.from.unwrap(), trn.to.unwrap()];
+        let video: Vec<u64> = audio
+            .iter()
+            .map(|a| {
+                let link = seq.find_item(*a).unwrap().1.link;
+                seq.video_tracks.iter().flat_map(|t| &t.items).find(|i| i.link == link && link.is_some()).expect("linked video").id.0
+            })
+            .collect();
+        (trn.id.0, audio.map(|a| a.0), video, a1.items.len(), a1.transitions.len())
+    };
+    d.exec("timeline.select", json!({"clips": video, "linked": true}));
+    let (x0, x1, y) = d.edges(video[0]);
+    let from = pos2((x0 + x1) / 2.0, y + 10.0);
+    let to = pos2(from.x, from.y - 34.0);
+    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
+    push(&mut d, egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    push(&mut d, egui::Event::PointerMoved(from));
+    d.frames(1);
+    push(&mut d, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::ALT });
+    d.frames(1);
+    for i in 1..=12 {
+        push(&mut d, egui::Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
+        d.frames(1);
+    }
+    let els = d.ok("ui.elements", json!({"prefix": "timeline."}));
+    let ids: Vec<&str> = els.as_array().expect("elements").iter().filter_map(|e| e["id"].as_str()).collect();
+    assert!(ids.contains(&format!("timeline.clip.{}.copy", video[0]).as_str()), "the video copy is previewed: {ids:?}");
+    for a in audio {
+        assert!(!ids.contains(&format!("timeline.clip.{a}.copy").as_str()), "no copy of audio {a} is previewed");
+    }
+    assert!(!ids.contains(&format!("timeline.transition.{trn}.copy").as_str()), "nor of the crossfade between them");
+    push(&mut d, egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::ALT });
+    d.frames(2);
+    push(&mut d, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(1);
+    let seq = d.app().session.active_sequence().unwrap();
+    assert!(
+        seq.video_tracks[1].items.iter().any(|i| i.id.0 != video[0] && i.start == seq.find_item(ClipId(video[0])).unwrap().1.start),
+        "the drop copied the video"
+    );
+    assert_eq!(seq.audio_tracks[0].items.len(), a1_items, "and, as previewed, no audio");
+    assert_eq!(seq.audio_tracks[0].transitions.len(), a1_transitions, "nor the crossfade");
 }

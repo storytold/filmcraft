@@ -24,9 +24,11 @@ pub(super) fn preview_drag(
     let Some(d) = &app.tl.drag else { return };
     match d {
         Drag::Move { new_track: Some(_), .. } => {}
-        Drag::Move { clips, offset, track_delta, start_track, .. } => {
+        Drag::Move { clips, offset, track_delta, start_track, copy, insert, .. } => {
             for c in clips {
-                if let Some((tid, it)) = seq.find_item(*c) {
+                if let Some((tid, it)) = seq.find_item(*c)
+                    && !(*copy && !*insert && copy_left_out(seq, *start_track, *track_delta, *offset, tid, it))
+                {
                     let dest = move_dest(seq, *start_track, tid, *track_delta);
                     out.insert(*c, ((it.start + *offset).max(Tick::ZERO), it.duration, dest));
                 }
@@ -110,7 +112,7 @@ pub(super) fn preview_drag(
 /// transition does not ride along on a clip whose partner stays. Returns the transition's
 /// `(start, end, destination track)` when the drag carries it.
 pub(super) fn move_transition_preview(app: &FilmcraftApp, seq: &Sequence, trn: &filmcraft_project::Transition) -> Option<(Tick, Tick, TrackId)> {
-    let Some(Drag::Move { clips, offset, track_delta, start_track, .. }) = &app.tl.drag else { return None };
+    let Some(Drag::Move { clips, offset, track_delta, start_track, copy, insert, .. }) = &app.tl.drag else { return None };
     let endpoints: Vec<ClipId> = [trn.from, trn.to].into_iter().flatten().collect();
     // where each clip it sits on that moves lands (the same track shift as the clip preview), and
     // by how much: clamped like the drop clamps each clip's start
@@ -121,6 +123,9 @@ pub(super) fn move_transition_preview(app: &FilmcraftApp, seq: &Sequence, trn: &
                 return None;
             }
             let (tid, it) = seq.find_item(*c)?;
+            if *copy && !*insert && copy_left_out(seq, *start_track, *track_delta, *offset, tid, it) {
+                return None;
+            }
             let dest = move_dest(seq, *start_track, tid, *track_delta)?;
             Some((dest, (it.start + *offset).max(Tick::ZERO) - it.start))
         })
@@ -195,10 +200,12 @@ fn move_is_locked(seq: &Sequence, clips: &[ClipId], grabbed: Option<TrackId>, de
     })
 }
 
-/// A copy of `it` moved by `offset` in time overlaps `it` itself.
-fn copy_lands_on(it: &TrackItem, offset: Tick) -> bool {
+/// Whether a copy dropped between tracks leaves out `it` on `tid`: a linked partner of the other
+/// kind stays on its own track, so where its copy would overlap it, it would be copied onto
+/// itself (an insert opens a gap for the copy instead, so callers check that first).
+fn copy_left_out(seq: &Sequence, grabbed: TrackId, delta: i32, offset: Tick, tid: TrackId, it: &TrackItem) -> bool {
     let start = (it.start + offset).max(Tick::ZERO);
-    start < it.end() && it.start < start + it.duration
+    delta != 0 && !same_kind(seq, grabbed, tid) && start < it.end() && it.start < start + it.duration
 }
 
 /// Whether tracks `a` and `b` are both video or both audio.
@@ -521,6 +528,7 @@ fn start_drag(
                     track_delta: 0,
                     new_track: None,
                     copy: mods.alt,
+                    insert: mods.command,
                 })
             } else {
                 None
@@ -568,7 +576,16 @@ fn start_drag(
             }
             if resp.drag_started() {
                 let clips = app.session.state.selection.clone();
-                Some(Drag::Move { clips, grab_tick: t, start_track: track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
+                Some(Drag::Move {
+                    clips,
+                    grab_tick: t,
+                    start_track: track,
+                    offset: Tick::ZERO,
+                    track_delta: 0,
+                    new_track: None,
+                    copy: mods.alt,
+                    insert: mods.command,
+                })
             } else {
                 None
             }
@@ -752,7 +769,16 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                 };
                 if move_is_locked(seq, &clips, Some(start_track), track_delta) {
                     ctx.set_cursor_icon(CursorIcon::NotAllowed);
-                    Some(Drag::Move { clips, grab_tick, start_track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
+                    Some(Drag::Move {
+                        clips,
+                        grab_tick,
+                        start_track,
+                        offset: Tick::ZERO,
+                        track_delta: 0,
+                        new_track: None,
+                        copy: mods.alt,
+                        insert: mods.command,
+                    })
                 } else {
                     // A linked or multitrack selection gets one destination per source track.
                     let new_track = start_row
@@ -761,7 +787,7 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                             let (vh, ah) = (app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h);
                             new_track_at(seq, layout, p.y, vh, ah).filter(|(kind, _)| *kind == s.kind)
                         });
-                    Some(Drag::Move { clips, grab_tick, start_track, offset, track_delta, new_track, copy: mods.alt })
+                    Some(Drag::Move { clips, grab_tick, start_track, offset, track_delta, new_track, copy: mods.alt, insert: mods.command })
                 }
             }
             Drag::Trim { clip, edge, mode, from, linked, .. } => seq.find_item(clip).map(|(_, it)| {
@@ -912,9 +938,8 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
                         .filter(|c| {
                             !(copying
                                 && !mods.command
-                                && track_delta != 0
                                 && new_track.is_none()
-                                && seq.find_item(**c).is_some_and(|(tid, it)| !same_kind(seq, start_track, tid) && copy_lands_on(it, offset)))
+                                && seq.find_item(**c).is_some_and(|(tid, it)| copy_left_out(seq, start_track, track_delta, offset, tid, it)))
                         })
                         .filter_map(|c| seq.find_item(*c).map(|(tid, it)| json!({"clip": c.0, "track": to(tid), "time": (it.start + offset).max(Tick::ZERO).0})))
                         .collect();

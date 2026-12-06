@@ -181,6 +181,8 @@ pub enum Drag {
         /// Option is held: the drop copies the clips instead of moving them (as of the last
         /// drag frame, so letting go of both at once still copies).
         copy: bool,
+        /// Ctrl is held: the drop inserts the clips (as of the last drag frame, like `copy`).
+        insert: bool,
     },
     Trim {
         clip: ClipId,
