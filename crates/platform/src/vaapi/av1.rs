@@ -99,9 +99,6 @@ fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
 /// Parse an AV1 frame header OBU (spec 5.9). Returns the fields VA-API needs.
 fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
-    // frame_type(2) | show_frame(1) | show_existing_frame(1)
-    let frame_type = r.read_bits(2).map_err(decode_err)? as u8;
-    let show_frame = r.read_flag().map_err(decode_err)?;
     let show_existing_frame = r.read_flag().map_err(decode_err)?;
 
     if show_existing_frame {
@@ -110,8 +107,8 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
         return Ok(FrameInfo {
             show_existing_frame: true,
             frame_to_show_map_idx,
-            frame_type,
-            show_frame,
+            frame_type: 0,
+            show_frame: true,
             refresh_frame_flags: 0,
             ref_frame_idx: [0; 8],
             tile_cols: 1,
@@ -121,6 +118,8 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
         });
     }
 
+    let frame_type = r.read_bits(2).map_err(decode_err)? as u8;
+    let show_frame = r.read_flag().map_err(decode_err)?;
     let refresh_frame_flags = r.read_bits(8).map_err(decode_err)? as u8;
 
     // ref_frame_idx: up to 7 references × (ref_frame_idx(3 bits) + sign_bias(1 bit))
@@ -147,7 +146,7 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
 }
 
 /// Split an AV1 sample into OBUs: returns (type, payload) pairs.
-fn split_obus(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
+fn split_obus(data: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < data.len() {
@@ -156,24 +155,20 @@ fn split_obus(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
         let ext = h & 4 != 0;
         let has_size = h & 2 != 0;
         let mut p = pos + 1 + usize::from(ext);
+        let rest = data.get(p..).ok_or_else(|| decode_err("truncated OBU header"))?;
         let size = if has_size {
-            match leb128_u64(&data[p..]) {
-                Ok((v, n)) => {
-                    p += n;
-                    v as usize
-                }
-                Err(_) => break,
-            }
+            let (v, n) = leb128_u64(rest)?;
+            p = p.checked_add(n).ok_or_else(|| decode_err("OBU offset overflow"))?;
+            usize::try_from(v).map_err(|_| decode_err("OBU size overflow"))?
         } else {
-            data.len() - p
+            rest.len()
         };
-        if p + size > data.len() {
-            break;
-        }
-        out.push((obu_type, data[p..p + size].to_vec()));
-        pos = p + size;
+        let end = p.checked_add(size).ok_or_else(|| decode_err("OBU size overflow"))?;
+        let payload = data.get(p..end).ok_or_else(|| decode_err("truncated OBU payload"))?;
+        out.push((obu_type, payload.to_vec()));
+        pos = end;
     }
-    out
+    Ok(out)
 }
 
 fn leb128_u64(data: &[u8]) -> Result<(u64, usize)> {
@@ -203,7 +198,7 @@ impl<A: Accel> Front<A> {
     /// Decode one temporal unit; frames with `show_frame` come back in output order.
     pub fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         let mut frames = Vec::new();
-        let obus = split_obus(sample);
+        let obus = split_obus(sample)?;
 
         // Find the sequence header (OBU type 1) if present.
         let seq_info = obus.iter().find(|(t, _)| *t == 1).and_then(|(_, p)| parse_sequence_header(p).ok());
@@ -296,8 +291,8 @@ impl<A: Accel> Front<A> {
             }
         }
 
-        // Output key frames and frames with show_frame.
-        if frame_info.frame_type == 0 || frame_info.show_frame {
+        // Output frames with show_frame=1 (hidden key frames stay as references only).
+        if frame_info.show_frame {
             let frame = self.accel.read(target).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
         }
@@ -384,16 +379,12 @@ mod tests {
     #[test]
     fn av1_show_existing_frame_is_parsed() {
         // Frame header payload (without OBU wrapper): show_existing_frame=1, map_idx=3
-        // BitReader reads MSB first:
-        //   positions 0-1: frame_type(2)=00
-        //   position 2:    show_frame(1)=0
-        //   position 3:    show_existing(1)=1
-        //   positions 4-6: map_idx(3)=011
-        // byte: 0001_0110 = 0x16
-        let frame_data: &[u8] = &[0x16];
+        // Conforming AV1: show_existing_frame(1)=1 | frame_to_show_map_idx(3)=011 -> 1011_0000 = 0xB0
+        let frame_data: &[u8] = &[0xB0];
         let info = parse_frame_header(frame_data).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
+        assert!(split_obus(&[0x1e]).is_err());
     }
 
     #[test]

@@ -103,7 +103,7 @@ mod linux {
     /// The VA-API profiles that decode an AV1 stream of `profile` at `bits`, best fit first.
     pub(crate) fn av1_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
         Some(match (profile, bits) {
-            (0, 8) | (1, 10) => &[ffi::VAProfileAV1Profile0],
+            (0, 8) | (0, 10) => &[ffi::VAProfileAV1Profile0],
             _ => return None,
         })
     }
@@ -211,6 +211,7 @@ mod linux {
                     let name = format!("VA-API AV1 ({vendor})");
                     Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
                 }
+                FrameCodec::Vp9 => Err("VA-API VP9 is not implemented on this branch".into()),
             }
         }
 
