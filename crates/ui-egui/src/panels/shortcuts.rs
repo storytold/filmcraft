@@ -5,7 +5,7 @@
 //! back.
 
 use craft::host::{PickRequest, Picked};
-use craft::menu::shortcuts::{ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
+use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
 use craft::ui::dialog::DialogResult;
 use serde_json::Value;
 
@@ -22,6 +22,9 @@ fn options() -> Options {
         o.keyboard_place = KeyboardPlace::Above;
         // Production's dialog took nearly the whole window, so its keys were large enough to name their commands.
         o.fit = DialogFit::Window;
+        // Production's keycaps wrapped a long command name over the key, and a reassignment offered one Undo.
+        o.cap_names = CapNames::Wrapped;
+        o.single_undo = true;
         // Production gave a recorded shortcut to its command at once and said which command lost it.
         o.conflicts = ConflictMode::Steal;
         // Production's preset row offered no summary.

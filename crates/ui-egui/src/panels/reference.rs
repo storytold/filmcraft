@@ -74,13 +74,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     // The current time as the other monitors write theirs: large, in the accent.
                     Text::new(tc.clone()).role(TypeRole::BodyLarge).tone(Tone::Accent).automation_key("reference.timecode").show(ui);
                     // The step buttons draw the Program transport's step glyphs, as production's bar did.
-                    let back = IconButton::new(TransportButton::StepBack.icon(false))
+                    let back = IconButton::new(TransportButton::StepBack.icon_in(craft::timeline::ui::TransportLook::Media, false))
                         .label(tl!("Step Back 1 Frame"))
                         .tooltip(tl!("Step Back 1 Frame"))
                         .automation_key("reference.stepBack")
                         .show(ui)
                         .clicked();
-                    let forward = IconButton::new(TransportButton::StepForward.icon(false))
+                    let forward = IconButton::new(TransportButton::StepForward.icon_in(craft::timeline::ui::TransportLook::Media, false))
                         .label(tl!("Step Forward 1 Frame"))
                         .tooltip(tl!("Step Forward 1 Frame"))
                         .automation_key("reference.stepForward")

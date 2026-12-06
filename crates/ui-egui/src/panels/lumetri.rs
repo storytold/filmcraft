@@ -88,7 +88,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
         let fx = ToggleButton::new(tl!("Color Grading"), Bind::given(e.enabled))
             .icon(IconSpec::svg(IconId::new("fx_off")))
-            .on_icon(IconSpec::svg(IconId::new("fx")))
+            .on_icon(IconSpec::svg(IconId::new("fx_large")))
             .icon_only()
             .automation_key("lumetri.enabled")
             .show(ui);

@@ -54,7 +54,9 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
             let [r, g, b, _] = eyedropper_value(rgb);
             Some(Srgba::rgb(r, g, b))
         })
-        .crosshair(),
+        .crosshair()
+        // Production's eyedropper ended on Escape.
+        .escape_dismisses(),
     );
     session.focus = true;
     app.ui.eyedropper = Some(target);
