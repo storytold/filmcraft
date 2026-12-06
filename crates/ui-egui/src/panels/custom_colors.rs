@@ -84,6 +84,8 @@ pub struct AddCustomColorDialog {
     /// What the last pass of the editor reported, for the hosted-panel driver.
     event: Option<ColorEditorEvent>,
     held: HeldAnswer<HexColor>,
+    /// The editor asked the system panel to open: it does once, as production opened its panel with the editor.
+    panel_asked: bool,
     /// Why the system panel could not open: the editor shows its inline picker with this line instead.
     panel_error: Option<String>,
 }
@@ -114,6 +116,11 @@ impl HostedColorEditor for AddCustomColorDialog {
         };
         if let Some(event) = self.event.take() {
             return Some(event);
+        }
+        // The system panel opens with the editor, as production's did; Choose Color brings it back.
+        if !self.panel_asked && self.layout == craft::color_ui::ui::ColorPickerLayout::SystemPanel {
+            self.panel_asked = true;
+            return Some(ColorEditorEvent::Choose(self.color));
         }
         if let Some(color) = color_picker::take_panel_color(app)
             && color != self.color
@@ -208,6 +215,7 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorF
         layout: app.color_panel.layout(),
         event: None,
         held: HeldAnswer::new(),
+        panel_asked: false,
         panel_error: None,
     };
     let key = dialog.key();

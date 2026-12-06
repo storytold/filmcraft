@@ -482,8 +482,10 @@ impl<'a> SettingsModel<'a> {
             .collect();
         let source = PresetSource::listed(&rows);
         let name = tl!("Label Color Presets");
-        let picker =
-            PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state)).field(PickerField::Name);
+        let picker = PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state))
+            .field(PickerField::Name)
+            // As wide as its names, so the five buttons after it keep the row's line, as production's.
+            .face_sizing(craft::ui::contract::Sizing::Content);
         let export_labels = labels.clone();
         // The export bytes are empty: the file is written by `LabelPreset::export` once the pick answers.
         let files = PresetFiles::new("labelPresets", name, &["json"]).replace(false).reveal_folder(true).export(move |key: Option<&String>| {

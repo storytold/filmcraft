@@ -238,8 +238,11 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // One label column down the page, through every section, as production's settings grid had. Its check boxes and
     // uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control column, under the
     // controls, as production's did, apart from the app's dialogs, whose rows start under their captions.
+    // Production wrote the captions bare ("Format"), centred in their column.
     let column = |overrides: &mut craft::ui::runtime::env::Overrides| {
         overrides.values.set(UncaptionedRows::ControlColumn);
+        overrides.values.set(craft::ui::contract::CaptionAlign::Centre);
+        overrides.values.set(craft::ui::contract::CaptionColon::Bare);
     };
     craft::ui::runtime::env::with_env(ui, column, |ui| {
         FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {

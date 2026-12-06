@@ -164,18 +164,30 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     Stack::new()
         .fill()
         .footer(|ui, _| {
-            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
-                send.set(clicked(
-                    &Button::new(tl!("Send to Queue")).least_width(LeastWidth::DialogButton).enabled(!busy).automation_key("export.sendToQueue").show(ui),
-                ));
-                go.set(clicked(
-                    &Button::new(label)
-                        .variant(if active { Variant::DANGER } else { Variant::PRIMARY })
-                        .least_width(LeastWidth::DialogButton)
-                        .enabled(!queue_active)
-                        .automation_key("export.button")
-                        .show(ui),
-                ));
+            // Production's page buttons: 30 px round-ended, Send to Queue outlined and Export the solid accent, 122 and 104
+            // px wide.
+            let place = |overrides: &mut craft::ui::runtime::env::Overrides| {
+                overrides.values.set(craft::ui::buttons::ControlPlace::PageCommit);
+            };
+            craft::ui::runtime::env::with_env(ui, place, |ui| {
+                Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+                    send.set(clicked(
+                        &Button::new(tl!("Send to Queue"))
+                            .variant(craft::ui::buttons::PILL_OUTLINE)
+                            .least_width(LeastWidth::Points(122))
+                            .enabled(!busy)
+                            .automation_key("export.sendToQueue")
+                            .show(ui),
+                    ));
+                    go.set(clicked(
+                        &Button::new(label)
+                            .variant(if active { Variant::DANGER } else { craft::ui::buttons::PILL_ACCEPT })
+                            .least_width(LeastWidth::Points(104))
+                            .enabled(!queue_active)
+                            .automation_key("export.button")
+                            .show(ui),
+                    ));
+                });
             });
         })
         .show(ui, |ui, _| {

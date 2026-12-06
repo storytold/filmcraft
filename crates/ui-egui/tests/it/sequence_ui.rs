@@ -309,7 +309,7 @@ fn closing_project_discards_palette_and_clip_color_drafts_and_native_sessions() 
     d.frames(3);
     d.click("markers.manageColors");
     d.click("palette.add");
-    d.click("paletteColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     assert_eq!(probe.opens.get(), 1);
     d.exec("file.closeProject", json!({"force":true}));
     d.frames(3);
@@ -323,7 +323,7 @@ fn closing_project_discards_palette_and_clip_color_drafts_and_native_sessions() 
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
     d.click("timeline.clipMenu.label.addColor");
-    d.click("labelColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     assert_eq!(probe.opens.get(), 2);
     d.exec("file.closeProject", json!({"force":true}));
     d.frames(3);
@@ -435,7 +435,8 @@ fn custom_clip_picker_reuses_the_project_palette_and_is_undoable() {
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
     d.click("timeline.clipMenu.label.addColor");
-    assert_eq!(probe.opens.get(), 0);
+    // The editor opens the system panel with itself, as production's did; typing hex still edits its colour.
+    assert_eq!(probe.opens.get(), 1);
     d.click("labelColor.hex");
     d.ok("ui.key", json!({"key":"Cmd+A"}));
     d.ok("ui.type", json!({"text":"#12ABCD"}));
@@ -471,7 +472,7 @@ fn marker_editor_does_not_overwrite_newer_marker_edits() {
     d.frames(2);
     assert!(d.app().ui.marker_properties.is_some(), "unrelated marker edits must not discard the draft");
     d.click("markerProperties.addColor");
-    d.click("markerColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     assert_eq!(probe.opens.get(), 1);
     d.exec("markers.edit", json!({"marker":marker,"name":"Newer edit","comment":"Keep this"}));
     let updated = d.app().session.project.to_json();
@@ -712,7 +713,7 @@ fn adding_a_marker_keeps_creation_immediate_without_opening_editors() {
     assert!(d.app().ui.marker_properties.is_some());
     assert_eq!(probe.opens.get(), 0, "editing presets does not open custom color selection");
     d.click("markerProperties.addColor");
-    d.click("markerColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     assert_eq!(probe.opens.get(), 1);
 }
 
@@ -752,7 +753,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.click("markerColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     assert_eq!(probe.opens.get(), 1);
     assert!(!d.ids("markerColor.hex").is_empty());
     assert!(!d.ids("markerColor.native").is_empty());
@@ -779,7 +780,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.click("markerColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     probe.choose([18, 171, 205]);
     d.frames(3);
     d.click("markerColor.add");
@@ -793,7 +794,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.click("markerColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     d.exec("file.openDemoProject", json!({}));
     d.frames(3);
     assert_eq!(probe.drops.get(), 4, "switching projects releases the native picker");
@@ -801,17 +802,15 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
 }
 
 #[test]
-fn a_system_panel_that_fails_to_open_leaves_the_inline_picker_and_says_why() {
+fn a_system_panel_that_fails_to_open_with_the_editor_leaves_the_inline_picker_and_says_why() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"colorPanel":"fail"}));
     d.ok("ui.panel.show", json!({"panel":"Markers"}));
     d.frames(3);
     d.click("markers.manageColors");
     d.click("palette.add");
-    assert!(d.ids("palette.panelError").is_empty(), "no error before the panel is asked for");
-    d.click("paletteColor.native");
     d.frames(3);
-    assert!(!d.ids("palette.panelError").is_empty(), "the editor says the system panel is unavailable");
+    assert!(!d.ids("palette.panelError").is_empty(), "opening the editor asks for the panel, which fails, and the editor says so");
     assert!(d.ids("paletteColor.native").is_empty(), "the editor falls back to its inline picker, without Choose Color");
     assert!(!d.ids("paletteColor.hex").is_empty());
 }
@@ -827,7 +826,7 @@ fn native_clip_and_palette_colors_keep_confirmation_and_close_the_panel() {
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
     d.click("timeline.clipMenu.label.addColor");
-    d.click("labelColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     probe.choose([18, 171, 205]);
     d.frames(3);
     assert_eq!(d.app().session.project.to_json(), before);
@@ -840,14 +839,14 @@ fn native_clip_and_palette_colors_keep_confirmation_and_close_the_panel() {
     d.frames(3);
     d.click("markers.manageColors");
     d.click("palette.add");
-    d.click("paletteColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     probe.choose([17, 34, 51]);
     d.frames(3);
     d.click("palette.cancelEdit");
     assert_eq!(probe.drops.get(), 2);
     assert_eq!(d.app().session.project.to_json(), before);
     d.click("palette.add");
-    d.click("paletteColor.native");
+    d.frames(3); // the editor opens the system panel itself, as production's did
     probe.choose([17, 34, 51]);
     d.frames(3);
     d.set_text("palette.name", "Review");

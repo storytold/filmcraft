@@ -65,6 +65,8 @@ pub(crate) struct PaletteManagerDialog {
     edited: bool,
     action: Option<Action>,
     error: Option<String>,
+    /// The editor asked the system panel to open: it does once, as production opened its panel with the editor.
+    panel_asked: bool,
     /// Why the system panel could not open: the editor shows its inline picker with this line instead.
     panel_error: Option<String>,
 }
@@ -78,6 +80,7 @@ impl PaletteManagerDialog {
         self.event = None;
         self.edited = false;
         self.error = None;
+        self.panel_asked = false;
         self.panel_error = None;
     }
 
@@ -97,6 +100,11 @@ impl HostedColorEditor for PaletteManagerDialog {
         };
         if let Some(event) = self.event.take() {
             return Some(event);
+        }
+        // The system panel opens with the editor, as production's did; Choose Color brings it back.
+        if self.editing && !self.panel_asked && self.layout == craft::color_ui::ui::ColorPickerLayout::SystemPanel {
+            self.panel_asked = true;
+            return Some(ColorEditorEvent::Choose(self.color));
         }
         if let Some(color) = color_picker::take_panel_color(app)
             && color != self.color
@@ -246,6 +254,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
         edited: false,
         action: None,
         error: None,
+        panel_asked: false,
         panel_error: None,
     };
     super::dialogs::host(ctx).with(|host| host.open(dialog));

@@ -83,7 +83,12 @@ fn bytes(color: PickedColor) -> [u8; 3] {
 /// `poll_hosted`. Incomplete hex digits stay in the hex field and the colour stays the last valid one, as production's
 /// editor kept them, so a Choose press with half-typed digits opens the panel on that colour.
 pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Option<&mut SystemPanel>, layout: ColorPickerLayout) -> ColorPickerOutput {
-    let picker = ColorPicker::new(tl!("Color"), Bind::bound(value)).layout(layout).automation_key(prefix).keeps_incomplete_hex(true);
+    let picker = ColorPicker::new(tl!("Color"), Bind::bound(value))
+        .layout(layout)
+        .automation_key(prefix)
+        .keeps_incomplete_hex(true)
+        // Production said what the hex field wants under it while its digits were no colour.
+        .incomplete_hex_note(tl!("Enter six hex digits, for example FF80C0."));
     match panel {
         Some(panel) => picker.system_panel(panel).show(ui),
         None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
