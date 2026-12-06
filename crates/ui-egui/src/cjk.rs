@@ -6,18 +6,6 @@ use std::sync::{Arc, OnceLock};
 use egui::FontData;
 
 const SAMPLE: &str = "中文轨道配乐音效简体汉语繁體漢語车";
-const PREFERRED: &[&str] = &[
-    "Microsoft YaHei UI",
-    "Microsoft YaHei",
-    "PingFang SC",
-    "Noto Sans CJK SC",
-    "Noto Sans SC",
-    "Source Han Sans SC",
-    "Source Han Sans CN",
-    "WenQuanYi Micro Hei",
-    "Microsoft JhengHei UI",
-    "Microsoft JhengHei",
-];
 
 pub(crate) fn craft_fonts() -> impl Iterator<Item = &'static filmcraft_text::fonts::CraftFont> {
     filmcraft_text::fonts::CRAFT_FONTS.iter().filter(|f| f.scripts.iter().any(|s| matches!(*s, "Hans" | "Hant")))
@@ -36,17 +24,35 @@ fn korean_font() -> Option<Arc<FontData>> {
     FONT.get_or_init(|| find_system_font(KOREAN_SAMPLE, KOREAN_PREFERRED)).clone()
 }
 
-#[cfg(test)]
-pub(crate) const THAI_FACE: &str = "system-thai";
-
-#[cfg(test)]
-pub(crate) fn thai_craft_fonts() -> impl Iterator<Item = &'static filmcraft_text::fonts::CraftFont> {
-    filmcraft_text::fonts::CRAFT_FONTS.iter().filter(|f| f.scripts.contains(&"Thai"))
+/// Whether `crate::ui_fonts` has a Hangul face to add (an installed system face; none is bundled).
+/// The Korean interface needs one.
+pub(crate) fn korean_available() -> bool {
+    korean_font().is_some()
 }
 
-fn system_font() -> Option<Arc<FontData>> {
-    static FONT: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
-    FONT.get_or_init(|| find_system_font(SAMPLE, PREFERRED)).clone()
+/// Whether `crate::ui_fonts` has a Chinese face to add: craft-fonts Hans/Hant faces, or an
+/// installed system face that `SystemCandidates` can load. The Simplified Chinese interface needs one.
+pub(crate) fn available() -> bool {
+    craft_fonts().next().is_some() || system_han_available()
+}
+
+fn system_han_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use craft_ui::fonts::{FontCandidates as _, I18nScripts, LanguageScripts as _, SystemCandidates};
+            let candidates = SystemCandidates;
+            candidates
+                .files("Hani", I18nScripts.han("zh-CN"))
+                .into_iter()
+                .any(|path| std::fs::read(&path).ok().is_some_and(|bytes| SAMPLE.chars().all(|c| candidates.covers(&bytes, c).is_some())))
+        }
+    })
 }
 
 /// A font collection's face index matters: Windows CJK UI fonts commonly live in TTC files.
@@ -62,18 +68,6 @@ fn find_system_font(sample: &str, preferred: &[&str]) -> Option<Arc<FontData>> {
     let found = preferred.iter().find_map(|name| faces.iter().filter(|f| f.info.family.eq_ignore_ascii_case(name) && covers(f)).min_by_key(by_weight));
     let face = found.or_else(|| faces.iter().filter(|f| covers(f)).min_by_key(by_weight))?;
     Some(Arc::new(FontData::from_blob(Arc::new(face.data()?), face.info.index)))
-}
-
-/// Whether [`install`] has a Hangul face to add (an installed system face; none is bundled).
-/// The Korean interface needs one.
-pub(crate) fn korean_available() -> bool {
-    korean_font().is_some()
-}
-
-/// Whether `crate::ui_fonts` has a Chinese face to add: craft-fonts Hans/Hant faces, or an
-/// installed system face (scanned once per process). The Simplified Chinese interface needs one.
-pub(crate) fn available() -> bool {
-    craft_fonts().next().is_some() || system_font().is_some()
 }
 
 #[cfg(test)]

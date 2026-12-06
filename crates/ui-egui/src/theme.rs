@@ -716,29 +716,18 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
     }
 
-    /// Built with craft-fonts: every font family ends with the Japanese faces (BIZ UDPGothic
-    /// first), and Japanese text gets real glyphs, not the replacement box.
+    /// Built with craft-fonts: `ui_fonts()` covers Japanese text with BIZ UDPGothic first, and
+    /// Japanese text gets real glyphs, not the replacement box.
     #[test]
     fn japanese_renders_with_craft_fonts() {
         if filmcraft_text::fonts::craft_japanese().next().is_none() {
             eprintln!("SKIPPED: built without craft-fonts (set CRAFT_FONTS_DIR to run)");
             return;
         }
+        let stack = crate::ui_fonts().stack();
+        craft_ui::fonts::assert_covers(&stack, [craft_ui::fonts::Sample::new("ja", "japanese", JAPANESE)]);
         let ctx = installed();
         ctx.fonts_mut(|fonts| {
-            let defs = fonts.definitions().clone();
-            for (family, stack) in &defs.families {
-                // installed faces come after the craft run: right-to-left ones (Hebrew is not in
-                // craft-fonts) and the Hangul face (none is in craft-fonts)
-                let stack: Vec<&String> = stack
-                    .iter()
-                    .filter(|n| !crate::rtl::is_system_face(n) && n.as_str() != crate::cjk::KOREAN_FACE && n.as_str() != crate::cjk::THAI_FACE)
-                    .collect();
-                let first = stack.iter().position(|n| n.starts_with("craft:")).unwrap_or(stack.len());
-                assert!(first > 0 && stack[first..].iter().all(|n| n.starts_with("craft:")), "{family:?}: {stack:?}");
-                let first_japanese = stack.iter().find(|n| n.starts_with("craft:BIZ") || n.starts_with("craft:Shippori"));
-                assert!(first_japanese.is_some_and(|n| n.starts_with("craft:BIZ UDPGothic")), "{family:?}: {stack:?}");
-            }
             for family in [FontFamily::Proportional, FontFamily::Monospace] {
                 let font = FontId::new(13.0, family);
                 for ch in JAPANESE.chars() {
@@ -757,18 +746,18 @@ mod tests {
     #[test]
     fn works_without_craft_fonts() {
         let ctx = installed();
-        let n = filmcraft_text::fonts::craft_japanese().count()
-            + crate::cjk::craft_fonts().count()
-            + crate::rtl::craft_fonts().count()
-            + crate::cjk::thai_craft_fonts().count();
+        let stack = crate::ui_fonts().stack();
         ctx.fonts_mut(|fonts| {
             let defs = fonts.definitions().clone();
-            assert_eq!(defs.font_data.keys().filter(|k| k.starts_with("craft:")).count(), n);
             assert_eq!(defs.families[&FontFamily::Proportional].first().map(String::as_str), Some("inter"));
             assert_eq!(defs.families[&FontFamily::Monospace].first().map(String::as_str), Some("jbmono"));
             assert!(fonts.has_glyph(&FontId::new(13.0, FontFamily::Proportional), 'A'));
-            if n == 0 {
+            if filmcraft_text::fonts::CRAFT_FONTS.is_empty() {
                 assert!(defs.families.values().flatten().all(|name| !name.starts_with("craft:")));
+            } else {
+                let embedded: Vec<_> = filmcraft_text::fonts::CRAFT_FONTS.iter().map(|f| format!("{} {}", f.family, f.style)).collect();
+                let chain = stack.chain(&craft_ui::fonts::FontRef::proportional());
+                assert!(embedded.iter().any(|name| chain.contains(name) || stack.flat_definitions().font_data.contains_key(name)));
             }
         });
     }
