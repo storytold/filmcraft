@@ -174,6 +174,7 @@ mod tests {
         let started = app.playback.playing;
         assert_ne!(started, before, "the press toggles playback");
         press(&mut app, &ctx, "playback.toggle", FirePhase::Repeat);
+        assert_eq!(app.playback.playing, started, "the first repeat toggles nothing");
         press(&mut app, &ctx, "playback.toggle", FirePhase::Repeat);
         assert_eq!(app.playback.playing, started, "repeats toggle nothing");
 
