@@ -1,26 +1,13 @@
-use super::{FilmcraftApp, ThemeKind, Tokens, dock, i18n, state, theme};
+use super::{FilmcraftApp, Tokens, dock, i18n, state, theme};
 
 impl FilmcraftApp {
-    /// Show theme `k` with the Settings ▸ Appearance highlight colour and contrast.
-    pub fn set_theme(&mut self, ctx: &egui::Context, k: ThemeKind) {
+    /// Apply the highlight colour and contrast from Settings ▸ Appearance.
+    fn apply_appearance(&mut self, ctx: &egui::Context) {
         let a = &self.session.prefs.appearance;
         let highlight = filmcraft_engine::settings::parse_hex(&a.highlight_color);
-        self.tokens = Tokens::for_kind(k).with_appearance(highlight, a.accessible_contrast);
+        self.tokens = Tokens::default().with_appearance(highlight, a.accessible_contrast);
         theme::apply_visuals(ctx, &self.tokens);
         self.apply_tooltips(ctx);
-        self.ui.dark = k != ThemeKind::Light;
-    }
-
-    /// The system appearance: the host's reading, else what the windowing toolkit reports.
-    pub fn system_theme(&self, ctx: &egui::Context) -> Option<egui::Theme> {
-        self.hooks.system_theme.as_ref().and_then(|read| read(ctx)).or_else(|| ctx.system_theme())
-    }
-
-    /// The theme Settings ▸ Appearance selects: the light or dark theme of the Appearance Mode,
-    /// Auto following the system (dark when it gives no answer).
-    pub fn appearance_kind(&self, ctx: &egui::Context) -> ThemeKind {
-        let light = self.system_theme(ctx).map(|t| t == egui::Theme::Light);
-        ThemeKind::from_pref(self.session.prefs.appearance.shown_theme(light))
     }
 
     fn apply_tooltips(&self, ctx: &egui::Context) {
@@ -87,14 +74,6 @@ impl FilmcraftApp {
     /// play after rendering, audio device).
     pub fn apply_prefs(&mut self, ctx: &egui::Context) {
         self.apply_ui_scale(ctx);
-        // Appearance Mode ▸ Sync with system: follow the system while running. The host reports
-        // changes as they happen (no polling) and wakes the UI only when the value changes.
-        if self.applied_prefs.is_some() {
-            let k = self.appearance_kind(ctx);
-            if k != self.tokens.kind {
-                self.set_theme(ctx, k);
-            }
-        }
         // checked every frame: a theme or font change installs the style again
         let animation = if self.session.prefs.appearance.animations { theme::ANIMATION_TIME } else { 0.0 };
         if ctx.global_style().animation_time != animation {
@@ -109,8 +88,7 @@ impl FilmcraftApp {
         let p = self.session.prefs.clone();
         let prev = self.applied_prefs.take();
         if prev.as_ref().is_none_or(|q| q.appearance != p.appearance || q.general.show_tool_tips != p.general.show_tool_tips) {
-            let k = self.appearance_kind(ctx);
-            self.set_theme(ctx, k);
+            self.apply_appearance(ctx);
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
             let language = match i18n::Language::parse(&p.general.interface_language) {

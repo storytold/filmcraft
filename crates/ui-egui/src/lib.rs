@@ -77,7 +77,6 @@ mod shuttle;
 pub mod source_playback;
 pub mod state;
 pub mod theme;
-mod theme_favorites;
 pub mod updates_ui;
 pub mod widgets;
 
@@ -96,7 +95,7 @@ use dock::{LayoutExt as _, PanelKind};
 use frames::{FrameKey, FrameServer, Target};
 use native_dialogs::FileDialog;
 use state::UiState;
-use theme::{ThemeKind, Tokens};
+use theme::Tokens;
 
 mod app;
 mod audio;
@@ -107,7 +106,7 @@ mod raw_input;
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::{gpu_compositor_unsupported, software_rasterizer};
-pub use hooks::{AudioDevices, AudioOut, ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
+pub use hooks::{AudioDevices, AudioOut, ClipboardMedia, HostHooks, RelinkHint};
 pub(crate) use raw_input::drop_native_input;
 
 pub use ime_reset::install_ime_reset_callbacks;

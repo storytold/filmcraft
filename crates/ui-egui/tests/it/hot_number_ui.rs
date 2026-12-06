@@ -174,7 +174,7 @@ fn arrow_keys_move_the_caret_in_the_source_text() {
 mod arrow_step {
     use egui::{Event, Key, Modifiers};
     use egui_kittest::Harness;
-    use filmcraft_ui_egui::theme::{ThemeKind, Tokens};
+    use filmcraft_ui_egui::theme::Tokens;
     use filmcraft_ui_egui::widgets::{HotNumberOptions, hot_number};
 
     struct Field {
@@ -189,7 +189,7 @@ mod arrow_step {
         let mut h = Harness::builder().with_size(egui::vec2(200.0, 60.0)).build_ui_state(
             move |ui, f: &mut Field| {
                 let id = egui::Id::unique("hot");
-                let t = Tokens::for_kind(ThemeKind::Dark);
+                let t = Tokens::default();
                 if ui.data(|d| d.get_temp::<bool>(id.with("seeded"))).is_none() {
                     ui.data_mut(|d| {
                         d.insert_temp(id.with("seeded"), true);

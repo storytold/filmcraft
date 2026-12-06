@@ -1877,29 +1877,26 @@ fn a_range_marker_band_opens_its_menu_and_keeps_the_marker_identity() {
 }
 
 #[test]
-fn markers_panel_label_refreshes_the_colour_filter_in_both_themes() {
-    for theme in ["dark", "light"] {
-        let mut d = Driver::demo();
-        d.ok("ui.set", json!({"theme":theme}));
-        d.exec("markers.clearAll", json!({}));
-        let target = d.exec("markers.add", json!({"frame":30,"name":"Review colour"}))["marker"].as_u64().unwrap();
-        d.exec("markers.filterColors", json!({"color":"Blue","visible":false}));
-        d.ok("ui.panel.show", json!({"panel":"Markers"}));
-        d.frames(3);
-        d.ok("ui.click", json!({"id":format!("markers.row.{target}"),"button":"right"}));
-        d.frames(3);
-        d.click("markers.menu.label");
-        assert_eq!(d.ids("markers.menu.color.").len(), filmcraft_project::Label::ALL.len());
-        d.snapshot(&format!("marker-panel-label-{theme}"), "markers.menu.");
-        let undo = d.app().session.history.undo.len();
-        d.click("markers.menu.color.Blue");
-        assert_eq!(d.app().session.active_sequence().unwrap().markers[0].color, filmcraft_project::Label::Blue);
-        assert_eq!(d.app().session.history.undo.len(), undo + 1);
-        assert!(d.ids("markers.row.").is_empty(), "the newly blue marker follows the existing filter");
-        d.exec("edit.undo", json!({}));
-        d.frames(3);
-        assert_eq!(d.ids("markers.row."), vec![format!("markers.row.{target}")]);
-    }
+fn markers_panel_label_refreshes_the_colour_filter() {
+    let mut d = Driver::demo();
+    d.exec("markers.clearAll", json!({}));
+    let target = d.exec("markers.add", json!({"frame":30,"name":"Review colour"}))["marker"].as_u64().unwrap();
+    d.exec("markers.filterColors", json!({"color":"Blue","visible":false}));
+    d.ok("ui.panel.show", json!({"panel":"Markers"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id":format!("markers.row.{target}"),"button":"right"}));
+    d.frames(3);
+    d.click("markers.menu.label");
+    assert_eq!(d.ids("markers.menu.color.").len(), filmcraft_project::Label::ALL.len());
+    d.snapshot("marker-panel-label-dark", "markers.menu.");
+    let undo = d.app().session.history.undo.len();
+    d.click("markers.menu.color.Blue");
+    assert_eq!(d.app().session.active_sequence().unwrap().markers[0].color, filmcraft_project::Label::Blue);
+    assert_eq!(d.app().session.history.undo.len(), undo + 1);
+    assert!(d.ids("markers.row.").is_empty(), "the newly blue marker follows the existing filter");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.ids("markers.row."), vec![format!("markers.row.{target}")]);
 }
 
 #[test]

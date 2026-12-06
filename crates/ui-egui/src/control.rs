@@ -8,7 +8,7 @@
 //! - `engine.commands`: list engine commands; `ui.menu.list`: menu tree with enablement
 //! - `ui.inspect`: UI state + every registered widget (`elements`: id, label, rect)
 //! - `ui.elements {prefix?}`: registered widgets (optionally filtered by id prefix)
-//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll}}`
+//! - `ui.set {tool?, workspace?, mode?, focused?, playbackRes?, timeline?:{pps,scroll}}`
 //! - `ui.panel.show {panel}` / `ui.panel.close {panel}`
 //! - `ui.set {tts: {voice, pitch, pace, text…}}`: patch the Text to Speech panel draft
 //! - `ui.click {id | x,y, button?, count?, modifiers?}` / `ui.move {x,y}` / `ui.scroll {x,y,dx,dy}`
@@ -127,8 +127,11 @@ fn point(app: &FilmcraftApp, p: &Value) -> Result<egui::Pos2, String> {
     Ok(egui::pos2(x as f32, y as f32))
 }
 
-fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outcome {
+fn handle_ui_set(app: &mut FilmcraftApp, p: &Value) -> Outcome {
     let s = |k: &str| p.get(k).and_then(Value::as_str);
+    if p.get("theme").is_some() {
+        return err("The editor uses the Darkest theme. Theme switching has been removed.");
+    }
     // Text to Speech panel draft (voice, pitch, pace, text…), merged into the current one
     if let Some(patch) = p.get("tts") {
         let mut cur = serde_json::to_value(&app.ui.tts).unwrap_or_default();
@@ -157,12 +160,6 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
             _ => Mode::Edit,
         };
         app.set_mode(mode);
-    }
-    if let Some(th) = s("theme") {
-        match crate::theme::ThemeKind::from_name(th) {
-            Some(k) => crate::panels::settings::set_theme(app, ctx, k),
-            None => return err("unknown theme (dark, medium, light)"),
-        }
     }
     // the open Settings dialog: page and draft values (`{"page": id, "values": {key: value}}`)
     if let Some(st) = p.get("settings")
@@ -535,7 +532,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             let prefix = s("prefix").unwrap_or("");
             ok(serde_json::to_value(app.auto.query(prefix)).unwrap_or_default())
         }
-        "ui.set" => handle_ui_set(app, ctx, p),
+        "ui.set" => handle_ui_set(app, p),
         "ui.panel.show" | "ui.panel.close" => {
             let Some(panel) = s("panel").and_then(PanelKind::from_name) else { return err("unknown `panel`") };
             if req.method == "ui.panel.show" {

@@ -38,14 +38,13 @@ pub use prefs::{
     PluginPrefs, TimelinePrefs, timebase_rate,
 };
 pub use schema::{
-    APPEARANCE_MODES, Category, DARK_THEMES, DURATION_UNITS, DeviceList, Field, Kind, LIGHT_THEMES, Row, UI_SCALES, categories, category, field, fields,
-    is_unit_key, migrate, sanitize, validate,
+    Category, DURATION_UNITS, DeviceList, Field, Kind, Row, UI_SCALES, categories, category, field, fields, is_unit_key, migrate, sanitize, validate,
 };
 
 /// Version of the preferences file layout ([`crate::autosave::Preferences::version`]).
 /// v1: Auto Save, Audio (mixer automation), Playback (pre/postroll), Trim, Media (proxies), guides,
-/// Essential Sound presets. v2: every Settings category.
-pub const PREFS_VERSION: u32 = 2;
+/// Essential Sound presets. v2: every Settings category. v3: Botanical default highlight.
+pub const PREFS_VERSION: u32 = 3;
 const SPEAKERS: &[(&str, &str)] = &[("on", "Label speakers"), ("off", "Don't label speakers")];
 const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),

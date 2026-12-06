@@ -652,8 +652,8 @@ fn wrapped_line_and_candle_share_height_and_find_chooses_a_take() {
     assert_eq!(driver.harness.state().ui.script.selected_lines, Some((second, second)), "clicking past the text margin selects that row");
     assert_eq!(driver.harness.state().ui.script.selected_take, None);
     driver.snapshot("wrapped-dark");
-    driver.ok("ui.set", json!({"theme": "light"}));
-    driver.snapshot("wrapped-light");
+    driver.exec("prefs.set", json!({"key": "appearance.accessibleContrast", "value": true}));
+    driver.snapshot("wrapped-contrast");
     let second_take =
         driver.exec("script.addTake", json!({"item": script, "source": source, "startLine": second, "endLine": second}))["take"].as_u64().expect("second take");
     let result = driver.ok("ui.menu.invoke", json!({"id": "script.findInScript", "params": {"item": source}}));
@@ -667,7 +667,7 @@ fn wrapped_line_and_candle_share_height_and_find_chooses_a_take() {
     driver.frames(4);
     let found = driver.rect(&format!("script.line.{last}"));
     assert!(found[3] >= 20.0, "search should scroll the matching logical line into view: {found:?}");
-    driver.snapshot("search-light");
+    driver.snapshot("search-contrast");
 }
 
 #[test]

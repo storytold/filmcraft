@@ -161,7 +161,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             if c.clicked() {
                 close = true;
             }
-            let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
+            let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(crate::theme::accent_ink(app.tokens.accent))).fill(app.tokens.accent));
             elems.push((format!("{p}.ok"), o.rect, "OK".into()));
             if o.clicked() {
                 apply = true;

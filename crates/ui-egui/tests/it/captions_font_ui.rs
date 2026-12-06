@@ -77,21 +77,15 @@ fn luminance(c: egui::Color32) -> f32 {
 // Regression test for #1072: the Captions tab's "Import captions file…" button label was always
 // white, so it vanished against the light grey button in light mode.
 #[test]
-fn import_captions_button_label_is_legible_in_both_themes() {
+fn import_captions_button_label_is_legible() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
     d.ok("ui.click", json!({"id": "text.tab.Captions"}));
-    for theme in ["dark", "light"] {
-        d.ok("ui.set", json!({"theme": theme}));
-        d.frames(3);
-        assert!(d.ids("text.captions.import").iter().any(|i| i == "text.captions.import"), "{theme}: the empty Captions tab offers the import button");
-        let field_bg = d.harness.state().tokens.field_bg;
-        let (_, color) = painted_text(&d)
-            .into_iter()
-            .find(|(text, _)| text.starts_with("Import captions file"))
-            .unwrap_or_else(|| panic!("{theme}: the button label is not drawn"));
-        let (hi, lo) = (luminance(color).max(luminance(field_bg)), luminance(color).min(luminance(field_bg)));
-        let contrast = (hi + 0.05) / (lo + 0.05);
-        assert!(contrast >= 4.5, "{theme}: label {color:?} on {field_bg:?} has contrast {contrast:.2}:1");
-    }
+    d.frames(3);
+    assert!(d.ids("text.captions.import").iter().any(|i| i == "text.captions.import"), "the empty Captions tab offers the import button");
+    let field_bg = d.harness.state().tokens.field_bg;
+    let (_, color) = painted_text(&d).into_iter().find(|(text, _)| text.starts_with("Import captions file")).expect("the button label is drawn");
+    let (hi, lo) = (luminance(color).max(luminance(field_bg)), luminance(color).min(luminance(field_bg)));
+    let contrast = (hi + 0.05) / (lo + 0.05);
+    assert!(contrast >= 4.5, "label {color:?} on {field_bg:?} has contrast {contrast:.2}:1");
 }

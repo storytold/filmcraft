@@ -496,10 +496,9 @@ fn keyframe_menu_interpolation_applies_to_every_selected_keyframe() {
 
 #[test]
 fn shift_snaps_the_group_to_other_rows_at_different_lane_widths() {
-    for (width, theme) in [(280.0, "dark"), (480.0, "light")] {
+    for width in [280.0, 480.0] {
         let (mut d, clip) = Driver::demo();
         d.harness.state_mut().ui.effect_controls_split = width;
-        d.ok("ui.set", json!({"theme":theme}));
         let at = |f: f64| Tick(clip.start).seconds() + Tick(clip.duration).seconds() * f;
         let keys = lane_keys(&mut d, &clip, &[("scale", at(0.2)), ("scale", at(0.4)), ("rotation", at(0.65))]);
         select_keys(&mut d, &keys[..2]);
@@ -512,7 +511,7 @@ fn shift_snaps_the_group_to_other_rows_at_different_lane_widths() {
         d.press_drag(from, to, shift);
         let guide = d.rect("effectControls.snapTarget");
         assert!(((guide[0] + guide[2] / 2.0) as f32 - target.x).abs() < 1.0);
-        d.shot(&format!("keyframes-snap-row-{theme}"));
+        d.shot(&format!("keyframes-snap-row-{width}"));
         d.release(to, shift);
         let selected = &d.harness.state().ui.keyframe_selection;
         assert_eq!(selected.len(), 2);
@@ -523,10 +522,9 @@ fn shift_snaps_the_group_to_other_rows_at_different_lane_widths() {
 
 #[test]
 fn shift_snaps_to_playhead_with_a_screen_space_threshold() {
-    for (width, theme) in [(280.0, "dark"), (480.0, "light")] {
+    for width in [280.0, 480.0] {
         let (mut d, clip) = Driver::demo();
         d.harness.state_mut().ui.effect_controls_split = width;
-        d.ok("ui.set", json!({"theme":theme}));
         let at = |f: f64| Tick(clip.start).seconds() + Tick(clip.duration).seconds() * f;
         let keys = lane_keys(&mut d, &clip, &[("scale", at(0.2)), ("scale", at(0.4))]);
         select_keys(&mut d, &keys);
@@ -538,7 +536,7 @@ fn shift_snaps_to_playhead_with_a_screen_space_threshold() {
         let to = egui::pos2(target.x + 3.0, from.y);
         d.press_drag(from, to, shift);
         assert!((center(d.rect("effectControls.snapTarget")).x - target.x).abs() < 1.0);
-        d.shot(&format!("keyframes-snap-playhead-{theme}"));
+        d.shot(&format!("keyframes-snap-playhead-{width}"));
         d.release(to, shift);
         assert_eq!(d.harness.state().ui.keyframe_selection[0].time, target_media);
         d.exec("edit.undo", json!({}));

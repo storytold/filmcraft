@@ -2888,7 +2888,6 @@ dependencies = [
  "winreg",
  "winresource",
  "winsafe",
- "zbus",
 ]
 
 [[package]]

@@ -1,52 +1,13 @@
-//! Design tokens. Every widget reads colours/sizes from [`Tokens`] so themes apply everywhere.
+//! Design tokens. Widgets read colours and sizes from [`Tokens`].
 //!
-//! The default theme follows the look of Premiere Pro's current dark UI (values measured from
+//! The theme follows the look of Premiere Pro's current dark UI (values measured from
 //! black-box screenshots, see `plan/premiere/02-ui-ux.md`); fonts are Inter + JetBrains Mono (OFL).
 
 use std::sync::Arc;
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals};
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ThemeKind {
-    /// Premiere-style darkest (default).
-    #[default]
-    Dark,
-    /// Slightly lighter grey panels (Premiere's brightness slider mid position).
-    Medium,
-    Light,
-}
-
-impl ThemeKind {
-    /// Settings ▸ Appearance ▸ Color Theme value (`darkest`, `dark`, `light`).
-    pub fn pref_name(self) -> &'static str {
-        match self {
-            ThemeKind::Dark => "darkest",
-            ThemeKind::Medium => "dark",
-            ThemeKind::Light => "light",
-        }
-    }
-    pub fn from_pref(s: &str) -> ThemeKind {
-        match s {
-            "dark" => ThemeKind::Medium,
-            "light" => ThemeKind::Light,
-            _ => ThemeKind::Dark,
-        }
-    }
-    pub fn from_name(s: &str) -> Option<ThemeKind> {
-        match s.to_ascii_lowercase().as_str() {
-            "dark" | "darkest" => Some(ThemeKind::Dark),
-            "medium" | "grey" | "gray" => Some(ThemeKind::Medium),
-            "light" => Some(ThemeKind::Light),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
-    pub kind: ThemeKind,
     /// Space between panels / app background.
     pub app_bg: Color32,
     /// Header bar (top).
@@ -57,7 +18,7 @@ pub struct Tokens {
     pub tab_bg: Color32,
     pub tab_text: Color32,
     pub tab_text_active: Color32,
-    /// Blue focus rectangle around the active panel.
+    /// Focus rectangle around the active panel.
     pub focus: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
@@ -149,20 +110,19 @@ pub struct Tokens {
     pub tab_h: f32,
 }
 
-impl Tokens {
-    pub fn for_kind(kind: ThemeKind) -> Self {
-        // Measured from Premiere 26 "Darkest" (plan/premiere/02-ui-ux.md §1).
-        let dark = Tokens {
-            kind,
+impl Default for Tokens {
+    fn default() -> Self {
+        let accent = Color32::from_rgb(0xb6, 0x9a, 0xf7);
+        Self {
             app_bg: Color32::from_rgb(0, 0, 0),
             header_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
             panel_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
             tab_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
             tab_text: Color32::from_rgb(0xb0, 0xb0, 0xb0),
             tab_text_active: Color32::from_rgb(0xd1, 0xd1, 0xd1),
-            focus: Color32::from_rgb(0x57, 0x94, 0xec),
-            accent: Color32::from_rgb(0x2f, 0x6b, 0xdf),
-            accent_hover: Color32::from_rgb(0x3f, 0x7c, 0xe8),
+            focus: accent,
+            accent,
+            accent_hover: Color32::from_rgb(0xc6, 0xb0, 0xfa),
             text: Color32::from_rgb(0xd1, 0xd1, 0xd1),
             text_dim: Color32::from_rgb(0xb0, 0xb0, 0xb0),
             text_faint: Color32::from_rgb(0x6e, 0x6e, 0x6e),
@@ -175,7 +135,7 @@ impl Tokens {
             separator: Color32::from_rgb(0x30, 0x30, 0x30),
             row_alt: Color32::from_rgb(0x21, 0x21, 0x21),
             row_selected: Color32::from_rgb(0x33, 0x33, 0x33),
-            hot_text: Color32::from_rgb(0x40, 0x96, 0xf3),
+            hot_text: accent,
             pill_active_bg: Color32::from_rgb(0x3a, 0x3a, 0x3a),
             clip_bar_bg: Color32::from_rgb(58, 58, 70),
             control_surface: Color32::from_rgb(0x24, 0x24, 0x24),
@@ -226,122 +186,32 @@ impl Tokens {
             tl_ruler_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
             tl_ruler_tick: Color32::from_rgb(0x8d, 0x8d, 0x8d),
             tl_ruler_text: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            playhead: Color32::from_rgb(0x58, 0x95, 0xec),
-            track_target: Color32::from_rgb(0x26, 0x5b, 0xc1),
+            playhead: accent,
+            track_target: accent,
             in_out_shade: Color32::from_rgb(0x3f, 0x3f, 0x3f),
             clip_selected_border: Color32::from_rgb(0xeb, 0xeb, 0xeb),
             render_red: Color32::from_rgb(0xe3, 0x48, 0x50),
             render_yellow: Color32::from_rgb(0xf0, 0xf0, 0x4f),
             render_green: Color32::from_rgb(0x2d, 0x9d, 0x78),
             monitor_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            timecode: Color32::from_rgb(0x40, 0x96, 0xf3),
+            timecode: accent,
             danger: Color32::from_rgb(0xdc, 0x51, 0x3d),
             radius: 0.0,
             radius_sm: 4.0,
             gap: 4.0,
             tab_h: 32.0,
-        };
-        match kind {
-            ThemeKind::Dark => dark,
-            ThemeKind::Medium => Tokens {
-                app_bg: Color32::from_rgb(20, 20, 20),
-                header_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                panel_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                tab_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                field_bg: Color32::from_rgb(0x22, 0x22, 0x22),
-                tl_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                tl_track_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                tl_track_bg_alt: Color32::from_rgb(0x32, 0x32, 0x32),
-                tl_header_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                tl_ruler_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                monitor_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                row_alt: Color32::from_rgb(50, 50, 50),
-                hover: Color32::from_rgb(64, 64, 64),
-                ..dark
-            },
-            ThemeKind::Light => Tokens {
-                app_bg: Color32::from_rgb(180, 180, 180),
-                header_bg: Color32::from_rgb(214, 214, 214),
-                panel_bg: Color32::from_rgb(232, 232, 232),
-                tab_bg: Color32::from_rgb(232, 232, 232),
-                tab_text: Color32::from_rgb(90, 90, 90),
-                tab_text_active: Color32::from_rgb(20, 20, 20),
-                text: Color32::from_rgb(34, 34, 34),
-                text_dim: Color32::from_rgb(90, 90, 90),
-                text_faint: Color32::from_rgb(140, 140, 140),
-                icon: Color32::from_rgb(60, 60, 60),
-                hover: Color32::from_rgb(210, 210, 210),
-                pressed: Color32::from_rgb(196, 196, 196),
-                field_bg: Color32::from_rgb(250, 250, 250),
-                field_border: Color32::from_rgb(170, 170, 170),
-                separator: Color32::from_rgb(200, 200, 200),
-                row_alt: Color32::from_rgb(224, 224, 224),
-                row_selected: Color32::from_rgb(170, 200, 240),
-                pill_active_bg: Color32::from_rgb(196, 196, 196),
-                clip_bar_bg: Color32::from_rgb(190, 203, 224),
-                control_surface: Color32::from_rgb(218, 218, 218),
-                control_well: Color32::from_rgb(196, 196, 196),
-                control_border: Color32::from_rgb(150, 150, 150),
-                control_handle_bg: Color32::from_rgb(205, 205, 205),
-                control_handle: Color32::from_rgb(50, 50, 50),
-                control_handle_dim: Color32::from_rgb(85, 85, 85),
-                plot_bg: Color32::from_rgb(245, 245, 245),
-                plot_grid: Color32::from_rgb(210, 210, 210),
-                plot_axis: Color32::from_rgb(170, 170, 170),
-                plot_handle: Color32::from_rgb(50, 50, 50),
-                plot_handle_dim: Color32::from_rgb(100, 100, 100),
-                meter_bg: Color32::from_rgb(205, 205, 205),
-                meter_readout_bg: Color32::from_rgb(218, 218, 218),
-                meter_clip_off: Color32::from_rgb(155, 155, 155),
-                panner_bg: Color32::from_gray(196),
-                panner_border: Color32::from_gray(150),
-                panner_speaker: Color32::from_gray(100),
-                fader_knob: Color32::from_gray(140),
-                eq_track: Color32::from_gray(196),
-                eq_tick: Color32::from_gray(150),
-                eq_knob: Color32::from_gray(85),
-                eq_knob_active: Color32::from_gray(34),
-                eq_node: Color32::from_gray(50),
-                eq_node_off: Color32::from_gray(140),
-                crossover_handle: Color32::from_gray(50),
-                keyframe_plot_bg: Color32::from_gray(245),
-                keyframe_plot_grid: Color32::from_gray(210),
-                keyframe_plot_axis: Color32::from_gray(170),
-                keyframe_handle: Color32::from_gray(50),
-                switch_fill: Color32::from_gray(60),
-                switch_knob: Color32::from_gray(232),
-                switch_border: Color32::from_gray(110),
-                slider_disabled_track: Color32::from_gray(190),
-                slider_disabled_knob: Color32::from_gray(140),
-                button_hover: Color32::from_gray(210),
-                button_border: Color32::from_gray(170),
-                icon_active: Color32::from_rgb(34, 34, 34),
-                caption_track_bg: Color32::from_rgb(222, 215, 233),
-                scroll_thumb: Color32::from_gray(150),
-                scroll_thumb_hover: Color32::from_gray(130),
-                vertical_scroll_thumb: Color32::from_gray(150),
-                disabled_clip_bg: Color32::from_gray(190),
-                in_out_shade: Color32::from_gray(185),
-                tl_bg: Color32::from_rgb(210, 210, 210),
-                tl_track_bg: Color32::from_rgb(222, 222, 222),
-                tl_track_bg_alt: Color32::from_rgb(228, 228, 228),
-                tl_header_bg: Color32::from_rgb(214, 214, 214),
-                tl_ruler_bg: Color32::from_rgb(226, 226, 226),
-                tl_ruler_text: Color32::from_rgb(80, 80, 80),
-                ..dark
-            },
         }
     }
+}
 
-    /// Settings ▸ Appearance on top of a theme: the highlight colour (selections, primary buttons,
+impl Tokens {
+    /// Settings ▸ Appearance: the highlight colour (selections, primary buttons,
     /// the focus outline, the playhead, timecodes, drag values and track targeting) and accessible
     /// colour contrast (brighter secondary text and borders).
     pub fn with_appearance(mut self, highlight: Option<[u8; 3]>, accessible_contrast: bool) -> Self {
         if let Some([r, g, b]) = highlight {
             let c = Color32::from_rgb(r, g, b);
-            // A highlight of the user's own also colours the theme's other blues: the same hue, as
-            // much more or less saturated and bright as each of them is than the theme's highlight.
-            // The theme's own highlight leaves them exactly as designed.
+            // Tint the related controls when a custom highlight replaces the palette accent.
             if c != self.accent {
                 let tint = |s: f32, v: f32| {
                     let mut h = egui::ecolor::HsvaGamma::from(c);
@@ -354,23 +224,17 @@ impl Tokens {
                 self.timecode = tint(0.98, 1.09);
                 self.hot_text = self.timecode;
                 self.track_target = tint(1.0, 0.865);
+                let lift = |v: u8| v.saturating_add(16);
+                self.accent = c;
+                self.accent_hover = Color32::from_rgb(lift(r), lift(g), lift(b));
             }
-            let lift = |v: u8| v.saturating_add(16);
-            self.accent = c;
-            self.accent_hover = Color32::from_rgb(lift(r), lift(g), lift(b));
         }
         if accessible_contrast {
-            if self.kind == ThemeKind::Light {
-                self.text_dim = Color32::from_rgb(40, 40, 40);
-                self.text_faint = Color32::from_rgb(80, 80, 80);
-                self.field_border = Color32::from_rgb(110, 110, 110);
-            } else {
-                self.text_dim = self.text;
-                self.text_faint = Color32::from_rgb(0xa8, 0xa8, 0xa8);
-                self.tab_text = self.tab_text_active;
-                self.field_border = Color32::from_rgb(0x6a, 0x6a, 0x6a);
-                self.separator = Color32::from_rgb(0x50, 0x50, 0x50);
-            }
+            self.text_dim = self.text;
+            self.text_faint = Color32::from_rgb(0xa8, 0xa8, 0xa8);
+            self.tab_text = self.tab_text_active;
+            self.field_border = Color32::from_rgb(0x6a, 0x6a, 0x6a);
+            self.separator = Color32::from_rgb(0x50, 0x50, 0x50);
         }
         self
     }
@@ -385,7 +249,7 @@ impl Tokens {
     pub fn semibold(size: f32) -> FontId {
         FontId::new(size, FontFamily::Name("semibold".into()))
     }
-    /// The big blue timecode over the timeline and under the monitors: regular weight, as in
+    /// The big timecode over the timeline and under the monitors: regular weight, as in
     /// Premiere (Premiere's reads 10 px tall and 76 px wide for 00:00:16:05 at 1x).
     pub fn timecode() -> FontId {
         FontId::new(16.0, FontFamily::Proportional)
@@ -457,19 +321,29 @@ fn add_craft_fonts(fonts: &mut FontDefinitions) {
     }
 }
 
+/// Text and icons drawn over a solid accent or enabled-control fill.
+pub fn accent_ink(fill: Color32) -> Color32 {
+    let background = craft_theme::Rgba(fill.to_array());
+    let dark_ink = Color32::from_rgb(0x14, 0x13, 0x16);
+    if craft_theme::contrast_ratio(craft_theme::Rgba(dark_ink.to_array()), background) >= 4.5 {
+        dark_ink
+    } else if craft_theme::contrast_ratio(craft_theme::Rgba([255; 4]), background) >= 4.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
 pub fn apply_visuals(ctx: &egui::Context, t: &Tokens) {
-    let light = t.kind == ThemeKind::Light;
-    // FilmCraft decides between light and dark itself (Settings ▸ Appearance ▸ Appearance Mode), so
-    // egui must not switch to its other built-in style when the system appearance changes.
-    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
-    let mut v = if light { Visuals::light() } else { Visuals::dark() };
+    ctx.set_theme(egui::Theme::Dark);
+    let mut v = Visuals::dark();
     v.panel_fill = t.panel_bg;
     v.window_fill = t.panel_bg;
     v.extreme_bg_color = t.field_bg;
     v.faint_bg_color = t.row_alt;
     v.override_text_color = Some(t.text);
-    v.selection.bg_fill = t.accent;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.bg_fill = t.field_bg.lerp_to_gamma(t.accent, 0.3);
+    v.selection.stroke = Stroke::new(1.0, t.focus);
     v.hyperlink_color = t.accent;
     v.window_stroke = Stroke::new(1.0, t.field_border);
     v.window_corner_radius = egui::CornerRadius::same(6);
@@ -523,89 +397,75 @@ mod tests {
 
     fn installed() -> egui::Context {
         let ctx = egui::Context::default();
-        install(&ctx, &Tokens::for_kind(ThemeKind::default()));
+        install(&ctx, &Tokens::default());
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
         ctx
     }
 
     #[test]
-    fn light_theme_has_light_chrome_and_plot_surfaces() {
-        let dark = Tokens::for_kind(ThemeKind::Dark);
-        let light = Tokens::for_kind(ThemeKind::Light);
-        let luminance = |c: Color32| u16::from(c.r()) + u16::from(c.g()) + u16::from(c.b());
-
-        for (name, dark_surface, light_surface) in [
-            ("active pill", dark.pill_active_bg, light.pill_active_bg),
-            ("clip bar", dark.clip_bar_bg, light.clip_bar_bg),
-            ("control surface", dark.control_surface, light.control_surface),
-            ("control well", dark.control_well, light.control_well),
-            ("plot", dark.plot_bg, light.plot_bg),
-            ("keyframe plot", dark.keyframe_plot_bg, light.keyframe_plot_bg),
-            ("panner", dark.panner_bg, light.panner_bg),
-            ("caption lane", dark.caption_track_bg, light.caption_track_bg),
-            ("active toggle", dark.pressed, light.pressed),
-            ("meter", dark.meter_bg, light.meter_bg),
-            ("meter readout", dark.meter_readout_bg, light.meter_readout_bg),
-        ] {
-            assert!(luminance(light_surface) > luminance(dark_surface), "{name} did not adapt to Light");
-        }
-        assert!(luminance(light.control_handle) < luminance(light.control_handle_bg));
-        assert!(luminance(light.plot_handle) < luminance(light.plot_bg));
-        assert!(luminance(light.icon_active) < luminance(light.pressed));
-        assert_eq!(Tokens::for_kind(ThemeKind::Medium).plot_bg, dark.plot_bg, "Medium keeps the established dark plot treatment");
-    }
-
-    #[test]
-    fn dark_and_medium_keep_existing_audio_and_effect_palettes() {
-        for kind in [ThemeKind::Dark, ThemeKind::Medium] {
-            let t = Tokens::for_kind(kind);
-            // Existing painted colors, recorded independently of the Light palette.
-            assert_eq!(t.pill_active_bg, Color32::from_gray(0x3a));
-            assert_eq!(t.clip_bar_bg, Color32::from_rgb(58, 58, 70));
-            assert_eq!(t.control_surface, Color32::from_gray(0x24));
-            assert_eq!(t.control_well, Color32::from_gray(0x10));
-            assert_eq!(t.control_handle, Color32::from_gray(0xe0));
-            assert_eq!(t.meter_bg, Color32::BLACK);
-            assert_eq!(t.plot_bg, Color32::from_gray(0x18));
-            assert_eq!(t.plot_grid, Color32::from_gray(0x2c));
-            assert_eq!(t.keyframe_plot_bg, Color32::from_gray(0x19));
-            assert_eq!(t.keyframe_plot_grid, Color32::from_gray(0x2a));
-            assert_eq!(t.keyframe_plot_axis, Color32::from_gray(0x33));
-            assert_eq!(t.keyframe_handle, Color32::from_gray(0xd0));
-        }
+    fn darkest_keeps_existing_audio_and_effect_palettes() {
+        let t = Tokens::default();
+        // Original Darkest colors for the audio and effect controls.
+        assert_eq!(t.pill_active_bg, Color32::from_gray(0x3a));
+        assert_eq!(t.clip_bar_bg, Color32::from_rgb(58, 58, 70));
+        assert_eq!(t.control_surface, Color32::from_gray(0x24));
+        assert_eq!(t.control_well, Color32::from_gray(0x10));
+        assert_eq!(t.control_handle, Color32::from_gray(0xe0));
+        assert_eq!(t.meter_bg, Color32::BLACK);
+        assert_eq!(t.plot_bg, Color32::from_gray(0x18));
+        assert_eq!(t.plot_grid, Color32::from_gray(0x2c));
+        assert_eq!(t.keyframe_plot_bg, Color32::from_gray(0x19));
+        assert_eq!(t.keyframe_plot_grid, Color32::from_gray(0x2a));
+        assert_eq!(t.keyframe_plot_axis, Color32::from_gray(0x33));
+        assert_eq!(t.keyframe_handle, Color32::from_gray(0xd0));
     }
 
     /// The colours the highlight drives besides the accent (#707).
-    fn highlight_blues(t: &Tokens) -> [Color32; 5] {
+    fn highlight_colors(t: &Tokens) -> [Color32; 5] {
         [t.focus, t.playhead, t.timecode, t.hot_text, t.track_target]
     }
 
     #[test]
-    fn the_default_highlight_leaves_the_theme_blues_as_designed() {
+    fn the_default_highlight_keeps_the_designed_palette() {
         let default = filmcraft_engine::settings::parse_hex(filmcraft_engine::settings::DEFAULT_HIGHLIGHT);
-        for k in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
-            assert_eq!(highlight_blues(&Tokens::for_kind(k).with_appearance(default, false)), highlight_blues(&Tokens::for_kind(k)), "{k:?}");
+        assert_eq!(Tokens::default().with_appearance(default, false), Tokens::default());
+    }
+
+    #[test]
+    fn night_garden_accent_controls_have_legible_ink() {
+        let t = Tokens::default();
+        let contrast = |a: Color32, b: Color32| craft_theme::contrast_ratio(craft_theme::Rgba(a.to_array()), craft_theme::Rgba(b.to_array()));
+        for fill in [t.accent, t.accent_hover, t.track_target] {
+            assert!(contrast(accent_ink(fill), fill) >= 4.5);
         }
+        assert!(contrast(t.focus, t.panel_bg) >= 3.0);
+        assert!(contrast(t.timecode, t.panel_bg) >= 4.5);
+        let ctx = egui::Context::default();
+        apply_visuals(&ctx, &t);
+        assert!(contrast(t.text, ctx.global_style().visuals.selection.bg_fill) >= 4.5);
     }
 
     #[test]
     fn a_highlight_of_ones_own_colours_the_playhead_timecodes_focus_and_targeting() {
         let pink = Color32::from_rgb(0xe0, 0x45, 0x7b);
-        let t = Tokens::for_kind(ThemeKind::Dark).with_appearance(Some([0xe0, 0x45, 0x7b]), false);
+        let t = Tokens::default().with_appearance(Some([0xe0, 0x45, 0x7b]), false);
         let hue = |c: Color32| egui::ecolor::HsvaGamma::from(c).h;
-        for (c, was) in highlight_blues(&t).into_iter().zip(highlight_blues(&Tokens::for_kind(ThemeKind::Dark))) {
+        for (c, was) in highlight_colors(&t).into_iter().zip(highlight_colors(&Tokens::default())) {
             assert_ne!(c, was);
             assert!((hue(c) - hue(pink)).abs() < 0.01, "{c:?} has the highlight's hue");
         }
         let v = |c: Color32| egui::ecolor::HsvaGamma::from(c).v;
-        assert!(v(t.playhead) > v(pink) && v(t.timecode) > v(pink) && v(t.track_target) < v(pink), "lighter and darker as the default blues are");
+        assert!(
+            v(t.playhead) > v(pink) && v(t.timecode) > v(pink) && v(t.track_target) < v(pink),
+            "the playhead and timecodes stay brighter than the track target"
+        );
     }
 
     /// Chinese media and track names must render even when the interface stays in English.
     /// Compare the rasterized glyphs with the missing-glyph box, including custom weight families.
     #[test]
-    fn chinese_names_render_in_every_theme_and_font_family() {
+    fn chinese_names_render_in_every_font_family() {
         const CHINESE: &str = "中文旁白音乐声轨测试简体汉语繁體漢語车";
         filmcraft_text::fonts::scan_system();
         let available = filmcraft_text::fonts::all_faces()
@@ -616,23 +476,21 @@ mod tests {
             return;
         }
         let ctx = egui::Context::default();
-        for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
-            install(&ctx, &Tokens::for_kind(kind));
-            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
-            ctx.fonts_mut(|fonts| {
-                for family in font_families() {
-                    let font = FontId::new(13.0, family);
-                    let missing = fonts.layout_no_wrap("\u{fffd}".into(), font.clone(), Color32::WHITE);
-                    let missing_uv = missing.rows[0].glyphs[0].uv_rect;
-                    let names = fonts.layout_no_wrap(CHINESE.into(), font.clone(), Color32::WHITE);
-                    assert_eq!(names.rows.iter().map(|r| r.glyphs.len()).sum::<usize>(), CHINESE.chars().count());
-                    for glyph in names.rows.iter().flat_map(|r| &r.glyphs) {
-                        assert!(!glyph.uv_rect.is_nothing(), "empty {} in {font:?}", glyph.chr);
-                        assert_ne!(glyph.uv_rect, missing_uv, "missing {} in {kind:?} / {font:?}", glyph.chr);
-                    }
+        install(&ctx, &Tokens::default());
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| {
+            for family in font_families() {
+                let font = FontId::new(13.0, family);
+                let missing = fonts.layout_no_wrap("\u{fffd}".into(), font.clone(), Color32::WHITE);
+                let missing_uv = missing.rows[0].glyphs[0].uv_rect;
+                let names = fonts.layout_no_wrap(CHINESE.into(), font.clone(), Color32::WHITE);
+                assert_eq!(names.rows.iter().map(|r| r.glyphs.len()).sum::<usize>(), CHINESE.chars().count());
+                for glyph in names.rows.iter().flat_map(|r| &r.glyphs) {
+                    assert!(!glyph.uv_rect.is_nothing(), "empty {} in {font:?}", glyph.chr);
+                    assert_ne!(glyph.uv_rect, missing_uv, "missing {} in {font:?}", glyph.chr);
                 }
-            });
-        }
+            }
+        });
         // the layouts above put glyphs in the atlas: take that update so it isn't dropped unapplied
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
     }
@@ -649,7 +507,7 @@ mod tests {
             return;
         }
         let ctx = egui::Context::default();
-        install(&ctx, &Tokens::for_kind(ThemeKind::Dark));
+        install(&ctx, &Tokens::default());
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         ctx.fonts_mut(|fonts| {
             for family in font_families() {

@@ -7,20 +7,19 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_ui_egui::{
     FilmcraftApp,
     panels::monitor::{self, Which},
-    theme::{self, ThemeKind},
+    theme,
 };
 use serde_json::json;
 
-fn harness(width: f32, kind: ThemeKind, which: Which) -> Harness<'static, FilmcraftApp> {
-    harness_at_scale(width, kind, which, 1.0)
+fn harness(width: f32, which: Which) -> Harness<'static, FilmcraftApp> {
+    harness_at_scale(width, which, 1.0)
 }
 
-fn harness_at_scale(width: f32, kind: ThemeKind, which: Which, scale: f32) -> Harness<'static, FilmcraftApp> {
+fn harness_at_scale(width: f32, which: Which, scale: f32) -> Harness<'static, FilmcraftApp> {
     let mut session = demo_session();
     session.execute("source.open", json!({"item":5})).unwrap();
     let mut h = Harness::builder().with_size(vec2(width, 340.0)).with_pixels_per_point(scale).build_ui_state(
         move |ui, app: &mut FilmcraftApp| {
-            app.set_theme(ui.ctx(), kind);
             app.auto.begin_frame();
             // A stand-in for the docked frame: the themed panel background, with the body below
             // a tab strip's height.
@@ -63,38 +62,34 @@ fn overlaps(first: Rect, second: Rect) -> bool {
 fn monitor_readouts_and_dropdowns_do_not_overlap() {
     let mut failures = Vec::new();
     for (which, prefix) in [(Which::Source, "source"), (Which::Program, "program")] {
-        for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
-            for width in [720.0, 500.0, 300.0, 250.0] {
-                for scale in [1.0, 2.0] {
-                    let mut h = harness_at_scale(width, kind, which, scale);
-                    if let Ok(directory) = std::env::var("CRAFT_UI_VISUAL_DIR") {
-                        std::fs::create_dir_all(&directory).unwrap();
-                        h.render().unwrap().save(format!("{directory}/film-{prefix}-{kind:?}-{width}-{scale}x.png")).unwrap();
+        for width in [720.0, 500.0, 300.0, 250.0] {
+            for scale in [1.0, 2.0] {
+                let mut h = harness_at_scale(width, which, scale);
+                if let Ok(directory) = std::env::var("CRAFT_UI_VISUAL_DIR") {
+                    std::fs::create_dir_all(&directory).unwrap();
+                    h.render().unwrap().save(format!("{directory}/film-{prefix}-{width}-{scale}x.png")).unwrap();
+                }
+                let controls = ["timecode", "zoom", "resolution", "settings"].map(|name| element(&h, &format!("{prefix}.{name}")));
+                let timecodes: Vec<_> = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text().matches(':').count() == 3 => Some(text.visual_bounding_rect().intersect(shape.clip_rect)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(timecodes.len(), 2, "both actual timecode galleys must be painted");
+                if overlaps(timecodes[0], timecodes[1]) {
+                    failures.push(format!("{prefix} {width} {scale}x: actual timecode text overlaps: {timecodes:?}"));
+                }
+                for (i, first) in controls.iter().enumerate() {
+                    if first.left() < 0.0 || first.right() > width {
+                        failures.push(format!("{prefix} {width} {scale}x: outside monitor: {first:?}"));
                     }
-                    let controls = ["timecode", "zoom", "resolution", "settings"].map(|name| element(&h, &format!("{prefix}.{name}")));
-                    let timecodes: Vec<_> = h
-                        .output()
-                        .shapes
-                        .iter()
-                        .filter_map(|shape| match &shape.shape {
-                            egui::Shape::Text(text) if text.galley.text().matches(':').count() == 3 => {
-                                Some(text.visual_bounding_rect().intersect(shape.clip_rect))
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    assert_eq!(timecodes.len(), 2, "both actual timecode galleys must be painted");
-                    if overlaps(timecodes[0], timecodes[1]) {
-                        failures.push(format!("{prefix} {kind:?} {width} {scale}x: actual timecode text overlaps: {timecodes:?}"));
-                    }
-                    for (i, first) in controls.iter().enumerate() {
-                        if first.left() < 0.0 || first.right() > width {
-                            failures.push(format!("{prefix} {kind:?} {width} {scale}x: outside monitor: {first:?}"));
-                        }
-                        for second in controls.iter().skip(i + 1) {
-                            if overlaps(*first, *second) {
-                                failures.push(format!("{prefix} {kind:?} {width} {scale}x: {first:?} overlaps {second:?}"));
-                            }
+                    for second in controls.iter().skip(i + 1) {
+                        if overlaps(*first, *second) {
+                            failures.push(format!("{prefix} {width} {scale}x: {first:?} overlaps {second:?}"));
                         }
                     }
                 }
@@ -107,7 +102,7 @@ fn monitor_readouts_and_dropdowns_do_not_overlap() {
 #[test]
 fn compact_transport_buttons_stay_inside_monitor() {
     for width in [720.0, 500.0, 300.0, 250.0] {
-        let h = harness(width, ThemeKind::Dark, Which::Program);
+        let h = harness(width, Which::Program);
         for e in &h.state().auto.elements {
             if e.id.starts_with("program.transport.") {
                 let r = element(&h, &e.id);
@@ -120,7 +115,7 @@ fn compact_transport_buttons_stay_inside_monitor() {
 #[test]
 fn transport_buttons_are_large_and_evenly_spaced() {
     for (which, prefix) in [(Which::Source, "source"), (Which::Program, "program")] {
-        let h = harness(720.0, ThemeKind::Dark, which);
+        let h = harness(720.0, which);
         let mut buttons: Vec<Rect> = h
             .state()
             .auto
@@ -142,7 +137,7 @@ fn transport_buttons_are_large_and_evenly_spaced() {
 #[test]
 fn transport_editor_keeps_its_own_space_and_customizes_compact_controls() {
     for width in [720.0, 500.0, 300.0, 250.0, 90.0] {
-        let mut h = harness(width, ThemeKind::Light, Which::Program);
+        let mut h = harness(width, Which::Program);
         let editor = element(&h, "program.transport.editor");
         for e in &h.state().auto.elements {
             if e.id.starts_with("program.transport.") && e.id != "program.transport.editor" {
@@ -187,7 +182,7 @@ fn transport_editor_keeps_its_own_space_and_customizes_compact_controls() {
 
 #[test]
 fn compact_transport_more_runs_the_existing_proxy_command() {
-    let mut h = harness(250.0, ThemeKind::Light, Which::Program);
+    let mut h = harness(250.0, Which::Program);
     let before = h.state().session.media.use_proxies();
     click(&mut h, "program.transport.more");
     assert_eq!(
@@ -205,7 +200,7 @@ fn compact_transport_more_runs_the_existing_proxy_command() {
 
 #[test]
 fn compact_source_overflow_keeps_source_navigation_routing() {
-    let mut h = harness(250.0, ThemeKind::Dark, Which::Source);
+    let mut h = harness(250.0, Which::Source);
     let before = h.state().session.state.source_playhead;
     let program = h.state().session.playhead();
     click(&mut h, "source.transport.more");
@@ -219,7 +214,7 @@ fn compact_source_overflow_keeps_source_navigation_routing() {
 /// stay one-frame steps).
 #[test]
 fn program_transport_edit_point_buttons_come_from_the_button_editor() {
-    let mut h = harness(720.0, ThemeKind::Dark, Which::Program);
+    let mut h = harness(720.0, Which::Program);
     let has = |h: &Harness<'_, FilmcraftApp>, id: &str| h.state().auto.elements.iter().any(|e| e.id == id);
     for command in ["playhead.prevEdit", "playhead.nextEdit"] {
         assert!(!has(&h, &format!("program.transport.{command}")), "{command} is off the default bar");
@@ -244,7 +239,7 @@ fn program_transport_edit_point_buttons_come_from_the_button_editor() {
 
 fn source_drag_choices(width: f32) {
     for (control, video, audio) in [("video", true, false), ("audio", false, true), ("both", true, true)] {
-        let mut h = harness(width, ThemeKind::Dark, Which::Source);
+        let mut h = harness(width, Which::Source);
         let rect = element(&h, &format!("source.drag.{control}"));
         assert!(rect.left() >= 0.0 && rect.right() <= width);
         let point = rect.center();
@@ -294,7 +289,7 @@ fn only_the_primary_button_scrubs_the_monitor() {
         let prefix = if which == Which::Source { "source" } else { "program" };
         let playhead =
             |h: &Harness<'_, FilmcraftApp>| if which == Which::Source { h.state().session.state.source_playhead } else { h.state().session.playhead() };
-        let mut h = harness(600.0, ThemeKind::Dark, which);
+        let mut h = harness(600.0, which);
         let bar = element(&h, &format!("{prefix}.scrubBar"));
         let handle = element(&h, &format!("{prefix}.playhead"));
         let start = playhead(&h);
