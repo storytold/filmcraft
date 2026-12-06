@@ -1528,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "craft-fcproj-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=33fb95c7189686cab2fc0a6dbc1882ce7237e2c2#33fb95c7189686cab2fc0a6dbc1882ce7237e2c2"
+source = "git+https://github.com/storytold/craft-libs?rev=02ded2c5f7631d93fc7b8639dda9be70ade4611f#02ded2c5f7631d93fc7b8639dda9be70ade4611f"
 dependencies = [
  "serde",
  "serde_json",
