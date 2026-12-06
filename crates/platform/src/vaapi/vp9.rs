@@ -36,6 +36,8 @@ struct FrameInfo {
     seg_enabled: bool,
     seg_update_map: bool,
     seg_temporal_update: bool,
+    seg_tree_probs: [u8; 7],
+    seg_pred_probs: [u8; 3],
     tile_cols_log2: u8,
     tile_rows_log2: u8,
     filter_level: u8,
@@ -44,11 +46,18 @@ struct FrameInfo {
     header_size_in_bytes: u16,
 }
 
-#[derive(Default)]
 struct SegInfo {
     enabled: bool,
     update_map: bool,
     temporal_update: bool,
+    tree_probs: [u8; 7],
+    pred_probs: [u8; 3],
+}
+
+impl Default for SegInfo {
+    fn default() -> Self {
+        Self { enabled: false, update_map: false, temporal_update: false, tree_probs: [255; 7], pred_probs: [255; 3] }
+    }
 }
 
 /// VP9 front end of a stateless hardware decoder.
@@ -120,6 +129,8 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             seg_enabled: false,
             seg_update_map: false,
             seg_temporal_update: false,
+            seg_tree_probs: [255; 7],
+            seg_pred_probs: [255; 3],
             tile_cols_log2: 0,
             tile_rows_log2: 0,
             filter_level: 0,
@@ -154,6 +165,8 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
         seg_enabled: false,
         seg_update_map: false,
         seg_temporal_update: false,
+        seg_tree_probs: [255; 7],
+        seg_pred_probs: [255; 3],
         tile_cols_log2: 0,
         tile_rows_log2: 0,
         filter_level: 0,
@@ -227,7 +240,7 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             info.mcomp_filter_type = if is_switchable {
                 4
             } else {
-                const LITERAL_TO_TYPE: [u8; 4] = [1, 2, 3, 0];
+                const LITERAL_TO_TYPE: [u8; 4] = [1, 0, 2, 3];
                 LITERAL_TO_TYPE[r.read_bits(2).map_err(decode_err)? as usize]
             };
         }
@@ -247,6 +260,8 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
     info.seg_enabled = seg.enabled;
     info.seg_update_map = seg.update_map;
     info.seg_temporal_update = seg.temporal_update;
+    info.seg_tree_probs = seg.tree_probs;
+    info.seg_pred_probs = seg.pred_probs;
 
     let (tc, tr) = read_tile_info(&mut r, info.width, info.height)?;
     info.tile_cols_log2 = tc;
@@ -290,13 +305,13 @@ fn read_quantization_and_segmentation(r: &mut BitReader) -> Result<SegInfo> {
     if seg.enabled {
         seg.update_map = r.read_flag().map_err(decode_err)?;
         if seg.update_map {
-            for _ in 0..7 {
-                let _ = read_prob(r)?;
+            for p in &mut seg.tree_probs {
+                *p = read_prob(r)?;
             }
             seg.temporal_update = r.read_flag().map_err(decode_err)?;
             if seg.temporal_update {
-                for _ in 0..3 {
-                    let _ = read_prob(r)?;
+                for p in &mut seg.pred_probs {
+                    *p = read_prob(r)?;
                 }
             }
         }
@@ -391,9 +406,16 @@ impl<A: Accel> Front<A> {
         &self.accel
     }
 
-    /// Decode one frame; key frames come back in output order.
+    /// Decode one sample (single frame or VP9 superframe); shown frames come back in output order.
     pub fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         let mut frames = Vec::new();
+        for sub in split_superframe(sample)? {
+            self.decode_one(sub, pts, &mut frames)?;
+        }
+        Ok(frames)
+    }
+
+    fn decode_one(&mut self, sample: &[u8], pts: i64, frames: &mut Vec<DecodedFrame>) -> Result<()> {
         let info = parse_uncompressed_header(sample).map_err(decode_err)?;
 
         if info.profile != self.profile {
@@ -411,7 +433,7 @@ impl<A: Accel> Front<A> {
             };
             let frame = self.accel.read(surface).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
-            return Ok(frames);
+            return Ok(());
         }
 
         // If the frame size differs from the session's, we cannot decode (surfaces are fixed).
@@ -433,8 +455,8 @@ impl<A: Accel> Front<A> {
             log2_tile_columns: info.tile_cols_log2,
             frame_header_length_in_bytes: u8::try_from(info.uncompressed_header_bytes).map_err(|_| decode_err("header too long"))?,
             first_partition_size: info.header_size_in_bytes,
-            mb_segment_tree_probs: [0; 7],
-            segment_pred_probs: [0; 3],
+            mb_segment_tree_probs: info.seg_tree_probs,
+            segment_pred_probs: info.seg_pred_probs,
             profile: info.profile,
             bit_depth: u8::try_from(self.bits).map_err(|_| decode_err("bit depth out of range"))?,
             va_reserved: [0; ffi::VA_PADDING_MEDIUM],
@@ -465,7 +487,7 @@ impl<A: Accel> Front<A> {
             let frame = self.accel.read(target).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
         }
-        Ok(frames)
+        Ok(())
     }
 
     /// Output every picture still held for reordering (references stay for what follows).
@@ -484,6 +506,39 @@ impl<A: Accel> Front<A> {
         let used: BTreeSet<usize> = self.slot_surfaces.iter().filter_map(|&s| s).collect();
         (0..self.accel.surfaces().len()).find(|&i| !used.contains(&i))
     }
+}
+
+fn split_superframe(sample: &[u8]) -> Result<Vec<&[u8]>> {
+    let Some(&last) = sample.last() else {
+        return Err(decode_err("empty VP9 sample"));
+    };
+    if (last & 0xE0) != 0xC0 {
+        return Ok(vec![sample]);
+    }
+    let bytes_per_len = ((last >> 3) & 0x3) as usize + 1;
+    let count = (last & 0x7) as usize + 1;
+    let index_sz = 2 + count * bytes_per_len;
+    let index_start = sample.len().checked_sub(index_sz).ok_or_else(|| decode_err("truncated VP9 superframe index"))?;
+    let index = &sample[index_start..];
+    if index.first().copied() != Some(last) {
+        return Ok(vec![sample]);
+    }
+    let mut frames = Vec::with_capacity(count);
+    let mut off = 0usize;
+    for i in 0..count {
+        let len_bytes = &index[1 + i * bytes_per_len..1 + (i + 1) * bytes_per_len];
+        let mut sz = 0usize;
+        for (b_idx, &b) in len_bytes.iter().enumerate() {
+            sz |= (b as usize) << (b_idx * 8);
+        }
+        let end = off.checked_add(sz).ok_or_else(|| decode_err("VP9 superframe size overflow"))?;
+        if end > index_start {
+            return Err(decode_err("VP9 superframe frame exceeds sample"));
+        }
+        frames.push(&sample[off..end]);
+        off = end;
+    }
+    Ok(frames)
 }
 
 /// Pack VP9 picture parameters bit-fields into `pic_fields` (low bit first).
