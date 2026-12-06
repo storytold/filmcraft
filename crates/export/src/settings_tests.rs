@@ -1992,6 +1992,15 @@ fn unsupported_sample_formats_are_refused() {
 }
 
 #[test]
+fn webm_vp8_refuses_a_non_square_pixel_aspect() {
+    // WebM VP8 stores square pixels: a PAR the muxer cannot carry would be silently lost.
+    let square = ExportSettings { format: Format::Vp8, pixel_aspect: Some((1, 1)), ..Default::default() };
+    assert!(square.validate().is_ok());
+    let anamorphic = ExportSettings { pixel_aspect: Some((2, 1)), ..square };
+    assert!(anamorphic.validate().unwrap_err().to_string().contains("pixel aspect"));
+}
+
+#[test]
 fn sample_format_settings_round_trip_summary_and_estimate() {
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "wav", "audio": {"bits": 32, "float": true}})).unwrap();
     assert_eq!(s.audio.sample_format(), SampleFormat::Float32);
