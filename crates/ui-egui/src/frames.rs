@@ -1488,8 +1488,8 @@ mod tests {
         assert_eq!(opaque[0], Color32::from_rgb(255, 0, 0));
         assert_eq!(with_alpha[0], opaque[0], "an opaque pixel is the same either way");
         assert_eq!(with_alpha[1], Color32::TRANSPARENT, "transparent stays transparent");
-        assert!(with_alpha[2].a() < 255, "a translucent pixel keeps its alpha");
-        assert!(with_alpha[2].r() <= opaque[2].r(), "premultiplying never brightens");
+        assert_eq!(with_alpha[2].a(), 128, "a translucent pixel keeps its alpha");
+        assert_eq!(with_alpha[2], Color32::from_rgba_unmultiplied(255, 255, 255, 128), "half-transparent white stays white");
     }
 
     /// #1673: the recent-frame fallback looks at frames already played, newest revision first.
@@ -1529,7 +1529,8 @@ mod tests {
         // decode-only / light frames: every frame from the playhead on
         let light = playback_plan(0.15, 24.0, 6);
         assert_eq!(light.1, 1, "workers keep up: no frame is skipped");
-        assert_eq!(playback_plan(0.0, 24.0, 6).1, 1);
+        assert!(light.0 <= 1, "workers keep up: the frame due now is requested (`schedule_playback` asks for it at a lead of 1)");
+        assert_eq!(playback_plan(0.0, 24.0, 6), light, "decode-only frames plan as light ones");
         assert!(source_cannot_keep_up(0.030, 50.0));
         assert!(!source_cannot_keep_up(0.012, 50.0));
         assert!(SOURCE_BOUND_AHEAD < prefetch_depth(1.0));
