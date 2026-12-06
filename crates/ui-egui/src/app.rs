@@ -31,6 +31,7 @@ impl FilmcraftApp {
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
         let ime_document_epoch = session.document_epoch;
+        let timeline_document_epoch = session.document_epoch;
         let ime_active_sequence = session.state.active_sequence;
         Self {
             session,
@@ -67,10 +68,10 @@ impl FilmcraftApp {
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             control_rx: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            agents: Default::default(),
             control_notice: None,
             control_status: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: Default::default(),
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft_ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
@@ -91,7 +92,6 @@ impl FilmcraftApp {
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
             ui_clock_offset: None,
-            notice: None,
             #[cfg(test)]
             test_now: None,
             value_press: None,
@@ -113,7 +113,9 @@ impl FilmcraftApp {
             fonts_ready: false,
             integrated_titlebar: false,
             last_timeline_width: 1000.0,
+            last_timeline_center_x: 500.0,
             timeline_view_of: None,
+            timeline_view_document_epoch: timeline_document_epoch,
             pending_timeline_drop: None,
             clip_mismatch: None,
             file_drag_hover: None,
@@ -281,7 +283,7 @@ impl FilmcraftApp {
         if self.session.trim_play.active() {
             ctx.request_repaint();
         }
-        if self.session.persistence.is_some() && self.session.is_dirty() {
+        if self.session.persistence.is_some() && self.session.has_unsaved_changes() {
             // Keep polling the auto-save worker (status, "also save the project" results) while hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
@@ -304,6 +306,10 @@ impl FilmcraftApp {
                     self.restart_ime_target();
                     // show the sequence with its own view (or fitted, the first time)
                     self.timeline_view_of = None;
+                    // The new document may reuse the previous sequence ID with a different
+                    // playhead. Do not treat that restored value as a user jump.
+                    self.ui.timeline.seen_playhead = None;
+                    self.tl.playback_stop_reveal = None;
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft_behavior::dock::Action::activate(PanelKind::Timeline));
                 }
@@ -340,6 +346,9 @@ impl FilmcraftApp {
         self.logic_theme(ctx);
         let now = self.logic_clock(ctx);
         self.logic_control(ctx);
+        if self.tl.zoombar_cursor_lock.is_some() {
+            panels::timeline::zoombar_cursor_watchdog(&mut self.tl, ctx, &self.session.state.timeline_ui);
+        }
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_command_inbox(ctx);
@@ -384,13 +393,9 @@ impl FilmcraftApp {
         // observed as this pass's editor.
         self.ime_drawn_editor = None;
         // Only an actual pass counts toward screenshot settlement; hidden logic ticks do not draw.
-        self.timeline_still = if self.ui.timeline.animating() { 0 } else { self.timeline_still.saturating_add(1) };
+        self.begin_timeline_settle_pass();
         // This is a real UI pass: the one synthetic step offered to raw_input_hook has been fed to
-        // egui now. A hidden logic tick never reaches this point and keeps it pending. Later passes
-        // of the same frame get no new events, so they keep the first pass's answer.
-        if ctx.current_pass_index() == 0 {
-            self.synthetic_pass = self.control_input_only || (self.synthetic_pending_step.is_some() && self.synthetic_step_offered);
-        }
+        // egui now. A hidden logic tick never reaches this point and keeps it pending.
         self.synthetic_pending_step = None;
         self.synthetic_step_offered = false;
         self.synthetic_modifiers_offered = false;
@@ -400,6 +405,7 @@ impl FilmcraftApp {
             // has no new events and must not re-run a click, shortcut or drop.
             self.auto.begin_frame();
             self.apply_prefs(&ctx);
+            panels::timeline::flush_pending_zoombar_view_change(self, &ctx);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             panels::metadata::follow_selection(self);
@@ -421,6 +427,10 @@ impl FilmcraftApp {
             self.ui_error = Some(crash::take_last().unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
         }
+        // A control or panel can start an animation during this pass, after the pre-draw settle
+        // count. Reset without incrementing so `ui.elements` below cannot treat moving rects as
+        // settled, while each idle rendered pass still counts only once.
+        self.finish_timeline_settle_pass();
         if !ctx.will_discard() {
             if self.auto.find_current("script.tabs").is_none() {
                 self.ui.script.leave_practice();
@@ -431,9 +441,6 @@ impl FilmcraftApp {
             self.cancel_value_drag(&ctx);
         }
         self.error_window(ui.ctx());
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notices::show(self, ui.ctx()))).is_err() {
-            log::warn!("the notice window panicked");
-        }
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {
             // a broken notice must not take the session down: drop it
             self.graphics_notice = None;
@@ -493,7 +500,7 @@ impl eframe::App for FilmcraftApp {
             raw_input.focused = true;
         }
         if self.synthetic_pending_step.is_none() && !self.synthetic.is_empty() {
-            // Pointer events go one per frame so egui sees press → moves → release as a real drag
+            // Pointer events go one per frame so egui sees press Ã¢â€ â€™ moves Ã¢â€ â€™ release as a real drag
             // (all in one frame reads as a click); key/text runs go together up to a key release.
             let pointer = |e: &egui::Event| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. });
             let n = if pointer(&self.synthetic[0]) {
@@ -553,9 +560,6 @@ impl eframe::App for FilmcraftApp {
         self.session.shutdown();
         // An update waiting for the exit starts its install helper now.
         crate::updates_ui::exiting(self);
-        // The one path macOS has: its quit ends the process after this, before `run_native`
-        // returns, so the Nightly session record is finished here (and once, everywhere else).
-        crate::exit_hook::run_once();
     }
 
     /// Eframe's UI entry: begin this pass's IME reset state, suspend custom controls when no
@@ -564,6 +568,7 @@ impl eframe::App for FilmcraftApp {
         let ctx = ui.ctx().clone();
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ctx, frame);
+        panels::timeline::flush_pending_zoombar_view_change(self, &ctx);
         self.ime_reset.begin_pass(&ctx);
         self.ime_drawn_editor = None;
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(input.focused));
@@ -577,12 +582,46 @@ impl eframe::App for FilmcraftApp {
     }
 }
 
+impl FilmcraftApp {
+    fn begin_timeline_settle_pass(&mut self) {
+        self.timeline_still = if self.ui.timeline.animating() || self.tl.track_anim.is_some() { 0 } else { self.timeline_still.saturating_add(1) };
+    }
+
+    fn finish_timeline_settle_pass(&mut self) {
+        if self.ui.timeline.animating() || self.tl.track_anim.is_some() {
+            self.timeline_still = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod lifecycle_synthetic_tests {
     use egui::{Event, Modifiers, PointerButton, pos2};
     use filmcraft_engine::Session;
 
     use super::FilmcraftApp;
+
+    #[test]
+    fn idle_ui_pass_counts_once_toward_timeline_settlement() {
+        let mut app = FilmcraftApp::new(Session::default());
+
+        app.begin_timeline_settle_pass();
+        app.finish_timeline_settle_pass();
+        assert_eq!(app.timeline_still, 1, "the post-draw check must not count the same idle pass twice");
+
+        app.begin_timeline_settle_pass();
+        app.finish_timeline_settle_pass();
+        assert_eq!(app.timeline_still, 2, "two rendered idle passes settle the Timeline");
+    }
+
+    #[test]
+    fn opening_a_sequence_clears_the_previous_playhead_observation() {
+        let mut app = FilmcraftApp::new(Session::default());
+        app.ui.timeline.seen_playhead = Some((filmcraft_project::ItemId(7), 12.0));
+        app.session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        app.logic_session_events();
+        assert_eq!(app.ui.timeline.seen_playhead, None);
+    }
 
     /// Extract the pointer-moved positions from a raw event batch, for synthetic-input tests.
     fn pointer_events(events: &[Event]) -> Vec<egui::Pos2> {

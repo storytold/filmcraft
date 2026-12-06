@@ -172,18 +172,30 @@ fn close_commands_and_templates() {
     // template round trip
     let dir = tmp_dir("templates");
     let path = dir.join("Doc Template.fcproj").to_string_lossy().to_string();
+    s.state.timeline_ui =
+        filmcraft_project::TimelineUiSettings { smooth_animations: true, alternate_slider_position: true, playhead_side_seconds: 23.0, ..Default::default() };
     let r = s.execute("file.saveAsTemplate", json!({"path": path, "name": "Doc Template"})).unwrap();
     assert_eq!(r["path"], path);
+    let template = filmcraft_format::decode(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(template.view.unwrap().timeline_ui, s.state.timeline_ui);
     let n = s.project.items.len();
     s.execute("file.newBin", json!({"name": "Unsaved"})).unwrap();
     assert!(s.execute("file.closeAllProjects", json!({})).is_err(), "dirty: needs force");
     s.execute("file.closeAllProjects", json!({"force": true})).unwrap();
     assert!(s.project.items.is_empty());
-    s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2"})).unwrap();
+    s.view_changed();
+    assert!(s.has_unsaved_changes());
+    assert!(s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2"})).is_err());
+    assert!(s.has_unsaved_changes(), "refused template replacement keeps the current view state");
+    s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2", "force": true})).unwrap();
     assert!(s.project.items.values().any(|i| i.name == "Main Edit"));
     assert_eq!(s.project.items.len(), n);
     assert_eq!(s.project.name, "Ep 2");
+    assert!(s.state.timeline_ui.smooth_animations);
+    assert!(s.state.timeline_ui.alternate_slider_position);
+    assert_eq!(s.state.timeline_ui.playhead_side_seconds, 23.0);
     assert!(s.path.is_none() && !s.is_dirty());
+    assert!(!s.has_unsaved_changes());
 }
 
 #[test]
@@ -429,6 +441,7 @@ fn edit_original_and_update_metadata_refuse_a_stored_path_media_access_refuses()
     let r = s.execute("clip.updateMetadata", json!({})).unwrap();
     assert!(r["written"].as_array().unwrap().is_empty() && r["skipped"].as_array().unwrap().len() == 1, "{r}");
     assert!(!std::path::Path::new("jar:take.xmp").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
