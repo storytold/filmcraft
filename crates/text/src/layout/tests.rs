@@ -387,3 +387,19 @@ fn empty_text_has_a_caret() {
     assert_eq!(l.caret(0).0, 0.0);
     assert!(l.bounds[3] > l.bounds[1]);
 }
+
+#[test]
+fn thai_breaks_between_words() {
+    // Thai is written without spaces: the breaks fall between its words, none before a vowel or
+    // tone mark.
+    let text = "ภาษาไทยเป็นภาษาที่สวย";
+    let breaks = break_offsets(text);
+    assert_eq!(breaks.last(), Some(&text.len()));
+    assert!(breaks.len() > 2 && breaks.contains(&"ภาษาไทย".len()), "{breaks:?}");
+    for b in &breaks[..breaks.len() - 1] {
+        let next = text[*b..].chars().next().unwrap();
+        assert!(!matches!(u32::from(next), 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E), "break before a mark at {b}");
+    }
+    // Latin breaks after spaces, as before.
+    assert_eq!(break_offsets("one two"), [4, 7]);
+}
