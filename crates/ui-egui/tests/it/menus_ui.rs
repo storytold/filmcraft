@@ -271,6 +271,14 @@ fn find_dialog_and_search_bins() {
     let count = format!("{listed} items");
     let painted: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect();
     assert!(painted.contains(&count), "the search bin adds nothing to the count line, which reads {count}");
+    // its context menu deletes it as a search bin, and offers none of a bin's open modes
+    d.ok("ui.click", json!({"id": row, "button": "right"}));
+    d.frames(2);
+    assert!(d.has("project.binMenu.deleteSearchBin"), "{:?}", d.ids("project.binMenu."));
+    assert!(!d.has("project.binMenu.newTab") && !d.has("project.binMenu.clear"));
+    d.click("project.binMenu.deleteSearchBin");
+    d.frames(2);
+    assert!(d.app().session.project.search_bins.is_empty(), "Delete Search Bin removes it");
 }
 
 #[test]
