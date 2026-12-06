@@ -19,7 +19,7 @@
 
 use crate::widgets::CenteredDialog as _;
 use egui::{Align2, RichText};
-use filmcraft_project::{FindOp, find::COLUMNS};
+use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -334,7 +334,10 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str, bin: Option<Option<u64>
             while rows.len() < 2 {
                 rows.push(json!({"column": "Name", "operator": "contains", "text": ""}));
             }
-            (json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}), json!({}))
+            (
+                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all", "color": "", "kind": ""}),
+                json!({}),
+            )
         }
         "file.newSearchBin" => {
             let text = app.ui.project_search.clone();
@@ -608,9 +611,55 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let p = &mut d.params;
         match d.command.as_str() {
             "edit.find" => {
-                radios(ui, &mut elems, pre, p, "scope", tl!("Find in:"), &[("project", tl!("Project")), ("timeline", tl!("Timeline"))]);
+                radios(
+                    ui,
+                    &mut elems,
+                    pre,
+                    p,
+                    "scope",
+                    tl!("Find in:"),
+                    &[("project", tl!("Project")), ("timeline", tl!("Timeline")), ("markers", tl!("Markers"))],
+                );
                 ui.separator();
-                if p["scope"] == "timeline" {
+                if p["scope"] == "markers" {
+                    // every marker of the project: sequences, source clips and timeline clips
+                    if !matches!(p["in"].as_str(), Some("all" | "name" | "comment")) {
+                        p["in"] = json!("all");
+                    }
+                    let mut t = p["rows"][0]["text"].as_str().unwrap_or_default().to_string();
+                    ui.horizontal(|ui| {
+                        ui.label(tl!("Find:"));
+                        let r = ui.add(egui::TextEdit::singleline(&mut t).desired_width(240.0));
+                        push(&mut elems, "find.row.0.text", &r, tl!("Find"));
+                    });
+                    p["rows"][0]["text"] = json!(t);
+                    radios(
+                        ui,
+                        &mut elems,
+                        pre,
+                        p,
+                        "in",
+                        tl!("Search:"),
+                        &[("all", tl!("Names and Comments")), ("name", tl!("Names")), ("comment", tl!("Comments"))],
+                    );
+                    combo(ui, &mut elems, "find.color", tl!("Color:"), &mut p["color"], &marker_colors(app));
+                    let kinds: Vec<(String, String)> = [
+                        ("", "Any Kind"),
+                        ("comment", "Comment"),
+                        ("chapter", "Chapter"),
+                        ("segmentation", "Segmentation"),
+                        ("webLink", "Web Link"),
+                        ("flashCue", "Flash Cue"),
+                    ]
+                    .into_iter()
+                    .map(|(k, l)| (k.to_string(), l.to_string()))
+                    .collect();
+                    combo(ui, &mut elems, "find.kind", tl!("Kind:"), &mut p["kind"], &kinds);
+                    check(ui, &mut elems, pre, p, "caseSensitive", tl!("Case Sensitive"));
+                } else if p["scope"] == "timeline" {
+                    if !matches!(p["in"].as_str(), Some("all" | "clips" | "markers")) {
+                        p["in"] = json!("all");
+                    }
                     let mut t = p["rows"][0]["text"].as_str().unwrap_or_default().to_string();
                     ui.horizontal(|ui| {
                         ui.label(tl!("Find:"));
@@ -1009,6 +1058,18 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.ui.extras.dialog = Some(d);
 }
 
+/// The Find dialog's marker colour choices: any colour, the presets, the project palette, then up
+/// to 64 more custom colours that markers use without being in the palette (a full palette
+/// doesn't hide them).
+fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
+    let palette = super::custom_colors::available(app);
+    let used = filmcraft_project::find::markers::custom_colors(&app.session.project, &palette, 64);
+    let mut out: Vec<(String, String)> = vec![(String::new(), "Any Color".into())];
+    out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), c.name().to_string())));
+    out.extend(palette.into_iter().chain(used).map(|c| (c.hex(), super::custom_colors::name(app, c))));
+    out
+}
+
 /// Run the dialog's command(s). `Ok(Some(text))` keeps the dialog open with a message (Find).
 fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, String> {
     let s = &mut app.session;
@@ -1016,8 +1077,12 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
     match d.command.as_str() {
         "edit.find" => {
             let mut q = p.clone();
-            if q["scope"] == "timeline" {
+            if q["scope"] == "timeline" || q["scope"] == "markers" {
                 q["rows"] = json!([p["rows"][0]]);
+            }
+            if q["scope"] == "markers" {
+                // the Markers scope shows no operator: the row may still hold one from the Project scope
+                q["rows"][0]["operator"] = json!("contains");
             }
             let r = s.execute("edit.find", q).map_err(|e| e.to_string())?;
             Ok(Some(tlf!("Match {n} of {total}", n = r["index"].as_u64().unwrap_or(0) + 1, total = r["matches"].as_u64().unwrap_or(0))))
