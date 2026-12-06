@@ -210,7 +210,7 @@ fn linked_trim_monitor() -> Driver {
     let picture = q.find_item(video).unwrap().1;
     let audio = q.audio_tracks[0].items.iter().find(|i| i.link.is_some() && i.link == picture.link).unwrap().id;
     let cut = picture.end();
-    d.menu_command("tool.rolling", json!({}));
+    d.ok("ui.menu.invoke", json!({"id": "tool.rolling"}));
     d.frames(4);
     let (_, x, y) = d.edges(video.0);
     d.drag(pos2(x - 2.0, y), pos2(x - 2.0, y), 1);
@@ -655,7 +655,7 @@ fn locked_edges_do_not_preview_a_trim() {
     }
 }
 
-fn move_existing_clip_to_a_new_track(audio: bool, linked: bool) {
+fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: bool) {
     let mut d = Driver::demo_snap_off();
     d.exec("sequence.linkedSelection", json!({"on": linked}));
     d.exec("sequence.snap", json!({"on": false}));
