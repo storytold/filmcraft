@@ -66,11 +66,21 @@ pub struct Gesture {
     /// Touch: released at.
     pub released: Option<Tick>,
     last: (Tick, f64),
+    /// The state before the current touch began, so a cancelled touch (Escape) can be taken back.
+    before_touch: Option<BeforeTouch>,
+}
+
+/// What a gesture was before its current touch: nothing (the touch created it), or its points,
+/// release and last value.
+#[derive(Clone, Debug)]
+enum BeforeTouch {
+    New,
+    Held { len: usize, released: Option<Tick>, last: (Tick, f64) },
 }
 
 impl Gesture {
     fn new(strip: TrackId, lane: &str, mode: AutomationMode, t: Tick, v: f64) -> Self {
-        Gesture { strip, lane: lane.to_string(), mode, points: vec![(t, v)], touching: true, released: None, last: (t, v) }
+        Gesture { strip, lane: lane.to_string(), mode, points: vec![(t, v)], touching: true, released: None, last: (t, v), before_touch: None }
     }
     /// A new value at `t`. Repeats of the same value extend the hold instead of adding points, so a
     /// fader held still records a flat line, not a ramp to the next move.
@@ -303,6 +313,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
     match s.mixrec.find(strip, lane) {
         Some(g) => {
             if !g.touching {
+                g.before_touch = Some(BeforeTouch::Held { len: g.points.len(), released: g.released, last: g.last });
                 if g.mode == AutomationMode::Touch {
                     // a new touch after a release: the old ramp is overwritten from here
                     g.released = None;
@@ -314,7 +325,11 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
             g.touching = true;
             g.push(t, v);
         }
-        None => s.mixrec.gestures.push(Gesture::new(strip, lane, mode, t, v)),
+        None => {
+            let mut g = Gesture::new(strip, lane, mode, t, v);
+            g.before_touch = Some(BeforeTouch::New);
+            s.mixrec.gestures.push(g);
+        }
     }
     Ok(json!({"recording": true, "value": v}))
 }
@@ -342,6 +357,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
     if s.mixrec.active() {
         if let Some(g) = s.mixrec.find(strip, lane) {
             g.touching = false;
+            g.before_touch = None;
             g.push(t, g.value());
             if g.mode == AutomationMode::Touch {
                 g.released = Some(t);
@@ -373,6 +389,37 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         }
         None => Ok(json!({"recording": false})),
     }
+}
+
+/// A control let go by Escape: the touch is taken back. Nothing is committed, the samples the
+/// touch recorded in this pass are dropped (earlier touches of the lane and other lanes stay), and
+/// the lane returns to what it played before the touch.
+pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
+    s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
+    let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane);
+    let before = index.and_then(|i| s.mixrec.gestures.get_mut(i)).and_then(|g| g.before_touch.take());
+    match (index, before) {
+        (Some(i), Some(BeforeTouch::New)) => {
+            s.mixrec.gestures.remove(i);
+            s.previews.live.clear(strip, lane);
+        }
+        (Some(i), Some(BeforeTouch::Held { len, released, last })) => {
+            if let Some(g) = s.mixrec.gestures.get_mut(i) {
+                g.points.truncate(len);
+                g.released = released;
+                g.last = last;
+                g.touching = false;
+                if g.mode == AutomationMode::Touch {
+                    s.previews.live.clear(strip, lane);
+                } else {
+                    // Write / Latch keep holding the value they held before the touch
+                    s.previews.live.hold(strip, lane, last.1);
+                }
+            }
+        }
+        _ => s.previews.live.clear(strip, lane),
+    }
+    json!({"recording": s.mixrec.active(), "cancelled": true})
 }
 
 /// End the pass at `t`: write every gesture as keyframes (one undo step).
@@ -1306,11 +1353,14 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.release")?;
                 let lane = lane_p(s, p, id, "mixer.release")?;
+                if bool_p(p, "cancel").unwrap_or(false) {
+                    return Ok(cancel(s, id, &lane));
+                }
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },

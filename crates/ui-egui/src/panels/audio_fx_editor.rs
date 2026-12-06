@@ -676,7 +676,9 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
             }
             let action = match &event {
                 EditEvent::Begin { .. } | EditEvent::Update { .. } => value.map(|value| ("mixer.touch", json!({"strip": strip, "lane": lane, "value": value}))),
-                EditEvent::Commit { .. } | EditEvent::Cancel { .. } => Some(("mixer.release", json!({"strip": strip, "lane": lane}))),
+                EditEvent::Commit { .. } => Some(("mixer.release", json!({"strip": strip, "lane": lane}))),
+                // Escape takes the touch back, samples recorded in a running pass included
+                EditEvent::Cancel { .. } => Some(("mixer.release", json!({"strip": strip, "lane": lane, "cancel": true}))),
                 _ => None,
             };
             if let Some((command, params)) = action
@@ -754,9 +756,11 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
                     }
                 }
                 EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
-                    command("mixer.release", json!({"strip": strip, "lane": frequency_lane}));
+                    // Escape takes both lanes' touches back, samples recorded in a running pass included
+                    let cancel = matches!(event, EditEvent::Cancel { .. });
+                    command("mixer.release", json!({"strip": strip, "lane": frequency_lane, "cancel": cancel}));
                     if node.gain.is_some() {
-                        command("mixer.release", json!({"strip": strip, "lane": gain_lane}));
+                        command("mixer.release", json!({"strip": strip, "lane": gain_lane, "cancel": cancel}));
                     }
                 }
                 EditEvent::Set { after, .. } => {

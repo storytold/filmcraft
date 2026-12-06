@@ -240,6 +240,48 @@ fn write_overwrites_from_start_and_switches_to_touch() {
     assert_eq!(a1(&s).mixer.mode, AutomationMode::Write);
 }
 
+/// Escape on a touch takes back only that touch: its samples and its live override go, an
+/// earlier touch of the same lane and other lanes stay, and nothing is committed.
+#[test]
+fn a_cancelled_touch_drops_only_its_own_samples() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Touch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    // a first touch, released: kept
+    gesture(&mut s, "A1", &[(1.0, -10.0), (1.5, -10.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "time": sec(1.5)})).unwrap();
+    // a pan touch on the same strip, still held: another lane
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "pan", "value": -40.0, "time": sec(3.5)})).unwrap();
+    // a second volume touch, cancelled by Escape
+    gesture(&mut s, "A1", &[(4.0, -30.0), (4.5, -30.0)]);
+    assert_eq!(s.previews.live.get(a1(&s).id, LANE_VOLUME).map(|o| o.value), Some(-30.0));
+    let r = s.execute("mixer.release", json!({"strip": "A1", "time": sec(4.5), "cancel": true})).unwrap();
+    assert_eq!(r["cancelled"], true);
+    assert!(s.previews.live.get(a1(&s).id, LANE_VOLUME).is_none(), "the cancelled touch's override goes");
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "pan", "time": sec(4.5)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(8.0)})).unwrap();
+    assert_eq!(vol_at(&s, 1.25), -10.0, "the earlier touch is recorded");
+    assert!(vol_at(&s, 4.25) > -30.0, "the cancelled touch is not: {}", vol_at(&s, 4.25));
+    assert_eq!(vol_at(&s, 6.0), 0.0);
+    assert!(!a1(&s).lane_keyframes("pan").is_empty(), "the other lane is recorded");
+
+    // a touch that started a lane's only gesture: cancelled, nothing is written for it
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Latch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    gesture(&mut s, "A1", &[(1.0, -12.0), (2.0, -12.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "time": sec(2.0), "cancel": true})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
+    assert!(a1(&s).lane_keyframes(LANE_VOLUME).is_empty(), "{:?}", a1(&s).lane_keyframes(LANE_VOLUME));
+
+    // without a pass, Escape commits nothing
+    let mut s = demo();
+    gesture(&mut s, "A1", &[(1.0, -12.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "cancel": true})).unwrap();
+    assert_eq!(a1(&s).volume_db, 0.0);
+    assert!(!s.previews.live.is_active());
+}
+
 #[test]
 fn read_mode_does_not_record_and_commits_once_without_a_pass() {
     let mut s = demo();
