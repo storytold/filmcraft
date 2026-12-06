@@ -109,12 +109,15 @@ fn opus_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, head: &craft_audio
     let Some(t) = file.tracks.get(ti) else { return Ok(Vec::new()) };
     let skip = if t.codec_delay_ns > 0 { codec_delay_samples(t, rate) } else { head.pre_skip as i64 };
     let at = stamp_to_samples(t, rate, skip);
-    let mut packets = Vec::with_capacity(t.samples.len());
-    for (i, s) in t.samples.iter().enumerate() {
-        let p = file.read_sample(bytes, ti, i).map_err(|e| CodecError::Container(e.to_string()))?;
-        packets.push(crate::audio::PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: crate::audio::opus_packet_samples(&p).map(|k| k as i64) });
-    }
-    Ok(crate::audio::contiguous_starts(packets, stamp_tolerance(t, rate)))
+    let mut start = crate::audio::contiguous_start(stamp_tolerance(t, rate));
+    t.samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let p = file.read_sample(bytes, ti, i).map_err(|e| CodecError::Container(e.to_string()))?;
+            Ok(start(crate::audio::PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: crate::audio::opus_packet_samples(&p).map(|k| k as i64) }))
+        })
+        .collect()
 }
 
 /// A block timestamp (with the demuxer's rounded `CodecDelay` taken off) as a position in sample
