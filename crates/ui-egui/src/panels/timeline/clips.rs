@@ -272,6 +272,17 @@ fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it
     });
 }
 
+/// The ink of a clip's fx badge on the clip's `fill`: the warning hue for standard effects, the name's ink as secondary
+/// ink for changed intrinsics, each moved only as far as it needs to hold the text minimum of `contrast` there. A
+/// clip's body keeps its label colour in every theme, so the badge starts from the inks drawn on strong fills
+/// (`status.warn.solid`, as the lane's trim mark; `text.on_strong`, as the clip's name), not the panel inks a light
+/// theme darkens (`status.warn.fg`, `text.muted`), which vanish on the clip (row 1847).
+fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::theme::Rgba, contrast: craft::theme::Contrast) -> craft::theme::Rgba {
+    use craft::theme::{Opacity, ensure_contrast, over, text_contrast_min};
+    let ink = if standard { tokens.color.status.warn.solid } else { over(tokens.color.text.on_strong.faded(Opacity::SECONDARY), fill) };
+    ensure_contrast(ink, fill, text_contrast_min(contrast))
+}
+
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
@@ -298,9 +309,12 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
-        // fx badge at the end of the name band: the warning tone for standard effects, muted for changed intrinsics
+        // fx badge at the end of the name band: the warning tone for standard effects, quieter for changed intrinsics
         if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
-            let tone = if it.has_standard_effects() { tokens.color.status.warn.fg } else { tokens.color.text.muted };
+            // The badge stands on the clip's label fill, as the lane paints it.
+            let palette = super::label_palette(app).0;
+            let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];
+            let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
             let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
             cx.with_draw(|draw| {
                 let _ = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
@@ -428,5 +442,36 @@ mod tests {
         app.session.execute("edit.redo", json!({})).unwrap();
         settle(&mut app);
         assert!(clips(&app).iter().all(|c| app.tl.duplicates.of(*c).is_some()), "both are marked again after redo");
+    }
+
+    /// Both fx badges read on the clips they mark in every FilmCraft look, Light included: over each default media
+    /// label's fill, the badge ink holds the theme's text contrast minimum, the effects badge keeps the warning's warm
+    /// hue and the two badges stay apart (row 1847).
+    #[test]
+    fn fx_badges_hold_text_contrast_on_default_clip_fills_in_every_look() {
+        use craft::theme::{AppId, Appearance, Contrast, Mode, Size, TextSize, ThemeId, builtins, contrast_ratio, over, resolve, text_contrast_min};
+        use filmcraft_engine::settings::LabelPrefs;
+        let app = AppId::parse(crate::appearance::APP_ID).expect("FilmCraft's app id has the id form");
+        let themes = builtins();
+        let prefs = LabelPrefs::default();
+        let d = &prefs.defaults;
+        let fills: Vec<_> = [d.movie, d.video, d.audio, d.still].iter().map(|l| crate::panels::labels::rgba(&prefs, *l, None).to_rgba()).collect();
+        for (theme, mode) in [("craft.studio", Mode::Dark), ("craft.pro", Mode::Dark), ("craft.pro", Mode::Light)] {
+            let id = ThemeId::parse(theme).expect("a theme id");
+            let def = themes.iter().find(|def| def.id == id).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
+            let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
+            let tokens = resolve(def, appearance, Some(&app)).tokens;
+            for fill in &fills {
+                let effects = fx_badge_ink(&tokens, true, *fill, Contrast::Standard);
+                let intrinsics = fx_badge_ink(&tokens, false, *fill, Contrast::Standard);
+                for (name, ink) in [("effects", effects), ("intrinsics", intrinsics)] {
+                    let ratio = contrast_ratio(over(ink, *fill), *fill);
+                    assert!(ratio >= text_contrast_min(Contrast::Standard), "{theme} {mode:?}: the {name} fx badge {ink:?} reads at {ratio:.2} on {fill:?}");
+                }
+                let [r, g, b, _] = effects.0;
+                assert!(r > b && g > b, "{theme} {mode:?}: the effects badge {effects:?} keeps the warning's warm hue on {fill:?}");
+                assert_ne!(effects, intrinsics, "{theme} {mode:?}: the two badges stay apart on {fill:?}");
+            }
+        }
     }
 }

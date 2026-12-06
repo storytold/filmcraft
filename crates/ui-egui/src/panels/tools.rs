@@ -38,8 +38,14 @@ pub fn tool_slots() -> Vec<ToolSlot<Tool>> {
 }
 
 /// Shows the Tools panel in the room `ui` has. Picking a tool runs its command, which sets `app.ui.tool`. The
-/// current tool is a solid accent square with a light glyph, as production drew it.
+/// current tool is a solid accent square with a light glyph, as production drew it. A rail too short for its tools (a
+/// short window, a large interface zoom) scrolls, and shows its scroll bar at rest, so the tools past its end are seen
+/// to be there (row 1846).
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let rail = &app.ui.tool_rail;
-    ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used).automation_key("tools").active_look(ActiveLook::Solid).show_rail(ui, |_, _| {});
+    ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used)
+        .automation_key("tools")
+        .active_look(ActiveLook::Solid)
+        .bar_at_rest()
+        .show_rail(ui, |_, _| {});
 }
