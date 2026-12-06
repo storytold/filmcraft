@@ -17,8 +17,9 @@
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -110,6 +111,15 @@ pub fn media_key(m: &MediaClip) -> String {
 /// list directories.
 pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft_time::FrameRate, name: &str) -> Result<SharedSource, MediaError> {
     let frames = image_sequence_frames(first, services)?;
+    open_image_sequence_frames(frames, services, rate, name)
+}
+
+pub(crate) fn open_image_sequence_frames(
+    frames: Vec<Option<String>>,
+    services: &dyn Services,
+    rate: filmcraft_time::FrameRate,
+    name: &str,
+) -> Result<SharedSource, MediaError> {
     let loader = match services.file_loader() {
         Some(l) => l,
         None => {
@@ -128,13 +138,23 @@ pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft
 
 /// The frames of the image sequence starting at `first` (see [`open_image_sequence`]).
 pub fn image_sequence_frames(first: &str, services: &dyn Services) -> Result<Vec<Option<String>>, MediaError> {
+    image_sequence_frames_with(first, services, |dir| services.list_dir(dir).map(|result| result.map(Cow::Owned)))
+}
+
+pub(crate) fn image_sequence_frames_with<'a>(
+    first: &str,
+    services: &dyn Services,
+    list_dir: impl FnOnce(&str) -> Option<std::io::Result<Cow<'a, [String]>>>,
+) -> Result<Vec<Option<String>>, MediaError> {
     use filmcraft_media::sequence::{Numbered, sequence_frames};
     let n = Numbered::parse(first).ok_or_else(|| MediaError::Unsupported(format!("{first}: not a numbered still image")))?;
     let io = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(format!("{first}: {e}")) } else { MediaError::Io(format!("{first}: {e}")) }
     };
     services.file_size(first).map_err(io)?;
-    match services.list_dir(n.dir.trim_end_matches(['/', '\\'])) {
+    let dir = Path::new(&n.dir);
+    let dir_name = if dir.has_root() && dir.parent().is_none() { &n.dir } else { n.dir.trim_end_matches(['/', '\\']) };
+    match list_dir(dir_name) {
         Some(list) => Ok(sequence_frames(&n, &list.map_err(io)?)),
         None => {
             let mut names = vec![n.file_name(n.number)];
