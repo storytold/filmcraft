@@ -956,8 +956,11 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
                     lay.underline_runs.push(0);
                 }
             }
+            // the cell's own bidi run (right to left for an Arabic or Hebrew letter); an empty cell is one
+            // empty left-to-right run
+            let runs = if pl.runs.is_empty() { vec![(pl.range.clone(), false)] } else { pl.runs };
             lay.lines.push(Line {
-                runs: vec![(pl.range.clone(), false)],
+                runs,
                 range: pl.range,
                 baseline,
                 x: shift + pl.left_trim,
