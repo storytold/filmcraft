@@ -446,7 +446,7 @@ mod tests {
                 grid_peaks(sr, i64::from(sr) * 61, |start, n| Some((start..start + n as i64).map(|i| if i == click { 1.0 } else { 0.0 }).collect())).unwrap();
             let at = peaks.iter().position(|(_, hi)| *hi > 0.5).expect("the click has a peak");
             assert_eq!(at, 60 * 48_000 / 256, "at {sr} Hz the click is a minute in");
-            assert_eq!(peaks.len(), (61 * 48_000 + 255) / 256, "61 s of peaks at {sr} Hz");
+            assert_eq!(peaks.len(), (61 * 48_000_usize).div_ceil(256), "61 s of peaks at {sr} Hz");
         }
     }
 

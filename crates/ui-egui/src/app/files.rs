@@ -152,8 +152,8 @@ impl FilmcraftApp {
                 let request = PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]).filter(tl!("All files"), &["*"]).by_reference();
                 let ctx = ctx.clone();
                 self.pick(request, move |app, picked| {
+                    // a picked project opens: its handles are not in `pending_import`, so the intake opens it
                     if let Picked::Handles(handles) = picked {
-                        app.pending_import = false;
                         return forward_handles(app, handles);
                     }
                     let Some(path) = picked_paths(&picked).into_iter().next() else { return };

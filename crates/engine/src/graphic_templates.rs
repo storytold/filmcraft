@@ -645,7 +645,7 @@ fn gesture_merge(s: &mut Session, p: &Value, command: &str, clip: ClipId) -> Opt
     }
     match p.get("merge") {
         Some(Value::String(key)) if !key.is_empty() => Some(format!("{command}:{}:{key}", clip.0)),
-        _ => merge_p(p).then(|| format!("{command}:{}", clip.0)),
+        _ => p.get("merge").and_then(Value::as_bool).unwrap_or(false).then(|| format!("{command}:{}", clip.0)),
     }
 }
 

@@ -96,7 +96,7 @@ fn picked_browser_files_reach_the_intake() {
     d.frames(2);
     let dropped = d.answer_with_handle("Cut.fcproj", 7);
     assert_eq!(dropped.iter().map(|f| f.handle.as_ref().map(|h| h.key)).collect::<Vec<_>>(), [Some(7)]);
-    assert!(!d.app().take_pending_import(), "a picked project opens, it is not imported");
+    assert_eq!(d.app().take_pending_import(7), None, "a picked project opens, it is not imported");
 
     let item = d.app().session.state.active_sequence.unwrap();
     d.app().session.state.project_selection = vec![item];

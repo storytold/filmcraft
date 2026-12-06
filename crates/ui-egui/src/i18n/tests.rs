@@ -631,10 +631,9 @@ fn system_language_preference_uses_the_host_languages() {
 /// before it tries the next tag; an explicit language ignores the host's.
 #[test]
 fn the_system_language_comes_from_the_host_tags_everywhere() {
-    let host = |tags: &'static [&'static str]| {
-        let mut hooks = crate::HostHooks::default();
-        hooks.system_languages = Some(Box::new(move || tags.iter().map(|t| (*t).to_owned()).collect()));
-        hooks
+    let host = |tags: &'static [&'static str]| crate::HostHooks {
+        system_languages: Some(Box::new(move || tags.iter().map(|t| (*t).to_owned()).collect())),
+        ..Default::default()
     };
     let zh = code_lang("zh-cn").unwrap();
     assert_eq!(super::system_lang(&host(&["zh-SG", "ja-JP"])), zh, "zh-SG is Simplified Chinese before Japanese is tried");
