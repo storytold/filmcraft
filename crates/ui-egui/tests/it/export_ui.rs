@@ -811,3 +811,67 @@ fn the_status_bar_offers_the_export_window_under_a_later_job() {
     let label = d.ok("ui.elements", json!({"prefix": "progress.window"}));
     assert!(label.to_string().contains("Export clip.mp4"), "one click opens the export's window: {label}");
 }
+
+/// The progress window is moved by its title bar and stays where it is put (#1192).
+#[test]
+fn the_progress_window_stays_where_it_is_dragged() {
+    use filmcraft_engine::Job;
+    let mut d = Driver::new("progress-window-drag");
+    d.app().session.prefs.general.show_progress_window = true;
+    d.app().session.jobs.push(Job { id: 950, label: "Export clip.mp4".into(), progress: Default::default(), result: Default::default() });
+    d.app().session.export_offline.insert(950, Default::default());
+    d.frames(4);
+    let [x, y, _, _] = d.expect_rect("progress.window");
+    // the title bar, left of the close button
+    let from = json!({"x": x + 40.0, "y": y + 10.0});
+    d.ok("ui.drag", json!({"from": from, "to": {"x": x + 160.0, "y": y + 90.0}, "steps": 12}));
+    d.frames(6);
+    let [x1, y1, _, _] = d.expect_rect("progress.window");
+    // within the few points the pointer moves before a press becomes a drag
+    assert!((x1 - x - 120.0).abs() < 6.0 && (y1 - y - 80.0).abs() < 6.0, "the window moved with the drag: {x},{y} to {x1},{y1}");
+    d.frames(10);
+    assert_eq!(d.expect_rect("progress.window")[..2], [x1, y1], "and stays there");
+}
+
+/// A window asked for from the status bar is for that job only: once it ends, the next job's
+/// window waits to be asked for again (#1192).
+#[test]
+fn a_progress_window_asked_for_ends_with_its_job() {
+    use std::sync::atomic::Ordering;
+
+    use filmcraft_engine::Job;
+    let mut d = Driver::new("progress-window-asked-ends");
+    d.app().session.jobs.push(Job { id: 960, label: "Export clip.mp4".into(), progress: Default::default(), result: Default::default() });
+    d.app().session.export_offline.insert(960, Default::default());
+    d.frames(4);
+    d.click("status.job.window");
+    d.frames(2);
+    assert!(d.has("progress.window"));
+    d.app().session.jobs[0].progress.finished.store(true, Ordering::Relaxed);
+    d.frames(4);
+    assert_eq!(d.app().ui.progress_window_asked, None, "the request ended with its job");
+}
+
+/// Cancelling an export from its progress window leaves a preview render that is still running
+/// to play when it is done (#1192).
+#[test]
+fn cancelling_an_export_from_its_window_keeps_play_after_render() {
+    use std::sync::atomic::Ordering;
+
+    use filmcraft_engine::Job;
+    let mut d = Driver::new("progress-window-cancel-render");
+    d.app().session.prefs.general.show_progress_window = true;
+    d.app().session.jobs.push(Job { id: 970, label: "Rendering previews".into(), progress: Default::default(), result: Default::default() });
+    d.frames(4);
+    d.app().session.jobs.push(Job { id: 971, label: "Export clip.mp4".into(), progress: Default::default(), result: Default::default() });
+    d.app().session.export_offline.insert(971, Default::default());
+    d.frames(4);
+    let label = d.ok("ui.elements", json!({"prefix": "progress.window"}));
+    assert!(label.to_string().contains("Export clip.mp4"), "the export's window: {label}");
+    d.click("progress.window.cancel");
+    assert!(d.app().session.jobs[1].progress.cancel.load(Ordering::Relaxed));
+    assert!(!d.app().playback.playing);
+    d.app().session.jobs[0].progress.finished.store(true, Ordering::Relaxed);
+    d.frames(4);
+    assert!(d.app().playback.playing, "the render played when it was done");
+}

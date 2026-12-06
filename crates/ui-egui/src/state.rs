@@ -503,8 +503,10 @@ pub struct UiState {
     /// Transient status line shown in the footer.
     pub status: String,
     /// The jobs whose progress window was closed: each stays closed until it finishes.
+    #[serde(default)]
     pub progress_window_hidden: Vec<u64>,
     /// A job whose progress window was asked for from the status bar, whatever the preference.
+    #[serde(default)]
     pub progress_window_asked: Option<u64>,
     /// A link the web browser couldn't open, shown with its address until closed
     /// ([`crate::links::show_failed`]).

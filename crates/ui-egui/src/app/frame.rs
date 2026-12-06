@@ -179,6 +179,9 @@ impl FilmcraftApp {
         use std::sync::atomic::Ordering;
         let live: Vec<u64> = self.windowed_jobs().map(|j| j.id).collect();
         self.ui.progress_window_hidden.retain(|id| live.contains(id));
+        if self.ui.progress_window_asked.is_some_and(|id| !live.contains(&id)) {
+            self.ui.progress_window_asked = None;
+        }
         // the newest job whose window is wanted: one closed window leaves an older job's open
         let (always, asked) = (self.session.prefs.general.show_progress_window, self.ui.progress_window_asked);
         let Some(job) = self.windowed_jobs().find(|j| !self.ui.progress_window_hidden.contains(&j.id) && (always || asked == Some(j.id))).cloned() else {
@@ -214,7 +217,10 @@ impl FilmcraftApp {
         }
         if cancel {
             job.progress.cancel.store(true, Ordering::Relaxed);
-            self.watched_render = None;
+            // a render still running under the cancelled export plays when it is done
+            if self.watched_render.is_some_and(|w| w.0 == job.id) {
+                self.watched_render = None;
+            }
         }
         if !open || cancel {
             self.ui.progress_window_hidden.push(job.id);
@@ -289,7 +295,9 @@ impl FilmcraftApp {
         self.auto.add("status.job.progress", bar, &left);
         if resp.on_hover_text(tl!("Cancel")).clicked() {
             job.progress.cancel.store(true, Ordering::Relaxed);
-            self.watched_render = None;
+            if self.watched_render.is_some_and(|w| w.0 == job.id) {
+                self.watched_render = None;
+            }
         }
         Some(start)
     }
