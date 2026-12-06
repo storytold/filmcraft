@@ -92,14 +92,14 @@ fn mid_stream_failure_continues_in_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
     for (name, s) in streams(&ff) {
         let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
-        if NvDecoder::new(info.clone()).is_err() {
+        if NvDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())).is_err() {
             eprintln!("SKIPPED: no NVDEC hardware decoder for {name}");
             continue;
         }
         let reference = decode_all(software(&s).as_mut(), &s.samples);
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
         for fail_at in [0, 5, k, k + 1] {
-            let mut nv = NvDecoder::new(info.clone()).unwrap();
+            let mut nv = NvDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())).unwrap();
             nv.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(nv), s.entry.clone(), info.clone());
             let out = decode_all(&mut d, &s.samples);
@@ -146,7 +146,7 @@ fn damaged_samples_never_crash_or_hang() {
                     let mut seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
                     // through the hybrid, and straight into the hardware decoder (no fallback)
                     let mut d = filmcraft_platform::nvdec_factory(&entry).unwrap().unwrap();
-                    let mut raw = NvDecoder::new(NalStreamInfo::from_entry(&entry).unwrap().unwrap()).unwrap();
+                    let mut raw = NvDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(NalStreamInfo::from_entry(&entry).unwrap().unwrap())).unwrap();
                     for (i, (smp, pts)) in samples.iter().enumerate().take(40) {
                         let mut m = smp.clone();
                         match xorshift(&mut seed) % 4 {
