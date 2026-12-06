@@ -16,7 +16,7 @@ use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, Text
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
-use craft::ui::dialog::{DialogTitleAlign, PromptLook, RevertAnswerLook, SaveQuestionLook};
+use craft::ui::dialog::{DialogHeaderLook, DialogTitleAlign, PromptLook, RevertAnswerLook, SaveQuestionLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
@@ -26,7 +26,7 @@ use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
 use craft::ui::runtime::focus::DialogFocus;
-use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
+use craft::ui::sections::{DialogButtonLook, DialogFooterLook, SectionHeaderLook};
 use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
@@ -196,6 +196,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DropdownArrow::Triangle);
     env.values.set(CommandHighlight::Hover);
     env.values.set(DialogTitleAlign::Centre);
+    // Production's dialogs were egui windows: the title on a title bar of the hover fill with a rule under it across the
+    // window, the body a row under it, and Cancel then OK at the start of the foot, OK in the look of the others.
+    env.values.set(DialogHeaderLook::Band);
+    env.values.set(DialogFooterLook::Start);
     // Production's dials (the mixer's pan knobs): an open ring and a pointer in its ink, brighter under the pointer.
     env.values.set(DialLook::Ring);
     env.values.set(ModalBackdrop::Clear);
