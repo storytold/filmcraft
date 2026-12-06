@@ -403,6 +403,7 @@ fn media_time_counts_frames_at_the_source_rate() {
         layer_size: (320, 180),
         layer_to_output: Affine::IDENTITY,
         tc: "",
+        sphere: None,
     };
     assert_eq!(env.media_time(TimeDisplay::Frames).as_deref(), Some("30"));
     assert_eq!(env.media_time(TimeDisplay::Feet35).as_deref(), Some("1+14"));
@@ -410,8 +411,191 @@ fn media_time_counts_frames_at_the_source_rate() {
     assert_eq!(env.sequence_time(TimeDisplay::Frames).as_deref(), Some("24"));
 }
 
+/// An adjustment layer's "media" is the timeline picture, so a Media-source
+/// burn-in with a film format (Frames, Feet + Frames) must still honour that
+/// format now that the layer carries an environment: media time is sequence
+/// time, formatted as asked, exactly as the layer showed before any
+/// environment existed.
+#[test]
+fn burnin_media_time_on_an_adjustment_layer_honours_the_format() {
+    let render_burnin = |source: u32, format: u32| {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, red);
+        let adj = adjustment(&mut s.p, s.seq, 1);
+        fx(&mut s, adj, "metadata_burnin");
+        clip(&mut s, adj).effect_mut("metadata_burnin").unwrap().params.get_mut("source").unwrap().value = ParamValue::Choice(source);
+        clip(&mut s, adj).effect_mut("metadata_burnin").unwrap().params.get_mut("time_format").unwrap().value = ParamValue::Choice(format);
+        render(&s).px
+    };
+    let (media_frames, media_tc) = (render_burnin(1, 3), render_burnin(1, 0));
+    assert_ne!(media_frames, media_tc, "Frames-formatted media time shows the frame count, not a timecode");
+    assert_eq!(media_frames, render_burnin(0, 3), "for the timeline picture the two sources are the same time");
+    assert_ne!(render_burnin(1, 1), media_tc, "and Feet + Frames is neither");
+}
+
+/// Sphere Reframe's Resolution choices name pixels of the SEQUENCE, so the
+/// letterbox an adjustment layer cuts must be the same shape at preview scale as
+/// at export: an earlier version measured the frame against the scaled canvas,
+/// and the half-size preview silently reframed the shot.
+#[test]
+fn reframe_on_an_adjustment_layer_frames_in_sequence_pixels() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let a = s.p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 2560, height: 1440, rate: R, duration: R.tick_of(48) }, None);
+    let adj = place(&mut s.p, s.seq, 1, a);
+    fx(&mut s, adj, "vr_insta360_reframe");
+    // The 2538x1080 choice: 11 sequence pixels of pillarbox at each side of a
+    // 2560-wide sequence.
+    clip(&mut s, adj).effect_mut("vr_insta360_reframe").unwrap().params.get_mut("resolution").unwrap().value = ParamValue::Choice(3);
+    s.p.sequence_mut(s.seq).unwrap().settings.width = 2560;
+    s.p.sequence_mut(s.seq).unwrap().settings.height = 1440;
+    let t = R.tick_of(12);
+    let full = render_sequence(&s.p, s.seq, t, RenderOptions { scale: 1.0, ..Default::default() }, &s.map);
+    let half = render_sequence(&s.p, s.seq, t, RenderOptions { scale: 0.5, ..Default::default() }, &s.map);
+    let is_red = |img: &Image, x: usize, y: usize| img.get(x, y)[0] > 0.5;
+    // Inside the view both renders show the red picture; in the pillarbox strip
+    // (the first 5 canvas pixels at half size) both show black.
+    assert!(
+        !is_red(&full, 2, 720) && !is_red(&half, 2, 360),
+        "the strip beside the 2538-px view stays letterboxed at every scale: full {:?} half {:?}",
+        full.get(2, 720),
+        half.get(2, 360)
+    );
+    assert!(is_red(&full, 1280, 720) && is_red(&half, 640, 360), "the letterbox centre carries the picture at every scale");
+}
+
 fn set(s: &mut Scene, c: ClipId, effect: &str, param: &str, v: ParamValue) {
     clip(s, c).effect_mut(effect).unwrap().params.get_mut(param).unwrap().value = v;
+}
+
+/// A Sphere Reframe projects the sphere **as the effects before it left it**: the canvas growth
+/// happens at the re-cut's own turn in the stack, so an earlier VR Rotate Sphere moves the
+/// content the window samples. Measuring the window against a picture captured before the whole
+/// stack silently erased every effect that ran first.
+#[test]
+fn reframe_projects_the_effects_before_it() {
+    let build = |rotate_first: bool| {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, red);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+        let c = place(&mut s.p, s.seq, 1, ocean);
+        clip(&mut s, c).scale_to_frame = false;
+        if rotate_first {
+            fx(&mut s, c, "vr_rotate_sphere");
+            set(&mut s, c, "vr_rotate_sphere", "pan", ParamValue::Float(90.0));
+        }
+        fx(&mut s, c, "vr_insta360_reframe");
+        render(&s)
+    };
+    let turned = build(true);
+    let plain = build(false);
+    // a quarter turn moves the view to content a world away: if the re-cut sampled the raw
+    // source instead of the rotated sphere, the two renders would be identical.
+    assert!(max_diff(&turned, &plain) > 0.05, "panning the sphere before the re-cut did not move what the window shows");
+}
+
+/// Switching Sphere Reframe off must move nothing: the canvas growth belongs to the effect, so a
+/// disabled re-cut leaves the layer — and the effects around it — exactly as they were.
+#[test]
+fn a_disabled_reframe_does_not_grow_the_canvas() {
+    let build = |with_disabled: bool| {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, red);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+        let c = place(&mut s.p, s.seq, 1, ocean);
+        clip(&mut s, c).scale_to_frame = false;
+        fx(&mut s, c, "vr_rotate_sphere");
+        set(&mut s, c, "vr_rotate_sphere", "pan", ParamValue::Float(90.0));
+        if with_disabled {
+            fx(&mut s, c, "vr_insta360_reframe");
+            clip(&mut s, c).effect_mut("vr_insta360_reframe").unwrap().enabled = false;
+        }
+        render(&s)
+    };
+    assert_eq!(build(false).px, build(true).px, "a disabled re-cut changed the picture");
+}
+
+/// Opacity masks are authored in the clip's layer pixels and travel with its picture — on a
+/// grown layer too: the coverage must be computed at the sphere's size and carried to the canvas
+/// through the placement the re-cut folded in, where the plain path reaches the same picture by
+/// masking the layer and then transforming it with Motion.
+#[test]
+fn opacity_masks_travel_with_a_reframed_layer() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let green =
+        media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+    let c = place(&mut s.p, s.seq, 1, green);
+    clip(&mut s, c).scale_to_frame = false; // centred: the sphere's row r is canvas row r + 10
+    fx(&mut s, c, "vr_insta360_reframe");
+    let op = clip(&mut s, c).effect_mut("opacity").unwrap();
+    let mut m = Mask::new("o", MaskPath::rect(0.0, 0.0, 320.0, 80.0));
+    m.feather.value = ParamValue::Float(0.0);
+    op.masks.push(m);
+    let img = render(&s);
+    let green_at = |x: usize, y: usize| {
+        let p = img.get(x, y);
+        p[3] > 0.99 && p[1] > 0.5
+    };
+    // canvas row 85 = sphere row 75, inside the mask → the reframed picture; in canvas
+    // coordinates (the old bug) the mask stopped at row 80 and the red underneath showed.
+    assert!(green_at(160, 85), "row 85 must carry the picture (sphere row 75, masked in): {:?}", img.get(160, 85));
+    // past the mask, the picture is transparent either way — anchored for contrast
+    assert!(!green_at(160, 120), "row 120 (sphere row 110) is outside the mask: {:?}", img.get(160, 120));
+}
+
+/// A Sphere Reframe's Resolution choice names a window measured in **sequence** pixels, so it
+/// can be larger than the rectangle the clip's own placement covers: a 320 x 160 equirect at its
+/// default centred position in a 320 x 180 sequence leaves output rows 0..10 and 170..180 outside
+/// the source layer even though they fall inside the reframed 1080P 16 : 9 window (which
+/// aspect-fits to the whole frame). The working image is grown to an output-sized canvas for such
+/// effects, so the layer, not a lower track, owns every pixel in the chosen window; before the
+/// grow the compositor dropped the extra rows, and the red underneath showed through.
+#[test]
+fn reframe_on_a_clip_fills_rows_beyond_its_source_layer() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let green =
+        media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+    let c = place(&mut s.p, s.seq, 1, green);
+    // Default centred placement (not fit-to-frame): the 320x160 layer sits at rows 10..170 of the
+    // 320x180 sequence, so the top and bottom ten are outside the layer but inside the window.
+    clip(&mut s, c).scale_to_frame = false;
+    fx(&mut s, c, "vr_insta360_reframe");
+    let img = render(&s);
+    let green_at = |x: usize, y: usize| {
+        let p = img.get(x, y);
+        p[3] > 0.99 && p[1] > 0.5 && p[0] < 0.5
+    };
+    assert!(green_at(160, 100), "the layer's own rows carry the reframed view: {:?}", img.get(160, 100));
+    assert!(green_at(160, 2), "the window's top row does too (it lies outside the source layer): {:?}", img.get(160, 2));
+    assert!(green_at(160, 178), "so does its bottom row: {:?}", img.get(160, 178));
+    // A letterboxed strip - the 4K choice in a 200x200 sequence fits 200x112 centred vertically -
+    // still owns the full sequence canvas: nothing above or below its window stays a lower
+    // track's colour.
+    let mut s2 = scene(2);
+    s2.p.sequence_mut(s2.seq).unwrap().settings.width = 200;
+    s2.p.sequence_mut(s2.seq).unwrap().settings.height = 200;
+    let red = matte(&mut s2.p, &mut s2.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s2.p, s2.seq, 0, red);
+    // A 2:1 sphere that fits inside the 400x200 sequence canvas so the aspect-fit pillarbox lies
+    // above and below, not to the sides.
+    let green =
+        media(&mut s2.p, &mut s2.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, 400, 200, R, Tick(10 * TICKS_PER_SECOND)));
+    let c = place(&mut s2.p, s2.seq, 1, green);
+    clip(&mut s2, c).scale_to_frame = false;
+    fx(&mut s2, c, "vr_insta360_reframe");
+    // 4K 16:9 (3840x2160): fits inside 200x200 → 200x112.5 pillarboxed band at the sequence's
+    // centre, so rows 0..43 are outside the window and the effect must paint black, not red.
+    set(&mut s2, c, "vr_insta360_reframe", "resolution", ParamValue::Choice(6));
+    let img2 = render(&s2);
+    assert!(img2.get(100, 5)[3] > 0.99 && img2.get(100, 5)[0] < 0.05, "outside the aspect-fit window: letterboxed, not show-through: {:?}", img2.get(100, 5));
 }
 
 /// The largest channel difference between two images of the same size.
