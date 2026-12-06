@@ -5,7 +5,7 @@ use craft::host::PickRequest;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
 use craft::ui::contract::overlay::{Anchor, Place};
-use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, Props as _, RowHeight, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row;
@@ -140,7 +140,9 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         });
         Text::new(tl!("Preset")).shade(Shade::Muted).show(ui);
         let rows = Rows(&presets);
+        // Production draws the preset rows at the tree row height (24), not a plain list's 28 (L-RR4).
         let out = List::new(tl!("Preset"))
+            .row_height(RowHeight::Tree)
             .enabled(!busy)
             .select(SelectMode::Single)
             .selection(Bind::given(selection.clone()))
