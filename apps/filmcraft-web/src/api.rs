@@ -55,9 +55,8 @@ pub fn from_js(v: &JsValue) -> Value {
 /// `{ok: false, error}` object. FilmCraft's control requests cannot be withdrawn, so a call the page
 /// gave up on still runs when the app reaches it, as it does for a desktop client that timed out.
 fn send(method: &str, params: Value) -> Pin<Box<dyn Future<Output = Value>>> {
-    let (mut req, rx) = ControlRequest::new(method, params);
-    let (wake, future) = craft::web_api::page::reply(rx);
-    req.reply.on_send(wake);
+    let (req, rx) = ControlRequest::new(method, params);
+    let future = craft::web_api::page::reply(rx);
     let sent = TX.with(|t| t.borrow().as_ref().map(|tx| tx.send(req).is_ok()).unwrap_or(false));
     if !sent {
         return Box::pin(async { json!({"ok": false, "error": "FilmCraft is not running yet"}) });

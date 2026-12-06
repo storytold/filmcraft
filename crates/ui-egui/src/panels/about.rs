@@ -80,6 +80,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
         // production's About: a narrow column from the start edge, the Discord button across it, the links one to a line
         .layout(AboutLayout::Column)
         .column(AboutColumn::Start)
+        // the dialog opens a link itself (`Cx::open_url`'s route), as production's About did
+        .open_links(true)
         .opened(Bind::bound(&mut open))
         .show(ui);
     open && out.closed.is_none()

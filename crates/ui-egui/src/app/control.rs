@@ -1,5 +1,5 @@
 use craft::automation::ControlRequest;
-use craft::automation::control::ReplySender;
+use craft::automation::control::ControlResponse;
 use craft::automation::screenshot::DocumentId;
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
@@ -176,7 +176,7 @@ const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 pub(crate) struct ResizeWait {
     /// The inner size asked for, in points.
     size: egui::Vec2,
-    reply: ReplySender,
+    reply: std::sync::mpsc::Sender<ControlResponse>,
     deadline: motion::Instant,
     /// A pass that egui presented ran at `size`; the next pass answers.
     drawn: bool,
