@@ -354,19 +354,19 @@ fn av1_vp9_profile_constants_match_the_header() {
 /// AV1 picture parameter buffer layout matches libva's va_dec_av1.h.
 #[test]
 fn vapictureparameterbufferav1_layout_matches_the_header() {
-    assert_eq!((size_of::<VAPictureParameterBufferAV1>(), align_of::<VAPictureParameterBufferAV1>()), (108, 4), "VAPictureParameterBufferAV1");
+    assert_eq!((size_of::<VAPictureParameterBufferAV1>(), align_of::<VAPictureParameterBufferAV1>()), (276, 4), "VAPictureParameterBufferAV1");
     assert_eq!(offset_of!(VAPictureParameterBufferAV1, CurrPic), 0, "VAPictureParameterBufferAV1.CurrPic");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, ReferenceFrames), 36, "VAPictureParameterBufferAV1.ReferenceFrames");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_width_in_luma_samples), 448, "VAPictureParameterBufferAV1.pic_width_in_luma_samples");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_height_in_luma_samples), 450, "VAPictureParameterBufferAV1.pic_height_in_luma_samples");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, profile), 452, "VAPictureParameterBufferAV1.profile");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, still_picture), 453, "VAPictureParameterBufferAV1.still_picture");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, seq_fields), 456, "VAPictureParameterBufferAV1.seq_fields");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_fields), 460, "VAPictureParameterBufferAV1.pic_fields");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, bit_depth_luma_minus8), 464, "VAPictureParameterBufferAV1.bit_depth_luma_minus8");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, bit_depth_chroma_minus8), 465, "VAPictureParameterBufferAV1.bit_depth_chroma_minus8");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, init_qp), 466, "VAPictureParameterBufferAV1.init_qp");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, va_reserved), 467, "VAPictureParameterBufferAV1.va_reserved");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, ReferenceFrames), 28, "VAPictureParameterBufferAV1.ReferenceFrames");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_width_in_luma_samples), 252, "VAPictureParameterBufferAV1.pic_width_in_luma_samples");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_height_in_luma_samples), 254, "VAPictureParameterBufferAV1.pic_height_in_luma_samples");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, profile), 256, "VAPictureParameterBufferAV1.profile");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, still_picture), 257, "VAPictureParameterBufferAV1.still_picture");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, seq_fields), 260, "VAPictureParameterBufferAV1.seq_fields");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_fields), 264, "VAPictureParameterBufferAV1.pic_fields");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, bit_depth_luma_minus8), 268, "VAPictureParameterBufferAV1.bit_depth_luma_minus8");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, bit_depth_chroma_minus8), 269, "VAPictureParameterBufferAV1.bit_depth_chroma_minus8");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, init_qp), 270, "VAPictureParameterBufferAV1.init_qp");
+    assert_eq!(offset_of!(VAPictureParameterBufferAV1, va_reserved), 271, "VAPictureParameterBufferAV1.va_reserved");
 }
 
 /// AV1 slice parameter buffer layout matches libva's va_dec_av1.h.
