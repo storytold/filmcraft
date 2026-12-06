@@ -82,6 +82,10 @@ pub enum Mode {
     Default,
     /// DirectX 12 only (Windows), for Vulkan drivers that crash at start-up.
     Dx12,
+    /// OpenGL only (Windows), for GPUs with neither Vulkan nor DirectX 12 (#525, #523): without it they
+    /// fall to WARP and draw everything on the CPU. It comes after DirectX 12 because AMD's OpenGL driver
+    /// can crash at start-up (#179); such a start counts as failed and the next one moves on.
+    OpenGl,
     /// The low-power (integrated) GPU (Linux): on a laptop with two GPUs the high-performance one
     /// can claim the window's surface and still fail to draw to it (NVIDIA 470 on Wayland, #2553).
     LowPower,
@@ -96,6 +100,7 @@ impl Mode {
         match self {
             Mode::Default => "default",
             Mode::Dx12 => "dx12",
+            Mode::OpenGl => "opengl",
             Mode::LowPower => "low-power",
             Mode::Software => "software",
         }
@@ -106,19 +111,20 @@ impl Mode {
         match self {
             Mode::Default => "default graphics",
             Mode::Dx12 => "DirectX 12 only",
+            Mode::OpenGl => "OpenGL",
             Mode::LowPower => "integrated GPU",
             Mode::Software => "software rendering",
         }
     }
 
     pub fn parse(name: &str) -> Option<Mode> {
-        [Mode::Default, Mode::Dx12, Mode::LowPower, Mode::Software].into_iter().find(|m| m.name() == name)
+        [Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::LowPower, Mode::Software].into_iter().find(|m| m.name() == name)
     }
 }
 
 /// The modes tried in order on this platform. macOS has only Metal, and no software adapter.
 pub const LADDER: &[Mode] = if cfg!(target_os = "windows") {
-    &[Mode::Default, Mode::Dx12, Mode::Software]
+    &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software]
 } else if cfg!(target_os = "macos") {
     &[Mode::Default]
 } else {
@@ -561,12 +567,21 @@ fn apply_for(options: &mut NativeOptions, mode: Mode, backend_override: Option<B
             // driver (`filmcraft_gpu::adapter`). A selector replaces `power_preference`
             // (`WGPU_POWER_PREF`), so it takes that along.
             let power = create.power_preference;
-            create.native_adapter_selector =
-                Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| filmcraft_gpu::adapter::pick(adapters, surface, power)));
+            create.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+                hardware_only(filmcraft_gpu::adapter::pick(adapters, surface, power))
+            }));
         }
         Mode::Default => {}
         // Without Vulkan, whose driver is what crashes.
-        Mode::Dx12 => create.instance_descriptor.backends = Backends::DX12,
+        Mode::Dx12 => {
+            create.instance_descriptor.backends = Backends::DX12;
+            let power = create.power_preference;
+            create.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+                hardware_only(filmcraft_gpu::adapter::pick(adapters, surface, power))
+            }));
+        }
+        // The GPU through OpenGL, where its driver has neither Vulkan nor DirectX 12.
+        Mode::OpenGl => create.instance_descriptor.backends = Backends::GL,
         // What `WGPU_POWER_PREF=low` does: the integrated GPU, which drives the display.
         Mode::LowPower => create.power_preference = wgpu::PowerPreference::LowPower,
         Mode::Software => {
@@ -574,6 +589,18 @@ fn apply_for(options: &mut NativeOptions, mode: Mode, backend_override: Option<B
             create.native_adapter_selector = Some(Arc::new(pick_software));
         }
     }
+}
+
+/// `picked`, unless it is a software adapter (WARP): in the default and DirectX 12 modes that would draw
+/// everything on the CPU on a GPU that has OpenGL (#525), so the start fails and moves on to the
+/// [`Mode::OpenGl`] mode; [`Mode::Software`] is still there when nothing else draws.
+fn hardware_only(picked: Result<wgpu::Adapter, String>) -> Result<wgpu::Adapter, String> {
+    let adapter = picked?;
+    let info = adapter.get_info();
+    if filmcraft_ui_egui::software_rasterizer(&info).is_some() {
+        return Err(format!("only a software adapter ({}) is available here; trying the GPU through OpenGL", info.name));
+    }
+    Ok(adapter)
 }
 
 /// The backends a software adapter is looked for in: WARP is a DX12 adapter, and GL stays out on
