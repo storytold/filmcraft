@@ -4,7 +4,11 @@ mod catalog;
 mod parity;
 
 use crate::FilmcraftApp;
-use craft_wingman::{Host, Tool, Wingman};
+use craft_wingman::{
+    Host, Tool, Wingman,
+    arguments::{id, integer, name_arg, offset, schema, short, title},
+    dock,
+};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -36,19 +40,15 @@ impl Pane {
 }
 
 pub(crate) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, band: egui::Rect) -> egui::Rect {
-    if !app.session.prefs.general.show_wingman_pane || band.width() < 128.0 {
+    if !app.session.prefs.general.show_wingman_pane {
         return band;
     }
-    let mut tile = ui.new_child(
-        egui::UiBuilder::new().id_salt("wingman-ribbon").max_rect(band.shrink2(egui::vec2(2., 1.))).layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    let response = craft_wingman::commands::ribbon_tile(&mut tile, &mut app.wingman.open, tl!("Wingman"), true);
+    let Some((response, remaining)) = dock::trailing_tile(ui, band, &mut app.wingman.open, &mut app.wingman.chat, tl!("Wingman"), true) else {
+        return band;
+    };
     app.wingman.launcher = Some(response.id);
     app.auto.add("header.wingman", response.rect, "Wingman");
-    if response.clicked() && !app.wingman.open {
-        app.wingman.chat.close();
-    }
-    egui::Rect::from_min_max(band.min, egui::pos2(response.rect.left() - 6., band.bottom()))
+    remaining
 }
 
 /// Cleanup cannot depend on painting a pane: fullscreen and hidden windows also receive document changes.
@@ -71,19 +71,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) 
     }
     let mut frame = ui.new_child(egui::UiBuilder::new().id_salt("wingman-dock").max_rect(body));
     let mut chat = std::mem::take(&mut app.wingman.chat);
-    let max = (body.width() * 0.65).max(1.);
-    let panel = egui::Panel::right("wingman")
-        .resizable(true)
-        .default_size(330.0_f32.min(max))
-        .size_range(195.0_f32.min(max)..=max)
-        .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8))
-        .show(&mut frame, |ui| chat.show(ui, app));
+    let closed = dock::right(&mut frame, "wingman", 1.0, ui.visuals().panel_fill, app.wingman.launcher, |ui| chat.show(ui, app));
     app.wingman.chat = chat;
-    if panel.inner {
+    if closed {
         app.wingman.open = false;
-        if let Some(id) = app.wingman.launcher {
-            ui.memory_mut(|m| m.request_focus(id));
-        }
     }
     frame.available_rect_before_wrap()
 }
@@ -107,33 +98,6 @@ fn ensure_can_edit(app: &FilmcraftApp) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-fn schema(fields: &[(&str, Value)], required: &[&str]) -> Value {
-    let props: serde_json::Map<String, Value> = fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
-}
-
-fn integer() -> Value {
-    json!({"type":"integer","minimum":0})
-}
-fn title() -> Value {
-    json!({"type":"string","minLength":1,"maxLength":255})
-}
-fn id(v: &Value, key: &str) -> Result<u64, String> {
-    v[key].as_u64().ok_or_else(|| format!("Expected a nonnegative integer for {key}"))
-}
-fn name_arg(v: &Value) -> Result<&str, String> {
-    v["name"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 255).ok_or_else(|| "Expected a name of 1–255 characters".into())
-}
-fn offset(v: &Value) -> Result<usize, String> {
-    if v.get("offset").is_none() {
-        return Ok(0);
-    }
-    usize::try_from(id(v, "offset")?).map_err(|_| "Offset out of range".into())
-}
-fn short(s: &str) -> String {
-    s.chars().take(255).collect()
 }
 
 impl FilmcraftApp {
