@@ -445,7 +445,7 @@ impl Exporter {
                 // Interleave planar channels: [L0, R0, L1, R1, ...] for stereo,
                 // or just [L0, L1, ...] for mono. This matches Opus' interleaved format.
                 let mut interleaved: Vec<f32> = Vec::with_capacity(buf.iter().map(|c| c.len()).sum::<usize>());
-                if self.audio.as_ref().map_or(true, |a| a.channels == 1) {
+                if self.audio.as_ref().is_none_or(|a| a.channels == 1) {
                     // Mono: just concatenate
                     for channel in &buf {
                         interleaved.extend_from_slice(channel);
@@ -473,8 +473,8 @@ impl Exporter {
                 let samples_encoded = full_interleaved.len() as u64;
                 let new_pos = self.opus_sample_pos + samples_encoded;
                 // Compute duration for this packet in nanoseconds
-                let duration_ns = if self.audio.as_ref().map_or(true, |a| a.channels == 1) {
-                    samples_encoded as u64 * 1_000_000_000 / 48_000
+                let duration_ns = if self.audio.as_ref().is_none_or(|a| a.channels == 1) {
+                    samples_encoded * 1_000_000_000 / 48_000
                 } else {
                     // For stereo, each "frame" has 2 channels, so samples_per_channel is total/2
                     let samples_per_channel = samples_encoded / 2u64;
@@ -486,7 +486,7 @@ impl Exporter {
                 self.opus_sample_pos = new_pos;
                 // Store any leftover PCM samples that didn't form a complete Opus frame
                 // Opus uses 480 samples/channel per frame at 48 kHz
-                let ch = self.audio.as_ref().map_or(1, |a| a.channels as usize);
+                let ch = self.audio.as_ref().map_or(1, |a| a.channels);
                 let _frame_samples = 480i64 * ch as i64;
                 let encoded_sample_count = if ch == 1 {
                     encoded.len() as i64
@@ -589,8 +589,7 @@ impl Exporter {
         if self.settings.format == Format::Vp9 {
             // WebM: create MkvWriter with Vp9 video + Opus audio tracks
             let file = Out::create(&self.settings)?;
-            let mut opts = MuxOptions::default();
-            opts.doc_type = "webm".into();
+            let opts = MuxOptions { doc_type: "webm".into(), ..Default::default() };
             let mut video_track = TrackSpec::new(TrackKind::Video, "V_VP9");
             video_track.video_size = Some((self.pipe.w, self.pipe.h));
             let mut audio_track = TrackSpec::new(TrackKind::Audio, "A_OPUS");

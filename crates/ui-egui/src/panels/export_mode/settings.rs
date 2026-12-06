@@ -78,12 +78,14 @@ fn unavailable_why(format: Format) -> Option<&'static str> {
     if filmcraft_engine::export::available(format) {
         return None;
     }
+    if format == Format::Vp9 {
+        return None;
+    }
     Some(match format {
         Format::Hevc => tl!(
             "H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead."
         ),
         Format::Av1 => tl!("AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet."),
-        Format::Vp9 => None, // VP9 has a software encoder available
         _ => tl!("Not supported by FilmCraft's encoders yet"),
     })
 }
