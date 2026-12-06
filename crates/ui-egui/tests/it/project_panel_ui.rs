@@ -999,6 +999,89 @@ fn background_activation_imports(audio_on_timeline: bool) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A bin window's own Import, from its background menu or a double-click on its background, imports into the bin the
+/// window shows, not the one the Project panel shows.
+#[test]
+fn a_bin_windows_own_import_goes_to_its_bin() {
+    use craft::host::{Files, Picked};
+    let dir = media_dir("window-import");
+    let (mut d, files) = scripted_driver(demo_session());
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    let bin = d.exec("file.newBin", json!({"name": "Window Bin"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(4);
+    let n = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin window");
+    let panel = d.rect(&format!("panel.bin.{n}"));
+    // the window's empty background, under its (empty) view
+    let at = egui::pos2(panel[0] + panel[2] / 2.0, panel[1] + panel[3] * 0.6);
+    let import = |d: &mut Driver, name: &str| {
+        let requests = files.requests().len();
+        d.wait_until("import picker", |_| files.requests().len() > requests);
+        let path = dir.join(name);
+        std::fs::copy(dir.join("a-interview.wav"), &path).unwrap();
+        let before = d.app().session.project.items.len();
+        files.answer_next(Picked::Paths(vec![path])).unwrap();
+        d.wait_until("imported item", |d| d.app().session.project.items.len() > before);
+        let item = d.app().session.project.items.values().find(|item| item.name == name).map(|item| item.id).expect("imported");
+        assert_eq!(d.app().session.project.root.parent_of(item), Some(filmcraft_project::BinId(bin)), "{name} lands in the window's bin");
+    };
+    // the background menu's Import…
+    d.ok("ui.click", json!({"x": at.x, "y": at.y, "button": "right"}));
+    d.frames(2);
+    d.click(&format!("projectBin.{n}.backgroundMenu.import"));
+    import(&mut d, "from-menu.wav");
+    // a double-click on the background
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            d.frames(1);
+        }
+    }
+    import(&mut d, "from-double-click.wav");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Freeform View Options ▸ Show Durations off takes the durations off the Freeform cards, and only there.
+#[test]
+fn freeform_show_durations_applies_to_freeform_cards() {
+    let mut d = project_driver();
+    let (bin, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let texts = |d: &mut Driver| -> Vec<String> {
+        d.frames(4);
+        crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect()
+    };
+    let timecode = |t: &String| t.contains(':') || t.contains(';');
+    let durations = |all: &[String], other: &[String]| all.iter().filter(|t| timecode(t) && !other.contains(t)).count();
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    let shown = texts(&mut d);
+    d.exec("project.freeform.options", json!({"showDurations": false}));
+    let hidden = texts(&mut d);
+    assert!(durations(&shown, &hidden) > 0, "the cards' durations go: {shown:?} / {hidden:?}");
+    // the Icon view keeps its durations
+    d.exec("project.view.set", json!({"view": "icon"}));
+    let icon = texts(&mut d);
+    assert!(durations(&icon, &hidden) > 0, "the Icon view still shows durations: {icon:?}");
+}
+
 // ---- marquee selection (#578)
 
 /// The Footage bin open in place in `view`, with its items' rects (row by row, left to right).

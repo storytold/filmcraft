@@ -1029,7 +1029,13 @@ fn apply_events(
                 let parent = (shown != app.session.project.root.id).then_some(shown.0);
                 actions.push(("file.newBin".into(), json!({"parent": parent})));
             }
-            BinEvent::BackgroundActivate => actions.push(("file.import".into(), json!({}))),
+            BinEvent::BackgroundActivate => {
+                // the panel's own bin, so a floating bin window imports into the bin it shows; the root's import goes
+                // to the default
+                let shown = shown_bin_of(app, panel);
+                let params = if shown == app.session.project.root.id { json!({}) } else { json!({"bin": shown.0}) };
+                actions.push(("file.import".into(), params));
+            }
             BinEvent::BackgroundMenu(at) => app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Background, anchor: Anchor::Point(at) }),
             BinEvent::ContextMenu(request) => {
                 // A click's menu opens at the pointer, as production's; a key's at the item.
