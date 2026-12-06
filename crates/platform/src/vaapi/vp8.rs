@@ -192,7 +192,7 @@ impl<'a> BoolDecoder<'a> {
     }
 
     fn va_context(&self) -> VABoolCoderContextVPX {
-        VABoolCoderContextVPX { range: self.range as u8, value: (self.value >> 8) as u8, count: self.bit_count as u8 }
+        VABoolCoderContextVPX { range: self.range as u8, value: (self.value >> 8) as u8, count: ((8 - self.bit_count) & 7) as u8 }
     }
 
     fn bit_offset(&self) -> usize {
@@ -661,7 +661,7 @@ mod tests {
         for _ in 0..7 {
             assert!(!decoder.read_flag().unwrap());
         }
-        for (offset, count, remaining) in [(7, 7, 3), (8, 0, 3), (9, 1, 2)] {
+        for (offset, count, remaining) in [(7, 1, 3), (8, 0, 3), (9, 7, 2)] {
             assert!(!decoder.read_flag().unwrap());
             assert_eq!(decoder.bit_offset(), offset);
             assert_eq!(decoder.va_context().count, count);
