@@ -39,7 +39,13 @@ fn be32(b: &[u8]) -> u64 {
 async fn prewarm(path: &str, size: u64) {
     let head_len = size.min(64 << 10);
     fs::prefetch(path, 0, head_len).await;
-    let Ok(head) = fs::WebServices.read_range(path, 0, head_len as usize) else { return };
+    let head = match fs::WebServices.read_range(path, 0, head_len as usize) {
+        Ok(head) => head,
+        Err(e) => {
+            log::warn!("prewarm {path}: reading the head failed: {e}");
+            return;
+        }
+    };
     if filmcraft_codecs::mp4::sniff(&head) {
         // walk the top-level boxes to the `moov`
         let mut off = 0u64;
@@ -48,7 +54,13 @@ async fn prewarm(path: &str, size: u64) {
                 break;
             }
             fs::prefetch(path, off, off + 16).await;
-            let Ok(h) = fs::WebServices.read_range(path, off, 16) else { break };
+            let h = match fs::WebServices.read_range(path, off, 16) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("prewarm {path}: reading the box header at {off} failed: {e}");
+                    break;
+                }
+            };
             if h.len() < 8 {
                 break;
             }
@@ -254,8 +266,20 @@ fn pick(exts: &[&str], multiple: bool, action: PickAction) {
         let _ = js_sys::Reflect::set(&opts, &"multiple".into(), &multiple.into());
         wasm_bindgen_futures::spawn_local(async move {
             let Some(w) = web_sys::window() else { return };
-            let Ok(f) = js_sys::Reflect::get(&w, &"showOpenFilePicker".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else { return };
-            let Ok(p) = f.call1(&w, &opts).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return };
+            let f = match js_sys::Reflect::get(&w, &"showOpenFilePicker".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+                Ok(f) => f,
+                Err(e) => {
+                    log::warn!("showOpenFilePicker unavailable: {e:?}");
+                    return;
+                }
+            };
+            let p = match f.call1(&w, &opts).and_then(|p| p.dyn_into::<js_sys::Promise>()) {
+                Ok(p) => p,
+                Err(e) => {
+                    log::warn!("showOpenFilePicker failed: {e:?}");
+                    return;
+                }
+            };
             // rejected when the user cancels
             let Ok(handles) = JsFuture::from(p).await else { return };
             let mut files = Vec::new();
@@ -272,7 +296,13 @@ fn pick(exts: &[&str], multiple: bool, action: PickAction) {
         return;
     }
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
-    let Ok(input) = doc.create_element("input").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().map_err(Into::into)) else { return };
+    let input = match doc.create_element("input").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().map_err(Into::into)) {
+        Ok(input) => input,
+        Err(e) => {
+            log::warn!("couldn't create the file input: {e:?}");
+            return;
+        }
+    };
     input.set_type("file");
     input.set_multiple(multiple);
     input.set_accept(&accept.join(","));
