@@ -182,7 +182,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         "window.toggleMonitorFocus" => {
             let p = if app.ui.focused == PanelKind::Program { PanelKind::Source } else { PanelKind::Program };
             app.show_panel(p);
-            Ok(json!({"focused": p.title()}))
+            Ok(json!({"focused": p.context_name()}))
         }
         "window.openSearch" => {
             app.show_panel(PanelKind::Project);
@@ -264,10 +264,10 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     let current = app.ui.keys.maximized.filter(|q| app.ui.dock.is_docked(*q));
     app.ui.keys.maximized = if current.is_some() || !app.ui.dock.is_docked(p) { None } else { Some(p) };
     if let Some(p) = app.ui.keys.maximized {
-        let _ = app.apply_dock(craft_ui::docking::Action::Activate { panel: p });
+        let _ = app.apply_dock(craft_behavior::dock::Action::activate(p));
         app.ui.focused = p;
     }
-    json!({"maximized": app.ui.keys.maximized.map(|p| p.title())})
+    json!({"maximized": app.ui.keys.maximized.map(|p| p.context_name())})
 }
 
 /// The visible panel under the pointer (from last frame's automation rects). Each native
@@ -301,7 +301,7 @@ fn cycle_panel(app: &mut FilmcraftApp, next: bool) -> Value {
     let i = v.iter().position(|p| *p == app.ui.focused).unwrap_or(0);
     let j = if next { (i + 1) % v.len() } else { (i + v.len() - 1) % v.len() };
     app.ui.focused = v[j];
-    json!({"focused": v[j].title()})
+    json!({"focused": v[j].context_name()})
 }
 
 /// Ask the focused panel's search field for keyboard focus (`widgets::search_field` takes it).
@@ -310,7 +310,7 @@ fn focus_find_box(app: &mut FilmcraftApp, ctx: &egui::Context) -> Value {
     let rect =
         app.auto.find(&format!("panel.{}", p.id())).map(|e| egui::Rect::from_min_size(egui::pos2(e.rect[0], e.rect[1]), egui::vec2(e.rect[2], e.rect[3])));
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_SEARCH), rect.unwrap_or(egui::Rect::EVERYTHING)));
-    json!({"panel": p.title()})
+    json!({"panel": p.context_name()})
 }
 
 /// egui temp-data key: the panel rect whose search field should take focus.

@@ -154,7 +154,6 @@
 	Go to Previous Caption Segment	Idi na prethodni segment titla
 	Go to Previous Marker	Idi na prethodni marker
 	Go to Split	Idi na podjelu
-	Graphics and Titles	Grafika i naslovi
 	Graphics…	Grafika…
 	Green	Zelena
 	Group	Grupiši
@@ -3616,6 +3615,7 @@
 	Open a sequence to search its graphics	Otvorite sekvencu da pretražite njene grafike
 	No text graphics in this sequence. Add text with the Type tool.	U ovoj sekvenci nema tekstualnih grafika. Dodajte tekst alatom za tekst.
 	No matching text.	Nema odgovarajućeg teksta.
+	Set Playhead	Postavi glavu za reprodukciju
 	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) zahtijeva hardverski enkoder (NVENC na NVIDIA GPU-ovima, VideoToolbox na macOS-u); na ovom računaru nije pronađen nijedan, a FilmCraft još nema softverski H.265 enkoder. Umjesto toga odaberite H.264 ili ProRes.
 	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 zahtijeva hardverski enkoder; na ovom računaru nije pronađen nijedan, a FilmCraft još nema softverski AV1 enkoder.
 	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Hardversko dekodiranje: Automatski koristi video dekoder sistema (VideoToolbox na macOS-u, Media Foundation na Windowsu, VA-API za H.264 i HEVC na Linuxu) za tokove koje podržava, a FilmCraftov vlastiti dekoder za sve ostalo ili ako hardver zakaže. Mediji koji su već otvoreni zadržavaju svoj dekoder dok se ponovo ne otvore.
@@ -3676,6 +3676,10 @@
 	Toggle Color Grading Section	Uključi/isključi odjeljak gradacije boja
 	Color Grading Section	Odjeljak gradacije boja
 	Read Video Scopes	Očitaj video skopove
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 prolaz, cilj 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 prolaz, cilj 35 Mbps, AAC 320 kbps
 
 # Strings added on main since (markers, custom colors, preset import, export messages).
 	1 frame ({seconds} s)	1 sličica ({seconds} s)
@@ -3758,3 +3762,11 @@
 	{count} selected	Odabrano: {count}
 	{frames} frames ({seconds} s)	{frames} sličica ({seconds} s)
 	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} već postoji, pa ništa nije izvezeno. Da ga zamijenite, odaberite ga u dijalogu za čuvanje.
+	CQP (constant quantizer)	CQP (konstantni kvantizator)
+	Quantizer (QP)	Kvantizator (QP)
+	Multipass	Višeprolazno
+	Spatial AQ	Prostorni AQ
+	Lookahead	Predviđanje unaprijed
+	Enable hardware two-pass / multipass rate control	Omogući hardversku dvoprolaznu / višeprolaznu kontrolu protoka
+	Enable spatial adaptive quantization	Omogući prostornu adaptivnu kvantizaciju
+	Enable lookahead frame analysis	Omogući analizu kadrova unaprijed
