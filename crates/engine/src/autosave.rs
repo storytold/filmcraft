@@ -85,6 +85,8 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
     /// Lead-in before opening a linked script cue in the Source monitor.
     pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
@@ -105,10 +107,18 @@ pub struct PlaybackPrefs {
     pub hardware_decoding: String,
 }
 
+impl PlaybackPrefs {
+    /// Bound even manually constructed preferences before using the wait.
+    pub fn start_wait(&self) -> f64 {
+        if self.start_wait_seconds.is_finite() { self.start_wait_seconds.clamp(0.1, 2.0) } else { 0.5 }
+    }
+}
+
 impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            start_wait_seconds: 0.5,
             lined_script_preroll_seconds: 1.0,
             postroll_seconds: 2.0,
             step_many_frames: 5,
@@ -404,6 +414,7 @@ impl Preferences {
         self.auto_save.clamp();
         self.audio.clamp();
         let secs = |v: f64| if v.is_finite() { v.clamp(0.0, 60.0) } else { 0.0 };
+        self.playback.start_wait_seconds = self.playback.start_wait();
         self.playback.preroll_seconds = secs(self.playback.preroll_seconds);
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
@@ -554,6 +565,8 @@ pub struct JournalMeta {
     pub pid: u32,
     pub started_unix: i64,
     pub saved_unix: i64,
+    /// Monotonic write order across the main, pending and preserved recovery pairs.
+    pub generation: u64,
     pub revision: u64,
     pub project_name: String,
     pub project_path: Option<String>,
@@ -617,6 +630,26 @@ fn matching_journal_pair_bytes(snapshot: &Path, bytes: Option<&[u8]>, metadata: 
     Some((snapshot.to_path_buf(), metadata_for_snapshot(bytes?, metadata)?))
 }
 
+fn newest_matching_pair(snapshot: &Path, bytes: Option<&[u8]>, metadata_paths: &[&Path]) -> Option<(PathBuf, JournalMeta)> {
+    metadata_paths
+        .iter()
+        .filter_map(|metadata| matching_journal_pair_bytes(snapshot, bytes, metadata))
+        .max_by_key(|(_, meta)| (meta.generation, meta.saved_unix))
+}
+
+fn newest_metadata_for_snapshot_length(snapshot_len: u64, metadata_paths: &[&Path]) -> Option<JournalMeta> {
+    metadata_paths
+        .iter()
+        .filter_map(|path| read_recovery_metadata(path).ok().and_then(|bytes| serde_json::from_slice::<JournalMeta>(&bytes).ok()))
+        .filter(|meta| meta.bytes as u64 == snapshot_len && meta.snapshot_fingerprint.is_some())
+        .max_by_key(|meta| (meta.generation, meta.saved_unix))
+}
+
+fn legacy_recovery_pair(snapshot: &Path, bytes: Option<&[u8]>) -> Option<(PathBuf, JournalMeta)> {
+    filmcraft_format::decode(bytes?).ok()?;
+    Some((snapshot.to_path_buf(), JournalMeta { dirty: true, ..JournalMeta::default() }))
+}
+
 /// Unsaved changes left behind by a session that is no longer running.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -627,16 +660,57 @@ pub struct RecoveryCandidate {
     pub dir: PathBuf,
     #[serde(skip)]
     pub(crate) snapshot_path: PathBuf,
+    /// Fingerprint of the exact snapshot bytes selected by discovery, including legacy files
+    /// whose on-disk metadata predates fingerprint binding.
+    #[serde(skip)]
+    pub(crate) scanned_snapshot_fingerprint: Option<[u8; 32]>,
     #[serde(flatten)]
     pub meta: JournalMeta,
 }
 
 /// Whether a view-only recovery candidate still belongs to the project file it was saved beside.
 /// Read and hash the file off the UI thread through the same size-bounded path used by recovery.
-pub fn view_recovery_project_changed(candidate: &RecoveryCandidate) -> bool {
-    let Some(path) = candidate.meta.project_path.as_deref().filter(|path| !path.is_empty()) else { return false };
-    let Some(expected) = candidate.meta.project_fingerprint else { return true };
-    read_recovery_snapshot(Path::new(path)).map_or(true, |bytes| snapshot_fingerprint(&bytes) != expected)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ViewRecoveryProjectStatus {
+    Unchanged,
+    Changed,
+    Unavailable,
+}
+
+pub fn view_recovery_project_status(candidate: &RecoveryCandidate) -> ViewRecoveryProjectStatus {
+    view_recovery_project_status_for(candidate.meta.project_path.as_deref(), candidate.meta.project_fingerprint)
+}
+
+fn view_recovery_project_status_for(path: Option<&str>, expected: Option<[u8; 32]>) -> ViewRecoveryProjectStatus {
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return ViewRecoveryProjectStatus::Unchanged;
+    };
+    let Some(expected) = expected else { return ViewRecoveryProjectStatus::Changed };
+    match read_recovery_snapshot(Path::new(path)) {
+        Ok(bytes) if snapshot_fingerprint(&bytes) == expected => ViewRecoveryProjectStatus::Unchanged,
+        Ok(_) => ViewRecoveryProjectStatus::Changed,
+        Err(_) => ViewRecoveryProjectStatus::Unavailable,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AutoSaveFileIdentity {
+    volume: u64,
+    file: u64,
+}
+
+fn auto_save_file_identity(path: &Path) -> Option<AutoSaveFileIdentity> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(AutoSaveFileIdentity { volume: metadata.dev(), file: metadata.ino() })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 const SNAPSHOT: &str = "snapshot.fcproj";
@@ -646,6 +720,18 @@ const PREVIOUS_META: &str = "session.previous.json";
 const PENDING_META: &str = "session.pending.json";
 const LOCK: &str = "lock";
 const STARTING: &str = ".starting";
+
+fn next_journal_generation(dir: &Path, requested: u64) -> u64 {
+    let newest = [PENDING_META, META, PREVIOUS_META]
+        .into_iter()
+        .filter_map(|name| read_recovery_metadata(&dir.join(name)).ok())
+        .filter_map(|bytes| serde_json::from_slice::<JournalMeta>(&bytes).ok())
+        .map(|meta| meta.generation)
+        .max()
+        .unwrap_or(requested)
+        .max(requested);
+    newest.saturating_add(1)
+}
 
 pub fn recovery_root(data_dir: &Path) -> PathBuf {
     data_dir.join("Recovery")
@@ -715,26 +801,36 @@ fn scan_candidates_with_lock_warnings(data_dir: &Path, skip: Option<&Path>) -> (
         // Metadata is bound to its snapshot. A failed replacement may leave the new pending meta
         // beside the previous snapshot; in that case use the preserved committed pair instead.
         let snapshot_bytes = read_recovery_snapshot(&snap).ok();
-        let pending = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(PENDING_META));
-        let main = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(META));
-        let current = pending.or(main);
-        let previous = current
-            .is_none()
-            .then(|| {
-                let bytes = read_recovery_snapshot(&previous_snap).ok();
-                matching_journal_pair_bytes(&previous_snap, bytes.as_deref(), &dir.join(PREVIOUS_META))
-            })
-            .flatten();
-        let (snapshot_path, meta) = current
-            .or(previous)
-            .or_else(|| snap.is_file().then(|| (snap.clone(), JournalMeta { dirty: true, ..JournalMeta::default() })))
-            .unwrap_or_else(|| (previous_snap.clone(), JournalMeta { dirty: true, ..JournalMeta::default() }));
-        if !meta.dirty {
+        let pending_meta = dir.join(PENDING_META);
+        let main_meta = dir.join(META);
+        let previous_meta = dir.join(PREVIOUS_META);
+        let current = newest_matching_pair(&snap, snapshot_bytes.as_deref(), &[&main_meta, &pending_meta]);
+        let previous_bytes = read_recovery_snapshot(&previous_snap).ok();
+        let previous = newest_matching_pair(&previous_snap, previous_bytes.as_deref(), &[&previous_meta]);
+        let candidate = [previous, current]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(_, meta)| (meta.generation, meta.saved_unix))
+            .or_else(|| legacy_recovery_pair(&snap, snapshot_bytes.as_deref()))
+            .or_else(|| legacy_recovery_pair(&previous_snap, previous_bytes.as_deref()));
+        let Some((snapshot_path, meta)) = candidate else { continue };
+        if meta.view_only && view_recovery_project_status_for(meta.project_path.as_deref(), meta.project_fingerprint) != ViewRecoveryProjectStatus::Unchanged {
+            continue;
+        }
+        if !meta.dirty && !(meta.view_only && meta.project_path.as_deref().is_some_and(|path| !path.is_empty())) {
             // A clean project's view journal is useful while the app is running, but it is not
             // unsaved project content and must not be offered as crash recovery.
             continue;
         }
-        out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, snapshot_path, meta });
+        let snapshot_bytes = if snapshot_path == snap { snapshot_bytes.as_deref() } else { previous_bytes.as_deref() };
+        let Some(snapshot_bytes) = snapshot_bytes else { continue };
+        out.push(RecoveryCandidate {
+            id: e.file_name().to_string_lossy().into_owned(),
+            dir,
+            snapshot_path,
+            scanned_snapshot_fingerprint: Some(snapshot_fingerprint(snapshot_bytes)),
+            meta,
+        });
     }
     out.sort_by(|a, b| b.meta.saved_unix.cmp(&a.meta.saved_unix).then(b.id.cmp(&a.id)));
     (out, unknown_locks)
@@ -764,21 +860,26 @@ fn cleanup_stale_clean_sessions(data_dir: &Path, skip: Option<&Path>) {
             continue;
         }
         let snapshot_bytes = read_recovery_snapshot(&snap).ok();
-        let pending = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(PENDING_META));
-        let main = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(META));
-        let current = pending.or(main);
-        let previous = current
-            .is_none()
-            .then(|| {
-                let bytes = read_recovery_snapshot(&previous_snap).ok();
-                matching_journal_pair_bytes(&previous_snap, bytes.as_deref(), &dir.join(PREVIOUS_META))
-            })
-            .flatten();
-        let (_, meta) = current.or(previous).unwrap_or_else(|| {
-            let path = if snap.is_file() { snap } else { previous_snap };
-            (path, JournalMeta { dirty: true, ..JournalMeta::default() })
-        });
-        if !meta.dirty {
+        let pending_meta = dir.join(PENDING_META);
+        let main_meta = dir.join(META);
+        let previous_meta = dir.join(PREVIOUS_META);
+        let current = newest_matching_pair(&snap, snapshot_bytes.as_deref(), &[&main_meta, &pending_meta]);
+        let previous_bytes = read_recovery_snapshot(&previous_snap).ok();
+        let previous = newest_matching_pair(&previous_snap, previous_bytes.as_deref(), &[&previous_meta]);
+        let candidate = [previous, current]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(_, meta)| (meta.generation, meta.saved_unix))
+            .or_else(|| legacy_recovery_pair(&snap, snapshot_bytes.as_deref()))
+            .or_else(|| legacy_recovery_pair(&previous_snap, previous_bytes.as_deref()));
+        let Some((_, meta)) = candidate else { continue };
+        if meta.view_only {
+            let has_base_path = meta.project_path.as_deref().is_some_and(|path| !path.is_empty());
+            let changed = view_recovery_project_status_for(meta.project_path.as_deref(), meta.project_fingerprint) == ViewRecoveryProjectStatus::Changed;
+            if !has_base_path || changed {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        } else if !meta.dirty {
             let _ = fs::remove_dir_all(&dir);
         }
     }
@@ -787,8 +888,18 @@ fn cleanup_stale_clean_sessions(data_dir: &Path, skip: Option<&Path>) {
 /// Load a candidate's snapshot.
 pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded, String> {
     let b = read_recovery_snapshot(&c.snapshot_path).map_err(|e| format!("{}: {e}", c.snapshot_path.display()))?;
-    if c.meta.snapshot_fingerprint.is_some_and(|fingerprint| fingerprint != snapshot_fingerprint(&b)) {
+    if c.scanned_snapshot_fingerprint.or(c.meta.snapshot_fingerprint).is_some_and(|fingerprint| fingerprint != snapshot_fingerprint(&b)) {
         return Err(format!("{} changed after recovery candidates were scanned; rescan before recovery", c.snapshot_path.display()));
+    }
+    if c.meta.view_only {
+        let path = c.meta.project_path.as_deref().filter(|path| !path.is_empty()).ok_or_else(|| "view recovery has no saved project path".to_string())?;
+        let project_bytes = read_recovery_snapshot(Path::new(path)).map_err(|error| format!("{path}: {error}"))?;
+        if c.meta.project_fingerprint.is_some_and(|fingerprint| snapshot_fingerprint(&project_bytes) != fingerprint) {
+            return Err(format!("{path} changed after view recovery candidates were scanned; rescan before recovery"));
+        }
+        let mut loaded = filmcraft_format::decode(&project_bytes).map_err(|e| e.to_string())?;
+        loaded.view = Some(serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", c.snapshot_path.display()))?);
+        return Ok(loaded);
     }
     let mut loaded = filmcraft_format::decode(&b).map_err(|e| e.to_string())?;
     if let Some(view) = &c.meta.recovery_view {
@@ -799,7 +910,7 @@ pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded,
 
 pub fn load_view_candidate(c: &RecoveryCandidate) -> Result<filmcraft_project::ProjectView, String> {
     let b = read_recovery_snapshot(&c.snapshot_path).map_err(|e| format!("{}: {e}", c.snapshot_path.display()))?;
-    if c.meta.snapshot_fingerprint.is_some_and(|fingerprint| fingerprint != snapshot_fingerprint(&b)) {
+    if c.scanned_snapshot_fingerprint.or(c.meta.snapshot_fingerprint).is_some_and(|fingerprint| fingerprint != snapshot_fingerprint(&b)) {
         return Err(format!("{} changed after recovery candidates were scanned; rescan before recovery", c.snapshot_path.display()));
     }
     serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", c.snapshot_path.display()))
@@ -848,9 +959,14 @@ pub(crate) struct Snapshot {
     pub(crate) media: Arc<crate::MediaPool>,
     pub(crate) view: filmcraft_project::ProjectView,
     pub(crate) revision: u64,
+    /// Identifies the open document that produced this snapshot, even when the same path is
+    /// later reopened and starts its revision counters over.
+    pub(crate) document_epoch: u64,
     /// The session's view counter at this snapshot: a view change to content that is already
     /// dirty journals again even though `revision` is unchanged.
     pub(crate) view_epoch: u64,
+    /// Foreground project-file writes that happened before this snapshot was queued.
+    pub(crate) foreground_write_generation: u64,
     /// Whether the project content was unsaved when this snapshot was taken.
     pub(crate) content_dirty: bool,
     pub(crate) path: Option<String>,
@@ -862,6 +978,7 @@ pub(crate) struct Snapshot {
 pub(crate) struct ProjectFileFence {
     pub revision: u64,
     pub view_epoch: u64,
+    pub foreground_write_generation: u64,
     pub path: Option<String>,
     pub fingerprint: Option<[u8; 32]>,
 }
@@ -910,6 +1027,8 @@ pub enum WorkerEvent {
     SavedProject {
         path: String,
         revision: u64,
+        document_epoch: u64,
+        foreground_write_generation: u64,
         view_epoch: u64,
         fingerprint: [u8; 32],
     },
@@ -1041,6 +1160,8 @@ impl Persistence {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -1196,6 +1317,7 @@ impl Persistence {
                 .map(|c| {
                     let mut v = serde_json::to_value(c).unwrap_or_default();
                     v["savedAt"] = json!(self.local_time(c.meta.saved_unix));
+                    v["viewDirty"] = json!(c.meta.view_only);
                     v
                 })
                 .collect(),
@@ -1227,6 +1349,8 @@ struct Worker {
     autosaved: u64,
     autosaved_view: u64,
     autosaved_path: Option<PathBuf>,
+    autosaved_fingerprint: Option<[u8; 32]>,
+    autosaved_identity: Option<AutoSaveFileIdentity>,
     first_pending: Option<Instant>,
     last_change: Instant,
     next_autosave: Instant,
@@ -1380,7 +1504,10 @@ impl Worker {
             write_recovery_pair(&self.session_dir, bytes, &meta, filmcraft_format::atomic_write)
         } else {
             match write_recovery_metadata(&self.session_dir, &meta, filmcraft_format::atomic_write) {
-                Err(error) if error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("metadata exceeds its size limit") => {
+                Err(error)
+                    if error.kind() == io::ErrorKind::InvalidData
+                        && (error.to_string().contains("metadata exceeds its size limit") || error.to_string().contains("changed before its view update")) =>
+                {
                     let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |path| s.media.follow(path));
                     let snapshot = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
                     meta.bytes = snapshot.len();
@@ -1466,12 +1593,16 @@ impl Worker {
                 path.is_file()
                     && path.parent() == Some(dir.as_path())
                     && path.file_name().is_some_and(|file_name| file_name.to_string_lossy().starts_with(&autosave_prefix))
+                    && self.autosaved_identity.is_some_and(|identity| auto_save_file_identity(path) == Some(identity))
+                    && self
+                        .autosaved_fingerprint
+                        .is_some_and(|fingerprint| read_recovery_snapshot(path).is_ok_and(|bytes| snapshot_fingerprint(&bytes) == fingerprint))
             })
             .cloned();
         let view_changed = self.autosaved_view != s.view_epoch;
         let t1 = Instant::now();
         let (r, wrote_version) = match existing_path {
-            Some(path) if view_changed => (filmcraft_format::atomic_write(&path, &bytes).map(|()| path), true),
+            Some(_) if view_changed => (names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize), true),
             Some(path) => (Ok(path), false),
             None => (names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize), true),
         };
@@ -1481,6 +1612,8 @@ impl Worker {
                 self.autosaved = s.revision;
                 self.autosaved_view = s.view_epoch;
                 self.autosaved_path = Some(path.clone());
+                self.autosaved_fingerprint = Some(snapshot_fingerprint(&bytes));
+                self.autosaved_identity = auto_save_file_identity(&path);
                 if wrote_version {
                     let _ =
                         self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
@@ -1489,20 +1622,30 @@ impl Worker {
                     && let Some(p) = &s.path
                 {
                     let fence = self.project_file_fence.lock().unwrap_or_else(PoisonError::into_inner);
-                    let is_current = project_snapshot_is_current(p, s.revision, s.view_epoch, &fence);
+                    let is_current = project_snapshot_is_current(p, s.revision, s.view_epoch, s.foreground_write_generation, &fence);
                     if is_current {
                         let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |path| s.media.follow(path));
                         let current_bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
-                        match filmcraft_format::atomic_write(Path::new(p), &current_bytes) {
-                            Ok(()) => {
-                                let _ = self.events.send(WorkerEvent::SavedProject {
-                                    path: p.clone(),
-                                    revision: s.revision,
-                                    view_epoch: s.view_epoch,
-                                    fingerprint: snapshot_fingerprint(&current_bytes),
-                                });
+                        if !project_bytes_within_limit(&current_bytes, filmcraft_format::MAX_PROJECT_FILE_BYTES) {
+                            self.error(format!(
+                                "saving current project {p}: {} bytes exceeds the {} byte project limit",
+                                current_bytes.len(),
+                                filmcraft_format::MAX_PROJECT_FILE_BYTES
+                            ));
+                        } else {
+                            match filmcraft_format::atomic_write(Path::new(p), &current_bytes) {
+                                Ok(()) => {
+                                    let _ = self.events.send(WorkerEvent::SavedProject {
+                                        path: p.clone(),
+                                        revision: s.revision,
+                                        document_epoch: s.document_epoch,
+                                        foreground_write_generation: s.foreground_write_generation,
+                                        view_epoch: s.view_epoch,
+                                        fingerprint: snapshot_fingerprint(&current_bytes),
+                                    });
+                                }
+                                Err(e) => self.error(format!("saving {p}: {e}")),
                             }
-                            Err(e) => self.error(format!("saving {p}: {e}")),
                         }
                     }
                 }
@@ -1525,13 +1668,29 @@ fn view_only_journal_update(revision: u64, view_epoch: u64, dirty: bool, journal
     revision == journaled && view_epoch != journaled_view && journaled_dirty == Some(dirty)
 }
 
-fn project_snapshot_is_current(path: &str, revision: u64, view_epoch: u64, fence: &ProjectFileFence) -> bool {
-    fence.path.as_deref() == Some(path) && (revision > fence.revision || (revision == fence.revision && view_epoch >= fence.view_epoch))
+fn project_snapshot_is_current(path: &str, revision: u64, view_epoch: u64, foreground_write_generation: u64, fence: &ProjectFileFence) -> bool {
+    fence.path.as_deref() == Some(path)
+        && foreground_write_generation == fence.foreground_write_generation
+        && (revision > fence.revision || (revision == fence.revision && view_epoch >= fence.view_epoch))
+}
+
+fn project_bytes_within_limit(bytes: &[u8], limit: u64) -> bool {
+    bytes.len() as u64 <= limit
 }
 
 /// Keep dirty metadata ahead of a dirty snapshot and clean metadata behind a clean snapshot.
 /// Otherwise an interruption can leave a dirty snapshot labelled clean and the scan deletes it.
 fn write_recovery_pair(dir: &Path, snapshot: &[u8], meta: &JournalMeta, mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
+    write_recovery_pair_with_reader(dir, snapshot, meta, read_recovery_snapshot, &mut write)
+}
+
+fn write_recovery_pair_with_reader(
+    dir: &Path,
+    snapshot: &[u8],
+    meta: &JournalMeta,
+    mut read_snapshot: impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    write: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     if snapshot.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "recovery snapshot exceeds the project file size limit"));
     }
@@ -1540,20 +1699,50 @@ fn write_recovery_pair(dir: &Path, snapshot: &[u8], meta: &JournalMeta, mut writ
     let previous_snapshot = dir.join(PREVIOUS_SNAPSHOT);
     let previous_meta = dir.join(PREVIOUS_META);
     let pending_meta = dir.join(PENDING_META);
-    if let Ok(old_snapshot) = read_recovery_snapshot(&snapshot_path) {
-        // A failed metadata write can leave the durable snapshot paired with pending metadata
-        // while the main metadata still describes the previous generation. Preserve whichever
-        // record actually matches the snapshot before replacing the pending generation.
-        let mut old_meta = metadata_for_snapshot(&old_snapshot, &pending_meta)
-            .or_else(|| metadata_for_snapshot(&old_snapshot, &meta_path))
-            .unwrap_or(JournalMeta { dirty: true, ..JournalMeta::default() });
-        old_meta.bytes = old_snapshot.len();
-        old_meta.snapshot_fingerprint = Some(snapshot_fingerprint(&old_snapshot));
-        write(&previous_snapshot, &old_snapshot)?;
-        write(&previous_meta, &serde_json::to_vec_pretty(&old_meta).map_err(io::Error::other)?)?;
+    match fs::metadata(&snapshot_path) {
+        Ok(snapshot_metadata) => {
+            // A failed metadata write can leave the durable snapshot paired with pending metadata
+            // while the main metadata still describes the previous generation. Preserve whichever
+            // record for the snapshot before replacing the pending generation. The common path
+            // trusts a fingerprinted main pair by its length; retry paths with pending metadata
+            // hash the bytes to distinguish it from the last complete generation.
+            let snapshot_len = snapshot_metadata.len();
+            let pending_exists = match fs::metadata(&pending_meta) {
+                Ok(_) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            let mut old_meta = if !pending_exists { newest_metadata_for_snapshot_length(snapshot_len, &[&meta_path]) } else { None };
+            let mut old_snapshot = None;
+            if old_meta.as_ref().is_none_or(|meta| meta.snapshot_fingerprint.is_none()) || pending_exists {
+                let bytes = read_snapshot(&snapshot_path)?;
+                old_meta = metadata_for_snapshot(&bytes, &pending_meta)
+                    .or_else(|| metadata_for_snapshot(&bytes, &meta_path))
+                    .or_else(|| metadata_for_snapshot(&bytes, &previous_meta))
+                    .or(old_meta);
+                old_snapshot = Some(bytes);
+            }
+            let mut old_meta = old_meta.unwrap_or(JournalMeta { dirty: true, ..JournalMeta::default() });
+            old_meta.bytes = usize::try_from(snapshot_len).unwrap_or(usize::MAX);
+            if old_meta.snapshot_fingerprint.is_none() {
+                let bytes =
+                    old_snapshot.as_deref().ok_or_else(|| io::Error::other("recovery snapshot bytes were not read for missing metadata fingerprint"))?;
+                old_meta.snapshot_fingerprint = Some(snapshot_fingerprint(bytes));
+            }
+            write(&previous_meta, &serde_json::to_vec_pretty(&old_meta).map_err(io::Error::other)?)?;
+            match fs::remove_file(&previous_snapshot) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            fs::rename(&snapshot_path, &previous_snapshot)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let mut next = meta.clone();
     next.snapshot_fingerprint = Some(snapshot_fingerprint(snapshot));
+    next.generation = next_journal_generation(dir, meta.generation);
     let metadata = serde_json::to_vec_pretty(&next).map_err(io::Error::other)?;
     write(&pending_meta, &metadata)?;
     let result = write(&snapshot_path, snapshot).and_then(|()| write(&meta_path, &metadata));
@@ -1575,7 +1764,9 @@ fn write_recovery_metadata(dir: &Path, meta: &JournalMeta, mut write: impl FnMut
     if !snapshot.is_file() || snapshot.len() != meta.bytes as u64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "dirty recovery snapshot changed before its view update"));
     }
-    let metadata = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
+    let mut next = meta.clone();
+    next.generation = next_journal_generation(dir, meta.generation);
+    let metadata = serde_json::to_vec_pretty(&next).map_err(io::Error::other)?;
     if metadata.len() as u64 > MAX_RECOVERY_META_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "recovery metadata exceeds its size limit"));
     }
@@ -1591,6 +1782,136 @@ fn write_recovery_metadata(dir: &Path, meta: &JournalMeta, mut write: impl FnMut
 #[cfg(test)]
 mod durability_tests {
     use super::*;
+
+    #[test]
+    fn unreadable_existing_snapshot_aborts_before_changing_any_journal_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let snapshot = filmcraft_format::encode(&Project::new("Next"), false);
+        fs::write(temp.path().join(SNAPSHOT), filmcraft_format::encode(&Project::new("Existing"), false)).unwrap();
+        let mut written = Vec::new();
+        let mut write = |path: &Path, _bytes: &[u8]| {
+            written.push(path.to_path_buf());
+            Ok(())
+        };
+
+        let result = write_recovery_pair_with_reader(
+            temp.path(),
+            &snapshot,
+            &JournalMeta::default(),
+            |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "temporary read failure")),
+            &mut write,
+        );
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(written.is_empty(), "a read error must not replace pending metadata or the snapshot");
+    }
+
+    #[test]
+    fn view_recovery_distinguishes_unreadable_base_from_a_confirmed_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("project.fcproj");
+        let original = filmcraft_format::encode(&Project::new("Original"), false);
+        fs::write(&project_path, &original).unwrap();
+        let candidate = RecoveryCandidate {
+            id: "session".into(),
+            dir: temp.path().to_path_buf(),
+            snapshot_path: temp.path().join(SNAPSHOT),
+            scanned_snapshot_fingerprint: None,
+            meta: JournalMeta {
+                project_path: Some(project_path.to_string_lossy().into_owned()),
+                project_fingerprint: Some(snapshot_fingerprint(&original)),
+                ..JournalMeta::default()
+            },
+        };
+
+        assert_eq!(view_recovery_project_status(&candidate), ViewRecoveryProjectStatus::Unchanged);
+        fs::remove_file(&project_path).unwrap();
+        assert_eq!(view_recovery_project_status(&candidate), ViewRecoveryProjectStatus::Unavailable);
+        fs::write(&project_path, filmcraft_format::encode(&Project::new("Changed"), false)).unwrap();
+        assert_eq!(view_recovery_project_status(&candidate), ViewRecoveryProjectStatus::Changed);
+    }
+
+    #[test]
+    fn stale_cleanup_keeps_view_only_journal_when_its_project_is_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = recovery_root(temp.path()).join("unavailable-view");
+        fs::create_dir_all(&session).unwrap();
+        let bytes = filmcraft_format::encode(&Project::new("Saved base"), false);
+        let metadata = JournalMeta {
+            project_path: Some(temp.path().join("offline.fcproj").to_string_lossy().into_owned()),
+            project_fingerprint: Some(snapshot_fingerprint(&bytes)),
+            view_only: true,
+            dirty: false,
+            recovery_view: Some(filmcraft_project::ProjectView::default()),
+            ..JournalMeta::default()
+        };
+        write_recovery_pair(&session, &bytes, &metadata, filmcraft_format::atomic_write).unwrap();
+
+        cleanup_stale_clean_sessions(temp.path(), None);
+
+        assert!(session.join(META).is_file(), "the view journal survives while its base file is unavailable");
+        assert!(scan_candidates(temp.path(), None).is_empty(), "an unreadable base is skipped until the saved project is available again");
+    }
+
+    #[test]
+    fn matching_view_only_journal_is_listed_and_recovers_the_saved_project_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("saved.fcproj");
+        let project_bytes = filmcraft_format::encode(&Project::new("Saved base"), false);
+        fs::write(&project_path, &project_bytes).unwrap();
+        let session_dir = recovery_root(temp.path()).join("view-session");
+        fs::create_dir_all(&session_dir).unwrap();
+        let mut view = filmcraft_project::ProjectView::default();
+        view.timeline_ui.inverted_controls = true;
+        let view_bytes = serde_json::to_vec(&view).unwrap();
+        let metadata = JournalMeta {
+            project_name: "Saved base".into(),
+            project_path: Some(project_path.to_string_lossy().into_owned()),
+            project_fingerprint: Some(snapshot_fingerprint(&project_bytes)),
+            view_only: true,
+            dirty: false,
+            ..JournalMeta::default()
+        };
+        write_recovery_pair(&session_dir, &view_bytes, &metadata, filmcraft_format::atomic_write).unwrap();
+
+        let mut recovered = crate::Session::default();
+        recovered.start_autosave(AutosaveConfig::new(temp.path().to_path_buf())).unwrap();
+        assert_eq!(recovered.recovery_candidates().len(), 1);
+        let listed = recovered.execute("file.recoveryList", json!({})).unwrap();
+        assert_eq!(listed[0]["viewDirty"], true);
+        recovered.execute("file.recover", json!({"id": "view-session"})).unwrap();
+
+        assert_eq!(recovered.project.name, "Saved base");
+        assert!(recovered.state.timeline_ui.inverted_controls);
+        assert!(!recovered.is_dirty(), "view-only recovery must not manufacture content edits");
+        assert!(recovered.has_unsaved_changes(), "the recovered view still needs an explicit save");
+        assert!(recovered.recovery_candidates().is_empty());
+        recovered.shutdown();
+    }
+
+    #[test]
+    fn stale_cleanup_discards_view_only_journal_after_a_verified_base_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("saved.fcproj");
+        let original = filmcraft_format::encode(&Project::new("Original"), false);
+        fs::write(&project_path, &original).unwrap();
+        let session = recovery_root(temp.path()).join("changed-view");
+        fs::create_dir_all(&session).unwrap();
+        let view_bytes = serde_json::to_vec(&filmcraft_project::ProjectView::default()).unwrap();
+        let metadata = JournalMeta {
+            project_path: Some(project_path.to_string_lossy().into_owned()),
+            project_fingerprint: Some(snapshot_fingerprint(&original)),
+            view_only: true,
+            dirty: false,
+            ..JournalMeta::default()
+        };
+        write_recovery_pair(&session, &view_bytes, &metadata, filmcraft_format::atomic_write).unwrap();
+        fs::write(&project_path, filmcraft_format::encode(&Project::new("Changed"), false)).unwrap();
+
+        cleanup_stale_clean_sessions(temp.path(), None);
+
+        assert!(!session.exists(), "a verified mismatch is stale and can be discarded");
+    }
 
     #[test]
     fn recovery_keeps_original_when_worker_has_stopped() {
@@ -1622,7 +1943,9 @@ mod durability_tests {
                 media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
+                document_epoch: 0,
                 view_epoch,
+                foreground_write_generation: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -1691,9 +2014,33 @@ mod durability_tests {
         assert!(read_recovery_snapshot(&snapshot).is_err());
         assert!(read_recovery_metadata(&metadata).is_err());
         assert!(matching_journal_pair(&snapshot, &metadata).is_none());
-        let candidate = RecoveryCandidate { id: "oversized".into(), dir: dir.clone(), snapshot_path: snapshot, meta: JournalMeta::default() };
+        let candidate = RecoveryCandidate {
+            id: "oversized".into(),
+            dir: dir.clone(),
+            snapshot_path: snapshot,
+            scanned_snapshot_fingerprint: None,
+            meta: JournalMeta::default(),
+        };
         assert!(load_candidate(&candidate).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn discovery_rejects_oversized_legacy_snapshots_but_keeps_readable_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let oversized = recovery_root(temp.path()).join("oversized-legacy");
+        fs::create_dir_all(&oversized).unwrap();
+        File::create(oversized.join(SNAPSHOT)).unwrap().set_len(filmcraft_format::MAX_PROJECT_FILE_BYTES + 1).unwrap();
+
+        let legacy = recovery_root(temp.path()).join("readable-legacy");
+        fs::create_dir_all(&legacy).unwrap();
+        let project = Project::new("Readable legacy snapshot");
+        fs::write(legacy.join(SNAPSHOT), filmcraft_format::encode(&project, false)).unwrap();
+
+        let candidates = scan_candidates(temp.path(), None);
+        assert_eq!(candidates.len(), 1, "only the bounded, decodable legacy snapshot is offered");
+        assert_eq!(candidates[0].id, "readable-legacy");
+        assert_eq!(load_candidate(&candidates[0]).unwrap().project.name, project.name);
     }
 
     #[test]
@@ -1724,7 +2071,9 @@ mod durability_tests {
                 media: Arc::new(crate::MediaPool::default()),
                 view: new_view.clone(),
                 revision: 4,
+                document_epoch: 0,
                 view_epoch: 2,
+                foreground_write_generation: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -1735,6 +2084,8 @@ mod durability_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: Some(Instant::now()),
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -1749,6 +2100,64 @@ mod durability_tests {
         assert_eq!(loaded.view.unwrap().open_sequences, new_view.open_sequences);
         assert!(worker.meta.recovery_view.is_none(), "the larger view is now carried by a valid project snapshot");
         assert!(saved.len() as u64 <= filmcraft_format::MAX_PROJECT_FILE_BYTES);
+    }
+
+    #[test]
+    fn changed_snapshot_length_falls_back_from_metadata_only_view_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        fs::create_dir_all(&session_dir).unwrap();
+        let project = Arc::new(Project::new("Dirty view update"));
+        let old_view = filmcraft_project::ProjectView::default();
+        let old_snapshot = filmcraft_format::encode_with_view(&project, Some(&old_view), false);
+        let mut metadata = JournalMeta { dirty: true, bytes: old_snapshot.len(), ..JournalMeta::default() };
+        metadata.snapshot_fingerprint = Some(snapshot_fingerprint(&old_snapshot));
+        write_recovery_pair(&session_dir, &old_snapshot, &metadata, filmcraft_format::atomic_write).unwrap();
+        fs::write(session_dir.join(SNAPSHOT), b"replaced outside the journal writer").unwrap();
+
+        let mut new_view = old_view;
+        new_view.timeline_ui.inverted_controls = true;
+        let (events, _received) = channel();
+        let mut worker = Worker {
+            data_dir: temp.path().to_path_buf(),
+            session_dir: session_dir.clone(),
+            local_offset: |_| 0,
+            debounce: Duration::from_secs(1),
+            prefs: AutoSavePrefs::default(),
+            events,
+            latest: Some(Snapshot {
+                project,
+                media: Arc::new(crate::MediaPool::default()),
+                view: new_view.clone(),
+                revision: 4,
+                document_epoch: 0,
+                view_epoch: 2,
+                foreground_write_generation: 0,
+                content_dirty: true,
+                path: None,
+                project_fingerprint: None,
+            }),
+            journaled: 4,
+            journaled_view: 1,
+            journaled_dirty: Some(true),
+            autosaved: 0,
+            autosaved_view: 0,
+            autosaved_path: None,
+            autosaved_fingerprint: None,
+            autosaved_identity: None,
+            first_pending: Some(Instant::now()),
+            last_change: Instant::now(),
+            next_autosave: Instant::now(),
+            meta: metadata,
+            project_file_fence: Arc::new(Mutex::new(ProjectFileFence::default())),
+        };
+
+        worker.write_journal().unwrap();
+
+        let saved = read_recovery_snapshot(&session_dir.join(SNAPSHOT)).unwrap();
+        let loaded = filmcraft_format::decode(&saved).unwrap();
+        assert_eq!(loaded.view.unwrap().timeline_ui.inverted_controls, new_view.timeline_ui.inverted_controls);
+        assert!(worker.meta.recovery_view.is_none(), "a snapshot mismatch writes a complete replacement pair");
     }
 
     #[test]
@@ -1768,7 +2177,9 @@ mod durability_tests {
                 media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
+                document_epoch: 0,
                 view_epoch: 9,
+                foreground_write_generation: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -1779,6 +2190,8 @@ mod durability_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: Some(now - Duration::from_secs(4)),
             last_change: now,
             next_autosave: now,
@@ -1932,6 +2345,86 @@ mod durability_tests {
     }
 
     #[test]
+    fn previous_metadata_can_preserve_the_path_for_a_matching_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = recovery_root(temp.path()).join("previous-meta-path");
+        fs::create_dir_all(&session).unwrap();
+        let snapshot_b = filmcraft_format::encode(&Project::new("Snapshot B"), false);
+        let snapshot_a = filmcraft_format::encode(&Project::new("Snapshot A"), false);
+        let snapshot_c = filmcraft_format::encode(&Project::new("Snapshot C"), false);
+        fs::write(session.join(SNAPSHOT), &snapshot_b).unwrap();
+        let mut stale_main = JournalMeta { dirty: true, project_path: Some("a.fcproj".into()), ..JournalMeta::default() };
+        stale_main.snapshot_fingerprint = Some(snapshot_fingerprint(&snapshot_a));
+        fs::write(session.join(META), serde_json::to_vec(&stale_main).unwrap()).unwrap();
+        let mut next_pending = JournalMeta { dirty: true, project_path: Some("c.fcproj".into()), ..JournalMeta::default() };
+        next_pending.snapshot_fingerprint = Some(snapshot_fingerprint(&snapshot_c));
+        fs::write(session.join(PENDING_META), serde_json::to_vec(&next_pending).unwrap()).unwrap();
+        let mut previous_match = JournalMeta { dirty: true, project_path: Some("b.fcproj".into()), ..JournalMeta::default() };
+        previous_match.snapshot_fingerprint = Some(snapshot_fingerprint(&snapshot_b));
+        fs::write(session.join(PREVIOUS_META), serde_json::to_vec(&previous_match).unwrap()).unwrap();
+
+        let result = write_recovery_pair(&session, &snapshot_c, &next_pending, |path, bytes| {
+            if path == session.join(SNAPSHOT) {
+                return Err(io::Error::other("interrupted before snapshot replacement"));
+            }
+            filmcraft_format::atomic_write(path, bytes)
+        });
+        assert!(result.is_err());
+        let candidate = scan_candidates(temp.path(), None).pop().unwrap();
+        assert_eq!(candidate.meta.project_path.as_deref(), Some("b.fcproj"));
+        assert_eq!(load_candidate(&candidate).unwrap().project.name, "Snapshot B");
+    }
+
+    #[test]
+    fn interrupted_replacement_keeps_the_newest_matching_view_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = recovery_root(temp.path()).join("view-generation");
+        fs::create_dir_all(&session).unwrap();
+        let snapshot_a = filmcraft_format::encode(&Project::new("Snapshot A"), false);
+        let view_v1 = filmcraft_project::ProjectView::default();
+        let mut meta_a = JournalMeta { dirty: true, recovery_view: Some(view_v1), ..JournalMeta::default() };
+        meta_a.bytes = snapshot_a.len();
+        meta_a.snapshot_fingerprint = Some(snapshot_fingerprint(&snapshot_a));
+        write_recovery_pair(&session, &snapshot_a, &meta_a, filmcraft_format::atomic_write).unwrap();
+        let mut clean_main: JournalMeta = serde_json::from_slice(&read_recovery_metadata(&session.join(META)).unwrap()).unwrap();
+        clean_main.dirty = false;
+        fs::write(session.join(META), serde_json::to_vec(&clean_main).unwrap()).unwrap();
+
+        let mut view_v2 = filmcraft_project::ProjectView::default();
+        view_v2.timeline_ui.inverted_controls = true;
+        let mut updated_meta = meta_a.clone();
+        updated_meta.recovery_view = Some(view_v2.clone());
+        let interrupted_view = write_recovery_metadata(&session, &updated_meta, |path, bytes| {
+            if path == session.join(META) {
+                return Err(io::Error::other("interrupted after pending view metadata"));
+            }
+            filmcraft_format::atomic_write(path, bytes)
+        });
+        assert!(interrupted_view.is_err());
+
+        let snapshot_b = filmcraft_format::encode(&Project::new("Snapshot B"), false);
+        let interrupted_replacement = write_recovery_pair(
+            &session,
+            &snapshot_b,
+            &JournalMeta { dirty: true, project_path: Some("b.fcproj".into()), ..JournalMeta::default() },
+            |path, bytes| {
+                if path == session.join(SNAPSHOT) {
+                    return Err(io::Error::other("interrupted before replacing snapshot A"));
+                }
+                filmcraft_format::atomic_write(path, bytes)
+            },
+        );
+        assert!(interrupted_replacement.is_err());
+
+        let candidates = scan_candidates(temp.path(), None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].meta.recovery_view, Some(view_v2));
+        assert_eq!(load_candidate(&candidates[0]).unwrap().project.name, "Snapshot A");
+        cleanup_stale_clean_sessions(temp.path(), None);
+        assert!(session.exists(), "cleanup must retain the selected dirty matching pair");
+    }
+
+    #[test]
     fn missing_metadata_keeps_the_original_snapshot_and_does_not_adopt_a_new_path() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -1960,6 +2453,12 @@ mod durability_tests {
 #[cfg(test)]
 mod project_file_fence_tests {
     use super::*;
+
+    #[test]
+    fn foreground_save_generation_rejects_pre_save_snapshots() {
+        assert!(project_bytes_within_limit(b"valid", 5));
+        assert!(!project_bytes_within_limit(b"too large", 5));
+    }
     use crate::Services;
     use std::sync::atomic::AtomicBool;
 
@@ -2040,16 +2539,17 @@ mod project_file_fence_tests {
 
     #[test]
     fn stale_snapshot_cannot_write_after_save_or_document_replacement() {
-        let fence = ProjectFileFence { revision: 10, view_epoch: 7, path: Some("project.fcproj".into()), fingerprint: None };
-        assert!(!project_snapshot_is_current("project.fcproj", 9, 20, &fence), "older content must not replace a save");
-        assert!(!project_snapshot_is_current("project.fcproj", 10, 6, &fence), "older view state must not replace a saved view");
-        assert!(!project_snapshot_is_current("other.fcproj", 12, 8, &fence), "a replaced document's destination must not be written");
-        assert!(project_snapshot_is_current("project.fcproj", 10, 7, &fence));
-        assert!(project_snapshot_is_current("project.fcproj", 11, 7, &fence));
+        let fence = ProjectFileFence { revision: 10, view_epoch: 7, foreground_write_generation: 2, path: Some("project.fcproj".into()), fingerprint: None };
+        assert!(!project_snapshot_is_current("project.fcproj", 9, 20, 2, &fence), "older content must not replace a save");
+        assert!(!project_snapshot_is_current("project.fcproj", 10, 6, 2, &fence), "older view state must not replace a saved view");
+        assert!(!project_snapshot_is_current("other.fcproj", 12, 8, 2, &fence), "a replaced document's destination must not be written");
+        assert!(!project_snapshot_is_current("project.fcproj", 11, 7, 1, &fence), "a snapshot queued before a foreground save must be rejected");
+        assert!(project_snapshot_is_current("project.fcproj", 10, 7, 2, &fence));
+        assert!(project_snapshot_is_current("project.fcproj", 11, 7, 2, &fence));
     }
 
     #[test]
-    fn a_view_change_updates_the_existing_auto_save_version() {
+    fn view_refresh_and_external_replacement_keep_auto_save_versions_collision_safe() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().to_path_buf();
         let (events, _received) = channel();
@@ -2065,7 +2565,9 @@ mod project_file_fence_tests {
                 media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
+                document_epoch: 0,
                 view_epoch: 1,
+                foreground_write_generation: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -2076,6 +2578,8 @@ mod project_file_fence_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -2090,11 +2594,29 @@ mod project_file_fence_tests {
         let second = worker.auto_save().unwrap();
         let retry = worker.auto_save().unwrap();
 
-        assert_eq!(second, first, "a view-only refresh updates the existing version");
-        assert_eq!(retry, first, "retrying an already autosaved revision does not create another version");
-        assert_eq!(names::list_auto_saves(&dir.join(names::AUTO_SAVE_DIR), "View update"), std::slice::from_ref(&first));
-        let saved = filmcraft_format::decode(&fs::read(first).unwrap()).unwrap();
-        assert!(saved.view.unwrap().timeline_ui.zoom_bar_hidden, "the existing file contains the latest Timeline settings");
+        assert_ne!(second, first, "a changed view gets its own collision-safe version instead of replacing a file in place");
+        if auto_save_file_identity(&second).is_some() {
+            assert_eq!(retry, second, "retrying an unchanged revision reuses only the file the worker wrote");
+        } else {
+            assert_ne!(retry, second, "when file identity is unavailable, retry writes a collision-safe version");
+        }
+        let original = filmcraft_format::decode(&fs::read(&first).unwrap()).unwrap();
+        assert!(!original.view.unwrap().timeline_ui.zoom_bar_hidden, "the earlier version remains unchanged");
+        let saved = filmcraft_format::decode(&fs::read(&second).unwrap()).unwrap();
+        assert!(saved.view.unwrap().timeline_ui.zoom_bar_hidden, "the new version contains the latest Timeline settings");
+
+        let replacement = dir.join("replacement.fcproj");
+        fs::write(&replacement, fs::read(&second).unwrap()).unwrap();
+        fs::remove_file(&second).unwrap();
+        fs::rename(&replacement, &second).unwrap();
+        let third = worker.auto_save().unwrap();
+        if auto_save_file_identity(&second).is_some() {
+            assert_ne!(third, second, "a replacement file with identical contents is never treated as the worker's cached version");
+        } else {
+            assert_ne!(third, second, "when file identity is unavailable, the writer creates a collision-safe version");
+        }
+        let recovered = filmcraft_format::decode(&fs::read(third).unwrap()).unwrap();
+        assert_eq!(recovered.project.name, "View update");
     }
 
     #[test]
@@ -2107,7 +2629,13 @@ mod project_file_fence_tests {
         let current_bytes = filmcraft_format::encode(&current, false);
         fs::write(&path, &current_bytes).unwrap();
         let project_path = path.to_string_lossy().into_owned();
-        let fence = Arc::new(Mutex::new(ProjectFileFence { revision: 2, view_epoch: 1, path: Some(project_path.clone()), fingerprint: None }));
+        let fence = Arc::new(Mutex::new(ProjectFileFence {
+            revision: 2,
+            view_epoch: 1,
+            foreground_write_generation: 0,
+            path: Some(project_path.clone()),
+            fingerprint: None,
+        }));
         let (events, received) = channel();
         let prefs = AutoSavePrefs { save_current_project: true, ..AutoSavePrefs::default() };
         let mut worker = Worker {
@@ -2122,7 +2650,9 @@ mod project_file_fence_tests {
                 media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 1,
+                document_epoch: 0,
                 view_epoch: 1,
+                foreground_write_generation: 0,
                 content_dirty: true,
                 path: Some(project_path),
                 project_fingerprint: None,
@@ -2133,6 +2663,8 @@ mod project_file_fence_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),

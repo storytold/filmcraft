@@ -271,15 +271,32 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if id == "edit.selectAll" && (crate::panels::graphics::select_all_edited_text(app) || crate::panels::effect_controls::select_all_keyframes(app)) {
         return Ok(Value::Null);
     }
-    // Insert / Overwrite of a first clip that doesn't match the empty sequence: the Clip Mismatch Warning asks first
-    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::clip_mismatch::ask(app, id, &params) {
+    // Insert / Overwrite of a first clip that doesn't match the empty sequence: the Clip Mismatch
+    // Warning asks first, from a menu (`engine.execute` keeps the sequence settings, #1540)
+    if !app.engine_call && matches!(id, "source.insert" | "source.overwrite") && crate::panels::clip_mismatch::ask(app, id, &params) {
         return Ok(json!({"dialog": "clipMismatch"}));
+    }
+    // From a menu, a shortcut or `ui.menu.invoke`, a command without parameters opens the dialog
+    // that asks for them. An agent using `engine.execute` cannot see or close a dialog, so it runs
+    // the command with the given parameters. Sequence Settings answers with the settings instead.
+    if app.engine_call && id == "sequence.settings" && (params.is_null() || params.as_object().is_some_and(|m| m.is_empty())) {
+        filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+        let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
+        return Ok(json!({"settings": seq["settings"]}));
     }
     // New Item and File ▸ New make their item in the bin the Project panel shows (the dialogs of
     // Sequence and Color Matte take it when they open); a `bin` of the caller wins, null included
     // (the engine's root)
-    if matches!(id, "file.newAdjustmentLayer" | "file.newBarsAndTone" | "file.newBlackVideo" | "file.newCountingLeader" | "file.newTransparentVideo")
-        && params.get("bin").is_none()
+    if matches!(
+        id,
+        "file.newAdjustmentLayer"
+            | "file.newBarsAndTone"
+            | "file.newBlackVideo"
+            | "file.newCountingLeader"
+            | "file.newTransparentVideo"
+            | "file.importFromMediaBrowser"
+            | "mediaBrowser.import"
+    ) && params.get("bin").is_none()
         && let Some(bin) = crate::panels::project::shown_bin(app)
         && let Some(object) = params.as_object_mut()
     {
@@ -378,14 +395,26 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         return r;
     }
-    if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, true) {
+    if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, !app.engine_call) {
         return r;
     }
-    if matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert" | "app.quit") {
-        crate::panels::timeline::flush_pending_zoombar_view_change(app, ctx);
+    if matches!(
+        id,
+        "file.closeProject"
+            | "file.closeAllProjects"
+            | "file.open"
+            | "file.revert"
+            | "file.newProject"
+            | "file.newProjectFromTemplate"
+            | "file.openDemoProject"
+            | "app.quit"
+    ) {
+        crate::panels::timeline::flush_pending_zoombar_view_change_before_document_replacement(app, ctx);
         app.sync_timeline_view();
     }
-    if let Some(r) = crate::panels::clip_dialogs::route(app, id, &params) {
+    if !app.engine_call
+        && let Some(r) = crate::panels::clip_dialogs::route(app, id, &params)
+    {
         return r;
     }
     if let Some(r) = crate::panels::misc::route_history(app, ctx, id, &params) {
@@ -403,13 +432,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         return r;
     }
-    if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, true) {
+    if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, !app.engine_call) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
         return r;
     }
-    if let Some(r) = crate::panels::media_dialogs::route(app, id, &params) {
+    if let Some(r) = crate::panels::media_dialogs::route(app, id, &params, !app.engine_call) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
@@ -635,7 +664,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         // Sequence Settings… from the menu opens the dialog; with params the engine command applies
         // them directly.
-        "sequence.settings" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "sequence.settings" if params.as_object().is_none_or(|m| m.is_empty()) && !app.engine_call => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             crate::panels::sequence_settings::open(app);
             return Ok(json!({"dialog": "sequenceSettings"}));
@@ -725,7 +754,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         || (id == "graphics.newFromFile" && params.get("path").is_none())
         || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none())
     {
-        return app.file_dialog(id, &params);
+        return app.file_dialog(Some(ctx), id, &params);
     }
     // Stepping a frame or jumping to an edit point parks the playhead: playback stops, then the
     // step lands on its frame, as in Premiere Pro (#4655). Left running, the playback clock would
@@ -1739,7 +1768,7 @@ mod tests {
         app.session.state.timeline_views.insert(active, shown);
         app.session.saved_view_epoch = app.session.view_epoch;
         let ctx = egui::Context::default();
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), app.session.document_epoch));
 
         let result = invoke_command(&mut app, &ctx, "file.closeProject", json!({}));
 
