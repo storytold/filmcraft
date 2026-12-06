@@ -16,7 +16,6 @@ use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
 use craft_theme::Mode;
 use craft_ui::InstallSpec;
-use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_ui::runtime::env::SystemReader;
@@ -55,7 +54,7 @@ pub fn install(ctx: &Context, app_id: &str) -> Result<(), craft_ui::InstallError
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
         .app_id(app_id);
-    embed::install(ctx, spec, &UiFonts::new(&I18nScripts)).map(drop)
+    embed::install(ctx, spec, &crate::ui_fonts()).map(drop)
 }
 
 /// Installs the runtime with no window services: the web shell, and every test harness that runs the app's UI.
@@ -67,7 +66,7 @@ pub fn install_headless(ctx: &Context) {
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft_window::system::FakeSystem`.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
-    match embed::install(ctx, InstallSpec::new(ShellInfo::default(), system), &UiFonts::new(&I18nScripts)) {
+    match embed::install(ctx, InstallSpec::new(ShellInfo::default(), system), &crate::ui_fonts()) {
         Ok(_) | Err(craft_ui::InstallError::AlreadyInstalled) => {}
         Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
     }

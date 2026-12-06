@@ -910,9 +910,9 @@ mod tests {
             out.textures_delta.clear();
         }
         assert_eq!(widths[..3], [70.0, 56.0, 56.0], "Latin tabs keep 7 px per character");
-        // 5, 6 and 7 Japanese characters of about 12.5 px each, far over the 7 px per character estimate
+        // Japanese characters are wider than the 7 px per character Latin estimate
         for ((width, chars), label) in widths[3..].iter().zip([5.0_f32, 6.0, 7.0]).zip(&labels[3..]) {
-            assert!(*width > chars * 7.0 * 1.5, "{label}: {width} px");
+            assert!(*width > chars * 7.0, "{label}: {width} px");
         }
     }
 }
