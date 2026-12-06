@@ -653,6 +653,28 @@ fn opening_presets_folder_scans_the_library() {
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with(name)), "{:?}", d.ids("effects.preset."));
 }
 
+/// A folder of presets (a `Folder ▸ Name` preset) is keyed `effects.presetFolder.Presets/<path>`, apart from the
+/// Effects folders, and opens to its presets.
+#[test]
+fn a_preset_folder_keeps_its_own_key() {
+    let data = tempfile::tempdir().unwrap();
+    let mut session = demo_session();
+    session.presets.set_dir(data.path());
+    let library = session.presets.library_dir().unwrap();
+    let mut preset = serde_json::to_value(&session.presets.all()[0]).unwrap();
+    preset["name"] = json!("Wedding ▸ Warm Glow");
+    let file = json!({"format": "filmcraft.effect-presets", "version": 1, "presets": [preset]});
+    std::fs::write(library.join("wedding.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+    let mut d = Driver::with(session);
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.frames(3);
+    d.click("effects.folder.Presets");
+    assert!(d.has("effects.presetFolder.Presets/Wedding"), "{:?}", d.ids("effects."));
+    assert!(!d.has("effects.folder.Presets/Wedding"));
+    d.click("effects.presetFolder.Presets/Wedding");
+    assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with("Warm Glow")), "{:?}", d.ids("effects.preset."));
+}
+
 /// #3669: opening a clip in the Source monitor must also focus it, so Space plays that clip.
 #[test]
 fn opening_a_clip_in_source_focuses_it_so_space_plays_it() {

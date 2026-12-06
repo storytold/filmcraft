@@ -44,6 +44,8 @@ impl Row {
     }
     fn automation_key(&self) -> String {
         match &self.kind {
+            // a folder inside Presets (`Presets/<path>`) keeps its own key; Presets itself is a top folder
+            RowKind::Folder(key, true) if key.starts_with("Presets/") => format!("effects.presetFolder.{key}"),
             RowKind::Folder(key, _) => format!("effects.folder.{key}"),
             RowKind::Effect(key) => format!("effects.item.{key}"),
             RowKind::Preset(key) => format!("effects.preset.{key}"),
