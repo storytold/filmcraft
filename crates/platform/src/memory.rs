@@ -21,6 +21,28 @@ pub fn total_physical_memory() -> Option<u64> {
     None
 }
 
+/// Physical memory currently available for new work, in bytes (Linux: `MemAvailable` in
+/// `/proc/meminfo`). `None` on other targets, for the same reason as [`total_physical_memory`].
+#[cfg(target_os = "linux")]
+pub fn available_physical_memory() -> Option<u64> {
+    meminfo_bytes(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn available_physical_memory() -> Option<u64> {
+    None
+}
+
+/// The `field` (e.g. `MemAvailable:`) of a `/proc/meminfo` text, in bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn meminfo_bytes(content: &str, field: &str) -> Option<u64> {
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kb| kb.saturating_mul(1024))
+}
+
 /// Compute a recommended GOP frame cache budget (in bytes) scaled to total physical RAM.
 ///
 /// Default base budget is 1 GiB (`filmcraft_codecs::FRAME_BUDGET`).
@@ -48,6 +70,14 @@ pub fn default_frame_budget_for_ram(total_bytes: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meminfo_fields_are_read_in_bytes() {
+        let text = "MemTotal:       32768000 kB\nMemFree:         1000 kB\nMemAvailable:   16384000 kB\n";
+        assert_eq!(meminfo_bytes(text, "MemAvailable:"), Some(16_384_000 * 1024));
+        assert_eq!(meminfo_bytes(text, "SwapTotal:"), None);
+        assert_eq!(meminfo_bytes("MemAvailable: lots kB", "MemAvailable:"), None);
+    }
 
     #[test]
     fn ram_scaled_budget_calculations() {

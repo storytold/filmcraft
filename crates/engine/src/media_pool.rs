@@ -56,9 +56,15 @@ struct CachedSource {
     reopened_for: Option<RawSettings>,
 }
 
+struct CachedProxy {
+    key: String,
+    source: SharedSource,
+    audio_from_original: bool,
+}
+
 pub struct MediaPool {
     sources: RwLock<HashMap<ItemId, CachedSource>>,
-    proxies: RwLock<HashMap<ItemId, (String, SharedSource)>>,
+    proxies: RwLock<HashMap<ItemId, CachedProxy>>,
     offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
@@ -264,6 +270,13 @@ impl MediaPool {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).get(&item).map(|cached| cached.source.clone())
     }
 
+    /// The proxy path supplying audio to an already resolved source, if it is the source actually read.
+    pub(crate) fn proxy_audio_path(&self, item: ItemId, source: &SharedSource) -> Option<String> {
+        self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item).and_then(|cached| {
+            (!cached.audio_from_original && Arc::ptr_eq(&cached.source, source)).then(|| cached.key.strip_prefix("proxy:").map(str::to_owned)).flatten()
+        })
+    }
+
     /// Sources opened so far (originals and proxies; `perf.stats`).
     pub fn open_sources(&self) -> usize {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).len() + self.proxies.read().unwrap_or_else(PoisonError::into_inner).len()
@@ -467,10 +480,10 @@ impl MediaPool {
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
         let key = format!("proxy:{path}");
-        if let Some((k, s)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
-            && *k == key
+        if let Some(cached) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+            && cached.key == key
         {
-            return Some(s.clone());
+            return Some(cached.source.clone());
         }
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)) {
             Ok(s) => {
@@ -486,8 +499,9 @@ impl MediaPool {
                 } else {
                     None
                 };
+                let audio_from_original = audio_from.is_some();
                 let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
-                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone()));
+                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, CachedProxy { key, source: src.clone(), audio_from_original });
                 Some(src)
             }
             Err(e) => {
@@ -621,6 +635,9 @@ impl SlateSource {
 impl MediaSource for SlateSource {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+    fn is_offline_slate(&self) -> bool {
+        true
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
@@ -811,6 +828,9 @@ impl MediaSource for ProxySource {
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio(start, frames, sample_rate)
+    }
+    fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+        self.audio_from.as_ref().unwrap_or(&self.proxy).audio_info()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio_stream(stream, start, frames, sample_rate)
