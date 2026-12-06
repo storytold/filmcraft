@@ -124,6 +124,37 @@ fn export_mode_settings_and_summary() {
     d.snapshot("export-mode");
 }
 
+thread_local! {
+    /// Whether this test thread has a hardware H.264 encoder that takes constant QP.
+    static H264_CQP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn a_control_change_that_takes_constant_qp_away_leaves_a_mode_the_export_takes() {
+    use filmcraft_engine::export::{BitrateMode, Format, H264Profile, HardwareEncoding};
+    H264_CQP.with(|on| on.set(true));
+    filmcraft_engine::export::register_cqp_probe(Format::H264, || H264_CQP.with(std::cell::Cell::get));
+    let mut d = Driver::new("cqp");
+    d.ok("ui.set", json!({"mode": "export"}));
+    for control in ["export.video.maxQuality", "export.video.hardwareEncoding", "export.video.intraOnly"] {
+        let s = &mut d.app().ui.export.settings;
+        s.format = Format::H264;
+        s.h264_profile = H264Profile::High;
+        s.h264_intra_only = false;
+        s.hardware_encoding = HardwareEncoding::Auto;
+        s.bitrate_mode = BitrateMode::Cqp;
+        d.frames(4);
+        d.click(control);
+        let mode = d.app().ui.export.settings.bitrate_mode;
+        if control == "export.video.maxQuality" {
+            assert_eq!(mode, BitrateMode::Cqp, "a change that keeps constant QP on offer keeps it");
+        } else {
+            assert_ne!(mode, BitrateMode::Cqp, "{control} takes constant QP away");
+            assert!(d.app().ui.export.settings.validate().is_ok(), "{control}: {:?}", d.app().ui.export.settings.validate());
+        }
+    }
+}
+
 #[test]
 fn a_format_shows_its_own_video_and_audio_rows() {
     let mut d = Driver::new("format-rows");
