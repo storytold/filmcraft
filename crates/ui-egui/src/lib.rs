@@ -423,6 +423,8 @@ pub struct FilmcraftApp {
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
+    /// Jobs already queued when crossing the Export boundary cannot start preview playback.
+    preview_playback_after_job: u64,
     /// The status bar's running-job text as last shown.
     job_text: Option<panels::JobText>,
     /// Running jobs' texts in the export queue and the Progress panel as last shown.

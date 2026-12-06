@@ -694,11 +694,11 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(json!({"zoom": zoom}));
         }
         "mode.import" => {
-            app.ui.mode = Mode::Import;
+            app.set_mode(Mode::Import);
             return Ok(Value::Null);
         }
         "mode.edit" => {
-            app.ui.mode = Mode::Edit;
+            app.set_mode(Mode::Edit);
             return Ok(Value::Null);
         }
         "mode.export" => {

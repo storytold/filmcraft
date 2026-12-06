@@ -10,9 +10,13 @@ impl FilmcraftApp {
 
     /// Finish editing/recording transport before entering read-only Export preview.
     pub(crate) fn set_mode(&mut self, mode: state::Mode) {
-        if mode == state::Mode::Export && self.ui.mode != mode {
-            self.stop();
-            self.stop_source();
+        if self.ui.mode != mode && (mode == state::Mode::Export || self.ui.mode == state::Mode::Export) {
+            self.watched_render = None;
+            self.preview_playback_after_job = self.session.jobs.last().map_or(0, |job| job.id);
+            if mode == state::Mode::Export {
+                self.stop();
+                self.stop_source();
+            }
         }
         self.ui.mode = mode;
     }
@@ -394,6 +398,75 @@ mod export_recording_tests {
         assert_eq!(serde_json::to_value(&app.session.project).unwrap(), before);
         assert_eq!(app.session.undo_mark(), undo);
         assert_eq!(app.session.revision, revision);
+    }
+
+    #[test]
+    fn switching_to_export_and_back_pauses_editing_at_the_current_frame() {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session);
+        app.audio = None;
+        app.ui.mode = state::Mode::Edit;
+        let position = app.session.sequence_rate().tick_of(17);
+        app.session.set_playhead(position);
+        app.play(1.0);
+        assert!(app.playback.playing);
+
+        let ctx = egui::Context::default();
+        crate::menus::invoke(&mut app, &ctx, "mode.export", json!({})).unwrap();
+        assert_eq!(app.ui.mode, state::Mode::Export);
+        assert!(!app.playback.playing);
+        assert_eq!(app.session.playhead(), position);
+
+        crate::menus::invoke(&mut app, &ctx, "mode.edit", json!({})).unwrap();
+        assert_eq!(app.ui.mode, state::Mode::Edit);
+        assert!(!app.playback.playing);
+        assert_eq!(app.session.playhead(), position);
+    }
+
+    #[test]
+    fn pending_edit_preview_does_not_resume_playback_across_an_export_visit() {
+        use std::sync::{Arc, atomic::Ordering};
+
+        for (queued_in_export, return_to_edit) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut session = Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            let mut app = FilmcraftApp::new(session);
+            app.audio = None;
+            app.ui.mode = state::Mode::Edit;
+            app.ui.play_after_render = true;
+
+            let position = app.session.sequence_rate().tick_of(17);
+            app.session.set_playhead(position);
+            let ctx = egui::Context::default();
+            if queued_in_export {
+                crate::menus::invoke(&mut app, &ctx, "mode.export", json!({})).unwrap();
+            }
+            let progress = Arc::new(filmcraft_engine::export::Progress::default());
+            app.session.jobs.push(filmcraft_engine::Job { id: 1, label: "Rendering previews".into(), progress: progress.clone(), result: Arc::default() });
+            app.poll_jobs(&ctx);
+
+            if !queued_in_export {
+                crate::menus::invoke(&mut app, &ctx, "mode.export", json!({})).unwrap();
+            }
+            app.poll_jobs(&ctx);
+            if return_to_edit {
+                crate::menus::invoke(&mut app, &ctx, "mode.edit", json!({})).unwrap();
+                app.poll_jobs(&ctx);
+            }
+            progress.finished.store(true, Ordering::Relaxed);
+            app.poll_jobs(&ctx);
+            assert!(!app.playback.playing, "preview completion restarted playback");
+            assert_eq!(app.session.playhead(), position);
+
+            crate::menus::invoke(&mut app, &ctx, "mode.edit", json!({})).unwrap();
+            let next_progress = Arc::new(filmcraft_engine::export::Progress::default());
+            app.session.jobs.push(filmcraft_engine::Job { id: 2, label: "Rendering previews".into(), progress: next_progress.clone(), result: Arc::default() });
+            app.poll_jobs(&ctx);
+            next_progress.finished.store(true, Ordering::Relaxed);
+            app.poll_jobs(&ctx);
+            assert!(app.playback.playing, "a new preview started in Edit still plays on completion");
+        }
     }
 
     #[test]
