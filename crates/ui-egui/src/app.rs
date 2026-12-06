@@ -70,6 +70,8 @@ impl FilmcraftApp {
             control_rx: None,
             control_notice: None,
             control_status: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: Default::default(),
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft_ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
@@ -85,6 +87,7 @@ impl FilmcraftApp {
             synthetic_pending_step: None,
             synthetic_step_offered: false,
             synthetic_modifiers_offered: false,
+            synthetic_pass: false,
             pasted_image: None,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
@@ -494,7 +497,7 @@ impl eframe::App for FilmcraftApp {
             raw_input.focused = true;
         }
         if self.synthetic_pending_step.is_none() && !self.synthetic.is_empty() {
-            // Pointer events go one per frame so egui sees press â†’ moves â†’ release as a real drag
+            // Pointer events go one per frame so egui sees press Ã¢â€ â€™ moves Ã¢â€ â€™ release as a real drag
             // (all in one frame reads as a click); key/text runs go together up to a key release.
             let pointer = |e: &egui::Event| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. });
             let n = if pointer(&self.synthetic[0]) {
