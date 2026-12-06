@@ -114,7 +114,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let build_info = info.clone();
     let form = HostedParamDialog::command(ctx, key, fields, move |fields| {
         let rows = params_for(cmd, &build_info, fields);
-        let dialog = ParamDialog::command(key, title, rows).ok_label(ok.into()).values(Bind::bound(fields));
+        let dialog =
+            ParamDialog::command(key, title, rows).ok_label(ok.into()).values(Bind::bound(fields)).shaped(command_forms::width(command_forms::MENU_DIALOG));
         if cmd == "edit.find" { dialog.cancel_label(tl!("Done").into()) } else { dialog }
     });
     Some(command_forms::open(app, ctx, form, Box::new(MenuForm { command: cmd, carried: values })))

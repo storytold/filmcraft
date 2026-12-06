@@ -158,6 +158,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             ])
             .ok_label(ok.into())
             .values(Bind::bound(fields))
+            .shaped(command_forms::width(command_forms::MENU_DIALOG))
     })
     .tab(tab);
     command_forms::open(app, ctx, form, Box::new(ProjectSettingsForm { ingest: original_ingest }))
