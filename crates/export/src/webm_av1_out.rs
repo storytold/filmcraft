@@ -63,7 +63,16 @@ pub(crate) fn export_webm_av1(job: WebmAv1Job<'_>) -> Result<(u64, u64)> {
     let mut audio_out = if settings.include_audio {
         let mut audio_settings = settings.clone();
         audio_settings.audio.sample_rate = Some(OPUS_RATE);
-        AudioOut::new(project, seq, &audio_settings, range).ok().filter(|a| a.remaining() > 0)
+        if audio_settings.audio.channels > 2 {
+            audio_settings.audio.channels = 2;
+        }
+        let mut out = AudioOut::new(project, seq, &audio_settings, range).ok().filter(|a| a.remaining() > 0);
+        if let Some(ref mut a) = out {
+            let cancelled = || progress.cancel.load(Ordering::Relaxed);
+            a.measure(&audio_settings, sources, &cancelled)?;
+            *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
+        }
+        out
     } else {
         None
     };

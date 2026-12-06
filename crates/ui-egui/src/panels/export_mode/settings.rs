@@ -349,7 +349,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::WebmAv1)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
@@ -740,7 +740,7 @@ fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
         }
     }
     row(ui, t, tl!("Audio Format"), |ui| {
-        let fixed = audio_only || s.format.is_mxf();
+        let fixed = audio_only || s.format.is_mxf() || s.format == Format::WebmAv1;
         let cur = match s.audio_codec() {
             AudioCodec::Aac => "AAC",
             AudioCodec::Mp3 => "MP3",
@@ -761,11 +761,15 @@ fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
         }
     });
     row(ui, t, tl!("Sample Rate"), |ui| {
-        let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
-        let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
-        let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
-        if let Some(i) = combo(ui, reg, "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, 180.0) {
-            s.audio.sample_rate = rates[i];
+        if s.format == Format::WebmAv1 {
+            ui.label("48000 Hz");
+        } else {
+            let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
+            let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
+            let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
+            if let Some(i) = combo(ui, reg, "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, 180.0) {
+                s.audio.sample_rate = rates[i];
+            }
         }
     });
     row(ui, t, tl!("Channels"), |ui| {
