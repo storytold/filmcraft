@@ -8,7 +8,7 @@
 //! - `engine.commands`: list engine commands; `ui.menu.list`: menu tree with enablement
 //! - `ui.inspect`: UI state + every registered widget (`elements`: id, label, rect)
 //! - `ui.elements {prefix?}`: registered widgets (optionally filtered by id prefix)
-//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll,positionIndicator}, timelineSettings?:{smoothAnimations,maxZoomLevel,zoomBarHidden}}`
+//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll}}`
 //! - `ui.panel.show {panel}` / `ui.panel.close {panel}`
 //! - `ui.set {tts: {voice, pitch, pace, text…}}`: patch the Text to Speech panel draft
 //! - `ui.click {id | x,y, button?, count?, modifiers?}` / `ui.move {x,y}` / `ui.scroll {x,y,dx,dy}`
@@ -128,6 +128,13 @@ fn point(app: &FilmcraftApp, p: &Value) -> Result<egui::Pos2, String> {
 }
 
 fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outcome {
+    if let Err(e) = validate_timeline_patch(p) {
+        return err(e);
+    }
+    let next_timeline_settings = match timeline_settings_patch(app, p) {
+        Ok(settings) => settings,
+        Err(e) => return err(e),
+    };
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     // Text to Speech panel draft (voice, pitch, pace, text…), merged into the current one
     if let Some(patch) = p.get("tts") {
@@ -181,14 +188,20 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
     let explicit_view =
         timeline.is_some_and(|tl| ["pps", "scroll", "videoTrackHeight", "audioTrackHeight"].iter().any(|key| tl.get(*key).and_then(Value::as_f64).is_some()));
     let explicit_zoom_or_scroll = timeline.is_some_and(|tl| ["pps", "scroll"].iter().any(|key| tl.get(*key).and_then(Value::as_f64).is_some()));
-    if let Err(e) = set_timeline(app, p) {
-        return err(e);
+    if explicit_view {
+        app.prepare_timeline_view_for_control_edit();
     }
-    if let Err(e) = set_timeline_settings(app, ctx, p) {
+    if let Err(e) = set_timeline(app, p) {
         return err(e);
     }
     if explicit_view {
         app.explicit_timeline_view_edit(app.ui.timeline.fit_pending && !explicit_zoom_or_scroll);
+    }
+    if let Some(settings) = next_timeline_settings
+        && settings != app.session.state.timeline_ui
+    {
+        app.session.state.timeline_ui = settings;
+        app.session.project_view_changed();
     }
     if let Some(q) = s("effectsSearch") {
         app.ui.effects_search = q.to_string();
@@ -273,21 +286,12 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
 /// and the thumbnail mode.
 fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let Some(tl) = p.get("timeline") else { return Ok(()) };
-    // Validate every fallible field before changing any state. A bad thumbnail name must not
-    // leave the other requested view fields applied without their persistence notification.
-    for field in ["videoTrackHeight", "audioTrackHeight"] {
-        if let Some(value) = tl.get(field).and_then(Value::as_f64)
-            && (!value.is_finite() || !(8.0..=600.0).contains(&value))
-        {
-            return Err(format!("timeline.{field} must be a finite number between 8 and 600"));
-        }
-    }
+    validate_timeline_patch(p)?;
     let thumbnails = match tl.get("thumbnails").and_then(Value::as_str) {
         Some(m) if m.eq_ignore_ascii_case("off") => Some(None),
         Some(m) => Some(Some(ThumbnailMode::from_name(m).ok_or_else(|| format!("unknown thumbnail mode `{m}` (off, head, headAndTail, continuous)"))?)),
         None => None,
     };
-    let previous_position_indicator = app.session.state.timeline_ui.show_position_indicator;
     if let Some(v) = tl.get("pps").and_then(Value::as_f64) {
         app.ui.timeline.target_pps = v;
     }
@@ -318,53 +322,42 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
             app.ui.timeline.show_thumbnails = false;
         }
     }
-    if let Some(show) = tl.get("positionIndicator").and_then(Value::as_bool) {
-        app.session.state.timeline_ui.show_position_indicator = show;
-    }
-    if app.session.state.timeline_ui.show_position_indicator != previous_position_indicator {
-        app.session.project_view_changed();
-    }
     Ok(())
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct TimelineSettingsPatch {
-    #[serde(rename = "smoothAnimations")]
-    smooth_animations: Option<bool>,
-    #[serde(rename = "maxZoomLevel")]
-    max_zoom_level: Option<f64>,
-    #[serde(rename = "zoomBarHidden")]
-    zoom_bar_hidden: Option<bool>,
+fn validate_timeline_patch(p: &Value) -> Result<(), String> {
+    let Some(tl) = p.get("timeline") else { return Ok(()) };
+    // Validate every fallible field before changing either Timeline state section.
+    for field in ["videoTrackHeight", "audioTrackHeight"] {
+        if let Some(value) = tl.get(field).and_then(Value::as_f64)
+            && (!value.is_finite() || !(8.0..=600.0).contains(&value))
+        {
+            return Err(format!("timeline.{field} must be a finite number between 8 and 600"));
+        }
+    }
+    let thumbnails = match tl.get("thumbnails").and_then(Value::as_str) {
+        Some(m) if m.eq_ignore_ascii_case("off") => Some(None),
+        Some(m) => Some(Some(ThumbnailMode::from_name(m).ok_or_else(|| format!("unknown thumbnail mode `{m}` (off, head, headAndTail, continuous)"))?)),
+        None => None,
+    };
+    let _ = thumbnails;
+    Ok(())
 }
 
-/// Apply project-scoped Timeline settings that automation can also change through the controls.
-fn set_timeline_settings(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
-    let Some(value) = p.get("timelineSettings") else { return Ok(()) };
-    let patch: TimelineSettingsPatch = serde_json::from_value(value.clone()).map_err(|e| format!("timelineSettings: {e}"))?;
-    if let Some(seconds) = patch.max_zoom_level
-        && (!seconds.is_finite() || !(0.05..=3.0).contains(&seconds))
-    {
-        return Err("timelineSettings.maxZoomLevel must be a finite number between 0.05 and 3 seconds".into());
+fn timeline_settings_patch(app: &FilmcraftApp, p: &Value) -> Result<Option<filmcraft_project::TimelineUiSettings>, String> {
+    let Some(settings) = p.get("timelineSettings") else { return Ok(None) };
+    let Some(max_zoom) = settings.get("maxZoomLevel") else {
+        return Err("timelineSettings.maxZoomLevel is required".into());
+    };
+    let max_zoom = max_zoom.as_f64().ok_or("timelineSettings.maxZoomLevel must be a number")?;
+    if !max_zoom.is_finite() || !(0.05..=3.0).contains(&max_zoom) {
+        return Err("timelineSettings.maxZoomLevel must be between 0.05 and 3 seconds".into());
     }
-
-    let before = app.session.state.timeline_ui.clone();
-    if let Some(smooth) = patch.smooth_animations {
-        app.session.state.timeline_ui.smooth_animations = smooth;
-    }
-    if let Some(seconds) = patch.max_zoom_level {
-        app.session.state.timeline_ui.max_zoom_seconds = seconds;
-        app.session.state.timeline_ui.max_zoom_last_custom = seconds;
-        app.session.state.timeline_ui.max_zoom_custom = true;
-    }
-    let hidden_changed = patch.zoom_bar_hidden.is_some_and(|hidden| hidden != before.zoom_bar_hidden);
-    if let Some(hidden) = patch.zoom_bar_hidden {
-        crate::panels::timeline::set_zoombar_hidden(app, ctx, hidden);
-    }
-    if app.session.state.timeline_ui != before && !hidden_changed {
-        app.session.project_view_changed();
-    }
-    Ok(())
+    let mut updated = app.session.state.timeline_ui.clone();
+    updated.max_zoom_seconds = max_zoom;
+    updated.max_zoom_custom = true;
+    updated.max_zoom_last_custom = max_zoom;
+    Ok(Some(updated.checked()))
 }
 
 /// The `gfxEdit` part of a `ui.set` payload: which layer the Type tool edits. Resolves that
@@ -714,6 +707,9 @@ fn merge(v: &mut Value, patch: &Value) {
 /// Read-only JSON snapshot; focus and element counts come from the current accepted registry pass.
 pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     let size = ctx.content_rect().size();
+    let pointer_hover_pos = ctx.input(|input| input.pointer.hover_pos());
+    let pointer_press_origin = ctx.input(|input| input.pointer.press_origin());
+    let (primary_down, shift_down) = ctx.input(|input| (input.pointer.primary_down(), input.modifiers.shift));
     let keyboard_focus = ctx.memory(|memory| memory.focused()).map(|id| {
         let elements: Vec<_> = app.auto.all().iter().filter(|element| element.response_id == Some(id)).collect();
         json!({
@@ -729,15 +725,15 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "fps": app.fps,
         "keyboardFocus": keyboard_focus,
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
-            "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
+            "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused),
+            "primaryButtonDown": primary_down, "shiftDown": shift_down},
+        "pointerHoverPos": pointer_hover_pos.map(|p| [p.x, p.y]),
+        "pointerPressOrigin": pointer_press_origin.map(|p| [p.x, p.y]),
+        "timelineSliderDrag": {
+            "zoomBar": matches!(app.tl.drag, Some(crate::panels::timeline::Drag::ZoomBar { .. })),
+            "trackSlider": app.tl.track_slider_dragging},
         "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
         "ui": app.ui,
-        "timelineSettings": {
-            "smoothAnimations": app.session.state.timeline_ui.smooth_animations,
-            "maxZoomLevel": app.session.state.timeline_ui.max_zoom_seconds,
-            "zoomBarHidden": app.session.state.timeline_ui.zoom_bar_hidden,
-            "show_position_indicator": app.session.state.timeline_ui.show_position_indicator,
-        },
         "sourcePlayback": {"playing": app.source_playback.clock.playing, "audioClock": app.source_playback.clock.audio_clock, "playhead": app.session.state.source_playhead.0},
         "playback": {"playing": app.playback.playing, "speed": app.playback.speed, "loop": app.playback.looping, "audioClock": app.playback.audio_clock, "dropped": app.playback.meter.counts().1, "shown": app.playback.meter.counts().0, "preroll": app.playback.preroll.is_some()},
         "playhead": app.session.playhead().0,
@@ -908,6 +904,83 @@ mod input_bounds_tests {
             .expect("hostile control parameters must not panic")
     }
 
+    #[test]
+    fn height_only_control_patch_inherits_the_active_sequence_view_before_first_sync() {
+        let mut app = app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        let active = app.session.state.active_sequence.unwrap();
+        let stored =
+            filmcraft_engine::project::SequenceView { pps: 91.0, scroll: 27.0, v_scroll: 11.0, a_scroll: 13.0, video_track_h: 60.0, audio_track_h: 70.0 };
+        app.session.state.timeline_views.insert(active, stored);
+
+        let result = request(&mut app, "ui.set", json!({"timeline": {"videoTrackHeight": 84.0}}));
+        assert!(matches!(result, Outcome::Done(_)));
+        let saved = app.session.state.timeline_views.get(&active).copied().unwrap();
+        assert_eq!((saved.pps, saved.scroll, saved.v_scroll, saved.a_scroll), (91.0, 27.0, 11.0, 13.0));
+        assert_eq!((saved.video_track_h, saved.audio_track_h), (84.0, 70.0));
+    }
+
+    #[test]
+    fn control_view_patch_keeps_edits_in_a_buffer_owned_by_the_active_document() {
+        let mut app = app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        let active = app.session.state.active_sequence.unwrap();
+        app.timeline_view_of = Some(active);
+        app.timeline_view_document_epoch = app.session.document_epoch;
+        app.ui.timeline.target_pps = 123.0;
+        app.ui.timeline.target_scroll = 45.0;
+
+        app.prepare_timeline_view_for_control_edit();
+        assert_eq!((app.ui.timeline.target_pps, app.ui.timeline.target_scroll), (123.0, 45.0));
+    }
+
+    #[test]
+    fn partial_zoom_patch_after_sequence_switch_uses_the_new_sequence_baseline() {
+        let mut app = app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        app.ui.timeline.target_pps = 200.0;
+        app.ui.timeline.target_scroll = 120.0;
+        app.sync_timeline_view();
+        app.session.execute("file.newSequence", json!({"name": "Unfitted"})).unwrap();
+        let active = app.session.state.active_sequence.unwrap();
+        app.sync_timeline_view();
+        assert!(app.ui.timeline.fit_pending);
+        assert_eq!((app.ui.timeline.target_pps, app.ui.timeline.target_scroll), (40.0, 0.0));
+
+        let result = request(&mut app, "ui.set", json!({"timeline": {"pps": 37.0}}));
+        assert!(matches!(result, Outcome::Done(_)));
+        let stored = app.session.state.timeline_views.get(&active).copied().unwrap();
+        assert_eq!((stored.pps, stored.scroll), (37.0, 0.0));
+
+        let result = request(&mut app, "ui.set", json!({"timeline": {"pps": 49.0, "scroll": 11.0}}));
+        assert!(matches!(result, Outcome::Done(_)));
+        let stored = app.session.state.timeline_views.get(&active).copied().unwrap();
+        assert_eq!((stored.pps, stored.scroll), (49.0, 11.0));
+    }
+
+    #[test]
+    fn partial_view_patch_before_sequence_sync_inherits_the_new_active_sequence() {
+        let mut app = app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        let first = app.session.state.active_sequence.unwrap();
+        app.timeline_view_of = Some(first);
+        app.timeline_view_document_epoch = app.session.document_epoch;
+        app.ui.timeline.target_pps = 200.0;
+        app.ui.timeline.target_scroll = 120.0;
+        app.ui.timeline.video_track_h = 40.0;
+        app.session.execute("file.newSequence", json!({"name": "Second"})).unwrap();
+        let second = app.session.state.active_sequence.unwrap();
+        let stored =
+            filmcraft_engine::project::SequenceView { pps: 91.0, scroll: 27.0, v_scroll: 8.0, a_scroll: 9.0, video_track_h: 60.0, audio_track_h: 70.0 };
+        app.session.state.timeline_views.insert(second, stored);
+
+        let result = request(&mut app, "ui.set", json!({"timeline": {"videoTrackHeight": 84.0}}));
+        assert!(matches!(result, Outcome::Done(_)));
+        let saved = app.session.state.timeline_views.get(&second).copied().unwrap();
+        assert_eq!((saved.pps, saved.scroll, saved.v_scroll, saved.a_scroll), (91.0, 27.0, 8.0, 9.0));
+        assert_eq!((saved.video_track_h, saved.audio_track_h), (84.0, 70.0));
+    }
+
     /// `ui.inspect` reports the control listener's state, so an agent sees a bind failure the
     /// status bar showed only in passing (#3313).
     #[test]
@@ -1025,6 +1098,33 @@ mod input_bounds_tests {
     }
 
     #[test]
+    fn timeline_geometry_and_project_settings_validate_before_either_is_applied() {
+        let mut app = app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        let before_height = app.ui.timeline.video_track_h;
+        let before_zoom = app.session.state.timeline_ui.max_zoom_seconds;
+        let before_epoch = app.session.view_epoch;
+
+        let Outcome::Done(reply) = request(&mut app, "ui.set", json!({"timeline": {"videoTrackHeight": 64.0}, "timelineSettings": {"maxZoomLevel": 3.1}}))
+        else {
+            panic!("an invalid combined patch should return an error")
+        };
+        assert_eq!(reply["ok"], false);
+        assert_eq!(app.ui.timeline.video_track_h, before_height);
+        assert_eq!(app.session.state.timeline_ui.max_zoom_seconds, before_zoom);
+        assert_eq!(app.session.view_epoch, before_epoch);
+
+        let Outcome::Done(reply) = request(&mut app, "ui.set", json!({"timeline": {"videoTrackHeight": 64.0}, "timelineSettings": {"maxZoomLevel": 2.0}}))
+        else {
+            panic!("a valid combined patch should be acknowledged")
+        };
+        assert_eq!(reply["ok"], true);
+        assert_eq!(app.ui.timeline.video_track_h, 64.0);
+        assert_eq!(app.session.state.timeline_ui.max_zoom_seconds, 2.0);
+        assert_ne!(app.session.view_epoch, before_epoch, "both sections use the normal persistence path");
+    }
+
+    #[test]
     fn explicit_timeline_settings_are_saved_before_the_control_reply() {
         let mut app = app();
         app.session.execute("file.openDemoProject", json!({})).unwrap();
@@ -1048,52 +1148,26 @@ mod input_bounds_tests {
     }
 
     #[test]
-    fn project_timeline_settings_can_be_set_and_read_back() {
-        let mut app = app();
-        let Outcome::Done(reply) =
-            request(&mut app, "ui.set", json!({"timelineSettings": {"smoothAnimations": true, "maxZoomLevel": 0.8, "zoomBarHidden": true}}))
-        else {
-            panic!("a valid Timeline settings patch should be acknowledged");
-        };
-        assert_eq!(reply["ok"], true);
-        let snapshot = inspect(&app, &egui::Context::default());
-        assert_eq!(
-            snapshot["timelineSettings"],
-            json!({"smoothAnimations": true, "maxZoomLevel": 0.8, "zoomBarHidden": true, "show_position_indicator": true}),
-            "inspection reports the project settings that automation changed"
-        );
-        assert_ne!(app.session.view_epoch, app.session.saved_view_epoch, "a changed project setting is marked unsaved");
-    }
-
-    #[test]
-    fn position_indicator_uses_the_serialized_project_view_readback_name() {
+    fn cancelling_a_pending_fit_with_its_stored_geometry_is_saved_once() {
         let mut app = app();
         app.session.execute("file.openDemoProject", json!({})).unwrap();
-        let before_epoch = app.session.view_epoch;
-        let requested = !app.session.state.timeline_ui.show_position_indicator;
-        let Outcome::Done(reply) = request(&mut app, "ui.set", json!({"timeline": {"positionIndicator": requested}})) else {
-            panic!("a valid position-indicator setting should be acknowledged");
+        let active = app.session.state.active_sequence.unwrap();
+        let view = filmcraft_engine::project::SequenceView { pps: 40.0, scroll: 0.0, v_scroll: 0.0, a_scroll: 0.0, video_track_h: 60.0, audio_track_h: 56.0 };
+        app.session.state.timeline_views.insert(active, view);
+        app.session.state.timeline_pending_fits.insert(active);
+        app.ui.timeline.fit_pending = true;
+        let saved_epoch = app.session.saved_view_epoch;
+
+        let Outcome::Done(reply) = request(&mut app, "ui.set", json!({"timeline": {"pps": 40.0, "scroll": 0.0}})) else {
+            panic!("an explicit request to keep the current zoom should be acknowledged")
         };
-
         assert_eq!(reply["ok"], true);
-        assert_eq!(app.session.state.timeline_ui.show_position_indicator, requested);
-        assert_eq!(inspect(&app, &egui::Context::default())["timelineSettings"]["show_position_indicator"], requested);
-        assert_eq!(app.session.view_epoch, before_epoch + 1, "the project-scoped setting is marked unsaved");
-    }
+        assert!(!app.session.state.timeline_pending_fits.contains(&active), "the fit policy is cleared even though geometry is unchanged");
+        assert_ne!(app.session.view_epoch, saved_epoch, "clearing the fit policy is a saved view change");
+        let changed_epoch = app.session.view_epoch;
 
-    #[test]
-    fn invalid_project_timeline_setting_is_rejected_without_partial_changes() {
-        let mut app = app();
-        let before = app.session.state.timeline_ui.clone();
-        let epoch = app.session.view_epoch;
-        assert_rejected(
-            &mut app,
-            "ui.set",
-            json!({"timelineSettings": {"smoothAnimations": true, "maxZoomLevel": 3.1, "zoomBarHidden": true}}),
-            "maxZoomLevel",
-        );
-        assert_eq!(app.session.state.timeline_ui, before);
-        assert_eq!(app.session.view_epoch, epoch);
+        request(&mut app, "ui.set", json!({"timeline": {"pps": 40.0, "scroll": 0.0}}));
+        assert_eq!(app.session.view_epoch, changed_epoch, "repeating the same view and fit policy stays clean");
     }
 
     /// Verify missing/null defaults and accepted drag bounds retain endpoints and button release.

@@ -37,8 +37,35 @@ impl SequenceView {
     }
 }
 
-/// Open Lined Script tabs in order and the selected tab. A null ID denotes the internal Help
-/// script. Only tab identities belong here, never a copy of the practice document.
+/// What was open when a project was saved: the Timeline's sequence tabs in order, the active one,
+/// how each sequence was shown and where its playhead was. Stored beside the project in its file,
+/// not in it: it is not part of the edit and never an undo step.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectView {
+    #[serde(default)]
+    pub script_tabs: ScriptTabsView,
+    #[serde(default)]
+    pub open_sequences: Vec<ItemId>,
+    #[serde(default)]
+    pub active_sequence: Option<ItemId>,
+    #[serde(default)]
+    pub sequences: BTreeMap<ItemId, SequenceView>,
+    /// Sequences whose first Timeline fit is still pending. Their stored track heights are
+    /// intentional; zoom and horizontal scroll will be initialized by the next visible fit.
+    #[serde(default, deserialize_with = "lenient_pending_fits", skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_fits: BTreeSet<ItemId>,
+    /// Each sequence's playhead, so a sequence reopens where it was left. Files
+    /// written before it existed have none, and every playhead starts at zero as it did then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub playheads: BTreeMap<ItemId, Tick>,
+    /// Project-scoped Timeline settings, stored beside this view. A malformed or non-object
+    /// `timeline_ui` block falls back to defaults without discarding tabs or playheads; valid
+    /// settings are clamped before they reach controls or geometry.
+    #[serde(default, deserialize_with = "lenient_timeline_ui")]
+    pub timeline_ui: TimelineUiSettings,
+}
+
+/// Open and active Lined Script tabs stored with the project view.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScriptTabsView {
@@ -55,34 +82,6 @@ impl ScriptTabsView {
         }
         self
     }
-}
-
-/// What was open when a project was saved: the Lined Script tabs, the Timeline's sequence tabs,
-/// how each sequence was shown and where its playhead was. Stored beside the project in its file,
-/// not in it: it is not part of the edit and never an undo step.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ProjectView {
-    #[serde(default)]
-    pub script_tabs: ScriptTabsView,
-    #[serde(default)]
-    pub open_sequences: Vec<ItemId>,
-    #[serde(default)]
-    pub active_sequence: Option<ItemId>,
-    #[serde(default)]
-    pub sequences: BTreeMap<ItemId, SequenceView>,
-    /// Sequences whose first Timeline fit is still pending. Their stored track heights are
-    /// intentional; zoom and horizontal scroll will be initialized by the next visible fit.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub pending_fits: BTreeSet<ItemId>,
-    /// Each sequence's playhead, so a sequence reopens where it was left. Files
-    /// written before it existed have none, and every playhead starts at zero as it did then.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub playheads: BTreeMap<ItemId, Tick>,
-    /// Project-scoped Timeline settings, stored beside this view. A malformed or non-object
-    /// `timeline_ui` block falls back to defaults without discarding tabs or playheads; valid
-    /// settings are clamped before they reach controls or geometry.
-    #[serde(default, deserialize_with = "lenient_timeline_ui")]
-    pub timeline_ui: TimelineUiSettings,
 }
 
 /// Project-scoped Timeline display and interaction settings. These are serialized beside the
@@ -319,6 +318,11 @@ fn lenient_timeline_ui<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Timelin
     Ok(TimelineUiSettings::deserialize(value).map(|s| s.checked()).unwrap_or_default())
 }
 
+fn lenient_pending_fits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<ItemId>, D::Error> {
+    let value = serde_json::Value::deserialize(d).unwrap_or(serde_json::Value::Null);
+    Ok(BTreeSet::deserialize(value).unwrap_or_default())
+}
+
 /// A colour string from a project file or the control channel, normalised to the canonical
 /// `#rrggbb` form the indicator colours are stored in. `#rgb` shorthand expands; anything else
 /// (empty, wrong length, non-hex) is rejected and the caller falls back to its default.
@@ -544,6 +548,27 @@ mod tests {
         assert_eq!(view.timeline_ui.max_zoom_last_custom, 0.4);
         assert_eq!(view.timeline_ui.track_slider_shift_drag_last_custom, 1.0);
         assert_eq!(view.timeline_ui.playhead_side_seconds, 10.0);
+    }
+
+    #[test]
+    fn non_default_timeline_ui_settings_round_trip_through_project_view() {
+        let view = ProjectView {
+            timeline_ui: TimelineUiSettings {
+                smooth_animations: true,
+                alternate_slider_position: true,
+                track_slider_snap: true,
+                playhead_side_seconds: 23.0,
+                max_zoom_seconds: 0.2,
+                position_indicator_color: "#123456".to_string(),
+                ..TimelineUiSettings::default()
+            },
+            ..ProjectView::default()
+        };
+
+        let encoded = serde_json::to_vec(&view).expect("project view serializes");
+        let decoded: ProjectView = serde_json::from_slice(&encoded).expect("project view deserializes");
+
+        assert_eq!(decoded.timeline_ui, view.timeline_ui);
     }
 
     #[test]
