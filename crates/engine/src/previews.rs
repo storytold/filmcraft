@@ -236,9 +236,13 @@ impl PreviewStore {
                 }
             }
         }
-        *self.dir.write().unwrap_or_else(|e| e.into_inner()) = dir;
+        // the folder stays locked until its files are indexed: a render's late registration
+        // (`add_file`) checks the folder under this lock and must not land in the new index
+        let mut cur = self.dir.write().unwrap_or_else(|e| e.into_inner());
+        *cur = dir;
         *self.files.write().unwrap_or_else(|e| e.into_inner()) = files;
         self.reindex();
+        drop(cur);
         self.sources.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.audio.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.bump();
@@ -324,17 +328,36 @@ impl PreviewStore {
         self.dir().map(|d| d.join(audio_name(hash)))
     }
 
-    /// Register a finished video preview file (`<hash>.mov` or `<hash>-<off>-<len>.mov`).
-    fn add_video(&self, name: &str) {
-        self.files.write().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
-        self.reindex();
-        self.bump();
+    /// Register a finished video preview file (`<hash>.mov` or `<hash>-<off>-<len>.mov`) that a
+    /// render wrote into `dir`. Returns false, registering nothing, when `dir` is no longer this
+    /// store's folder (see [`Self::add_file`]).
+    pub(crate) fn add_video(&self, dir: &Path, name: &str) -> bool {
+        self.add_file(dir, name.to_string(), true)
     }
 
-    /// Register a finished audio preview file.
-    pub fn add_audio(&self, hash: &str) {
-        self.files.write().unwrap_or_else(|e| e.into_inner()).insert(audio_name(hash));
+    /// Register a finished audio preview file that a render wrote into `dir`. Returns false,
+    /// registering nothing, when `dir` is no longer this store's folder (see [`Self::add_file`]).
+    pub fn add_audio(&self, dir: &Path, hash: &str) -> bool {
+        self.add_file(dir, audio_name(hash), false)
+    }
+
+    /// Register file `name` written into `dir`, only while `dir` is still this store's folder: a
+    /// render that outlives its project (Close Project, Open or New while it runs) must not tell the
+    /// next project it has a preview its folder does not hold, or a matching segment would show as
+    /// rendered and play nothing. The folder stays locked while the file is added, so a switch to
+    /// another folder (`set_dir`) cannot land between the check and the insert.
+    fn add_file(&self, dir: &Path, name: String, video: bool) -> bool {
+        let cur = self.dir.read().unwrap_or_else(|e| e.into_inner());
+        if cur.as_deref() != Some(dir) {
+            return false;
+        }
+        self.files.write().unwrap_or_else(|e| e.into_inner()).insert(name);
+        if video {
+            self.reindex();
+        }
+        drop(cur);
         self.bump();
+        true
     }
 
     /// Delete the preview files (video and audio) of `hashes`, or every file when None. Returns
@@ -638,6 +661,9 @@ struct Todo {
     len: i64,
 }
 
+/// Why a preview render stops when the store moved to another folder while it ran.
+const STALE: &str = "the project was closed or replaced while its previews rendered";
+
 /// Start rendering previews as a background job. `{"wait": true}` renders synchronously.
 ///
 /// The In/Out modes render only the frames between In and Out (a segment that extends past them
@@ -722,7 +748,10 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                         outcome = Err(e.to_string());
                         break;
                     }
-                    store.add_video(&name);
+                    if !store.add_video(&dir, &name) {
+                        outcome = Err(STALE.into());
+                        break;
+                    }
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&part);
@@ -844,7 +873,10 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                 break;
             }
             bytes += data_len;
-            store.add_audio(&g.hash);
+            if !store.add_audio(&dir, &g.hash) {
+                outcome = Err(STALE.into());
+                break;
+            }
         }
         let secs = t0.elapsed().as_secs_f64();
         let r = outcome.map(|_| filmcraft_export::Report {

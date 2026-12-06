@@ -423,6 +423,38 @@ fn closing_an_unsaved_project_lets_go_of_its_previews() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A preview render that finishes after Close Project does not register its file with the next
+/// project: the file is in the closed project's folder, and the new one would show the segment as
+/// rendered and play nothing (#4919 review).
+#[test]
+fn a_preview_that_finishes_after_close_project_is_not_registered() {
+    let (mut s, a) = session("late");
+    render_tint(&mut s, a);
+    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    job_ok(&s, &v);
+    let seq = s.state.active_sequence.unwrap();
+    let seg = s.previews.segments(&s.project, seq).iter().find(|g| s.previews.is_rendered(g)).cloned().expect("a rendered segment");
+    let audio = s.previews.audio_segments(&s.project, seq).iter().find(|g| s.previews.has_audio(&g.hash)).cloned().expect("a rendered audio segment");
+    let video = format!("{}.mov", seg.hash);
+    // the folder a job started before Close captured, holding the files it writes
+    let old = s.previews.dir().unwrap();
+    assert!(old.join(&video).is_file() && old.join(format!("{}.wav", audio.hash)).is_file());
+    s.execute("file.closeProject", json!({"force": true})).unwrap();
+    assert_eq!(s.previews.count(), 0, "the next project starts with no previews");
+    let generation = s.previews.generation.load(std::sync::atomic::Ordering::Relaxed);
+    // the job finishes now and registers what it wrote into the old folder
+    assert!(!s.previews.add_video(&old, &video), "a video preview in the closed project's folder was registered");
+    assert!(!s.previews.add_audio(&old, &audio.hash), "an audio preview in the closed project's folder was registered");
+    assert_eq!(s.previews.count(), 0, "the replacement store lists files its folder does not hold");
+    assert!(!s.previews.is_rendered(&seg) && s.previews.coverage(&seg).is_empty(), "the segment shows as rendered");
+    assert!(!s.previews.has_audio(&audio.hash), "the audio segment shows as rendered");
+    assert_eq!(s.previews.generation.load(std::sync::atomic::Ordering::Relaxed), generation, "a refused registration redraws the bar");
+    // the current folder still takes registrations
+    let cur = s.previews.dir().unwrap();
+    assert!(s.previews.add_audio(&cur, &audio.hash) && s.previews.has_audio(&audio.hash));
+    let _ = std::fs::remove_dir_all(old);
+}
+
 fn job_error(s: &Session, v: &Value) -> String {
     let id = v["job"].as_u64().expect("a job was started");
     let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();
