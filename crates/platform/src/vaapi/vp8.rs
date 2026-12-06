@@ -129,6 +129,30 @@ fn default_mv_probs() -> [[u8; 19]; 2] {
     out
 }
 
+/// VA-API per-segment quantization indices (`VAIQMatrixBufferVP8`): the segment's base quantizer,
+/// clamped to the bitstream's 0..127 range, then each plane's delta added and clamped again.
+fn quant_indices(seg_enabled: bool, seg_abs_delta: bool, seg_delta: [i8; 4], y_ac_qi: i32, deltas: [i32; 5]) -> [[u16; 6]; 4] {
+    let mut q = [[0u16; 6]; 4];
+    for (seg, out) in q.iter_mut().enumerate() {
+        let base_q = if seg_enabled {
+            let d = i32::from(seg_delta[seg]);
+            if seg_abs_delta { d } else { y_ac_qi + d }
+        } else {
+            y_ac_qi
+        }
+        .clamp(0, 127);
+        *out = [
+            base_q as u16,
+            (base_q + deltas[0]).clamp(0, 127) as u16,
+            (base_q + deltas[1]).clamp(0, 127) as u16,
+            (base_q + deltas[2]).clamp(0, 127) as u16,
+            (base_q + deltas[3]).clamp(0, 127) as u16,
+            (base_q + deltas[4]).clamp(0, 127) as u16,
+        ];
+    }
+    q
+}
+
 /// Bool decoder (RFC 6386 §7.3).
 struct BoolDecoder<'a> {
     data: &'a [u8],
@@ -523,29 +547,15 @@ impl Front {
             | (u32::from(loop_filter_level == 0) << 16);
 
         let mut lf_levels = [loop_filter_level; 4];
-        let mut q_index = [[0u16; 6]; 4];
         for seg in 0..4 {
-            let base_q = if seg_enabled {
-                let d = i32::from(self.seg_feature_data[0][seg]);
-                if self.seg_abs_delta { d } else { y_ac_qi + d }
-            } else {
-                y_ac_qi
-            }
-            .clamp(0, 127);
-            q_index[seg] = [
-                base_q as u16,
-                (base_q + y_dc_delta).clamp(0, 127) as u16,
-                (base_q + y2_dc_delta).clamp(0, 127) as u16,
-                (base_q + y2_ac_delta).clamp(0, 127) as u16,
-                (base_q + uv_dc_delta).clamp(0, 127) as u16,
-                (base_q + uv_ac_delta).clamp(0, 127) as u16,
-            ];
             if seg_enabled {
                 let d = i32::from(self.seg_feature_data[1][seg]);
                 let lf = if self.seg_abs_delta { d } else { i32::from(loop_filter_level) + d };
                 lf_levels[seg] = lf.clamp(0, 63) as u8;
             }
         }
+        let q_index =
+            quant_indices(seg_enabled, self.seg_abs_delta, self.seg_feature_data[0], y_ac_qi, [y_dc_delta, y2_dc_delta, y2_ac_delta, uv_dc_delta, uv_ac_delta]);
 
         let pic = VAPictureParameterBufferVP8 {
             frame_width: self.width,
@@ -652,6 +662,13 @@ mod tests {
         assert!(front.decode_frame(&mut accel, &[0, 0, 0]).is_err());
         assert!(front.decode_frame(&mut accel, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
         assert_eq!(accel.decoded, 0);
+    }
+
+    #[test]
+    fn quant_indices_clamp_the_segment_quantizer_before_plane_deltas() {
+        // y_ac_qi 126 + segment delta 4 saturates at 127; the UV AC delta -5 then gives 122, not 125.
+        let q = quant_indices(true, false, [4, 0, 0, 0], 126, [0, 0, 0, 0, -5]);
+        assert_eq!(q[0], [127, 127, 127, 127, 127, 122]);
     }
 
     #[test]
