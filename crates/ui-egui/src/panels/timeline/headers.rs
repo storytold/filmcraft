@@ -34,6 +34,13 @@ fn patch_button(ui: &mut egui::Ui, button: PatchButton<'_>) -> egui::Response {
     resp
 }
 
+fn add_clipped_automation_target(registry: &mut crate::automation::Registry, id: &str, rect: Rect, clip: Rect, label: &str) {
+    let visible = rect.intersect(clip);
+    if visible.is_positive() {
+        registry.add(id, visible, label);
+    }
+}
+
 /// Draw only the visible track headers, including colour label, targeting, lock and header controls clipped to each row.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows: &[Row], rect: Rect, vclip: Rect, aclip: Rect, t: &Tokens) {
@@ -140,7 +147,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
             egui::Id::unique(("locked", r.track.0)),
             Some(if tr.locked { t.icon_active } else { t.text_dim }),
         );
-        app.auto.add(&format!("timeline.track.{label}.locked"), lock_r, "Toggle Track Lock");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.locked"), lock_r, visible, "Toggle Track Lock");
         if lresp.clicked() {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "locked": !tr.locked})));
         }
@@ -285,7 +292,7 @@ mod tests {
     use filmcraft_engine::Session;
     use filmcraft_project::TrackKind;
 
-    use super::toggle_track_height;
+    use super::{Rect, add_clipped_automation_target, toggle_track_height};
     use crate::FilmcraftApp;
 
     #[test]
@@ -300,5 +307,29 @@ mod tests {
 
         assert_eq!(app.ui.timeline.video_track_h, 64.0);
         assert_eq!(app.tl.track_anim, None);
+    }
+
+    #[test]
+    fn clipped_lock_automation_target_stays_inside_its_visible_hit_area() {
+        let mut registry = crate::automation::Registry::default();
+        let lock = Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(28.0, 18.0));
+        let visible = Rect::from_min_max(egui::pos2(0.0, 10.0), egui::pos2(100.0, 60.0));
+
+        add_clipped_automation_target(&mut registry, "timeline.track.A2.locked", lock, visible, "Toggle Track Lock");
+
+        let target = registry.elements.first().expect("partly visible locks remain automation targets");
+        assert_eq!(target.rect, [10.0, 10.0, 18.0, 8.0]);
+        let center_y = target.rect[1] + target.rect[3] / 2.0;
+        assert!(center_y >= visible.min.y && center_y < visible.max.y, "script clicks stay in the visible lock area");
+
+        registry.elements.clear();
+        add_clipped_automation_target(
+            &mut registry,
+            "timeline.track.A2.locked",
+            lock,
+            Rect::from_min_max(egui::pos2(0.0, 20.0), egui::pos2(100.0, 60.0)),
+            "Toggle Track Lock",
+        );
+        assert!(registry.elements.is_empty(), "fully clipped locks are not offered as clickable automation targets");
     }
 }

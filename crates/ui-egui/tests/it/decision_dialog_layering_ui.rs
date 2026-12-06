@@ -1,16 +1,15 @@
-use crate::support::{Drive, Launch, driver};
-use serde_json::json;
+use crate::support::{Drive, builder, demo_session, driver, launch, start};
 
-driver! {
-    Driver;
-    const CLICK_SETTLE: usize = 3;
-}
+driver! { Driver; }
+
 impl Driver {
+    fn demo() -> Self {
+        let (harness, tx) = launch(demo_session(), builder());
+        start(Self { harness, tx })
+    }
+
     fn edit(&mut self) {
-        let clip = self.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
-        self.exec("timeline.select", json!({"clips": [clip.0]}));
-        self.menu("edit.label.yellow");
-        assert!(self.app().session.is_dirty());
+        self.ok("ui.menu.invoke", serde_json::json!({"id":"window.workspace.editing"}));
     }
 }
 

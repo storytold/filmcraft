@@ -112,6 +112,8 @@ fn none() -> Value {
 #[test]
 fn the_wheel_moves_the_tracks_up_and_down() {
     let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
+    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "vertical");
     // over the video tracks: wheeling up brings the higher tracks in (Video 1 is at the bottom)
     d.wheel(0.2, 0.0, 40.0, none());
     assert_eq!(d.view(), (4.0, 50.0, 40.0, 0.0), "the video tracks moved, nothing else");
@@ -132,6 +134,7 @@ fn the_wheel_moves_the_tracks_up_and_down() {
 #[test]
 fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
     // Cmd + wheel: sideways, a point of wheel for a point of Timeline; the tracks stay
     d.wheel(0.2, 0.0, -100.0, json!({"command": true}));
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0), "100 points at 50 points a second: 2 s later");
@@ -160,19 +163,40 @@ fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
 }
 
+#[test]
+fn regular_wheel_over_either_track_section_scrolls_both_sides_horizontally_together() {
+    let mut d = Driver::tall();
+    for (side, fy) in [("video", 0.2), ("audio", 0.8)] {
+        let (before, zoom_before, video_before, audio_before) = d.view();
+        d.wheel(fy, 0.0, -100.0, none());
+        let (after, zoom_after, video_after, audio_after) = d.view();
+
+        assert!(after > before, "regular scrolling over {side} moves the shared Timeline to the right: {before} -> {after}");
+        assert_eq!(zoom_after, zoom_before, "regular scrolling over {side} does not zoom");
+        assert_eq!(video_after, video_before, "regular scrolling over {side} does not move the video rows vertically");
+        assert_eq!(audio_after, audio_before, "regular scrolling over {side} does not move the audio rows vertically");
+    }
+}
+
 /// Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal": the wheel moves the Timeline
 /// sideways and Cmd + wheel moves the tracks.
 #[test]
 fn the_mouse_scrolling_setting_swaps_wheel_and_cmd_wheel() {
     let mut d = Driver::tall();
-    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "vertical", "Premiere's default on macOS");
-    d.app().session.prefs.timeline.mouse_scrolling = "horizontal".into();
+    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "horizontal", "regular scrolling moves the Timeline in time by default");
     d.wheel(0.2, 0.0, -100.0, none());
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
     d.wheel(0.2, 0.0, 40.0, json!({"command": true}));
     assert_eq!(d.view(), (6.0, 50.0, 40.0, 0.0));
     d.wheel(0.2, 0.0, 20.0, json!({"alt": true}));
     assert!((d.view().1 - 60.0).abs() < 1e-6, "Option + wheel zooms either way");
+
+    let mut vertical = Driver::tall();
+    vertical.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
+    vertical.wheel(0.2, 0.0, 40.0, none());
+    assert_eq!(vertical.view(), (4.0, 50.0, 40.0, 0.0), "choosing vertical scrolling still moves only the video rows");
+    vertical.wheel(0.2, 0.0, -100.0, json!({"command": true}));
+    assert_eq!(vertical.view(), (6.0, 50.0, 40.0, 0.0), "Cmd+wheel still moves the Timeline when the preference is vertical");
 }
 
 #[test]
@@ -225,6 +249,7 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
 #[test]
 fn the_view_stops_ten_minutes_past_the_end_of_the_sequence() {
     let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
     let seconds = d.seconds();
     let width = d.rect("timeline.tracks")[2];
     assert_eq!(timeline_extent(seconds), seconds + 600.0);

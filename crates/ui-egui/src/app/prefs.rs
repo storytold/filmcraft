@@ -317,6 +317,7 @@ impl FilmcraftApp {
             video_track_h: v.video_track_h,
             audio_track_h: v.audio_track_h,
         };
+        let playback_auto_scroll = self.tl.playback_auto_scroll.take();
         let show = |v: &mut state::TimelineView, s: filmcraft_engine::project::SequenceView| {
             (v.pps, v.target_pps, v.scroll, v.target_scroll) = (s.pps, s.pps, s.scroll, s.scroll);
             (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
@@ -361,7 +362,7 @@ impl FilmcraftApp {
             // the zoom and scroll are part of the saved session: carry the change into the
             // autosave journal via the view counter (never the revision -- these change on
             // every frame of a drag, and a clean project must stay clean)
-            let playback_only_scroll = self.tl.playback_auto_scroll.take().is_some_and(|(sequence, scroll)| {
+            let playback_only_scroll = playback_auto_scroll.is_some_and(|(sequence, scroll)| {
                 sequence == active
                     && scroll == shown.scroll
                     && previous.is_some_and(|previous| {
