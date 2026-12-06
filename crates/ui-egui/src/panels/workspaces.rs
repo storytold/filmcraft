@@ -133,7 +133,7 @@ fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
     if builtin {
         app.workspaces.restore_original(id, live).map_err(|_| format!("`{name}` is a built-in workspace and can't be deleted"))?;
     } else {
-        app.workspaces.delete(id, live).map_err(|e| refusal(&e))?;
+        app.workspaces.delete_live(id, live).map_err(|e| refusal(&e))?;
     }
     if was_current {
         app.show_current_workspace();

@@ -32,11 +32,6 @@ fn forward_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>) {
 
 /// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
 fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
-    if let Picked::Handles(handles) = picked {
-        // a picked project is imported into the current one, where a dropped project opens
-        app.pending_import = app.intake.is_some();
-        return forward_handles(app, handles);
-    }
     let paths = picked_paths(&picked);
     if paths.is_empty() {
         return;
@@ -87,8 +82,16 @@ impl FilmcraftApp {
                     .collect();
                 let bin = params.get("bin").cloned();
                 // a system without the FilmCraft type can still show projects for import
-                let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).filter(tl!("All files"), &["*"]).by_reference();
-                self.pick(request, move |app, picked| import_picked(app, picked, bin))
+                let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).filter(tl!("All files"), &["*"]);
+                self.pick_by_reference(
+                    request,
+                    move |app, picked| import_picked(app, picked, bin),
+                    |app, handles| {
+                        // a picked project is imported into the current one, where a dropped project opens
+                        app.pending_import = app.intake.is_some();
+                        forward_handles(app, handles);
+                    },
+                )
             }
             // File ▸ Import with Image Sequence: choose the first numbered still
             "file.importImageSequence" => {
