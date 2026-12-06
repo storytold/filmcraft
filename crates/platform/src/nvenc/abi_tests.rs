@@ -622,6 +622,19 @@ fn bit_field_masks_match_the_header() {
     assert_eq!(HEVC_PIXEL_BIT_DEPTH_MASK >> HEVC_PIXEL_BIT_DEPTH_SHIFT, 7, "pixelBitDepthMinus8 is 3 bits");
 }
 
+#[test]
+fn nv_enc_external_input_structs_match_the_header() {
+    assert_eq!((size_of::<NV_ENC_REGISTER_RESOURCE>(), align_of::<NV_ENC_REGISTER_RESOURCE>()), (1536, 8));
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, resourceToRegister), 24);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, registeredResource), 32);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, bufferFormat), 40);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, reserved2), 1048);
+    assert_eq!((size_of::<NV_ENC_MAP_INPUT_RESOURCE>(), align_of::<NV_ENC_MAP_INPUT_RESOURCE>()), (1544, 8));
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, registeredResource), 16);
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, mappedResource), 24);
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, reserved2), 1040);
+}
+
 // The expected AV1 layout and depth/flags values below were derived by hand from the NVIDIA
 // nvEncodeAPI.h 12.1 definitions.
 #[test]

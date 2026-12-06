@@ -38,6 +38,9 @@ mod annexb;
 mod biplanar;
 pub mod cursor;
 pub mod display_color;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod driver_order;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;

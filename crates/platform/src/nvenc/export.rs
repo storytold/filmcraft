@@ -29,6 +29,8 @@ use super::{Codec, Config, Nvenc, Profile, Sei, Signal};
 /// The NVENC export encoder.
 struct NvencEncoder {
     enc: Nvenc,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu_input: bool,
     w: u32,
     h: u32,
     rate: FrameRate,
@@ -63,7 +65,21 @@ pub fn nvenc_signal(signal: &ColorSignal) -> Signal {
 }
 
 fn new_encoder(enc: Nvenc, w: u32, h: u32, rate: FrameRate, signal: ColorSignal) -> NvencEncoder {
-    NvencEncoder { enc, w, h, rate, signal, y: Vec::new(), u: Vec::new(), v: Vec::new(), y16: Vec::new(), u16: Vec::new(), v16: Vec::new() }
+    NvencEncoder {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        gpu_input: enc.codec() == Codec::H264 && enc.takes_rgba() && super::gpu::enabled(),
+        enc,
+        w,
+        h,
+        rate,
+        signal,
+        y: Vec::new(),
+        u: Vec::new(),
+        v: Vec::new(),
+        y16: Vec::new(),
+        u16: Vec::new(),
+        v16: Vec::new(),
+    }
 }
 
 impl NvencEncoder {
@@ -150,6 +166,33 @@ impl VideoEncoder for NvencEncoder {
 
     fn hardware(&self) -> Option<&'static str> {
         Some("NVENC")
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn accepts_gpu_rgba8(&self) -> bool {
+        self.gpu_input
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn encode_gpu_rgba8(&mut self, frame: &dyn std::any::Any, index: u64) -> Option<Result<Vec<EncodedPacket>>> {
+        if !self.gpu_input {
+            return None;
+        }
+        let frame = frame.downcast_ref::<super::gpu::Frame>()?;
+        match self.enc.encode_gpu_rgba(frame, index) {
+            Some(packets) => Some(
+                packets
+                    .map(|packets| {
+                        filmcraft_export::note_hw_encode_frame();
+                        self.packets(packets)
+                    })
+                    .map_err(|error| ExportError::Encode(format!("NVENC GPU input: {error}"))),
+            ),
+            None => {
+                self.gpu_input = false;
+                None
+            }
+        }
     }
 }
 

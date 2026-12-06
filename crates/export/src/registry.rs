@@ -30,11 +30,28 @@ pub struct EncoderFrame<'a> {
 /// [`VideoEncoder::prepare_ahead`].
 pub type PrepareAhead = std::sync::Arc<dyn Fn(&EncoderFrame) + Send + Sync>;
 
+/// An owned GPU export picture with the same opaque sRGB RGBA8 pixels as the host route.
+/// The renderer must leave it unchanged after returning it, including while rendering later frames.
+pub trait GpuRgba8Frame: Send {
+    fn dimensions(&self) -> (u32, u32);
+    fn encoder_input(&self) -> &dyn std::any::Any;
+    /// Read the same resolved pixels if the encoder cannot consume this GPU resource.
+    fn read_rgba8(&self) -> Option<Vec<u8>>;
+}
+
 pub trait VideoEncoder: Send {
     /// MP4/MOV sample entry (codec config) — may only be complete after the first frame.
     fn sample_entry(&self) -> SampleEntry;
     fn timescale(&self) -> u32;
     fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>>;
+    fn accepts_gpu_rgba8(&self) -> bool {
+        false
+    }
+    /// `None` declines this resource before submitting the picture, so it can be read back and
+    /// passed through `encode`. Once submitted, errors are returned without retrying the picture.
+    fn encode_gpu_rgba8(&mut self, _frame: &dyn std::any::Any, _index: u64) -> Option<Result<Vec<EncodedPacket>>> {
+        None
+    }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>>;
     /// Media start offset for an edit list (B-frame delay), in the encoder timescale.
     fn media_start(&self) -> Option<i64> {
@@ -148,6 +165,19 @@ pub trait FrameRenderer: Send {
             filmcraft_frame::pool::recycle_f32(img.px);
             (w, h, rgba)
         })
+    }
+
+    /// Return the finished RGBA8 picture on the rendering device when this renderer supports
+    /// passing it to a hardware encoder. `None` keeps the standard export rendering route.
+    fn render_gpu_rgba8(
+        &mut self,
+        _project: &Project,
+        _seq: ItemId,
+        _t: Tick,
+        _opts: filmcraft_render::RenderOptions,
+        _sources: &dyn SourceProvider,
+    ) -> Option<Box<dyn GpuRgba8Frame>> {
+        None
     }
 }
 
