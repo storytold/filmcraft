@@ -791,7 +791,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let shown = shown_bin_of(app, panel);
     // the canvas width the Freeform cards wrap at, unscaled: the layout commands get the same one
     let width = ui.available_width() / state.settings.zoom.max(0.01) as f32;
-    let cards: Vec<FreeformCard<ProjectKey>> = pp::freeform_layout(&app.session.project, Some(shown), &prefs.freeform, width)
+    // the Freeform layout only where it shows: a large bin's layout is too slow to work out on every pass of the others
+    let laid_out =
+        if state.settings.view == BinView::Freeform { pp::freeform_layout(&app.session.project, Some(shown), &prefs.freeform, width) } else { Vec::new() };
+    let cards: Vec<FreeformCard<ProjectKey>> = laid_out
         .into_iter()
         .filter(|c| app.session.project.item(ItemId(c.item)).is_some_and(|it| pp::listed(&app.session.project, it)))
         .map(|c| {
