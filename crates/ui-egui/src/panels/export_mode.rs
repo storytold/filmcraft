@@ -209,16 +209,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         // The sidebar holds still, as production's: only the queue's list scrolls, and its Start Queue, Stop and Clear
         // Finished stand at the sidebar's foot.
         Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
+        // The settings and the preview stand off their panes' edges as production's did (14 px): the control pad
+        // inside the panel's own.
         Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {
             if sequence.is_some() {
-                settings_column(app, ui);
+                Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| settings_column(app, ui));
             } else {
                 super::empty_state(tl!("Open a sequence to export")).show(ui);
             }
         });
         Panel::new(tl!("Preview")).show(ui, |ui, _| {
             if let Some(seq_id) = sequence {
-                preview_column(app, ui, seq_id);
+                Stack::new().pad(Pad::Control).fill().show(ui, |ui, _| preview_column(app, ui, seq_id));
             }
         });
     });

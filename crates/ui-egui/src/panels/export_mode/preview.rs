@@ -213,12 +213,14 @@ fn preview_details(
 ) {
     use craft::behavior::ColumnWidth;
     use craft::theme::variant::Tone;
+    use craft::ui::contract::Pad;
     use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
     use craft::ui::display::{Picture, PictureSize, Shade, Text};
+    use craft::ui::layout_components::Stack;
     use craft::ui::layout_components::{Grid, Row};
     use craft::ui::list::ThumbAspect;
     use craft::ui::pickers::Select;
-    use craft::ui::sections::GroupBox;
+    use craft::ui::style::SurfaceKind;
     use craft::ui::text::NumberField;
 
     let rate = q.settings.frame_rate;
@@ -318,7 +320,9 @@ fn preview_details(
     let source =
         tlf!("Sequence, {w}x{h}, {fps} fps, {rate} Hz", w = q.settings.width, h = q.settings.height, fps = rate.label(), rate = q.settings.sample_rate);
     let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());
-    GroupBox::new(tl!("Summary"), None).automation_key("export.summary").show(ui, |ui, _| {
+    // A dark well with its title inside, as production's summary was (the field fill, no outline).
+    Stack::new().label(tl!("Summary")).surface(SurfaceKind::Well).pad(Pad::Regular).fill_width().automation_key("export.summary").show(ui, |ui, _| {
+        Text::new(tl!("Summary")).show(ui);
         const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
         // A label stands level with its value's first line, as production's summary did; its lines stood a control row
         // apart, the label an item's gap from its value.
