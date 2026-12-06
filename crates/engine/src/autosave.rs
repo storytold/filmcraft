@@ -611,7 +611,7 @@ pub(crate) fn snapshot_fingerprint(bytes: &[u8]) -> [u8; 32] {
 const MAX_RECOVERY_META_BYTES: u64 = 1024 * 1024;
 
 fn read_recovery_snapshot(path: &Path) -> io::Result<Vec<u8>> {
-    filmcraft_media::reader::read_regular_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES)
+    filmcraft_media::reader::read_regular_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
 }
 
 fn read_recovery_metadata(path: &Path) -> io::Result<Vec<u8>> {
@@ -1563,8 +1563,8 @@ impl Worker {
         let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |path| s.media.follow(path));
         let t0 = Instant::now();
         let bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
-        if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
-            let message = format!("auto-save project is {} bytes, over the {} byte limit", bytes.len(), filmcraft_format::MAX_PROJECT_FILE_BYTES);
+        if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_BYTES {
+            let message = format!("auto-save project is {} bytes, over the {} byte limit", bytes.len(), filmcraft_format::MAX_PROJECT_BYTES);
             self.error(message.clone());
             return Err(message);
         }
@@ -1608,11 +1608,11 @@ impl Worker {
                     if is_current {
                         let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |path| s.media.follow(path));
                         let current_bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
-                        if !project_bytes_within_limit(&current_bytes, filmcraft_format::MAX_PROJECT_FILE_BYTES) {
+                        if !project_bytes_within_limit(&current_bytes, filmcraft_format::MAX_PROJECT_BYTES) {
                             self.error(format!(
                                 "saving current project {p}: {} bytes exceeds the {} byte project limit",
                                 current_bytes.len(),
-                                filmcraft_format::MAX_PROJECT_FILE_BYTES
+                                filmcraft_format::MAX_PROJECT_BYTES
                             ));
                         } else {
                             match filmcraft_format::atomic_write(Path::new(p), &current_bytes) {
@@ -1673,7 +1673,7 @@ fn write_recovery_pair_with_reader(
     mut read_snapshot: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     write: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    if snapshot.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
+    if snapshot.len() as u64 > filmcraft_format::MAX_PROJECT_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "recovery snapshot exceeds the project file size limit"));
     }
     let meta_path = dir.join(META);
@@ -1990,7 +1990,7 @@ mod durability_tests {
         fs::create_dir_all(&dir).unwrap();
         let snapshot = dir.join(SNAPSHOT);
         let metadata = dir.join(META);
-        File::create(&snapshot).unwrap().set_len(filmcraft_format::MAX_PROJECT_FILE_BYTES + 1).unwrap();
+        File::create(&snapshot).unwrap().set_len(filmcraft_format::MAX_PROJECT_BYTES + 1).unwrap();
         File::create(&metadata).unwrap().set_len(MAX_RECOVERY_META_BYTES + 1).unwrap();
 
         assert!(read_recovery_snapshot(&snapshot).is_err());
@@ -2012,7 +2012,7 @@ mod durability_tests {
         let temp = tempfile::tempdir().unwrap();
         let oversized = recovery_root(temp.path()).join("oversized-legacy");
         fs::create_dir_all(&oversized).unwrap();
-        File::create(oversized.join(SNAPSHOT)).unwrap().set_len(filmcraft_format::MAX_PROJECT_FILE_BYTES + 1).unwrap();
+        File::create(oversized.join(SNAPSHOT)).unwrap().set_len(filmcraft_format::MAX_PROJECT_BYTES + 1).unwrap();
 
         let legacy = recovery_root(temp.path()).join("readable-legacy");
         fs::create_dir_all(&legacy).unwrap();
@@ -2080,7 +2080,7 @@ mod durability_tests {
         let loaded = filmcraft_format::decode(&saved).unwrap();
         assert_eq!(loaded.view.unwrap().open_sequences, new_view.open_sequences);
         assert!(worker.meta.recovery_view.is_none(), "the larger view is now carried by a valid project snapshot");
-        assert!(saved.len() as u64 <= filmcraft_format::MAX_PROJECT_FILE_BYTES);
+        assert!(saved.len() as u64 <= filmcraft_format::MAX_PROJECT_BYTES);
     }
 
     #[test]

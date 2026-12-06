@@ -139,7 +139,7 @@ fn oversized_projects_are_rejected_before_open_and_schema_backup_reads() {
     let d = temp_dir("project-size-limit");
     let path = d.join("old.fcproj");
     let path_text = path.to_string_lossy().to_string();
-    let limit = filmcraft_format::MAX_PROJECT_FILE_BYTES;
+    let limit = filmcraft_format::MAX_PROJECT_BYTES;
     std::fs::File::create(&path).unwrap().set_len(limit + 1).unwrap();
     let mut session = Session::default();
     let error = session.execute("file.open", json!({"path": path_text})).unwrap_err().to_string();
