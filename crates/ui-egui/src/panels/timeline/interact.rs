@@ -77,7 +77,7 @@ pub(super) fn preview_drag(
                 }
             }
         }
-        Drag::Slide { clip, delta, .. } => {
+        Drag::Slide { clip, delta } => {
             if let Some((_, it)) = seq.find_item(*clip) {
                 out.insert(*clip, (it.start + *delta, it.duration, None));
             }
@@ -104,8 +104,8 @@ pub(super) fn preview_drag(
 }
 
 /// The transition a clip drag will leave behind, by the same rule `edit::move_items` applies:
-/// the transition travels when every clip it sits on moves — to one track, by the same (clamped)
-/// offset — and is dropped when only some of its clips move (a partner that stays behind ends the
+/// the transition travels when every clip it sits on moves â€” to one track, by the same (clamped)
+/// offset â€” and is dropped when only some of its clips move (a partner that stays behind ends the
 /// move, as in Premiere), shifted by that offset. The preview draws carried ones where they land,
 /// so a dragged clip's transition follows it instead of lagging behind until the drop, and a cut
 /// transition does not ride along on a clip whose partner stays. Returns the transition's
@@ -282,7 +282,7 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
     //   Shift + wheel    the same, a lot faster
     //   Ctrl + wheel     the tracks under the pointer, up and down
     //   Option + wheel   zoom about the pointer
-    // Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal" swaps the wheel and Ctrl +
+    // Settings â–¸ Timeline â–¸ Timeline Mouse Scrolling "Horizontal" swaps the wheel and Ctrl +
     // wheel. A sideways gesture (trackpad swipe, tilt wheel) normally scrolls the Timeline in
     // time; a pinch zooms.
     if ui.rect_contains_pointer(rect)
@@ -302,8 +302,8 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         let extra = &app.session.state.timeline_ui.timeline_control_bindings;
         let wheel_name =
             format!("{}{}{}Scroll", if w.command { "Ctrl + " } else { "" }, if w.shift { "Shift + " } else { "" }, if w.alt { "Alt + " } else { "" });
-        let track_height_wheel = extra.first().is_some_and(|s| !s.is_empty() && s == &wheel_name);
-        let fast_scroll = extra.get(1).is_some_and(|s| !s.is_empty() && s == &wheel_name);
+        let track_height_wheel = extra.first().is_some_and(|s| wheel_binding_matches(s, &wheel_name));
+        let fast_scroll = extra.get(1).is_some_and(|s| wheel_binding_matches(s, &wheel_name));
         if track_height_wheel && !fast_scroll && wdy != 0.0 {
             let video = p.y < layout.split_y;
             let (height, scroll, window, slots) = if video {
@@ -334,10 +334,10 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         let zoom_binding = extra.get(3).map_or("", String::as_str);
         let default_track_scroll = w.command && !w.shift && !w.alt;
         let default_zoom = w.alt && !w.command && !w.shift;
-        let track_scroll = if track_scroll_binding.is_empty() { default_track_scroll } else { track_scroll_binding == wheel_name };
+        let track_scroll = if track_scroll_binding.is_empty() { default_track_scroll } else { wheel_binding_matches(track_scroll_binding, &wheel_name) };
         let swap = app.session.prefs.timeline.mouse_scrolling == "horizontal";
         let selected_track_scroll = track_scroll && (!track_scroll_binding.is_empty() || (default_track_scroll && swap));
-        let zoom_scroll = if zoom_binding.is_empty() { default_zoom } else { zoom_binding == wheel_name };
+        let zoom_scroll = if zoom_binding.is_empty() { default_zoom } else { wheel_binding_matches(zoom_binding, &wheel_name) };
         if (default_track_scroll && !track_scroll && !zoom_scroll) || (default_zoom && !zoom_scroll && !track_scroll) {
             return;
         }
@@ -363,7 +363,7 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         } else if w.delta != egui::Vec2::ZERO {
             // A sideways gesture (trackpad swipe, tilt wheel) normally scrolls the Timeline in
             // time. The wheel itself does the same -- up = backwards in time -- and with Shift a
-            // lot faster; Ctrl + wheel moves the tracks up and down. Settings ▸ Timeline ▸
+            // lot faster; Ctrl + wheel moves the tracks up and down. Settings â–¸ Timeline â–¸
             // Timeline Mouse Scrolling "Horizontal" swaps those two.
             if selected_track_scroll {
                 if p.y < layout.split_y {
@@ -406,6 +406,10 @@ fn selected_wheel_component(delta: egui::Vec2) -> f32 {
     if delta.y == 0.0 { delta.x } else { delta.y }
 }
 
+fn wheel_binding_matches(binding: &str, wheel_name: &str) -> bool {
+    binding.chars().filter(|character| !character.is_whitespace()).eq(wheel_name.chars().filter(|character| !character.is_whitespace()))
+}
+
 fn is_alt_horizontal_swipe(alt: bool, command: bool, shift: bool, delta: egui::Vec2) -> bool {
     alt && !command && !shift && delta.x.abs() > delta.y.abs()
 }
@@ -414,15 +418,7 @@ fn drag_frame_needs_update(dragged: bool, stopped: bool) -> bool {
     dragged || stopped
 }
 
-fn slip_delta(from: Tick, pointer_tick: Tick, rate: filmcraft_time::FrameRate) -> Tick {
-    -(rate.snap_nearest(pointer_tick - from))
-}
-
-fn slip_delta_for_frame(from: Tick, pointer_tick: Tick, previous: Tick, rate: filmcraft_time::FrameRate, stopped: bool, has_release_position: bool) -> Tick {
-    if stopped && !has_release_position { previous } else { slip_delta(from, pointer_tick, rate) }
-}
-
-/// Cursor feedback: what a press here would grab (#259) — the cursor for it, the trim
+/// Cursor feedback: what a press here would grab (#259) â€” the cursor for it, the trim
 /// bracket on an edge, and the razor's preview line.
 fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, pos: Option<Pos2>) {
     let ctx = ui.ctx().clone();
@@ -432,7 +428,10 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     let rate = seq.settings.frame_rate;
     let roll_ripple = app.session.prefs.trim.selection_tool_roll_ripple;
     // ---- cursor feedback: what a press here would grab (#259)
-    if app.tl.drag.is_none()
+    let slider_cursor_hidden = app.tl.zoombar_cursor_lock.is_some() && (app.tl.track_slider_dragging || matches!(app.tl.drag, Some(Drag::ZoomBar { .. })));
+    if slider_cursor_hidden {
+        ctx.set_cursor_icon(CursorIcon::None);
+    } else if app.tl.drag.is_none()
         && let Some(p) = pos
         && area.contains(p)
     {
@@ -469,10 +468,10 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
                 _ => CursorIcon::Default,
             }
         };
-        ctx.set_cursor_icon(if app.tl.zoombar_point_cursor {
+        ctx.set_cursor_icon(if app.tl.track_slider_point_cursor {
+            CursorIcon::Default
+        } else if app.tl.zoombar_point_cursor {
             CursorIcon::PointingHand
-        } else if app.tl.zoombar_resize_cursor {
-            CursorIcon::ResizeHorizontal
         } else {
             cur
         });
@@ -556,14 +555,7 @@ fn start_drag(
         _ if resp.drag_started_by(egui::PointerButton::Middle) => {
             let last = ctx.input(|i| i.pointer.press_origin()).unwrap_or(p);
             let tv = &app.ui.timeline;
-            Some(Drag::Pan {
-                last,
-                start_scroll: tv.target_scroll,
-                start_v: tv.v_scroll,
-                audio: last.y >= layout.split_y,
-                start_a: tv.a_scroll,
-                button: egui::PointerButton::Middle,
-            })
+            Some(Drag::Pan { last, start_scroll: tv.target_scroll, start_v: tv.v_scroll, audio: last.y >= layout.split_y, start_a: tv.a_scroll })
         }
         (_, Grab::Other(Hit::Ruler)) => Some(Drag::Scrub { initial: app.session.playhead() }),
         (_, Grab::Other(Hit::WorkArea { edge })) => {
@@ -571,14 +563,7 @@ fn start_drag(
         }
         (Tool::Hand, _) => {
             let tv = &app.ui.timeline;
-            Some(Drag::Pan {
-                last: p,
-                start_scroll: tv.target_scroll,
-                start_v: tv.v_scroll,
-                audio: p.y >= layout.split_y,
-                start_a: tv.a_scroll,
-                button: egui::PointerButton::Primary,
-            })
+            Some(Drag::Pan { last: p, start_scroll: tv.target_scroll, start_v: tv.v_scroll, audio: p.y >= layout.split_y, start_a: tv.a_scroll })
         }
         (Tool::Zoom, _) => {
             if resp.clicked() {
@@ -664,8 +649,8 @@ fn start_drag(
             crate::panels::timeline_volume::add_keyframe(app, seq, layout, clip, p.x);
             None
         }
-        (Tool::Slip, Grab::Other(Hit::Clip { clip, .. })) => Some(start_slip(app, ctx, resp, clip, t)),
-        (Tool::Slide, Grab::Other(Hit::Clip { clip, .. })) => Some(Drag::Slide { clip, from: t, delta: Tick::ZERO }),
+        (Tool::Slip, Grab::Other(Hit::Clip { clip, .. })) => Some(start_slip(app, ctx, resp, clip)),
+        (Tool::Slide, Grab::Other(Hit::Clip { clip, .. })) => Some(Drag::Slide { clip, delta: Tick::ZERO }),
         (_, Grab::Other(Hit::Clip { clip, track, .. })) => {
             // select (shift toggles; alt selects one side of a link)
             let sel = &app.session.state.selection;
@@ -746,12 +731,12 @@ fn start_drag(
 
 /// A Slip tool drag on `clip`: the Slip Monitor replaces the Program monitor as soon as the drag
 /// starts, so its first four-up is worked out now.
-fn start_slip(app: &FilmcraftApp, ctx: &egui::Context, resp: &egui::Response, clip: ClipId, from: Tick) -> Drag {
+fn start_slip(app: &FilmcraftApp, ctx: &egui::Context, resp: &egui::Response, clip: ClipId) -> Drag {
     if resp.drag_started() {
         // the Slip Monitor takes over the Program monitor, which may be drawn already
         ctx.request_repaint();
     }
-    Drag::Slip { clip, from, delta: Tick::ZERO, preview: crate::panels::slip_monitor::preview(app, clip, Tick::ZERO) }
+    Drag::Slip { clip, delta: Tick::ZERO, preview: crate::panels::slip_monitor::preview(app, clip, Tick::ZERO) }
 }
 
 /// Track Select Forward (Backward) also selects the captions that end after (start before) `t`, so
@@ -813,86 +798,40 @@ fn escape_cancel(app: &mut FilmcraftApp, ctx: &egui::Context) {
 // The match intentionally keeps every drag state's update beside the others; splitting it would
 // scatter the state-machine invariants (release, lock and auto-scroll handling).
 #[allow(clippy::cognitive_complexity)]
-fn drag_button_down(app: &FilmcraftApp, ctx: &egui::Context) -> bool {
-    let button = match &app.tl.drag {
-        Some(Drag::Pan { button, .. }) => *button,
-        _ => egui::PointerButton::Primary,
-    };
-    ctx.input(|input| input.pointer.button_down(button))
-}
-
-/// The last release position for the button owning this drag. egui's pointer state may still hold
-/// the previous position when a PointerButton release arrives without a separate PointerMoved.
-fn released_drag_pointer_pos(app: &FilmcraftApp, ctx: &egui::Context) -> Option<Pos2> {
-    let button = match &app.tl.drag {
-        Some(Drag::Pan { button, .. }) => *button,
-        _ => egui::PointerButton::Primary,
-    };
-    ctx.input(|input| {
-        input.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerButton { pos, button: released, pressed: false, .. } if *released == button => Some(*pos),
-            _ => None,
-        })
-    })
-}
-
-struct DragUpdate<'a> {
-    app: &'a mut FilmcraftApp,
-    ui: &'a mut egui::Ui,
-    ctx: &'a egui::Context,
-    seq: &'a Sequence,
-    layout: &'a Layout,
-    p: Pos2,
-    t_here: Tick,
-    stopped: bool,
-    has_release_position: bool,
-}
-
-impl DragUpdate<'_> {
-    fn apply(self, d: Drag) -> Option<Drag> {
-        let Self { app, ui, ctx, seq, layout, p, t_here, stopped, has_release_position } = self;
-        let rate = seq.settings.frame_rate;
-        let mods = ctx.input(|i| i.modifiers);
-        match d {
+fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, seq: &Sequence, layout: &Layout) {
+    let ctx = ui.ctx().clone();
+    let rate = seq.settings.frame_rate;
+    let mods = ctx.input(|i| i.modifiers);
+    // ---- drag
+    if !app.tl.cancelled
+        && drag_frame_needs_update(resp.dragged(), resp.drag_stopped())
+        && let Some(p) = resp.interact_pointer_pos()
+        && let Some(d) = app.tl.drag.clone()
+    {
+        let t_here = layout.tick_at(p.x);
+        let new = match d {
             Drag::Scrub { initial } => {
                 let mut tt = rate.snap_nearest(t_here.max(Tick::ZERO));
-                // Shift snaps; Settings ▸ Timeline ▸ "Snap playhead in Timeline when Snap is enabled"
+                // Shift snaps; Settings â–¸ Timeline â–¸ "Snap playhead in Timeline when Snap is enabled"
                 if mods.shift || app.session.prefs.timeline.snap_playhead {
                     tt = snap_playhead(app, seq, layout, tt);
                 }
                 app.session.set_playhead(tt);
                 Some(Drag::Scrub { initial })
             }
-            Drag::Pan { last, start_scroll, start_v, audio, start_a, button } => {
+            Drag::Pan { last, start_scroll, start_v, audio, start_a } => {
                 let dx = p.x - last.x;
-                let view_changed = {
-                    let v = &mut app.ui.timeline;
-                    let before = (v.target_scroll, v.v_scroll, v.a_scroll);
-                    v.target_scroll = (v.target_scroll - dx as f64 / v.pps).max(0.0);
-                    v.scroll = v.target_scroll;
-                    // the tracks follow the pointer: the video tracks hang from the divider (scrolling
-                    // brings higher ones down), the audio tracks start at it, as with the wheel
-                    if audio {
-                        let slots = seq.audio_tracks.len() as f32 + 1.0 / 3.0;
-                        let window = (layout.content.max.y - layout.split_y - super::DIVIDER_H - super::MASTER_H).max(1.0);
-                        let max_scroll = super::layout::track_scroll_max(slots, v.audio_track_h, window);
-                        v.a_scroll = (v.a_scroll - (p.y - last.y)).clamp(0.0, max_scroll);
-                    } else {
-                        let slots = seq.video_tracks.len() as f32 + 1.0 / 3.0;
-                        let captions = seq.caption_tracks.len() as f32 * crate::panels::timeline_captions::ROW_H;
-                        let window = (layout.split_y - layout.content.min.y - captions - super::DIVIDER_H).max(1.0);
-                        let max_scroll = super::layout::track_scroll_max(slots, v.video_track_h, window);
-                        v.v_scroll = (v.v_scroll + (p.y - last.y)).clamp(0.0, max_scroll);
-                    }
-                    before != (v.target_scroll, v.v_scroll, v.a_scroll)
-                };
-                if view_changed {
-                    // A playback auto-scroll may be retargeted in this same frame. Record the
-                    // user's pan now, before synchronization can mistake their combined scroll
-                    // change for playback-only movement.
-                    app.session.view_changed();
+                let v = &mut app.ui.timeline;
+                v.target_scroll = (v.target_scroll - dx as f64 / v.pps).max(0.0);
+                v.scroll = v.target_scroll;
+                // the tracks follow the pointer: the video tracks hang from the divider (scrolling
+                // brings higher ones down), the audio tracks start at it, as with the wheel
+                if audio {
+                    v.a_scroll -= p.y - last.y;
+                } else {
+                    v.v_scroll += p.y - last.y;
                 }
-                Some(Drag::Pan { last: p, start_scroll, start_v, audio, start_a, button })
+                Some(Drag::Pan { last: p, start_scroll, start_v, audio, start_a })
             }
             Drag::Move { clips, grab_tick, start_track, .. } => {
                 let raw = rate.snap_nearest(t_here - grab_tick);
@@ -902,7 +841,7 @@ impl DragUpdate<'_> {
                 let s1 = snap(app, seq, layout, first + raw, &clips) - first;
                 let offset = if s1 != raw { s1 } else { snap(app, seq, layout, last + raw, &clips) - last };
                 let offset = offset.max(-first);
-                let (track_delta, new_track) = move_drag_destination(app, seq, layout, p, &clips, start_track);
+                let (track_delta, new_track) = move_drag_destination(app, seq, layout, p.y, &clips, start_track);
                 let locked = if new_track.is_some() { move_is_locked(seq, &clips, 0) } else { move_is_locked(seq, &clips, track_delta) };
                 if locked {
                     ctx.set_cursor_icon(CursorIcon::NotAllowed);
@@ -936,19 +875,32 @@ impl DragUpdate<'_> {
                 let delta = filmcraft_engine::commands::roll_delta(&app.session, left, right, target - l.end()).unwrap_or(target - l.end());
                 Drag::Roll { left, right, delta, from }
             }),
-            Drag::Slip { clip, from, delta: was, preview } => {
-                let delta = slip_delta_for_frame(from, t_here, was, rate, stopped, has_release_position);
-                // the four-up follows the drag frame by frame; a pointer still within one frame keeps it
-                let preview = if delta == was && preview.is_some() {
-                    preview
+            Drag::Slip { clip, delta: was, preview } => {
+                // egui can report the press origin for `interact_pointer_pos` on the release
+                // frame when the pointer has left the timeline response. The drag already
+                // computed and showed its last preview on the preceding move, so preserve that
+                // exact offset for commit instead of snapping it back to zero on release.
+                if resp.drag_stopped() {
+                    Some(Drag::Slip { clip, delta: was, preview })
                 } else {
-                    // the Program monitor may have been drawn already this frame: show it on the next
-                    ctx.request_repaint();
-                    crate::panels::slip_monitor::preview(app, clip, delta)
-                };
-                Some(Drag::Slip { clip, from, delta, preview })
+                    let start = resp.interact_pointer_pos().map(|_| ()).and(ctx.input(|i| i.pointer.press_origin()));
+                    let origin = start.map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
+                    let delta = -(rate.snap_nearest(t_here - origin));
+                    // the four-up follows the drag frame by frame; a pointer still within one frame keeps it
+                    let preview = if delta == was && preview.is_some() {
+                        preview
+                    } else {
+                        // the Program monitor may have been drawn already this frame: show it on the next
+                        ctx.request_repaint();
+                        crate::panels::slip_monitor::preview(app, clip, delta)
+                    };
+                    Some(Drag::Slip { clip, delta, preview })
+                }
             }
-            Drag::Slide { clip, from, .. } => Some(Drag::Slide { clip, from, delta: rate.snap_nearest(t_here - from) }),
+            Drag::Slide { clip, .. } => {
+                let origin = ctx.input(|i| i.pointer.press_origin()).map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
+                Some(Drag::Slide { clip, delta: rate.snap_nearest(t_here - origin) })
+            }
             Drag::Transition { id, edge, from, start, duration } => {
                 let delta = rate.snap_nearest(t_here - from);
                 let span = seq
@@ -998,29 +950,7 @@ impl DragUpdate<'_> {
                 Some(Drag::Marquee { start, before, before_captions, add, individual })
             }
             other => Some(other),
-        }
-    }
-}
-
-fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, seq: &Sequence, layout: &Layout) {
-    let ctx = ui.ctx().clone();
-    let response_stopped = resp.drag_stopped();
-    let stopped = response_stopped || (app.tl.drag.is_some() && !drag_button_down(app, &ctx));
-    // Prefer the release event's own position. It can differ from both egui's cached latest
-    // position and the last PointerMoved event when the final motion and button release arrive in
-    // one input pass. If a drag ended outside the response without a release event here, keep its
-    // last accepted update rather than trusting a stale interact position.
-    let release_pos = released_drag_pointer_pos(app, &ctx);
-    let pointer_pos = release_pos
-        .or_else(|| if stopped && !response_stopped { None } else { ctx.input(|i| i.pointer.latest_pos()).or_else(|| resp.interact_pointer_pos()) });
-    // ---- drag
-    if !app.tl.cancelled
-        && drag_frame_needs_update(resp.dragged(), stopped)
-        && let Some(p) = pointer_pos
-        && let Some(d) = app.tl.drag.clone()
-    {
-        let t_here = layout.tick_at(p.x);
-        let new = DragUpdate { app, ui, ctx: &ctx, seq, layout, p, t_here, stopped, has_release_position: release_pos.is_some() }.apply(d);
+        };
         app.tl.drag = new.filter(|drag| {
             let blocked = drag_is_locked(&app.session, seq, drag);
             if blocked {
@@ -1040,15 +970,17 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
         if matches!(app.tl.drag, Some(Drag::Slip { .. })) {
             crate::panels::slip_monitor::paint_timeline_offset(app, ui.painter(), p);
         }
-        // Auto-scroll clip moves, ruler scrubbing, and work-area drags. Marquee and clip-edge
-        // gestures are anchored to the pointer, so moving the view beneath them changes their
-        // target. Clip moves also scroll their track pane vertically. Auto-scroll runs
+        // auto-scroll when dragging a CLIP near the edges -- a marquee box or a trim/remix handle
+        // is anchored to the pointer and must never have the view slide out from under it. It runs
         // every frame for as long as the pointer sits in an edge zone -- a stationary hand scrolls
         // too, so the frame is asked for here (without it the view only moved whenever some other
         // input happened to repaint). The ramp runs over a long stretch (80 pt at the right edge,
         // 40 at the left), so it stays gentle well before the edge, and tops out at 9 pt per
         // 1/60 s on it.
-        if resp.dragged() && matches!(app.tl.drag, Some(Drag::Move { .. } | Drag::Scrub { .. } | Drag::WorkArea { .. })) {
+        if resp.dragged()
+            && !matches!(app.tl.drag, Some(Drag::Pan { .. } | Drag::ZoomBar { .. } | Drag::Volume(_)))
+            && matches!(app.tl.drag, Some(Drag::Move { .. }))
+        {
             let dt = f64::from(ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 1.0 / 15.0));
             let base = 9.0 * dt * 60.0 / app.ui.timeline.pps.max(1e-9);
             let (left_zone, right_zone) = auto_scroll_zone_widths(layout.content.width());
@@ -1067,14 +999,10 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
             // the same ramp up and down the tracks: dragging a clip past the top or bottom of its
             // own pane moves that pane's track slider (the video clips scroll the video slider,
             // audio clips theirs), so a drag can reach tracks that are off screen
-            if let Some(Drag::Move { clips, start_track, .. }) = app.tl.drag.clone() {
-                let video = clips
-                    .first()
-                    .and_then(|c| seq.find_item(*c).and_then(|(tid, _)| seq.track(tid)))
-                    .or_else(|| seq.track(start_track))
-                    .is_some_and(|t| t.kind == TrackKind::Video);
+            if let Some(Drag::Move { start_track, .. }) = app.tl.drag.clone() {
+                let video = drag_started_in_video_pane(seq, start_track);
                 let (top, bottom) =
-                    if video { (layout.content.min.y, layout.split_y) } else { (layout.split_y + super::DIVIDER_H, layout.content.max.y - super::MASTER_H) };
+                    if video { (layout.video_top, layout.split_y) } else { (layout.split_y + super::DIVIDER_H, layout.content.max.y - super::MASTER_H) };
                 // only past the pane's own edges (above it / below it), ramped over 24 pt
                 let up = ((top - p.y) / 24.0).clamp(0.0, 1.0);
                 let down = ((p.y - bottom) / 24.0).clamp(0.0, 1.0);
@@ -1105,24 +1033,28 @@ fn auto_scroll_zone_widths(content_width: f32) -> (f32, f32) {
     (40.0 * scale, 80.0 * scale)
 }
 
+fn drag_started_in_video_pane(seq: &Sequence, start_track: TrackId) -> bool {
+    seq.track(start_track).is_some_and(|track| track.kind == TrackKind::Video)
+}
+
 /// Resolve the row or new track under a dragged clip, keeping it in its source track kind.
 fn move_drag_destination(
     app: &FilmcraftApp,
     seq: &Sequence,
     layout: &Layout,
-    pointer: egui::Pos2,
+    pointer_y: f32,
     clips: &[ClipId],
     start_track: TrackId,
 ) -> (i32, Option<(TrackKind, Rect)>) {
     let start_row = layout.rows.iter().find(|row| row.track == start_track);
     // Crossing the A/V divider selects the nearest row of the clip's own kind.
-    let current_row = layout.row_at(pointer.y).filter(|row| start_row.is_some_and(|start| row.kind == start.kind)).or_else(|| {
+    let current_row = layout.row_at(pointer_y).filter(|row| start_row.is_some_and(|start| row.kind == start.kind)).or_else(|| {
         let kind = start_row?.kind;
         layout
             .rows
             .iter()
             .filter(|row| row.kind == kind && layout.shown(row).height() > 0.0)
-            .min_by(|a, b| (layout.shown(a).center().y - pointer.y).abs().total_cmp(&(layout.shown(b).center().y - pointer.y).abs()))
+            .min_by(|a, b| (layout.shown(a).center().y - pointer_y).abs().total_cmp(&(layout.shown(b).center().y - pointer_y).abs()))
     });
     let track_delta = match (current_row, start_row) {
         (Some(current), Some(start)) if current.kind == start.kind => current.index as i32 - start.index as i32,
@@ -1133,7 +1065,7 @@ fn move_drag_destination(
         .filter(|_| clips.iter().all(|clip| seq.find_item(*clip).is_some_and(|(id, _)| seq.track(id).is_some_and(|track| !track.locked))))
         .and_then(|start| {
             let (video_height, audio_height) = (app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h);
-            new_track_at(seq, layout, pointer, video_height, audio_height, Some(start.kind)).filter(|(kind, _)| *kind == start.kind)
+            new_track_at(seq, layout, pointer_y, video_height, audio_height).filter(|(kind, _)| *kind == start.kind)
         });
     (track_delta, new_track)
 }
@@ -1143,8 +1075,7 @@ fn move_drag_destination(
 fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Response, seq: &Sequence, layout: &Layout) {
     let mods = ctx.input(|i| i.modifiers);
     // ---- release: commit exactly one command
-    let stopped = resp.drag_stopped() || (app.tl.drag.is_some() && !drag_button_down(app, ctx));
-    if stopped {
+    if resp.drag_stopped() {
         // a drag Escape cancelled (#580) commits nothing
         let cancelled = std::mem::take(&mut app.tl.cancelled);
         if !cancelled && let Some(d) = app.tl.drag.take() {
@@ -1174,7 +1105,7 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
                 }
                 Drag::Roll { left, right, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.roll", json!({"left": left.0, "right": right.0, "delta": delta.0}))),
                 Drag::Slip { clip, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.slip", json!({"clip": clip.0, "delta": delta.0}))),
-                Drag::Slide { clip, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.slide", json!({"clip": clip.0, "delta": delta.0}))),
+                Drag::Slide { clip, delta } if delta != Tick::ZERO => Some(app.session.execute("timeline.slide", json!({"clip": clip.0, "delta": delta.0}))),
                 Drag::Transition { id, start, duration, .. } => {
                     let moved = seq.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == id)).is_some_and(|x| (x.start, x.duration) != (start, duration));
                     moved.then(|| app.session.execute("sequence.setTransition", json!({"transition": id.0, "start": start.0, "duration": duration.0})))
@@ -1297,11 +1228,12 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             .map(|s| s.range.duration)
             .unwrap_or_else(|| app.session.project.item(item).map(|i| i.duration()).filter(|d| d.0 > 0 && !is_still).unwrap_or(still));
         // #483: in the empty space above the top video track or below the last audio track, a new track
-        let new_track = if row.is_some() { None } else { new_track_at(seq, layout, p, app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h, None) }
-            .filter(|(kind, _)| {
+        let new_track = if row.is_some() { None } else { new_track_at(seq, layout, p.y, app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h) }.filter(
+            |(kind, _)| {
                 let carries = app.session.project.item(item).is_some_and(|i| if *kind == TrackKind::Video { i.has_video() } else { i.has_audio() });
                 carries && source.is_none_or(|s| if *kind == TrackKind::Video { s.video } else { s.audio })
-            });
+            },
+        );
         // #1887: a preview on every track the drop fills, not only the one under the pointer
         let range = source.map_or(filmcraft_time::TimeRange::new(Tick::ZERO, dur), |s| s.range);
         let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
@@ -1349,7 +1281,7 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             crate::panels::clear_drag(ui);
         }
     }
-    // graphics templates from Essential Graphics ▸ Browse: placed on the video track under the pointer
+    // graphics templates from Essential Graphics â–¸ Browse: placed on the video track under the pointer
     if let Some(template) = crate::panels::dragged_template(ui)
         && let Some(p) = drop_pointer(&ctx)
         && layout.content.contains(p)
@@ -1708,7 +1640,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                         if cmd == "edit.label" {
                             ui.add_enabled_ui(!picked.is_empty(), |ui| {
                                 let menu = ui.menu_button(crate::i18n::t(label), |ui| {
-                                    // the user's label names and colours, as in Edit ▸ Label (#786)
+                                    // the user's label names and colours, as in Edit â–¸ Label (#786)
                                     let labels = app.session.prefs.labels.clone();
                                     for l in filmcraft_project::Label::ALL {
                                         if crate::menus::label_choice(ui, &mut app.auto, &labels, l, "timeline.clipMenu.label").clicked() {
@@ -1736,7 +1668,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                             continue;
                         }
                         let label = match cmd {
-                            "clip.enable" if all_enabled => tl!("✓ Enable"),
+                            "clip.enable" if all_enabled => tl!("âœ“ Enable"),
                             "clip.link" if linked => tl!("Unlink"),
                             _ => crate::i18n::t(label),
                         };
@@ -1780,7 +1712,18 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                         ui.close();
                     }
                 }
-                super::scrollbars::hidden_track_slider_settings_row(app, ui, &ctx);
+                if unhide_tracks {
+                    let r = ui.button(tl!("Track Slider Settings"));
+                    app.auto.add("timeline.trackSliderSettings", r.rect, "Track Slider Settings");
+                    if r.clicked() {
+                        super::scrollbars::track_slider_state_reset(&ctx);
+                        app.tl.track_slider_settings_pos = Some(r.rect.min);
+                        // the two settings menus are mutually exclusive
+                        app.tl.zoombar_settings_pos = None;
+                        super::scrollbars::close_zoombar_popup(&ctx);
+                        ui.close();
+                    }
+                }
                 if unhide_bar {
                     let r = ui.button(tl!("Unhide Timeline Slider"));
                     app.auto.add("timeline.unhideZoomBar", r.rect, "Unhide Timeline Slider");
@@ -1789,16 +1732,13 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                         ui.close();
                     }
                 }
-                super::scrollbars::hidden_track_slider_unhide_row(app, ui, &ctx);
-            }
-            if unhide_bar || unhide_tracks {
-                ui.separator();
-                let label = tl!("Show Hidden Timeline Sliders");
-                let r = ui.button(label);
-                app.auto.add("timeline.showHiddenSliders", r.rect, label);
-                if r.clicked() {
-                    let _ = crate::menus::invoke(app, &ctx, "timeline.showHiddenSliders", json!({}));
-                    ui.close();
+                if unhide_tracks {
+                    let r = ui.button(tl!("Unhide Track Slider"));
+                    app.auto.add("timeline.unhideTrackSlider", r.rect, "Unhide Track Slider");
+                    if r.clicked() {
+                        crate::panels::timeline::set_track_slider_hidden(app, &ctx, false);
+                        ui.close();
+                    }
                 }
             }
         });
@@ -1837,34 +1777,6 @@ mod marquee_tests {
     }
 
     #[test]
-    fn release_event_position_is_available_without_a_pointer_move() {
-        let mut session = filmcraft_engine::Session::default();
-        session.execute("file.openDemoProject", serde_json::json!({})).expect("demo project");
-        let mut app = FilmcraftApp::new(session);
-        app.tl.drag = Some(Drag::Slip { clip: ClipId(1), from: Tick::ZERO, delta: Tick::ZERO, preview: None });
-        let position = pos2(240.0, 180.0);
-        let ctx = egui::Context::default();
-        let mut found = None;
-        let input = egui::RawInput {
-            events: vec![egui::Event::PointerButton { pos: position, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }],
-            ..Default::default()
-        };
-
-        let mut output = ctx.run_ui(input, |ui| found = released_drag_pointer_pos(&app, ui.ctx()));
-        output.textures_delta.clear();
-
-        assert_eq!(found, Some(position));
-    }
-
-    #[test]
-    fn slip_release_at_press_tick_clears_previous_offset() {
-        let rate = filmcraft_time::FrameRate::FPS_24;
-        let previous = rate.tick_of(3);
-        assert_eq!(slip_delta_for_frame(Tick::ZERO, Tick::ZERO, previous, rate, true, true), Tick::ZERO);
-        assert_eq!(slip_delta_for_frame(Tick::ZERO, Tick::ZERO, previous, rate, true, false), previous);
-    }
-
-    #[test]
     fn horizontal_auto_scroll_zones_never_overlap() {
         for width in [0.0, 1.0, 40.0, 100.0, 119.0, 120.0, 400.0] {
             let (left, right) = auto_scroll_zone_widths(width);
@@ -1873,10 +1785,20 @@ mod marquee_tests {
         }
     }
 
+    #[test]
+    fn vertical_auto_scroll_uses_the_drag_origin_track_kind() {
+        let mut project = filmcraft_project::Project::new("linked drag auto-scroll");
+        let id = project.new_sequence("Sequence", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let sequence = project.sequence(id).expect("the fixture sequence exists");
+
+        assert!(drag_started_in_video_pane(sequence, sequence.video_tracks[0].id));
+        assert!(!drag_started_in_video_pane(sequence, sequence.audio_tracks[0].id));
+    }
+
     fn layout(v_scroll: f32, a_scroll: f32) -> Layout {
         let content = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 600.0));
         let ruler = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 20.0));
-        Layout { content, ruler, rows: Vec::new(), pps: 100.0, scroll: 0.0, split_y: 300.0, v_scroll, a_scroll }
+        Layout { content, ruler, video_top: content.min.y, rows: Vec::new(), pps: 100.0, scroll: 0.0, split_y: 300.0, v_scroll, a_scroll }
     }
 
     /// #2978: V1 scrolled down under the audio tracks, behind A1. A box drawn on A1 takes A1's
