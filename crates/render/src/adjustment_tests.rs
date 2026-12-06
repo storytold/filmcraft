@@ -470,6 +470,85 @@ fn set(s: &mut Scene, c: ClipId, effect: &str, param: &str, v: ParamValue) {
     clip(s, c).effect_mut(effect).unwrap().params.get_mut(param).unwrap().value = v;
 }
 
+/// A Sphere Reframe projects the sphere **as the effects before it left it**: the canvas growth
+/// happens at the re-cut's own turn in the stack, so an earlier VR Rotate Sphere moves the
+/// content the window samples. Measuring the window against a picture captured before the whole
+/// stack silently erased every effect that ran first.
+#[test]
+fn reframe_projects_the_effects_before_it() {
+    let build = |rotate_first: bool| {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, red);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+        let c = place(&mut s.p, s.seq, 1, ocean);
+        clip(&mut s, c).scale_to_frame = false;
+        if rotate_first {
+            fx(&mut s, c, "vr_rotate_sphere");
+            set(&mut s, c, "vr_rotate_sphere", "pan", ParamValue::Float(90.0));
+        }
+        fx(&mut s, c, "vr_insta360_reframe");
+        render(&s)
+    };
+    let turned = build(true);
+    let plain = build(false);
+    // a quarter turn moves the view to content a world away: if the re-cut sampled the raw
+    // source instead of the rotated sphere, the two renders would be identical.
+    assert!(max_diff(&turned, &plain) > 0.05, "panning the sphere before the re-cut did not move what the window shows");
+}
+
+/// Switching Sphere Reframe off must move nothing: the canvas growth belongs to the effect, so a
+/// disabled re-cut leaves the layer — and the effects around it — exactly as they were.
+#[test]
+fn a_disabled_reframe_does_not_grow_the_canvas() {
+    let build = |with_disabled: bool| {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, red);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+        let c = place(&mut s.p, s.seq, 1, ocean);
+        clip(&mut s, c).scale_to_frame = false;
+        fx(&mut s, c, "vr_rotate_sphere");
+        set(&mut s, c, "vr_rotate_sphere", "pan", ParamValue::Float(90.0));
+        if with_disabled {
+            fx(&mut s, c, "vr_insta360_reframe");
+            clip(&mut s, c).effect_mut("vr_insta360_reframe").unwrap().enabled = false;
+        }
+        render(&s)
+    };
+    assert_eq!(build(false).px, build(true).px, "a disabled re-cut changed the picture");
+}
+
+/// Opacity masks are authored in the clip's layer pixels and travel with its picture — on a
+/// grown layer too: the coverage must be computed at the sphere's size and carried to the canvas
+/// through the placement the re-cut folded in, where the plain path reaches the same picture by
+/// masking the layer and then transforming it with Motion.
+#[test]
+fn opacity_masks_travel_with_a_reframed_layer() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let green =
+        media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+    let c = place(&mut s.p, s.seq, 1, green);
+    clip(&mut s, c).scale_to_frame = false; // centred: the sphere's row r is canvas row r + 10
+    fx(&mut s, c, "vr_insta360_reframe");
+    let op = clip(&mut s, c).effect_mut("opacity").unwrap();
+    let mut m = Mask::new("o", MaskPath::rect(0.0, 0.0, 320.0, 80.0));
+    m.feather.value = ParamValue::Float(0.0);
+    op.masks.push(m);
+    let img = render(&s);
+    let green_at = |x: usize, y: usize| {
+        let p = img.get(x, y);
+        p[3] > 0.99 && p[1] > 0.5
+    };
+    // canvas row 85 = sphere row 75, inside the mask → the reframed picture; in canvas
+    // coordinates (the old bug) the mask stopped at row 80 and the red underneath showed.
+    assert!(green_at(160, 85), "row 85 must carry the picture (sphere row 75, masked in): {:?}", img.get(160, 85));
+    // past the mask, the picture is transparent either way — anchored for contrast
+    assert!(!green_at(160, 120), "row 120 (sphere row 110) is outside the mask: {:?}", img.get(160, 120));
+}
+
 /// A Sphere Reframe's Resolution choice names a window measured in **sequence** pixels, so it
 /// can be larger than the rectangle the clip's own placement covers: a 320 x 160 equirect at its
 /// default centred position in a 320 x 180 sequence leaves output rows 0..10 and 170..180 outside

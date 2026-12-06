@@ -208,6 +208,31 @@ pub fn apply_opacity_masks(img: &mut Image, item: &filmcraft_project::TrackItem,
     }
 }
 
+/// [`apply_opacity_masks`] for a layer that a sequence-windowed effect already grew into the
+/// output canvas ([`crate::item_layer_ex`]): the masks are authored in the clip's pre-growth layer
+/// pixels, so the coverage is built there and carried onto the canvas through `to_canvas` — the
+/// same placement the growth folded in, which is exactly what the ordinary path achieves by
+/// masking the layer and then transforming it with Motion.
+pub fn apply_opacity_masks_placed(
+    img: &mut Image,
+    item: &filmcraft_project::TrackItem,
+    t: Tick,
+    px_scale: f32,
+    lw: usize,
+    lh: usize,
+    to_canvas: &filmcraft_geom::Affine,
+) {
+    let Some(op) = item.effect("opacity").filter(|e| e.enabled && !e.masks.is_empty()) else { return };
+    let Some(cov) = effect_coverage(&op.masks, t, px_scale, lw, lh) else { return };
+    let mut region = Image::new(lw, lh);
+    for (p, &c) in region.px.as_chunks_mut::<4>().0.iter_mut().zip(&cov) {
+        *p = [c, c, c, c];
+    }
+    let placed = region.transformed(img.w, img.h, to_canvas);
+    let cov: Vec<f32> = placed.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    scale_by(img, &cov);
+}
+
 /// Brute-force coverage of one pixel (every edge; the definition the row algorithm and the WGSL
 /// shader implement). For tests and documentation.
 pub fn coverage_at(masks: &[FlatMask], x: f32, y: f32) -> Option<f32> {

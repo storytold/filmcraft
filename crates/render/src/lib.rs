@@ -694,56 +694,58 @@ pub(crate) fn item_layer_ex(
     let mut m = Affine::scale(opts.scale as f64, opts.scale as f64)
         .then_apply(&motion)
         .then_apply(&Affine::scale(1.0 / raw_px_scale as f64, 1.0 / raw_px_scale as f64));
-    // The Sphere Reframe draws a window measured in SEQUENCE pixels (its Resolution choices), which
-    // can be wider or taller than the clip's own placement rectangle: a 1920x960 equirect framed at
-    // 1080P in a 1920x1080 sequence must still fill the 60 rows above and below, not leave them for
-    // a lower track to show through. Grow the working image to the output canvas before effects
-    // run so the projection reaches every output pixel; keep the pre-growth picture as the sphere
-    // the effect samples lon/lat from. The identity placement at the end is exactly what the grown
-    // layer wants: its pixels *are* output pixels.
-    let mut sphere: Option<Image> = None;
-    let needs_growth = (layer.w, layer.h) != (w, h) || !identity_placement(&m);
-    let sphere_size = (layer.w, layer.h);
-    if opts.effects
-        && needs_growth
-        && item
-            .effects
-            .iter()
-            .filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e))
-            .any(|e| crate::vfx::needs_output_canvas(&e.effect))
-    {
-        let to_canvas = m;
-        let pre = std::mem::replace(&mut layer, Image::new(0, 0));
-        layer = pre.transformed(w, h, &to_canvas);
-        sphere = Some(pre);
-        m = Affine::IDENTITY;
-    }
-    let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
-    let mask_scale = px_scale;
-    let px_scale = px_scale.min(MAX_EFFECT_PX_SCALE);
+    let mask_scale = raw_px_scale;
+    let px_scale = raw_px_scale.min(MAX_EFFECT_PX_SCALE);
+    // When a sequence-windowed effect expands the layer, the placement its pixels were moved by
+    // and the layer's own pixel size, so the Opacity masks (authored in layer pixels) can be
+    // carried across with it.
+    let mut grown: Option<(Affine, usize, usize)> = None;
     if opts.effects {
-        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: sphere_size, layer_to_output: m, tc, sphere };
-        let cx = effects::FxCtx {
-            t: mt,
-            px_scale,
-            mask_scale,
-            seconds: (t - item.start).seconds(),
-            timecode: tc,
-            clip_name: &item.name,
-            project: Some(project),
-            env: Some(&env),
-            frame_rate: seq.settings.frame_rate.as_f64(),
-            working: seq.settings.color.working,
-            seq_size: Some((seq.settings.width, seq.settings.height)),
-        };
+        let mut env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (layer.w, layer.h), layer_to_output: m, tc, sphere: None };
         for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
             if filmcraft_media::cancel::cancelled() {
                 return None;
             }
+            // Sphere Reframe's Resolution window is measured in SEQUENCE pixels and can reach past
+            // the rectangle the clip's Motion places, and those output pixels must belong to this
+            // layer rather than letting a lower track show through. So the working image grows to
+            // an output-sized canvas at the effect's own turn, with its placement folded in: the
+            // effects before it still run on the sphere at its working size, the sphere the re-cut
+            // projects is exactly the picture arriving at the effect (bands contribute nothing —
+            // the views carry the content), and an effect the user switched off never moves
+            // anything at all. The identity placement at the end is what the grown layer wants:
+            // its pixels *are* output pixels.
+            if e.enabled && crate::vfx::needs_output_canvas(&e.effect) && ((layer.w, layer.h) != (w, h) || !identity_placement(&m)) {
+                let to_canvas = m;
+                let (lw, lh) = (layer.w, layer.h);
+                let pre = std::mem::replace(&mut layer, Image::new(0, 0));
+                layer = pre.transformed(w, h, &to_canvas);
+                env.sphere = Some(pre);
+                env.layer_size = (w, h);
+                env.layer_to_output = Affine::IDENTITY;
+                grown = Some((to_canvas, lw, lh));
+                m = Affine::IDENTITY;
+            }
+            let cx = effects::FxCtx {
+                t: mt,
+                px_scale,
+                mask_scale,
+                seconds: (t - item.start).seconds(),
+                timecode: tc,
+                clip_name: &item.name,
+                project: Some(project),
+                env: Some(&env),
+                frame_rate: seq.settings.frame_rate.as_f64(),
+                working: seq.settings.color.working,
+                seq_size: Some((seq.settings.width, seq.settings.height)),
+            };
             mask::apply_effect(&mut layer, e, &cx);
         }
     }
-    mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
+    match grown.as_ref() {
+        Some((to_canvas, lw, lh)) => mask::apply_opacity_masks_placed(&mut layer, item, mt, mask_scale, *lw, *lh, to_canvas),
+        None => mask::apply_opacity_masks(&mut layer, item, mt, mask_scale),
+    }
     let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })

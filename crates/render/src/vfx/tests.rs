@@ -1465,8 +1465,7 @@ fn auto_reframe_follows_the_subject() {
         // a textured blob on the right third of a flat frame
         let d = ((x - 150.0).powi(2) + (y - 45.0).powi(2)).sqrt();
         if d < 20.0 { texture(x, y) } else { [0.2, 0.2, 0.2] }
-    }
-    // 16:9 source in a 9:16 sequence → zoom to fill the height and pan to the subject
+    } // 16:9 source in a 9:16 sequence → zoom to fill the height and pan to the subject
     let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEEF, seq: (90, 160), pic: subject };
     let mut img = env.render(0.5, 1.0);
     crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
@@ -1479,6 +1478,87 @@ fn auto_reframe_follows_the_subject() {
     let mut img = raw.clone();
     crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
     assert_eq!(img.px, raw.px);
+}
+
+/// An environment whose media supplies no analysis frame — an adjustment layer's, whose "media"
+/// is the very composite it draws onto, or a clip that will not decode — keeps Auto Reframe's
+/// subject fallback: the current picture's saliency, exactly as when no environment existed,
+/// rather than a subject frozen at the centre.
+#[test]
+fn auto_reframe_without_analysis_frames_falls_back_to_the_current_picture() {
+    struct NoFrames;
+    impl FxEnv for NoFrames {
+        fn frame(&self, _: f64, _: &EffectInstance) -> Option<Image> {
+            None
+        }
+        fn source_frame(&self, _: f64, _: f32) -> Option<Image> {
+            None
+        }
+        fn track(&self, _: usize) -> Option<Image> {
+            None
+        }
+        fn layer_to_output(&self) -> Affine {
+            Affine::IDENTITY
+        }
+        fn clip_seconds(&self) -> f64 {
+            2.0
+        }
+        fn clip_offset(&self) -> f64 {
+            0.5
+        }
+        fn frame_rate(&self) -> f64 {
+            24.0
+        }
+        fn media_timecode(&self) -> String {
+            String::new()
+        }
+        fn file_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_size(&self) -> (u32, u32) {
+            (160, 90)
+        }
+        fn source_size(&self) -> (u32, u32) {
+            (160, 90)
+        }
+        fn clip_key(&self) -> u64 {
+            0xDA7A
+        }
+    }
+    // the same off-centre blob picture as the test above
+    let mut img = Image::new(160, 90);
+    for (i, p) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % 160) as f64 + 0.5, (i / 160) as f64 + 0.5);
+        let c = texture(x, y);
+        let flat = [0.2, 0.2, 0.2];
+        let c = if (x - 150.0).powi(2) + (y - 45.0).powi(2) < 400.0 { c } else { flat };
+        p.copy_from_slice(&[c[0], c[1], c[2], 1.0]);
+    }
+    // a square target: the frame both runs crop the same way, so the only difference can be
+    // where the subject was looked for
+    let mut e = inst("auto_reframe");
+    set(&mut e, "aspect", ParamValue::Choice(2));
+    let env = NoFrames;
+    let mut with_env = img.clone();
+    crate::effects::apply(&mut with_env, &e, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    let mut bare = img.clone();
+    crate::effects::apply(&mut bare, &e, &FxCtx { seconds: 0.5, env: None, ..cx() });
+    assert_eq!(with_env.px, bare.px, "no analysis frames must behave like no environment at all");
+    // …and that picture follows the blob: the same image with a centred subject crops differently
+    let mut centred = Image::new(160, 90);
+    for (i, p) in centred.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % 160) as f64 + 0.5, (i / 160) as f64 + 0.5);
+        let c = texture(x, y);
+        let flat = [0.2, 0.2, 0.2];
+        let c = if (x - 80.0).powi(2) + (y - 45.0).powi(2) < 400.0 { c } else { flat };
+        p.copy_from_slice(&[c[0], c[1], c[2], 1.0]);
+    }
+    let mut centred_out = centred.clone();
+    crate::effects::apply(&mut centred_out, &e, &FxCtx { seconds: 0.5, env: None, ..cx() });
+    assert_ne!(bare.px, centred_out.px, "the fallback actually pans to the visible subject");
 }
 
 // ------------------------------------------------------------------ through the compositor
