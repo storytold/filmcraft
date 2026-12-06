@@ -622,7 +622,7 @@ mod tests {
     /// read, opens all the same.
     #[test]
     fn the_view_is_kept_beside_the_project_and_never_stops_a_file_from_opening() {
-        use filmcraft_project::{SequenceSettings, SequenceView, TimelineUiSettings};
+        use filmcraft_project::{ItemId, SequenceSettings, SequenceView, TimelineUiSettings};
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
