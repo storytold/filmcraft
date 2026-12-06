@@ -727,6 +727,29 @@ pub fn scenario_session(name: &str) -> Option<(Session, ItemId)> {
             }
             seq
         }
+        // a title over a clip, its scale animated over the first 4 s
+        "text-anim" => {
+            let a = import(&mut s, &fixture("a1080.mp4")?);
+            let seq = build_sequence(&mut s, 1920, 1080, &[(a, 100.0, None, 0.0, 100.0)], &[], 20.0);
+            let r = s
+                .execute("graphics.newText", json!({"text": "FilmCraft Title", "size": 140, "seconds": 20, "time": 0}))
+                .map_err(|e| eprintln!("text-anim: {e}"))
+                .ok()?;
+            let Some(clip) = r["clip"].as_u64() else {
+                eprintln!("text-anim: graphics.newText answered {r}");
+                return None;
+            };
+            let second = |n: i64| filmcraft_time::FrameRate::FPS_23_976.tick_of(n * 24).0;
+            for (t, v) in [(0, 60.0), (4, 160.0)] {
+                s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "motion", "param": "scale", "time": second(t)}))
+                    .map_err(|e| eprintln!("text-anim: {e}"))
+                    .ok()?;
+                s.execute("effects.setKeyframe", json!({"clip": clip, "effect": "motion", "param": "scale", "mediaTime": second(t), "value": v}))
+                    .map_err(|e| eprintln!("text-anim: {e}"))
+                    .ok()?;
+            }
+            seq
+        }
         "h264-2160" | "seek-storm-2160" => {
             let a = import(&mut s, &fixture("a2160.mp4")?);
             build_sequence(&mut s, 3840, 2160, &[(a, 100.0, None, 0.0, 100.0)], &[], 10.0)
