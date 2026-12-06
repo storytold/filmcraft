@@ -109,7 +109,16 @@ impl BridgeClient {
             let idle = if attempt == 0 { self.idle.lock().await.pop() } else { None };
             let mut conn = match idle {
                 Some(c) => c,
-                None => self.connect().await?,
+                None => {
+                    let mut conn = self.open().await?;
+                    match self.sign_in(&mut conn).await {
+                        Ok(()) => conn,
+                        // The connection failed under the token sign-in (closed by an app restart, say), as a first
+                        // request carrying the token used to: a fresh connection, once. A refused token is final.
+                        Err(AutomationError::Bridge(_)) if attempt == 0 && matches!(self.auth, Auth::Token(_)) => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
             };
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let line = format!("{}\n", json!({"id": id, "method": method, "params": params}));
@@ -150,18 +159,22 @@ impl BridgeClient {
         format!("{addr} is not a FilmCraft control server: something else is listening on this port")
     }
 
-    async fn connect(&self) -> Result<Conn, AutomationError> {
+    /// A new connection to the app, not signed in yet ([`Self::sign_in`]).
+    async fn open(&self) -> Result<Conn, AutomationError> {
         let s = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&self.addr))
             .await
             .map_err(|_| AutomationError::Bridge(format!("timed out connecting to {}", self.addr)))?
             .map_err(|e| AutomationError::Bridge(self.cannot_connect(&e)))?;
         let (r, w) = s.into_split();
-        let mut conn = (BufReader::new(r), w);
+        Ok((BufReader::new(r), w))
+    }
+
+    /// Sign a new connection in, the way this client authenticates.
+    async fn sign_in(&self, conn: &mut Conn) -> Result<(), AutomationError> {
         match &self.auth {
-            Auth::Handshake(token) => self.handshake(&mut conn, token).await?,
-            Auth::Token(token) => self.token_auth(&mut conn, token.as_deref()).await?,
+            Auth::Handshake(token) => self.handshake(conn, token).await,
+            Auth::Token(token) => self.token_auth(conn, token.as_deref()).await,
         }
-        Ok(conn)
     }
 
     /// Why a connection failed and what to do, for the way this client signs in: the agent link's
@@ -514,6 +527,47 @@ pub(crate) mod tests {
             let e = b.call("ui.inspect", json!({})).await.unwrap_err();
             assert!(e.to_string().contains("closed the connection without a reply"), "read_first={read_first}: {e}");
         }
+    }
+
+    /// A connection that closes during the token sign-in (an app restarting) is replaced once, as a
+    /// first request carrying the token used to be; a refused token is not tried again.
+    #[tokio::test]
+    async fn a_sign_in_cut_off_retries_on_a_fresh_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let worker = tokio::spawn(async move {
+            // the first connection reads the sign-in and hangs up
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, _w) = s.into_split();
+            let _ = BufReader::new(r).lines().next_line().await;
+            // the second answers the sign-in and the request
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let mut lines = BufReader::new(r).lines();
+            let mut methods = Vec::new();
+            for _ in 0..2 {
+                let req: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                w.write_all(format!("{}\n", json!({"id": req["id"], "ok": true, "result": "done"})).as_bytes()).await.unwrap();
+                methods.push(req["method"].clone());
+            }
+            // the third refuses the token
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let _ = BufReader::new(r).lines().next_line().await;
+            w.write_all(b"{\"ok\": false, \"error\": \"authentication required\"}\n").await.unwrap();
+            // a fourth connection would be a retry of the refusal
+            let again = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await.is_ok();
+            (methods, again)
+        });
+        let mut b = BridgeClient::new(addr).unwrap();
+        b.auth = Auth::Token(Some("0123456789abcdef".repeat(4)));
+        assert_eq!(b.call("ui.inspect", json!({})).await.unwrap(), json!("done"));
+        b.idle.lock().await.clear();
+        let e = b.call("ui.inspect", json!({})).await.unwrap_err();
+        assert_eq!(e.to_string(), "app: authentication required");
+        let (methods, again) = worker.await.unwrap();
+        assert_eq!(methods, [json!("auth"), json!("ui.inspect")]);
+        assert!(!again, "a refused token is final");
     }
 
     #[tokio::test]

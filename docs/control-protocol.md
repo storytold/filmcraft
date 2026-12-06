@@ -15,7 +15,10 @@ filmcraft-cli mcp --bridge 127.0.0.1:9886
 The CLI / MCP bridge reads this variable automatically. The desktop also accepts an existing token
 file named by `FILMCRAFT_CONTROL_TOKEN_FILE`. Keep the token private. Without a valid supplied token
 or file the listener stays closed and no token is generated. Each connection authenticates once with
-an `auth` request or the challenge pair before sending ordinary requests. Loopback alone does not restrict clients to the
+an `auth` request or the challenge pair before sending ordinary requests. This replaces the
+protocol of earlier releases, where the first ordinary request carried a top-level `"token"`: such
+a request is now answered `authentication required` and the connection is closed, so an older
+client must send the `auth` request first (the bundled CLI / MCP bridge does). Loopback alone does not restrict clients to the
 desktop owner's OS account.
 
 Port 9886 is the documented example; the other Craft apps use their own (PhotoCraft 7878,
