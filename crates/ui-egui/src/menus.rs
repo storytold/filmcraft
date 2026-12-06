@@ -1028,11 +1028,20 @@ fn route(
             *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
             return Ok(json!({"on": *field}));
         }
+        // The Timeline clip menu's Link / Unlink of the selection, right-clicked on `clip`. After an Unlink only the
+        // right-clicked clip stays selected (#220), so it can be dragged away from the others: not the first clip of
+        // each link that Cmd+L keeps, which may be the other one (#1296). Grouped partners do not come back and the
+        // selected captions stay selected.
         "timeline.linkClip" => {
-            let clip = params.get("clip").cloned().ok_or("timeline.linkClip needs a `clip`")?;
-            let linked = app.session.execute("clip.link", json!({"clip": clip})).map_err(|e| e.to_string())?;
+            let clip = params.get("clip").and_then(Value::as_u64).map(ClipId).ok_or("timeline.linkClip needs a `clip`")?;
+            let before = selected_links(app);
+            let linked = app.session.execute("clip.link", json!({})).map_err(|e| e.to_string())?;
             if linked["linked"] == json!(false) {
-                app.session.execute("timeline.select", json!({"clips": [clip]})).map_err(|e| e.to_string())?;
+                if before.iter().any(|(c, _)| *c == clip) {
+                    select_clips_exactly(app, &[clip]);
+                } else {
+                    keep_one_clip_per_broken_link(app, &before);
+                }
             }
             return Ok(linked);
         }

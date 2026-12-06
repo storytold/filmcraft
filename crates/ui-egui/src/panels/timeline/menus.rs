@@ -266,7 +266,8 @@ fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
     let picked: Vec<&TrackItem> =
         app.session.active_sequence().map(|seq| selection.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| it)).collect()).unwrap_or_default();
     let all_enabled = !picked.is_empty() && picked.iter().all(|it| it.enabled);
-    let linked = picked.iter().any(|it| it.link.is_some());
+    // Unlink when any selected clip is linked, as the command and the Clip menu say (#1103)
+    let linked = filmcraft_engine::commands::link_unlinks(&app.session, selection);
     let any = !selection.is_empty();
     let groups = CLIP_MENU
         .iter()
