@@ -163,9 +163,8 @@ pub trait Services: Send + Sync {
     /// Read at most `max` bytes, refusing larger files before allocating their contents when the
     /// host can inspect file size without reading it.
     fn read_file_bounded(&self, path: &str, max: u64) -> std::io::Result<Vec<u8>> {
-        if let Some(size) = self.file_size_hint(path)
-            && size? > max
-        {
+        let size = self.file_size(path)?;
+        if size > max {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
         }
         let bytes = self.read_file(path)?;
@@ -187,11 +186,6 @@ pub trait Services: Send + Sync {
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         self.read_file(path).map(|b| b.len() as u64)
-    }
-    /// A size that can be checked without reading the file. `None` keeps the default bounded read
-    /// to one `read_file` call; hosts with metadata can reject oversized files before reading.
-    fn file_size_hint(&self, _path: &str) -> Option<std::io::Result<u64>> {
-        None
     }
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -268,9 +262,6 @@ impl Services for FsServices {
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
         if m.is_file() { Ok(m.len()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not a file"))) }
-    }
-    fn file_size_hint(&self, path: &str) -> Option<std::io::Result<u64>> {
-        Some(self.file_size(path))
     }
     fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
         let dir = if dir.is_empty() { "." } else { dir };
@@ -780,7 +771,7 @@ impl Session {
     /// Clean shutdown: flush and stop the worker. Unsaved changes stay in the journal (offered on
     /// the next launch); otherwise the session's journal directory is removed.
     pub fn shutdown(&mut self) {
-        self.sync_persistence();
+        self.sync_persistence_at(web_time::Instant::now(), true);
         if let Some(p) = self.persistence.take() {
             p.close();
         }
@@ -793,10 +784,10 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
-        self.sync_persistence_at(web_time::Instant::now());
+        self.sync_persistence_at(web_time::Instant::now(), false);
     }
 
-    fn sync_persistence_at(&mut self, now: web_time::Instant) {
+    fn sync_persistence_at(&mut self, now: web_time::Instant, force: bool) {
         // the worker check and the revision check come first: the project view is a walk over
         // every sequence and it must not repeat on every command while nothing changed (or when
         // there is no worker to send it to at all)
@@ -818,7 +809,8 @@ impl Session {
         // A view drag can call this once per frame. Avoid walking every sequence and sending a
         // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
         // while shutdown always synchronizes its final state before flushing.
-        if view_changed
+        if !force
+            && view_changed
             && self.persistence.as_ref().is_some_and(|p| {
                 p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
                     && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
@@ -834,7 +826,9 @@ impl Session {
             // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
             // not make a per-frame dirty-view handoff wait behind a worker writing the current
             // project file under this fence.
-            let fingerprint = if dirty { None } else { self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fingerprint };
+            let fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let fingerprint = if dirty { None } else { fence.fingerprint };
+            let foreground_write_generation = fence.foreground_write_generation;
             if !dirty && (self.path.is_none() || fingerprint.is_none()) {
                 p.send_clean();
             } else {
@@ -843,7 +837,9 @@ impl Session {
                     media: self.media.clone(),
                     view,
                     revision: self.revision,
+                    document_epoch: self.document_epoch,
                     view_epoch: self.view_epoch,
+                    foreground_write_generation,
                     content_dirty: dirty,
                     path: self.path.clone(),
                     project_fingerprint: fingerprint,
@@ -869,19 +865,8 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision, view_epoch, fingerprint }
-                    if self.path.as_deref() == Some(path.as_str())
-                        && revision <= self.revision
-                        && (revision > self.saved_revision || view_epoch > self.saved_view_epoch) =>
-                {
-                    self.saved_revision = self.saved_revision.max(revision);
-                    if view_epoch <= self.view_epoch {
-                        self.saved_view_epoch = self.saved_view_epoch.max(view_epoch);
-                    }
-                    let mut fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if fence.path.as_deref() == Some(path.as_str()) && revision >= fence.revision && view_epoch >= fence.view_epoch {
-                        fence.fingerprint = Some(fingerprint);
-                    }
+                autosave::WorkerEvent::SavedProject { path, revision, document_epoch, foreground_write_generation, view_epoch, fingerprint } => {
+                    self.apply_saved_project_event(&path, revision, document_epoch, foreground_write_generation, view_epoch, fingerprint);
                 }
                 autosave::WorkerEvent::Error(m) => {
                     self.log.push(panels::Level::Error, "autosave", m.clone());
@@ -891,6 +876,37 @@ impl Session {
             }
         }
         self.sync_persistence();
+    }
+
+    fn apply_saved_project_event(
+        &mut self,
+        path: &str,
+        revision: u64,
+        document_epoch: u64,
+        foreground_write_generation: u64,
+        view_epoch: u64,
+        fingerprint: [u8; 32],
+    ) {
+        if document_epoch != self.document_epoch
+            || self.path.as_deref() != Some(path)
+            || revision > self.revision
+            || (revision <= self.saved_revision && view_epoch <= self.saved_view_epoch)
+        {
+            return;
+        }
+        let mut fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if foreground_write_generation != fence.foreground_write_generation {
+            return;
+        }
+        self.saved_revision = self.saved_revision.max(revision);
+        if view_epoch <= self.view_epoch {
+            self.saved_view_epoch = self.saved_view_epoch.max(view_epoch);
+        }
+        if fence.path.as_deref() == Some(path) && revision >= fence.revision && view_epoch >= fence.view_epoch {
+            fence.revision = revision;
+            fence.view_epoch = view_epoch;
+            fence.fingerprint = Some(fingerprint);
+        }
     }
 
     /// Replace preferences (persisting them and updating the worker).
@@ -1669,6 +1685,8 @@ mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod timeline_move_tests;
@@ -1689,8 +1707,37 @@ mod work_area_tests;
 mod source_placement_tests;
 
 #[cfg(test)]
-mod bounded_read_tests;
-#[cfg(test)]
 mod frame_export_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
+
+#[cfg(test)]
+mod saved_project_event_tests {
+    use super::*;
+
+    #[test]
+    fn a_save_event_from_a_reopened_document_does_not_acknowledge_its_view() {
+        let mut session = Session {
+            path: Some("same.fcproj".into()),
+            document_epoch: 2,
+            revision: 0,
+            saved_revision: 0,
+            view_epoch: 3,
+            saved_view_epoch: 0,
+            ..Session::default()
+        };
+        *session.project_file_fence.lock().unwrap() = autosave::ProjectFileFence {
+            revision: 0,
+            view_epoch: 0,
+            foreground_write_generation: 0,
+            path: Some("same.fcproj".into()),
+            fingerprint: Some([1; 32]),
+        };
+
+        session.apply_saved_project_event("same.fcproj", 0, 1, 0, 3, [2; 32]);
+        session.apply_saved_project_event("same.fcproj", 0, 2, 1, 3, [3; 32]);
+
+        assert_eq!(session.saved_view_epoch, 0, "an earlier document's save cannot mark the reopened view as saved");
+        assert_eq!(session.project_file_fence.lock().unwrap().fingerprint, Some([1; 32]), "the old event cannot replace the new document's file identity");
+    }
+}
