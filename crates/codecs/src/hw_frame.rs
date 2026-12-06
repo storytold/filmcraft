@@ -10,9 +10,10 @@ use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use crate::video::primaries_from_code;
 use crate::{CodecError, Result};
 
-/// The two frame-coded codecs hardware decoders take besides H.264 / HEVC.
+/// The frame-coded codecs hardware decoders take besides H.264 / HEVC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameCodec {
+    Vp8,
     Vp9,
     Av1,
 }
@@ -163,6 +164,19 @@ impl FrameStreamInfo {
                 }))
             }
             CodecConfig::Av1(c) => Some(Self::from_av1(c, size)),
+            _ if e.format.0 == *b"vp08" => Some(Ok(Self {
+                codec: FrameCodec::Vp8,
+                profile: 0,
+                bit_depth: 8,
+                subsampling: (1, 1),
+                mono: false,
+                size,
+                config_obus: Vec::new(),
+                sequence_header: None,
+                color: Some(ColorInfo::REC709),
+                transfer: None,
+                primaries: None,
+            })),
             _ => None,
         }
     }
@@ -219,6 +233,7 @@ impl FrameStreamInfo {
     /// frame is a shown key frame): the software decoders' own test.
     pub fn is_random_access(&self, sample: &[u8]) -> bool {
         match self.codec {
+            FrameCodec::Vp8 => craft_video::vp8::is_keyframe(sample),
             FrameCodec::Vp9 => craft_video::vp9::decode::is_keyframe(sample),
             FrameCodec::Av1 => craft_video::av1::decode::is_key_frame_unit(sample),
         }
@@ -228,6 +243,14 @@ impl FrameStreamInfo {
     /// sample carrying a sequence header), or `None`.
     pub fn picture_params(&self, sample: &[u8]) -> Option<PictureParams> {
         match self.codec {
+            FrameCodec::Vp8 => {
+                if !craft_video::vp8::is_keyframe(sample) || sample.len() < 10 || sample[3..6] != [0x9d, 0x01, 0x2a] {
+                    return None;
+                }
+                let w = u32::from(u16::from_le_bytes([sample[6], sample[7]]) & 0x3fff);
+                let h = u32::from(u16::from_le_bytes([sample[8], sample[9]]) & 0x3fff);
+                Some(PictureParams { size: (w, h), bit_depth: 8, subsampling: (1, 1), color: ColorInfo::REC709 })
+            }
             FrameCodec::Vp9 => {
                 let k = craft_video::vp9::decode::keyframe_info(sample)?;
                 let color = vp9_color(k.width, k.height, k.color.color_space, k.color.full_range, self.transfer, self.primaries);
@@ -259,7 +282,7 @@ impl FrameStreamInfo {
             // provisional sequence header in `av1C` whose coding tool flags (CDEF, restoration,
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
             FrameCodec::Av1 => obus(sample).into_iter().any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
-            FrameCodec::Vp9 => {
+            FrameCodec::Vp8 | FrameCodec::Vp9 => {
                 self.picture_params(sample).is_some_and(|p| p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling)
             }
         }
