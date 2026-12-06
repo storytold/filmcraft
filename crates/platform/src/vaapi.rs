@@ -198,7 +198,11 @@ mod linux {
             if info.subsampling != (1, 1) {
                 return Err(format!("VP9/AV1 chroma subsampling {:?} is not taken", info.subsampling));
             }
-            let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or_default(), par: (1, 1) };
+            let default_color = match info.codec {
+                FrameCodec::Vp9 => filmcraft_color::ColorInfo::REC709,
+                _ => filmcraft_color::ColorInfo::default(),
+            };
+            let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or(default_color), par: (1, 1) };
             // 8 reference slots + the picture being decoded + one spare.
             let count = 10;
             match info.codec {

@@ -464,12 +464,21 @@ impl<A: Accel> Front<A> {
         for (slot, &surf) in self.refs.iter().enumerate() {
             pic.reference_frames[slot] = surf;
         }
+        if info.frame_type != 0 && !info.intra_only {
+            for &idx in &info.ref_frame_idx {
+                if self.refs[usize::from(idx) & 7] == ffi::VA_INVALID_SURFACE {
+                    return Err(decode_err("missing reference frame"));
+                }
+            }
+        }
 
+        let mut seg_param = [ffi::VASegmentParameterVP9::default(); 8];
+        seg_param[0].filter_level = [[info.filter_level; 2]; 4];
         let slice = VASliceParameterBufferVP9 {
             slice_data_size: u32::try_from(sample.len()).map_err(|_| decode_err("slice too large"))?,
             slice_data_offset: 0,
             slice_data_flag: ffi::VA_SLICE_DATA_FLAG_ALL,
-            seg_param: [ffi::VASegmentParameterVP9::default(); 8],
+            seg_param,
             va_reserved: [0; ffi::VA_PADDING_LOW],
         };
 
