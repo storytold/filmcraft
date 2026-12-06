@@ -22,6 +22,7 @@ use craft::ui::runtime::focus::{KeepKeys, KeyUse};
 use craft::ui::runtime::frame::{FrameInput, WindowInput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::shell::embed::{self, CloseDecision};
+use craft::window::policy::Decision;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::window::system::SystemWindows;
 use craft::window::system::{NoWindows, WindowSystem};
@@ -87,16 +88,19 @@ impl HostServices {
 
 /// Installs the runtime on the desktop app's context, with the platform's window services and the OS appearance
 /// reader, then the suite's interface fonts; the app's own theme replaces them through `craft::ui::fonts::load` on
-/// its first logic pass. Call it once from the app creator.
+/// its first logic pass. `frame` is the decision the main window was opened with: the title bar reserves the room
+/// of the macOS traffic lights (an inset frame) and draws the caption buttons of an integrated one from it. Call it
+/// once from the app creator.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<(), craft::ui::InstallError> {
+pub fn install(ctx: &Context, app_id: &str, services: HostServices, frame: Decision) -> Result<(), craft::ui::InstallError> {
     let HostServices { files, clipboard } = services;
     install_host(ctx, files);
     let wake = ctx.clone();
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
         .clipboard(clipboard)
-        .app_id(app_id);
+        .app_id(app_id)
+        .frame(frame);
     embed::install(ctx, spec, &UiFonts::new(&I18nScripts))?;
     dialog_look(ctx);
     Ok(())
@@ -154,10 +158,20 @@ fn headless_link(url: &str) -> Result<(), String> {
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft::window::system::FakeSystem`.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {
+    install_headless_framed(ctx, system, services, None);
+}
+
+/// [`install_headless_with`] for a main window opened with the frame `frame` decided, as [`install`] tells the
+/// desktop app's: a harness checks the header under each platform's frame (the macOS traffic lights' room).
+pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices, frame: Option<Decision>) {
     let HostServices { files, clipboard } = services;
     start_font_catalog(craft::font_catalog::app::AppFonts::default());
     install_host(ctx, files);
-    install_runtime(ctx, InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard).open_links(headless_link));
+    let mut spec = InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard).open_links(headless_link);
+    if let Some(frame) = frame {
+        spec = spec.frame(frame);
+    }
+    install_runtime(ctx, spec);
 }
 
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it

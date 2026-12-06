@@ -134,7 +134,6 @@ impl FilmcraftApp {
             quit_confirmed: false,
             fonts_ready: false,
             font_source: appearance::FontSource::default(),
-            integrated_titlebar: false,
             timeline_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,
