@@ -946,3 +946,23 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     d.answer("dontSave");
     assert!(d.path().is_some_and(|p| p.ends_with("B.FCPROJ")));
 }
+
+/// Delete pressed while a clip dialog is open does not clear the timeline clip under it.
+#[test]
+fn delete_key_under_a_clip_dialog_keeps_the_clip() {
+    let mut d = Driver::demo();
+    let c = d.v1(0);
+    d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    d.ok("ui.panel.show", json!({"panel": "timeline"}));
+    d.menu("clip.speedDuration");
+    assert!(d.dialog_open("speedDuration"));
+    let count = d.app().session.active_sequence().unwrap().video_tracks[0].items.len();
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.len(), count, "the dialog keeps Delete from the timeline");
+    assert_eq!(d.v1(0).id, c.id);
+    d.click("speedDuration.cancel");
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().all(|i| i.id != c.id), "without the dialog Delete clears the clip");
+}
