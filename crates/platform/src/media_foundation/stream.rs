@@ -218,8 +218,8 @@ impl Stream {
             Self::Nal(info) => info.nal_types(sample).iter().any(|&t| match info.codec {
                 NalCodec::H264 => t == 5,
                 NalCodec::Hevc => matches!(t, 19 | 20),
-                NalCodec::Vp9 => t == 1, // VP9 key frame
-                NalCodec::Av1 => t == 2, // AV1 frame OBU with show_frame=1
+                NalCodec::Vp9 => t == 1, // valid VP9 keyframe header
+                NalCodec::Av1 => t == 1, // AV1 sequence header OBU (random-access point)
             }),
             Self::Frame(i) => i.is_random_access(sample),
         }
