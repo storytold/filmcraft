@@ -231,7 +231,7 @@ fn export_to(app: &mut FilmcraftApp, id: &str, mut params: serde_json::Map<Strin
 
 #[cfg(test)]
 mod tests {
-    use craft::host::{FileHandle, Picked, Wake};
+    use craft::host::{FileHandle, Wake};
     use craft::platform::open::FileIntake;
     use serde_json::json;
 
