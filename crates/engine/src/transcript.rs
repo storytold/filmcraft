@@ -135,9 +135,6 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
             push_media_target(s, it.item, &mut out);
         }
     }
-    if out.is_empty() {
-        return all_audio_media(s);
-    }
     out
 }
 
@@ -195,41 +192,42 @@ pub fn poll(s: &mut Session) {
         if cancelled {
             continue;
         }
-        if let Some(e) = err {
-            s.error_toast("transcript.generate", format!("Transcribe: {e}"));
-            continue;
-        }
-        let Some(done) = pj.results.lock().ok().and_then(|mut g| g.take()) else { continue };
+        let done = pj.results.lock().ok().and_then(|mut g| g.take());
         if pj.epoch != s.document_epoch {
             s.error_toast("transcript.generate", "Transcribe: the project was replaced; nothing was changed");
             continue;
         }
-        if done.is_empty() {
-            s.toast("No audio found to transcribe");
-            continue;
-        }
-        let baseline = pj.baseline;
-        let unchanged: Vec<(ItemId, Transcript)> = done
-            .into_iter()
-            .filter(|(id, _)| {
-                let base = baseline.iter().find(|(b_id, _)| b_id == id).and_then(|(_, tr)| tr.as_ref());
-                transcript_unchanged(s.project.transcripts.get(id), base)
-            })
-            .collect();
-        if unchanged.is_empty() {
-            s.toast("Transcribe: transcripts were updated while transcribing; kept newer versions");
-            continue;
-        }
-        let n = unchanged.len();
-        if let Err(e) = s.edit("Transcribe", move |pr, _| {
-            for (id, tr) in unchanged {
-                pr.transcripts.insert(id, Arc::new(tr));
+        if let Some(done) = done {
+            let baseline = pj.baseline;
+            let unchanged: Vec<(ItemId, Transcript)> = done
+                .into_iter()
+                .filter(|(id, _)| {
+                    let base = baseline.iter().find(|(b_id, _)| b_id == id).and_then(|(_, tr)| tr.as_ref());
+                    transcript_unchanged(s.project.transcripts.get(id), base)
+                })
+                .collect();
+            if unchanged.is_empty() {
+                if err.is_none() {
+                    s.toast("Transcribe: transcripts were updated while transcribing; kept newer versions");
+                }
+            } else {
+                let n = unchanged.len();
+                if let Err(e) = s.edit("Transcribe", move |pr, _| {
+                    for (id, tr) in unchanged {
+                        pr.transcripts.insert(id, Arc::new(tr));
+                    }
+                    Ok(())
+                }) {
+                    s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+                } else if err.is_none() {
+                    s.toast(format!("Transcribed {n} clip(s)"));
+                }
             }
-            Ok(())
-        }) {
+        } else if err.is_none() {
+            s.toast("No audio found to transcribe");
+        }
+        if let Some(e) = err {
             s.error_toast("transcript.generate", format!("Transcribe: {e}"));
-        } else {
-            s.toast(format!("Transcribed {n} clip(s)"));
         }
     }
 }
@@ -343,6 +341,9 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
             }
         }
         let cancelled = prog.cancel.load(Ordering::Relaxed);
+        if !cancelled && !done.is_empty() && let Ok(mut out) = res_out.lock() {
+            *out = Some(done);
+        }
         let terminal = if cancelled {
             Err("cancelled".into())
         } else if let Some(e) = err_msg {
@@ -351,10 +352,7 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
             }
             Err(e)
         } else {
-            let n = done.len() as u64;
-            if let Ok(mut out) = res_out.lock() {
-                *out = Some(done);
-            }
+            let n = res_out.lock().ok().and_then(|g| g.as_ref().map(|v| v.len() as u64)).unwrap_or(0);
             Ok(filmcraft_export::Report { frames: n, seconds: t0.elapsed().as_secs_f64(), ..Default::default() })
         };
         if let Ok(mut jr) = job_res.lock() {

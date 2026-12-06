@@ -569,9 +569,11 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut actions: Vec<(String, Value)> = Vec::new();
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
-    let running_job = {
+    let running_job = if words.is_empty() {
         use std::sync::atomic::Ordering;
         app.session.jobs.iter().rev().find(|j| j.label.starts_with("Transcribing") && !j.progress.finished.load(Ordering::Relaxed)).cloned()
+    } else {
+        None
     };
     if let Some(job) = running_job {
         let c = rect.center();

@@ -343,8 +343,8 @@ impl Transcriber for Whisper {
                 if accepted_lang.is_none() {
                     accepted_lang = language.clone();
                 }
-            } else if explicit_lang.is_none() {
-                // Don't lock an auto-detected language from a silent / no-speech window.
+            } else if explicit_lang.is_none() && accepted_lang.is_none() {
+                // Don't lock an auto-detected language from leading silent / no-speech windows.
                 language = None;
             }
             if trace {

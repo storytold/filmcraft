@@ -350,7 +350,8 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     }
     let can_transcribe_item = match kind {
         ItemKind::Media(m) => m.info.has_audio(),
-        ItemKind::Subclip { .. } | ItemKind::Sequence(_) => true,
+        ItemKind::Subclip { .. } => app.session.project.resolve_media(id).is_some_and(|(_, m, _)| m.info.has_audio()),
+        ItemKind::Sequence(q) => q.audio_tracks.iter().any(|t| t.items.iter().any(|it| it.enabled)),
         _ => false,
     };
     if can_transcribe_item {
