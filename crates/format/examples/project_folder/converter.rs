@@ -14,6 +14,8 @@ use std::path::Path;
 mod paths;
 #[path = "revisions.rs"]
 pub(super) mod revisions;
+#[path = "recovery.rs"]
+pub(super) mod recovery;
 
 pub(super) const ROOT: &str = "project.fcmod";
 const FORMAT: &str = "filmcraft.project-folder";
