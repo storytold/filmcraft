@@ -7,7 +7,7 @@ use craft::behavior::EditEvent;
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
 use filmcraft_project::mixer::{FADER_MIN_DB, LANE_VOLUME};
-use filmcraft_project::{ClipId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
+use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::Value;
 
@@ -20,6 +20,8 @@ use crate::panels::{slip_monitor, timeline_automation};
 pub struct Preview {
     clip: ClipGesture,
     line: Option<LineGesture>,
+    /// The sequence the gestures run on.
+    sequence: Option<ItemId>,
 }
 
 /// What a running clip drag shows.
@@ -74,6 +76,19 @@ fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
 }
 
 impl Preview {
+    /// Keeps the preview only while `sequence` (the active one) is the sequence it was made on: a switch to
+    /// another sequence ends what the gesture showed, the Slip Monitor's frames and the tip included.
+    pub(crate) fn keep_for(&mut self, sequence: Option<ItemId>) {
+        if self.sequence != sequence {
+            *self = Preview { sequence, ..Preview::default() };
+        }
+    }
+
+    /// Whether the preview was made on `sequence`.
+    pub(crate) fn is_of(&self, sequence: Option<ItemId>) -> bool {
+        self.sequence == sequence
+    }
+
     /// The preview after folding this frame's `edits` into it: an `Update` sets the preview of its
     /// gesture, a `Commit`, `Cancel` or one-step `Set` ends it. A pass without gesture edits
     /// leaves it as it was. The caller assigns `app.tl.preview = app.tl.preview.next(app, &edits)`.
