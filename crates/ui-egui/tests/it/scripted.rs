@@ -6,7 +6,8 @@
 //!
 //! The harness steps egui frames itself: input queued by `ui.click`/`ui.key` goes to the window
 //! host, which hands it to the following passes one step each, exactly as in the running app.
-//! Screenshots (`ui.screenshot`) need a real viewport: only the ignored `screenshots` takes them.
+//! Screenshots (`ui.screenshot`) need a real viewport and are not covered here; the ignored `screenshots` renders
+//! the window with the harness instead.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
 use serde_json::{Value, json};
@@ -226,21 +227,14 @@ impl Driver {
         reveal_in_effect_controls(self, id, Self::rect);
     }
 
-    /// Let background frame workers deliver, then take `ui.screenshot` of the window into
-    /// `<tmp>/<name>.png`: the channel's screenshot queue settles, captures and writes it.
+    /// Let background frame workers deliver, then render the window to `<tmp>/<name>.png` with the harness's own
+    /// renderer: this headless fixture has no real viewport for `ui.screenshot`.
     fn screenshot(&mut self, name: &str) -> std::path::PathBuf {
         for _ in 0..30 {
             std::thread::sleep(std::time::Duration::from_millis(40));
             self.frames(1);
         }
-        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{name}.png"));
-        let shot = self.ok("ui.screenshot", json!({"path": path.to_string_lossy()}));
-        assert!(shot["width"].as_u64().is_some_and(|w| w > 0) && shot["height"].as_u64().is_some_and(|h| h > 0), "an image of the window: {shot}");
-        assert!(path.is_file(), "the PNG was written: {shot}");
-        eprintln!("screenshot: {}", path.display());
-        path
+        crate::support::screenshot(self, name)
     }
 }
 
@@ -403,6 +397,53 @@ fn eyedropper_picks_a_key_color_on_a_selected_clip() {
     d.ok("ui.click", json!({"x": pic[0] + pic[2] / 2.0, "y": pic[1] + pic[3] / 2.0}));
     d.wait_until("the eyedropper to fill Key Color", |d| color(d) != before);
     assert_ne!(color(&mut d), before, "the eyedropper filled Key Color from the Program picture");
+}
+
+/// A click on the Program picture before the effect-off sampling frame is ready waits for that frame instead of
+/// being lost.
+#[test]
+fn eyedropper_click_before_the_sampling_frame_waits_for_it() {
+    let mut d = Driver::demo();
+    let clip = track_clips(&d.sequence(), 0)[0]["clip"].clone();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"effect": "Color Key"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    let color = |d: &mut Driver| {
+        let seq = d.sequence();
+        seq["video"][0]["items"][0]["effects"].as_array().unwrap().iter().find(|e| e["effect"] == "color_key").unwrap()["params"]["color"]["value"].clone()
+    };
+    let before = color(&mut d);
+    let pic = d.expect_rect("program.picture");
+    d.reveal("effectControls.color_key.color.eyedropper");
+    d.ok("ui.click", json!({"id": "effectControls.color_key.color.eyedropper"}));
+    // the click lands on the pass that first asks for the sampling frame
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] / 2.0, "y": pic[1] + pic[3] / 2.0}));
+    d.wait_until("the eyedropper to fill Key Color", |d| color(d) != before);
+    assert!(d.harness.state().ui.eyedropper.is_none(), "the pick disarmed the tool");
+    assert!(!d.harness.state().ui.status.contains("no picture"), "{}", d.harness.state().ui.status);
+}
+
+/// An armed eyedropper disarms when its clip's effects change, so the effect that moves into its slot never gets
+/// the colour.
+#[test]
+fn eyedropper_disarms_when_the_clips_effects_change() {
+    let mut d = Driver::demo();
+    let clip = track_clips(&d.sequence(), 0)[0]["clip"].clone();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"effect": "Color Key"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    d.reveal("effectControls.color_key.color.eyedropper");
+    d.ok("ui.click", json!({"id": "effectControls.color_key.color.eyedropper"}));
+    d.frames(2);
+    assert!(d.harness.state().ui.eyedropper.is_some(), "armed");
+    let effects = d.sequence()["video"][0]["items"][0]["effects"].as_array().unwrap().clone();
+    let index = effects.iter().position(|e| e["effect"] == "color_key").unwrap();
+    d.exec("effects.remove", json!({"clip": clip, "index": index}));
+    d.frames(2);
+    assert!(d.harness.state().ui.eyedropper.is_none(), "the tool disarmed");
+    assert!(d.harness.state().ui.status.contains("effects changed"), "{}", d.harness.state().ui.status);
 }
 
 /// #1540: over the control channel, `engine.execute` of a command whose menu form asks for its

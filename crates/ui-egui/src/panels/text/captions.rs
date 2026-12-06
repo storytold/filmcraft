@@ -278,14 +278,23 @@ struct StyleMenu {
 /// The Save Caption Style Preset form, bound to the track it was opened for: picking another track meanwhile does not
 /// change what it saves. Automation keys `text.captions.style.preset.name`, `.ok`, `.cancel`.
 fn open_preset_save(app: &mut FilmcraftApp, ctx: &egui::Context, track: u64) {
-    use crate::panels::command_forms::{self, Accepted, FormOwner};
+    use crate::panels::command_forms::{self, Accepted, ActionDone, FormOwner};
     use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 
+    /// The track the form saves, in the document (`Session::document_epoch`) it was opened in: another project opened
+    /// meanwhile closes the form, even one with a caption track of the same id.
     struct SavePreset {
         track: u64,
+        epoch: u64,
     }
     impl FormOwner for SavePreset {
+        fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
+            if app.session.document_epoch == self.epoch { ActionDone::Stay } else { ActionDone::Close }
+        }
         fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+            if app.session.document_epoch != self.epoch {
+                return Accepted::Close;
+            }
             let name = result.fields.text("name").unwrap_or_default().trim().to_owned();
             if name.is_empty() {
                 return Accepted::Refused(tl!("Name the preset").into());
@@ -300,7 +309,7 @@ fn open_preset_save(app: &mut FilmcraftApp, ctx: &egui::Context, track: u64) {
         ParamDialog::new("text.captions.style.preset", tl!("Save Caption Style Preset"), vec![Param::new("name", tl!("Preset name"), ParamKind::text(""))])
             .ok_label(tl!("Save").into())
     });
-    if let Err(e) = command_forms::open(app, ctx, form, Box::new(SavePreset { track })) {
+    if let Err(e) = command_forms::open(app, ctx, form, Box::new(SavePreset { track, epoch: app.session.document_epoch })) {
         app.ui.status = e;
     }
 }

@@ -69,7 +69,9 @@ fn roundness_handle_rounds_mask_corners_in_one_undo_step() {
     assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo0);
 
     // dragging inward rounds all four corners: eight vertices, one undo step
+    d.app().ui.status.clear();
     d.drag("program.mask.widget.0", 30.0, 30.0);
+    assert!(d.app().ui.status.is_empty(), "the drag reported no error: {}", d.app().ui.status);
     let m = d.masks();
     assert_eq!(vertex_count(&m[1]), 8, "{}", m[1]["path"]);
     let undo1 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();

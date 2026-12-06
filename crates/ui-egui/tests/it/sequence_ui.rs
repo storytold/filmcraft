@@ -628,6 +628,11 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.set_text("paletteColor.hex", "123456");
     d.click("palette.save");
     assert_eq!(d.app().session.project.custom_color_names[&filmcraft_project::HexColor::parse("123456").unwrap()], "Approved");
+    // a new name alone is saved: Save is on without a colour change
+    d.click("palette.edit.#123456");
+    d.set_text("palette.name", "Final");
+    d.click("palette.save");
+    assert_eq!(d.app().session.project.custom_color_names[&filmcraft_project::HexColor::parse("123456").unwrap()], "Final");
     d.click("palette.remove.#123456");
     assert!(d.app().session.project.custom_colors.is_empty());
     d.click("palette.close");

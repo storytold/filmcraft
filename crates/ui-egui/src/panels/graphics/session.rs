@@ -19,8 +19,19 @@ use crate::dock::PanelKind;
 /// Start editing the specified layer with a selection in character offsets.
 pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSelection) {
     let Some((uid, fingerprint)) = current_layer_identity(&app.session, clip, layer) else { return };
-    app.ui.gfx_edit =
-        Some(GfxEdit { clip, layer, caret: sel.caret, anchor: sel.anchor, uid, fingerprint, panel: Some(app.ui.focused), focus: true, focus_passes: 0 });
+    app.ui.gfx_edit = Some(GfxEdit {
+        clip,
+        layer,
+        caret: sel.caret,
+        anchor: sel.anchor,
+        upstream: sel.affinity == CaretAffinity::Upstream,
+        uid,
+        fingerprint,
+        panel: Some(app.ui.focused),
+        focus: true,
+        focus_passes: 0,
+        epoch: Some(app.session.document_epoch),
+    });
 }
 
 /// Keep the edited text and end the session.
@@ -51,6 +62,7 @@ pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), 
         edit.fingerprint = fingerprint;
         edit.panel = Some(app.ui.focused);
         edit.focus = true;
+        edit.epoch = Some(app.session.document_epoch);
     }
     app.ui.gfx_edit = edit;
     Ok(())
@@ -96,8 +108,13 @@ fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)
 /// layer or document is gone, whether or not the monitor is drawn.
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
+    let epoch = app.session.document_epoch;
+    if ed.epoch.is_some_and(|e| e != epoch) {
+        end(app);
+        return;
+    }
     let resolved = resolve_gfx_edit(&app.session, &ed);
-    app.ui.gfx_edit = resolved.map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, ..ed });
+    app.ui.gfx_edit = resolved.map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, epoch: Some(epoch), ..ed });
 }
 
 struct GraphicsTextHost {
@@ -153,6 +170,12 @@ impl GraphicsTextHost {
         }
         line
     }
+    /// The x of the caret drawn at the byte `byte`: on the line `affinity` picks, so a caret at a soft wrap stands at
+    /// the end of the line it ends under `Upstream`.
+    fn caret_x(&self, byte: usize, affinity: CaretAffinity) -> f32 {
+        let x = self.layout.caret(byte).0;
+        self.layout.lines.get(self.line_for(byte, affinity)).and_then(|l| l.carets.iter().min_by_key(|(b, _)| b.abs_diff(byte))).map_or(x, |(_, x)| *x)
+    }
     /// The affinity that keeps a caret at the byte `byte` on laid-out line `line`.
     fn affinity_on(&self, byte: usize, line: usize) -> CaretAffinity {
         if self.wraps_at(byte, line) { CaretAffinity::Upstream } else { CaretAffinity::Downstream }
@@ -180,9 +203,8 @@ impl TextEditorHost for GraphicsTextHost {
     }
     fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         let byte = self.byte(offset);
-        let (x, _, _) = self.layout.caret(byte);
+        let x = self.caret_x(byte, affinity);
         let l = self.layout.lines.get(self.line_for(byte, affinity))?;
-        let x = l.carets.iter().min_by_key(|(b, _)| b.abs_diff(byte)).map_or(x, |(_, x)| *x);
         let (a, b) = if self.layout.vertical {
             let y = if byte >= l.range.end { l.baseline + l.descent } else { l.baseline - l.ascent };
             (self.point(l.x, y), self.point(l.x + l.width, y))
@@ -253,7 +275,8 @@ impl TextEditorHost for GraphicsTextHost {
     }
     fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let byte = self.byte(offset);
-        let (x, _, _) = self.layout.caret(byte);
+        // from the caret as it is drawn: at a soft wrap, the end of the upper line under `Upstream`
+        let x = self.caret_x(byte, affinity);
         let index = self.line_for(byte, affinity);
         if self.layout.vertical {
             let columns = self.columns();
@@ -353,7 +376,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if rect.is_finite() && rect.width() < 8.0 {
         rect = rect.expand2(egui::vec2((8.0 - rect.width()) / 2.0, 0.0));
     }
-    let mut selected = TextSelection::new(edit.anchor, edit.caret);
+    let affinity = if edit.upstream { CaretAffinity::Upstream } else { CaretAffinity::Downstream };
+    let mut selected = TextSelection::new(edit.anchor, edit.caret).with_affinity(affinity);
     let mut editor = TextEditor::new(tl!("Text layer"), &mut host, Bind::bound(&mut selected)).mode(EditorMode::Canvas).automation_key("program.textEdit");
     // The press that starts the session (a click is a press and a release in one pass) can give
     // the canvas the focus after this pass's request, so ask again for a few passes until the
@@ -369,6 +393,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     edit.anchor = selected.anchor;
     edit.caret = selected.caret;
+    edit.upstream = selected.affinity == CaretAffinity::Upstream;
     app.ui.gfx_edit = Some(edit.clone());
     for event in output.edit.events.into_iter().map(|event| event.map(|_| ())) {
         let kind = match &event {
@@ -396,5 +421,33 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     if output.ended.is_some() {
         end(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host over paragraph text that wraps into several lines.
+    fn wrapped() -> GraphicsTextHost {
+        let effect = filmcraft_project::graphic::new_text_layer("alpha beta gamma delta epsilon zeta", Vec2::new(0.0, 0.0), 40.0);
+        let spec = eval_layer(&effect, filmcraft_time::Tick::ZERO, (1920, 1080)).expect("a text layer");
+        let mut props = super::super::text_of(&spec).cloned().expect("text");
+        props.box_width = 260.0;
+        GraphicsTextHost { layout: text_layout(&props), props, matrix: Affine::IDENTITY, locked: false }
+    }
+
+    /// Down from the end of a soft-wrapped line keeps the column of the caret drawn there (the line's end), not the
+    /// start of the next line.
+    #[test]
+    fn down_from_a_soft_wrap_end_keeps_the_drawn_column() {
+        let mut host = wrapped();
+        assert!(host.layout.lines.len() >= 3, "the text wraps: {} lines", host.layout.lines.len());
+        let first = host.layout.lines.first().map(|l| l.range.clone()).unwrap_or_default();
+        assert!(host.wraps_at(first.end, 0), "the first line ends at a soft wrap");
+        let end = host.chars(first.end);
+        let (down, _) = host.line_step(end, CaretAffinity::Upstream, 1);
+        let second = host.layout.lines.get(1).map(|l| l.range.clone()).unwrap_or_default();
+        assert!(host.byte(down) > second.start, "Down left the start of the next line: {down}");
     }
 }

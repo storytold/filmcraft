@@ -89,6 +89,31 @@ fn escape_takes_back_a_value_drag_in_properties() {
     assert_eq!(d.undo_len(), undo + 1, "as one undo step");
 }
 
+/// A first drag of Crop ▸ Left on a clip without Crop applies the effect with the value: Escape takes both back,
+/// and the drag without Escape keeps both as one undo step.
+#[test]
+fn escape_takes_back_the_crop_a_first_crop_drag_applied() {
+    let mut d = Driver::demo();
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip.0]}}));
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(4);
+    let crop = |d: &Driver| d.harness.state().session.active_sequence().unwrap().find_item(clip).unwrap().1.effect("crop").is_some();
+    assert!(!crop(&d), "the demo clip starts without Crop");
+    let from = centre(d.rect("properties.crop.left.value"));
+    let to = from + egui::vec2(40.0, 0.0);
+    let (before, undo) = (d.project(), d.undo_len());
+    d.drag(from, to, true);
+    assert!(!crop(&d), "the cancelled drag left no Crop");
+    assert_eq!(d.project(), before);
+    assert_eq!(d.undo_len(), undo, "nothing to undo");
+    d.drag(from, to, false);
+    assert!(crop(&d), "without Escape the drag applies Crop");
+    assert_eq!(d.undo_len(), undo + 1, "Crop and its value are one undo step");
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(d.project(), before, "one undo takes back the Crop and its value");
+}
+
 #[test]
 fn escape_keeps_the_media_browser_thumbnail_size_on_release() {
     let dir = tempfile::tempdir().unwrap();

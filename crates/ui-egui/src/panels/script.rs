@@ -77,6 +77,9 @@ pub struct ScriptUi {
     pub selected_section_slates: Vec<u64>,
     #[serde(skip)]
     pub section_clipboard: Option<Value>,
+    /// The setups whose thumbnails the script painted in view last pass: only their pictures are asked for.
+    #[serde(skip)]
+    pub(crate) thumbnails_in_view: Vec<u64>,
     pub paint_color: ScriptColor,
     pub edit_line: Option<u64>,
     pub edit_text: String,
@@ -157,6 +160,11 @@ enum Action {
     CueThumbnail {
         source: ItemId,
         time: Option<Tick>,
+    },
+    /// Saves the row editor's `text` to `line` as it closes; a refused save keeps the editor open on its draft.
+    CommitLine {
+        line: u64,
+        text: String,
     },
     /// Splits `line` at the byte offset `at` of `text`.
     SplitLine {
@@ -333,6 +341,10 @@ pub(crate) fn shuttle_thumbnail(app: &mut FilmcraftApp, ctx: &egui::Context, dir
     let target = Tick(ticks).clamp(view.start, last);
     let frame = view.rate.frame_at(Tick(target.0.saturating_add(view.rate.frame_duration().0 / 2)));
     let target = view.rate.tick_of(frame).clamp(view.start, last);
+    // at the source's edge the thumbnail cannot move: no edit, so no undo step and the redo steps stay
+    if target == first {
+        return Ok(json!({"time":target.0}));
+    }
     execute(app, "script.setThumbnailTime", json!({"item":item,"take":take_id,"time":target.0}))
 }
 
@@ -561,15 +573,45 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                     app.show_panel(PanelKind::Source);
                 }
             }
-            Action::SplitLine { line, text, at } => {
-                let Some(at) = chars_before(&text, at) else { continue };
-                if let Some(value) = command(app, "script.splitLine", json!({"item": app.ui.script.item, "line": line, "text": text, "at": at}))
-                    && let Some(created) = value["line"].as_u64()
-                {
-                    app.ui.script.selected_lines = Some((created, created));
-                    app.ui.script.scroll_to_line = Some(created);
-                    if let Some(new_text) = document(app).and_then(|doc| doc.lines.iter().find(|line| line.id.0 == created).map(|line| line.text.clone())) {
-                        open_editor(&mut app.ui.script, created, new_text, Some(0));
+            Action::CommitLine { line, text } => {
+                if command(app, "script.editLine", json!({"item": app.ui.script.item, "line": line, "text": text})).is_some() {
+                    let state = &mut app.ui.script;
+                    if state.edit_line == Some(line) {
+                        state.edit_line = None;
+                        state.edit_caret_byte = None;
+                    }
+                } else {
+                    // refused (the script's size limit): the draft stays in the open editor, which takes the focus back
+                    app.ui.script.focus_editor = true;
+                }
+            }
+            Action::SplitLine { line, text, at: byte } => {
+                let Some(at) = chars_before(&text, byte) else { continue };
+                match command(app, "script.splitLine", json!({"item": app.ui.script.item, "line": line, "text": text, "at": at})) {
+                    Some(value) => {
+                        let created = value["line"].as_u64();
+                        let new_text = created
+                            .and_then(|created| document(app).and_then(|doc| doc.lines.iter().find(|row| row.id.0 == created).map(|row| row.text.clone())));
+                        let state = &mut app.ui.script;
+                        if let Some(created) = created {
+                            state.selected_lines = Some((created, created));
+                            state.scroll_to_line = Some(created);
+                        }
+                        match (created, new_text) {
+                            (Some(created), Some(new_text)) => open_editor(state, created, new_text, Some(0)),
+                            _ => {
+                                state.edit_line = None;
+                                state.edit_caret_byte = None;
+                            }
+                        }
+                    }
+                    // refused (the row limit): the editor stays open on the draft, the caret where Enter was pressed
+                    None => {
+                        let state = &mut app.ui.script;
+                        if state.edit_line == Some(line) {
+                            state.edit_caret_byte = Some(byte);
+                            state.focus_editor = true;
+                        }
                     }
                 }
             }
@@ -780,6 +822,10 @@ pub fn find_source(app: &mut FilmcraftApp, source: ItemId) -> Result<Value, Stri
         return Err("This clip is not linked to a script".into());
     };
     if matches.len() == 1 {
+        // the open row or label edit is saved first: switching scripts drops the editor's text
+        if !finish_script_fields(app) {
+            return Err("The open edit could not be saved; the script was not changed.".into());
+        }
         select_source_match(&mut app.ui.script, first);
     } else {
         app.ui.script.find_source = Some(source.0);

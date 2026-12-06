@@ -279,8 +279,18 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
 fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
     let ParamTarget::Effect { clip, idx, mask } = *target else { return };
     let (param, label) = (pd.id.to_owned(), pd.label);
+    // The picker answers on a later pass: the LUT goes to slot `idx` only while the clip still has the effects it had
+    // when the picker opened, so an effect that moved into the slot meanwhile is not the one that gets it.
+    let effects_of = move |app: &FilmcraftApp| {
+        app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>())
+    };
+    let opened = effects_of(app);
     app.pick_ui(craft::host::PickRequest::open("lut").filter(tl!("LUT"), &["cube", "3dl"]), move |app, picked| {
         let Some(path) = picked.first_path() else { return };
+        if opened.is_none() || effects_of(app) != opened {
+            app.ui.status = tl!("The clip's effects changed while the LUT was chosen; the LUT was not set.").to_string();
+            return;
+        }
         let result = app.session.edit_group(label, |session| {
             let reference = session.execute("lut.import", json!({"path": path}))?["ref"].clone();
             let mut params = json!({"clip": clip.0, "effect": idx, "param": param, "value": reference});

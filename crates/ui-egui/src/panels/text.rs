@@ -157,6 +157,8 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
                     .lines(3)
                     .sizing(Sizing::FillWidth)
                     .automation_key("properties.caption.text")
+                    // Escape leaves the field keeping the typed text, as the caption's text always did
+                    .escape_keeps()
                     .show(ui);
                 for event in &out.events {
                     if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event

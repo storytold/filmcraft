@@ -97,11 +97,19 @@ fn offset_through(m: &Affine, d: craft::behavior::kurbo::Vec2) -> Vec2 {
     unscale(m, egui::vec2(d.x as f32, d.y as f32))
 }
 
-/// The box of effect `e` (Motion or Transform) of clip `it` at media time `mt`, in sequence pixels.
+/// Sequence pixels → the Program canvas's document, which is in square units: a sequence with non-square pixels is
+/// its pixel aspect times as wide there. The identity for square pixels.
+fn canvas_square(app: &FilmcraftApp) -> Affine {
+    let par = crate::panels::monitor_view::pixel_aspect(app, crate::panels::monitor::Which::Program);
+    Affine::scale(if par.is_finite() && par > 0.0 { par } else { 1.0 }, 1.0)
+}
+
+/// The box of effect `e` (Motion or Transform) of clip `it` at media time `mt`, in Program canvas document units.
 fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, frame: (u32, u32)) -> Option<Placement> {
     let seq = app.session.active_sequence()?;
     let project = &app.session.project;
     let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
+    let square = canvas_square(app);
     let motion = filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(project, it.item), mt);
     // "auto" points (NaN) are where the render puts them
     let point = |id: &str, auto: Vec2| {
@@ -123,10 +131,11 @@ fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, f
             .then_apply(&skew)
             .then_apply(&Affine::scale(sw, sh))
             .then_apply(&Affine::translate(-anchor.x, -anchor.y));
-        (motion, motion.then_apply(&own), position, anchor)
+        let outer = square.then_apply(&motion);
+        (outer, outer.then_apply(&own), position, anchor)
     } else {
         let frame_centre = Vec2::new(f64::from(seq.settings.width) / 2.0, f64::from(seq.settings.height) / 2.0);
-        (Affine::IDENTITY, motion, point("position", frame_centre), point("anchor", centre))
+        (square, square.then_apply(&motion), point("position", frame_centre), point("anchor", centre))
     };
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let quad = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| to_doc.apply(Vec2::new(x, y)));
@@ -225,8 +234,10 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
         Some(ApplyBy::DoubleClick) => {
             if app.ui.gfx_edit.is_none()
                 && let Some((_, at)) = out.clicked
+                && let Some(to_pixels) = canvas_square(app).inverse()
             {
-                select_clip_at(app, Vec2::new(at.x, at.y));
+                // the click is in document units; the clips are found in sequence pixels
+                select_clip_at(app, to_pixels.apply(Vec2::new(at.x, at.y)));
             }
         }
         _ => {}
@@ -323,7 +334,7 @@ struct Pins {
     at: [Vec2; 4],
 }
 
-/// The selected Corner Pin's corners, in sequence pixels.
+/// The selected Corner Pin's corners, in Program canvas document units.
 fn selected_pins(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, Pins)> {
     let (sel, it, e, _) = selected_effect(app).filter(|s| s.3.id == "corner_pin")?;
     let seq = app.session.active_sequence()?;
@@ -331,7 +342,7 @@ fn selected_pins(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, Pins)
     let mt = it.effect_time_at(app.session.playhead());
     let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
     // Corner Pin warps the clip's own pixels before Motion places them (`filmcraft_render::vfx::corner_pin`)
-    let to_doc = filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(project, it.item), mt);
+    let to_doc = canvas_square(app).then_apply(&filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(project, it.item), mt));
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let points = PIN_CORNERS.map(|id| {
         let v = e.param(id).map_or(Vec2::new(f64::NAN, f64::NAN), |p| p.vec2_at(mt));

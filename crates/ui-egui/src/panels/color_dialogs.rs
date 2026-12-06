@@ -5,22 +5,38 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, 
 use filmcraft_color::{ColorSpace, HlgSdr, WorkingSpace};
 use serde_json::{Value, json};
 
-use super::command_forms::{self, Accepted, FormOwner};
+use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::FilmcraftApp;
 
 const KEY: &str = "colorDialog";
 
 enum ColorForm {
     Interpret(Vec<u64>),
-    Sequence,
+    /// The sequence the form shows, as the document epoch and active sequence it opened on: `sequence.colorSettings`
+    /// writes to the active sequence, so the form closes when that changes rather than write its values to another.
+    Sequence(u64, Option<filmcraft_engine::project::ItemId>),
+}
+
+impl ColorForm {
+    /// A sequence form whose sequence is no longer the one `sequence.colorSettings` would write to.
+    fn stale(&self, app: &FilmcraftApp) -> bool {
+        matches!(self, Self::Sequence(epoch, seq) if *epoch != app.session.document_epoch || *seq != app.session.state.active_sequence)
+    }
 }
 
 impl FormOwner for ColorForm {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
+        if self.stale(app) { ActionDone::Close } else { ActionDone::Stay }
+    }
+
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        if self.stale(app) {
+            return Accepted::Close;
+        }
         let fields = &result.fields;
         let (command, params) = match self {
             Self::Interpret(items) => ("clip.interpretFootage", json!({"items": items, "colorSpace": fields.text("space").unwrap_or("auto")})),
-            Self::Sequence => (
+            Self::Sequence(..) => (
                 "sequence.colorSettings",
                 json!({
                     "workingSpace": fields.text("working"),
@@ -88,6 +104,7 @@ pub fn open_sequence(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Valu
     let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
         ParamDialog::command(KEY, tl!("Sequence Color Management"), rows.clone()).values(Bind::bound(fields))
     });
-    command_forms::open(app, ctx, form, Box::new(ColorForm::Sequence))?;
+    let owner = ColorForm::Sequence(app.session.document_epoch, app.session.state.active_sequence);
+    command_forms::open(app, ctx, form, Box::new(owner))?;
     Ok(json!({"dialog": "sequenceColor"}))
 }

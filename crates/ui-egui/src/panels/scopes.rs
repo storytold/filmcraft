@@ -295,6 +295,14 @@ fn nits_axis(st: &ScopesState, sf: &ScopeFrame) -> bool {
     sf.pq || st.scale == Scale::Hdr
 }
 
+/// The level axis of `sf` under the settings `st`: cd/m² for HDR, else percent of the signal range.
+fn level_scale(st: &ScopesState, sf: Option<&ScopeFrame>) -> LevelScale {
+    let nits = sf.map_or(st.scale == Scale::Hdr, |sf| nits_axis(st, sf));
+    let codes = if st.scale == Scale::Float { LevelCodes::Float } else { LevelCodes::Bits8 };
+    let range = Params { clamp: st.clamp, ..Params::default() }.range();
+    if nits { LevelScale::nits(10_000.0) } else { LevelScale::percent(range, codes) }
+}
+
 /// The frame's signal on the axis the scale asks for (SDR frames on the HDR scale go to PQ).
 fn plotted(st: &ScopesState, sf: &ScopeFrame) -> Arc<Signal> {
     if st.scale == Scale::Hdr && !sf.pq { Arc::new(sf.signal.map(|c| c.map(sc::sdr_to_pq))) } else { sf.signal.clone() }
@@ -337,6 +345,21 @@ impl Levels {
         Some(Levels { counts, columns, levels, channels: if separate { w.traces.len() } else { 1 }, overlaid: false })
     }
 
+    /// A YC waveform's luma and chroma traces over each other in their own tints: Y in the luma tint, C in the blue
+    /// (the overlaid frame's fourth and third channels; red and green stay empty).
+    fn luma_chroma(w: &sc::Waveform) -> Option<Levels> {
+        let (y, c) = (w.trace("Y")?, w.trace("C")?);
+        let (columns, levels) = (y.cols, y.rows);
+        let cells = columns.checked_mul(levels)?;
+        if (c.cols, c.rows) != (columns, levels) || y.data.len() != cells || c.data.len() != cells {
+            return None;
+        }
+        let mut counts = vec![0u32; cells.checked_mul(2)?];
+        counts.extend_from_slice(&c.data);
+        counts.extend_from_slice(&y.data);
+        Some(Levels { counts, columns, levels, channels: 4, overlaid: true })
+    }
+
     fn frame(&self, revision: u64) -> LevelFrame<'_> {
         let frame = LevelFrame::new(&self.counts, self.columns, self.levels, self.channels, revision);
         if self.overlaid { frame.overlaid() } else { frame }
@@ -344,8 +367,9 @@ impl Levels {
 }
 
 /// What the scope worker counted of one frame for the scopes shown.
-#[derive(Default)]
 struct ScopeCounts {
+    /// The level axis the counts were made for: they are drawn on it until counts on the new one land.
+    scale: LevelScale,
     waveform: Option<Levels>,
     parade: Option<Levels>,
     histogram: Option<sc::Histogram>,
@@ -359,13 +383,18 @@ fn scope_counts(sf: &ScopeFrame, st: &ScopesState, shown: &[ScopeKind]) -> Scope
     let p = params(st, sf, LEVEL_ROWS);
     let red = sc::red_angle(p.matrix);
     let levels = plotted(st, sf);
-    let mut out = ScopeCounts::default();
+    let mut out = ScopeCounts { scale: level_scale(st, Some(sf)), waveform: None, parade: None, histogram: None, yuv: None, hls: None };
     for k in shown {
         match k {
-            // production draws the RGB waveform's R, G and B traces over each other in their colours
+            // production draws the RGB waveform's R, G and B traces over each other in their colours, and the YC
+            // waveform's Y and C traces each in its own
             ScopeKind::Waveform => {
-                let rgb = st.waveform_type == WaveformType::Rgb;
-                out.waveform = Levels::of(&sc::waveform(&levels, st.waveform_type, &p), rgb).map(|l| Levels { overlaid: rgb, ..l });
+                let w = sc::waveform(&levels, st.waveform_type, &p);
+                out.waveform = match st.waveform_type {
+                    WaveformType::Rgb => Levels::of(&w, true).map(|l| Levels { overlaid: true, ..l }),
+                    WaveformType::Yc => Levels::luma_chroma(&w),
+                    _ => Levels::of(&w, false),
+                };
             }
             ScopeKind::Parade => out.parade = Levels::of(&sc::parade(&levels, st.parade_type, &p), true),
             ScopeKind::Histogram => out.histogram = Some(sc::histogram(&levels, &p)),
@@ -424,7 +453,8 @@ pub struct ScopesView<'a> {
 /// frame and these settings land, the slot's last counts stay; with no frame the cells show they have no data.
 pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, shown: &[ScopeKind], sf: Option<&ScopeFrame>, st: &ScopesState) -> Response {
     let ScopesView { slot, key, outline } = view;
-    let wslot = format!("counts-{slot}");
+    // one slot per set of scopes shown, so a job for one set never replaces the last counts of another
+    let wslot = format!("counts-{slot}-{:x}", hash_of(shown));
     let done = sf.and_then(|sf| {
         let want = hash_of((sf.key, sf.space, shown, st.waveform_type, st.parade_type, st.scale, st.clamp));
         let (sf, st, kinds) = (sf.clone(), st.clone(), shown.to_vec());
@@ -432,10 +462,8 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
         app.scope_worker.result(&wslot)
     });
     let counts = done.as_ref().and_then(|(revision, d)| d.downcast_ref::<ScopeCounts>().map(|c| (*revision, c)));
-    let nits = sf.map_or(st.scale == Scale::Hdr, |sf| nits_axis(st, sf));
-    let codes = if st.scale == Scale::Float { LevelCodes::Float } else { LevelCodes::Bits8 };
-    let range = Params { clamp: st.clamp, ..Params::default() }.range();
-    let scale = if nits { LevelScale::nits(10_000.0) } else { LevelScale::percent(range, codes) };
+    // the axis of the counts drawn: until counts on a new scale land, the last ones keep their own
+    let scale = counts.map_or_else(|| level_scale(st, sf), |(_, c)| c.scale);
     // the colour-bar targets of both amplitudes, one box per colour each as production drew them: the chosen
     // amplitude's strong and captioned, the other's weak
     let m = sf.map_or_else(|| st.color_space.resolve(false), |sf| sf.space).matrix();
@@ -521,6 +549,41 @@ mod tests {
             let d = h.abs_diff(hue).min(HUES - h.abs_diff(hue));
             d <= 1 && (saturation.saturating_sub(1)..=saturation + 1).any(|s| s < SATURATIONS && bins[h * SATURATIONS + s] > 0)
         })
+    }
+
+    fn frame_of(rgb: [f32; 3], pq: bool) -> ScopeFrame {
+        ScopeFrame { signal: Arc::new(Signal::from_fn(8, 8, |_, _| rgb)), key: 1, pq, space: ColorSpace::default() }
+    }
+
+    /// The YC waveform keeps luma and chroma apart: Y in the luma channel, C in the blue, over each other; Luma and
+    /// YC no Chroma stay one channel.
+    #[test]
+    fn the_yc_waveform_draws_luma_and_chroma_apart() {
+        let st = ScopesState { waveform_type: WaveformType::Yc, ..ScopesState::default() };
+        let counts = scope_counts(&frame_of([1.0, 0.0, 0.0], false), &st, &[ScopeKind::Waveform]);
+        let w = counts.waveform.expect("a waveform");
+        assert_eq!((w.channels, w.overlaid), (4, true));
+        let cells = w.columns * w.levels;
+        let channel = |n: usize| &w.counts[n * cells..(n + 1) * cells];
+        assert!(channel(0).iter().chain(channel(1)).all(|c| *c == 0), "red and green stay empty");
+        assert!(channel(2).iter().any(|c| *c > 0) && channel(3).iter().any(|c| *c > 0), "chroma and luma each have a trace");
+        assert_ne!(channel(2), channel(3), "the chroma trace is not the luma's");
+        for kind in [WaveformType::Luma, WaveformType::YcNoChroma] {
+            let st = ScopesState { waveform_type: kind, ..ScopesState::default() };
+            let w = scope_counts(&frame_of([1.0, 0.0, 0.0], false), &st, &[ScopeKind::Waveform]).waveform.expect("a waveform");
+            assert_eq!(w.channels, 1, "{kind:?}");
+        }
+    }
+
+    /// Counts carry the axis they were made on: SDR counts keep the percent axis after the scale turns to HDR.
+    #[test]
+    fn counts_keep_the_axis_they_were_made_on() {
+        let sdr = ScopesState { scale: Scale::Bits8, ..ScopesState::default() };
+        let hdr = ScopesState { scale: Scale::Hdr, ..ScopesState::default() };
+        let frame = frame_of([0.5, 0.5, 0.5], false);
+        let counts = scope_counts(&frame, &sdr, &[ScopeKind::Waveform]);
+        assert_eq!(counts.scale, level_scale(&sdr, Some(&frame)));
+        assert_ne!(counts.scale, level_scale(&hdr, Some(&frame)), "the scales differ, so the counts must carry theirs");
     }
 
     #[test]
