@@ -896,13 +896,14 @@ fn project_changes_isolate_media_pools() {
         let stored = "old/clip.wav";
         let document = std::env::temp_dir().join("old-project").join("cut.fcproj");
         let document_text = document.to_string_lossy();
-        let resolved = document.parent().unwrap().join(stored).to_string_lossy().into_owned();
+        let resolved = document.parent().unwrap().join("old").join("clip.wav");
         previous.add_stored_paths([stored.to_string()], Some(&document_text));
-        assert_eq!(previous.follow(stored).unwrap(), resolved);
+        // Compare resolved native paths independently of the stored key's separators.
+        assert_eq!(Path::new(&previous.follow(stored).unwrap()), resolved.as_path());
         s.execute(command, params).unwrap();
         assert!(!std::sync::Arc::ptr_eq(&previous, &s.media), "{command} must isolate the new project's media");
         assert_eq!(s.media.follow(stored).unwrap(), stored, "{command} must not inherit an old project's stored path");
-        assert_eq!(previous.follow(stored).unwrap(), resolved, "an in-flight reader keeps its original path context");
+        assert_eq!(Path::new(&previous.follow(stored).unwrap()), resolved.as_path(), "an in-flight reader keeps its original path context");
     }
 }
 
