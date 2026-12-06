@@ -213,6 +213,9 @@ pub(crate) fn hdr_output(working_hdr: bool, sdr: bool, format: Format, hdr_avail
 }
 
 fn make_venc(settings: &ExportSettings, w: u32, h: u32, rate: FrameRate) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
+    if settings.video_format() == Format::Av1 && settings.bitrate_mode == crate::BitrateMode::Crf {
+        return pick_encoder(&[crate::encoders::av1_factory], Format::Av1, w, h, rate, settings);
+    }
     pick_encoder(&video_factories().read().unwrap_or_else(|e| e.into_inner()).clone(), settings.video_format(), w, h, rate, settings)
 }
 
