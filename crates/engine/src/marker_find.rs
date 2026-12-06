@@ -69,6 +69,16 @@ pub(crate) fn query_p(p: &Value, cmd: &str) -> Result<MarkerQuery> {
     Ok(MarkerQuery { text, field, case_sensitive: bool_p(p, "caseSensitive").unwrap_or(false), color, kind })
 }
 
+fn kind_name(kind: MarkerKind) -> &'static str {
+    match kind {
+        MarkerKind::Comment => "comment",
+        MarkerKind::Chapter => "chapter",
+        MarkerKind::Segmentation => "segmentation",
+        MarkerKind::WebLink => "webLink",
+        MarkerKind::FlashCue => "flashCue",
+    }
+}
+
 fn kind_from_name(s: &str) -> Option<MarkerKind> {
     Some(match s {
         "comment" => MarkerKind::Comment,
@@ -103,7 +113,8 @@ fn hit_json(s: &Session, h: &MarkerHit) -> Value {
         "marker": m.id.0,
         "start": m.start.0,
         "duration": m.duration.0,
-        "kind": format!("{:?}", m.kind),
+        // the filter's own spelling, so a result's kind can be passed back as `kind`
+        "kind": kind_name(m.kind),
         "name": m.name,
         "comment": m.comment,
         "color": m.color_value(),

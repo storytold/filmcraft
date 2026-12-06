@@ -500,7 +500,7 @@ matches the name or the comment (`in:"all"`, the default), or only one of them
 (`in:"name"`, `in:"comment"`); it ignores case unless `caseSensitive` is true. `color` takes a
 preset name or `#RRGGBB`: a preset matches markers of that preset without a custom colour, and a
 hex value matches that exact custom colour. `kind` is `comment`, `chapter`, `segmentation`,
-`webLink` or `flashCue`. Every filter given must match, and no filter lists every marker of the
+`webLink` or `flashCue`, the same names each result's `kind` uses. Every filter given must match, and no filter lists every marker of the
 project. Results come in Project panel order; a sequence lists its own markers, then those of
 its clips. A subclip shows its media's markers, so they are listed once, under the media item.
 
