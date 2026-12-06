@@ -575,7 +575,9 @@ fn track_edit(acts: &mut Actions, id: TrackId, lane: &str, now: filmcraft_time::
     match event {
         EditEvent::Begin { .. } => acts.cmd("mixer.touch", json!({"strip": id.0, "lane": lane, "value": current, "time": now.0})),
         EditEvent::Update { value, .. } => acts.cmd("mixer.touch", json!({"strip": id.0, "lane": lane, "value": value, "time": now.0})),
-        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => acts.cmd("mixer.release", json!({"strip": id.0, "lane": lane, "time": now.0})),
+        EditEvent::Commit { .. } => acts.cmd("mixer.release", json!({"strip": id.0, "lane": lane, "time": now.0})),
+        // Escape takes the touch back, samples recorded in a running pass included
+        EditEvent::Cancel { .. } => acts.cmd("mixer.release", json!({"strip": id.0, "lane": lane, "time": now.0, "cancel": true})),
         EditEvent::Set { after, .. } => acts.cmd("mixer.setValue", json!({"strip": id.0, "lane": lane, "value": after})),
         _ => {}
     }
@@ -644,7 +646,9 @@ fn pan51_panner(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, tr: &Tr
                     commands.push((command, json!({"strip": sid, "lane": lane, "value": value, "time": cx.now.0})));
                 }
             } else {
-                commands.push((command, json!({"strip": sid, "lane": lane, "time": cx.now.0})));
+                // Escape takes both lanes' touches back, samples recorded in a running pass included
+                let cancel = matches!(event, EditEvent::Cancel { .. });
+                commands.push((command, json!({"strip": sid, "lane": lane, "time": cx.now.0, "cancel": cancel})));
             }
         }
         // both lanes of the puck commit together: one undo step per drag
@@ -897,7 +901,9 @@ impl ClipEdit<'_> {
             acts.cmd("clipMixer.touch", json!({"track": track.0, "lane": lane, "value": value, "time": now.0}));
         }
         if matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. }) {
-            acts.cmd("clipMixer.release", json!({"track": track.0, "lane": lane, "time": now.0}));
+            // Escape takes the touch back, samples recorded in a running pass included
+            let cancel = matches!(event, EditEvent::Cancel { .. });
+            acts.cmd("clipMixer.release", json!({"track": track.0, "lane": lane, "time": now.0, "cancel": cancel}));
         }
         if !matches!(event, EditEvent::Begin { .. }) {
             acts.track(event);

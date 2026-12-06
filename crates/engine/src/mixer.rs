@@ -1477,11 +1477,14 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?}"#,
+            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.release")?;
                 let lane = clip_lane_p(p);
+                if bool_p(p, "cancel").unwrap_or(false) {
+                    return Ok(cancel(s, id, &lane));
+                }
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
