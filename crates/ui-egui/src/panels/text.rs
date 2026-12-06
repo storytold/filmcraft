@@ -45,10 +45,12 @@ pub(crate) fn selected_transcript_text(app: &mut FilmcraftApp) -> Option<String>
         return None;
     }
     let mut text = String::new();
+    let mut paragraph_index = content.paragraphs.partition_point(|paragraph| paragraph.start <= start);
     for i in start..=end {
         if i > start {
-            if content.paragraphs.iter().any(|paragraph| paragraph.start == i) {
+            if content.paragraphs.get(paragraph_index).is_some_and(|paragraph| paragraph.start == i) {
                 text.push('\n');
+                paragraph_index += 1;
             } else {
                 text.push(' ');
             }

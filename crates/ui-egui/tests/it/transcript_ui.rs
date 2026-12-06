@@ -159,6 +159,36 @@ fn transcript_ctrl_a_and_c_copy_words_without_affecting_timeline() {
     assert_eq!(d.harness.state().ui.transcript_sel, None, "timeline select-all must not select transcript words");
 }
 
+#[test]
+fn transcript_copy_preserves_paragraph_boundaries() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    let clip = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let item = clip.item;
+    let words: Vec<Value> = [("First", 0.5, 0.8), ("line.", 1.0, 1.3), ("Second", 4.0, 4.3), ("line.", 4.5, 4.8)]
+        .into_iter()
+        .map(|(text, start, end)| {
+            json!({"text": text, "start": clip.source_in.0 + filmcraft_time::Tick::from_seconds_f64(start).0,
+        "end": clip.source_in.0 + filmcraft_time::Tick::from_seconds_f64(end).0, "speaker": 0})
+        })
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(2);
+    d.ok("ui.set", json!({"focused": "Text"}));
+    d.ok("ui.click", json!({"id": "text.transcript.word.0"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.key", json!({"key": "Cmd+C"}));
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
+    assert!(
+        d.harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "First line.\nSecond line."))
+    );
+}
+
 /// #2402: without speech-to-text (a build without `whisper`) the Transcribe button is disabled,
 /// with the reason as its tooltip, instead of looking ready and doing nothing visible.
 #[test]
