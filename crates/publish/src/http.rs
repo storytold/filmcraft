@@ -24,11 +24,24 @@ impl Request<'_> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// Not `Debug` by derive: a token endpoint's body holds the access and refresh tokens, and an
+/// upload's `Location` header is the upload session, so Debug shows header names and the body's
+/// length only.
+#[derive(Clone, Default)]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("headers", &self.headers.iter().map(|(k, _)| k).collect::<Vec<_>>())
+            .field("body", &format_args!("<{} bytes>", self.body.len()))
+            .finish()
+    }
 }
 
 impl Response {
@@ -215,6 +228,20 @@ mod net {
 
 #[cfg(test)]
 mod scrub_tests {
+    #[test]
+    fn a_response_prints_no_tokens_or_header_values() {
+        let response = super::Response {
+            status: 200,
+            headers: vec![("Location".into(), "https://upload.example/?upload_id=SESSION-SECRET".into())],
+            body: br#"{"access_token":"ya29.ACCESS-SECRET","refresh_token":"1//REFRESH-SECRET"}"#.to_vec(),
+        };
+        let shown = format!("{response:?}");
+        for secret in ["SESSION-SECRET", "ACCESS-SECRET", "REFRESH-SECRET"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("200") && shown.contains("Location") && shown.contains("73 bytes"), "{shown}");
+    }
+
     use super::scrub_url;
 
     const URL: &str = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=AUxyz%2D123_secretSESSION&part=snippet";

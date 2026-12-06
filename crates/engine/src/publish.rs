@@ -559,8 +559,9 @@ fn finish(
             Err(message)
         }
     };
-    prog.finished.store(true, Ordering::Relaxed);
+    // The result first: whoever sees `finished` reads the result next, and must find it there.
     *res.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+    prog.finished.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
