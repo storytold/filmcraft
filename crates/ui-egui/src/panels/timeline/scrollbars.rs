@@ -974,11 +974,11 @@ fn set_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize, value: &
         _ => value,
     };
     let result = if value.is_empty() || value == "Unbound" {
-        app.session.shortcuts.clear(command, None, None).map(|_| ())
+        app.session.execute("shortcuts.clear", serde_json::json!({"command": command})).map(|_| ()).map_err(|e| e.to_string())
     } else if filmcraft_engine::shortcuts::Chord::parse(value).is_err() {
-        app.session.shortcuts.set_gesture(command, value)
+        app.session.execute("shortcuts.setGesture", serde_json::json!({"command": command, "gesture": value})).map(|_| ()).map_err(|e| e.to_string())
     } else {
-        app.session.shortcuts.set(command, value, None, false, true).map(|_| ())
+        app.session
     };
     if let Err(error) = result {
         app.ui.status = error;
@@ -988,7 +988,7 @@ fn set_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize, value: &
 
 fn reset_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize) {
     let Some((command, _)) = slider_command(track, slot) else { return };
-    if let Err(error) = app.session.shortcuts.reset_command_to_default(command) {
+    if let Err(error) = app
         app.ui.status = error;
     }
     refresh_slider_binding(app, track, slot);
@@ -1745,9 +1745,9 @@ fn matches_gesture(binding: &str, default: &str, gesture: Option<&str>) -> bool 
 }
 
 fn normalize_slider_gesture(text: &str) -> String {
-    text.replace('⇧', "Shift")
-        .replace('⌥', "Alt")
-        .replace('⌘', "Ctrl")
+    text.replace('?', "Shift")
+        .replace('?', "Alt")
+        .replace('?', "Ctrl")
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '+')
         .flat_map(char::to_lowercase)
@@ -1775,7 +1775,7 @@ fn alternate_down_input(input: &egui::InputState, binding: &str) -> bool {
         return input.modifiers.shift;
     }
     // Shortcut labels use macOS glyphs on macOS, while input handling uses words.
-    // Parse the label first so ⇧Drag and Shift + Drag activate the same gesture.
+    // Parse the label first so ?Drag and Shift + Drag activate the same gesture.
     let binding = filmcraft_engine::shortcuts::Chord::parse(binding)
         .map(|chord| chord.display(filmcraft_engine::shortcuts::Platform::Windows).replace('+', " + "))
         .unwrap_or_else(|_| binding.to_string());
@@ -4913,8 +4913,8 @@ mod controls_tests {
         let ctx = egui::Context::default();
         let input = egui::RawInput { events: vec![egui::Event::ModifiersChanged(egui::Modifiers { shift: true, ..Default::default() })], ..Default::default() };
         ctx.begin_pass(input);
-        assert!(super::alternate_down(&ctx, "⇧Drag"));
-        assert!(!super::alternate_down(&ctx, "⌥Drag"));
+        assert!(super::alternate_down(&ctx, "?Drag"));
+        assert!(!super::alternate_down(&ctx, "?Drag"));
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
     }
@@ -4923,13 +4923,13 @@ mod controls_tests {
     fn unbound_controls_disable_their_original_gesture() {
         assert!(super::uses_default_gesture("", "Shift + Drag"));
         assert!(super::uses_default_gesture("Shift + Drag", "Shift + Drag"));
-        assert!(super::uses_default_gesture("⇧Drag", "Shift + Drag"));
+        assert!(super::uses_default_gesture("?Drag", "Shift + Drag"));
         assert!(!super::uses_default_gesture("Unbound", "Shift + Drag"));
         assert!(!super::uses_default_gesture("Ctrl + Drag", "Shift + Drag"));
         assert!(super::uses_default_gesture("", "Double Click"));
         assert!(!matches_gesture("Unbound", "Right Click", Some("Right Click")));
         assert!(matches_gesture("", "Double Click", Some("Double Click")));
-        assert!(matches_gesture("⇧Double Click", "Double Click", Some("Shift + Double Click")));
+        assert!(matches_gesture("?Double Click", "Double Click", Some("Shift + Double Click")));
         assert!(!matches_gesture("Ctrl + K", "Double Click", Some("Double Click")));
     }
 
