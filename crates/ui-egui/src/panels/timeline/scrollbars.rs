@@ -83,6 +83,17 @@ fn zoom_about_center(v: &mut crate::state::TimelineView, view_w: f32, total: f64
     v.target_scroll = v.scroll;
 }
 
+pub(crate) fn fit_timeline_to_sequence(app: &mut FilmcraftApp, view_w: f32, sequence_seconds: f64) {
+    let min_view = app.session.state.timeline_ui.max_zoom_secs();
+    let fit_pps = (view_w.max(1.0) as f64 / timeline_extent(sequence_seconds).max(1e-9)).min(max_pps(view_w, min_view)).max(1e-6);
+    let smooth_animations = app.session.state.timeline_ui.smooth_animations;
+    let view = &mut app.ui.timeline;
+    view.target_pps = fit_pps;
+    view.target_scroll = 0.0;
+    view.fit_pending = false;
+    if !smooth_animations { view.pps = fit_pps; view.scroll = 0.0; }
+    app.tl.zoom_anchor = None;
+}
 /// The zoom scroll bar's settings popup content. Opened by right-clicking the bar, and by the
 /// Timeline menu's "Timeline Slider Settings" row while the bar is hidden -- the same settings,
 /// the same way, in both places. The popup only becomes scrollable when the window is too small

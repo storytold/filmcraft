@@ -57,6 +57,9 @@ pub use scrollbars::{
     controls_listening, flush_pending_zoombar_view_change, flush_pending_zoombar_view_change_before_document_replacement, route_forwarded_slider_shortcut,
     route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden, sync_slider_bindings, zoombar_cursor_watchdog,
 };
+pub(crate) fn fit_timeline_to_sequence(app: &mut FilmcraftApp, view_width: f32, sequence_seconds: f64) {
+    scrollbars::fit_timeline_to_sequence(app, view_width, sequence_seconds);
+}
 use scrollbars::{vertical_scrollbar, zoom_scrollbar};
 pub use snap::{hit_json, locate};
 pub(super) use snap::{snap, snap_caption};
