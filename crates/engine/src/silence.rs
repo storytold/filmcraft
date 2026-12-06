@@ -72,27 +72,31 @@ impl SilenceAnalysis {
         if q.all_tracks().any(|t| t.locked) {
             return Err(EngineError::Other("unlock all timeline tracks before ripple-deleting silence".into()));
         }
-        if q.audio_tracks.iter().filter(|t| !t.muted).filter(|t| t.items.iter().any(|c| c.enabled)).count() > 1 {
-            return Err(EngineError::Other(
-                "silence detection currently supports one active audio track; mute or remove other audio tracks before editing".into(),
-            ));
+        let track = if let Some(value) = p.get("track") {
+            let id = value.as_str().and_then(|v| v.parse::<u64>().ok()).or_else(|| value.as_u64());
+            q.audio_tracks.iter().find(|t| Some(t.id.0) == id)
+                .ok_or_else(|| bad("audio.removeSilence", "choose an existing audio track"))?
+        } else {
+            let mut tracks = q.audio_tracks.iter().filter(|t| !t.muted && t.items.iter().any(|c| c.enabled));
+            let track = tracks.next().ok_or_else(|| bad("audio.removeSilence", "no unmuted audio track with enabled clips"))?;
+            if tracks.next().is_some() {
+                return Err(bad("audio.removeSilence", "choose one audio track to analyze"));
+            }
+            track
+        };
+        if track.muted {
+            return Err(EngineError::Other(format!("Audio track {} is muted; unmute it or choose another track", track.name)));
         }
-        if q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter()).any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
-            return Err(EngineError::Other("speed-changed or reversed audio clips are not supported for silence detection".into()));
+        if track.items.iter().any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
+            return Err(EngineError::Other(format!("Audio track {} contains speed-changed or reversed clips; restore normal playback or choose another track", track.name)));
         }
-        let clips: Vec<_> = q
-            .audio_tracks
-            .iter()
-            .filter(|t| !t.muted)
-            .flat_map(|t| {
-                t.items.iter().filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).map(move |c| (c.clone(), filmcraft_render::mixer::width_of(t.channels)))
-            })
-            .collect();
+        let width = filmcraft_render::mixer::width_of(track.channels);
+        let clips: Vec<_> = track.items.iter().filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).map(|c| (c.clone(), width)).collect();
         if clips.is_empty() {
-            return Err(EngineError::Other("no eligible audio clips in the sequence".into()));
+            return Err(EngineError::Other(format!("Audio track {} has no enabled clips; choose another track", track.name)));
         }
         if clips.iter().any(|(clip, _)| filmcraft_render::remix::is_remixed(clip)) {
-            return Err(EngineError::Other("remixed audio clips are not supported for silence detection".into()));
+            return Err(EngineError::Other(format!("Audio track {} contains remixed clips; revert Remix or choose another track", track.name)));
         }
         let mut ranges = Vec::new();
         for (clip, width) in &clips {
@@ -100,14 +104,14 @@ impl SilenceAnalysis {
             let source = self
                 .media
                 .analysis_source(&self.project, clip.item, &*self.services)
-                .map_err(|e| EngineError::Other(format!("cannot open audio for silence analysis: {e}")))?;
+                .map_err(|e| EngineError::Other(format!("Cannot analyze clip '{}' on audio track '{}': {e}. Check that the original media is available and linked.", clip.name, track.name)))?;
             let sr = source
                 .info()
                 .audio_streams
                 .get(clip.audio_stream)
                 .map(|stream| stream.sample_rate)
                 .filter(|&rate| rate > 0)
-                .ok_or_else(|| EngineError::Other("audio stream has no valid sample rate".into()))?;
+                .ok_or_else(|| EngineError::Other(format!("Clip '{}' on audio track '{}' has no readable audio stream", clip.name, track.name)))?;
             let frames = clip.duration.to_units_floor(i64::from(sr)).max(0) as usize;
             let offset = clip.source_in.to_units_floor(i64::from(sr));
             // Chunk reads to keep decoding memory bounded for long recordings.
@@ -278,7 +282,7 @@ impl PendingPreview {
 }
 
 fn preview_settings(p: &Value) -> Value {
-    json!({"thresholdDb": p.get("thresholdDb"), "minSeconds": p.get("minSeconds"), "paddingSeconds": p.get("paddingSeconds")})
+    json!({"track": p.get("track"), "thresholdDb": p.get("thresholdDb"), "minSeconds": p.get("minSeconds"), "paddingSeconds": p.get("paddingSeconds")})
 }
 
 fn start_preview(s: &mut Session, p: &Value) -> Result<Value> {
@@ -343,7 +347,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Remove Silence…",
             menu: &["Sequence", "Audio"],
             shortcut: None,
-            params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?,"preview":true?,"usePreview":true?}"#,
+            params: r#"{"track":id?,"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?,"preview":true?,"usePreview":true?}"#,
             enabled: has_seq,
             run,
             journal: true,
@@ -354,7 +358,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Analyze Silence",
             menu: &[],
             shortcut: None,
-            params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#,
+            params: r#"{"track":id?,"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#,
             enabled: has_seq,
             run: start_preview,
             journal: false,
@@ -365,7 +369,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Silence Preview Status",
             menu: &[],
             shortcut: None,
-            params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#,
+            params: r#"{"track":id?,"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#,
             enabled: |_| Ok(()),
             run: poll_preview,
             journal: false,

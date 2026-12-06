@@ -387,7 +387,18 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str, bin: Option<Option<u64>
                 Value::Null,
             )
         }
-        "audio.removeSilence" => (json!({"thresholdDb": -40.0, "minSeconds": 0.7, "paddingSeconds": 0.12}), Value::Null),
+        "audio.removeSilence" => {
+            let track = s.active_sequence().and_then(|q| {
+                let selected: Vec<_> = q.audio_tracks.iter().filter(|t| t.items.iter().any(|c| s.state.selection.contains(&c.id))).collect();
+                if let [track] = selected.as_slice() {
+                    return Some(track.id);
+                }
+                let mut eligible = q.audio_tracks.iter().filter(|t| !t.muted && t.items.iter().any(|c| c.enabled));
+                let first = eligible.next()?;
+                eligible.next().is_none().then_some(first.id)
+            });
+            (json!({"track": track.map(|id| id.0.to_string()).unwrap_or_default(), "thresholdDb": -40.0, "minSeconds": 0.7, "paddingSeconds": 0.12}), Value::Null)
+        }
         "sequence.transcribe" => {
             let tracks: Vec<String> = s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect()).unwrap_or_default();
             (json!({"language": "auto", "track": "mix", "diarize": true}), json!({"tracks": tracks}))
@@ -547,8 +558,19 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         match d.command.as_str() {
             "audio.removeSilence" => {
                 let before = p.clone();
-                ui.label(tl!("Analyze audio pauses and ripple-delete matching video and audio ranges."));
-                ui.label(tl!("Supports one unmuted audio track; speed-changed, reversed and remixed clips are not supported."));
+                ui.label(tl!("Choose the audio track containing the speech or sound you want to keep."));
+                let mut tracks = vec![(String::new(), tl!("Choose an audio track").to_string())];
+                if let Some(q) = app.session.active_sequence() {
+                    tracks.extend(q.audio_tracks.iter().enumerate().map(|(i, t)| {
+                        let name = format!("A{} — {}", i + 1, t.name);
+                        let label = if t.muted { tlf!("{name} (muted)", name) } else { name };
+                        (t.id.0.to_string(), label)
+                    }));
+                }
+                combo(ui, &mut elems, "removeSilence.track", tl!("Audio track to analyze:"), &mut p["track"], &tracks);
+                ui.label(tl!("Only the chosen track is analyzed. Apply Cuts removes the same time ranges from ALL unlocked video and audio tracks, including music and other voices, to keep the timeline in sync."));
+                ui.label(tl!("The chosen track must be unmuted and contain enabled clips. Speed-changed, reversed and remixed clips are not supported."));
+                ui.label(tl!("Silence threshold: higher values remove quieter sounds; lower values preserve them. Minimum pause sets the shortest silence to cut. Keep padding leaves audio around each cut."));
                 number(ui, &mut elems, pre, p, "thresholdDb", tl!("Silence threshold:"), NumberOptions { range: -120.0..=0.0, suffix: " dBFS" });
                 number(ui, &mut elems, pre, p, "minSeconds", tl!("Minimum pause:"), NumberOptions { range: 0.0..=60.0, suffix: " s" });
                 number(ui, &mut elems, pre, p, "paddingSeconds", tl!("Keep padding:"), NumberOptions { range: 0.0..=10.0, suffix: " s" });
@@ -562,7 +584,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     ui.spinner();
                     ui.label(tl!("Analyzing audio…"));
                 }
-                let r = ui.add_enabled(!pending, egui::Button::new(tl!("Preview cuts")));
+                let chosen = p["track"].as_str().is_some_and(|id| !id.is_empty() && tracks.iter().any(|(key, _)| key == id));
+                let r = ui.add_enabled(!pending && chosen, egui::Button::new(tl!("Preview cuts")));
                 push(&mut elems, format!("{pre}.preview"), &r, tl!("Preview cuts"));
                 if r.clicked() {
                     action = Some("preview");
