@@ -144,6 +144,9 @@ pub(crate) fn export_webm_vp8(job: WebmJob<'_>) -> Result<(u64, u64)> {
 
     if let (Some(a), Some(enc)) = (audio_out.as_mut(), opus.as_mut()) {
         while a.remaining() > 0 {
+            if cancelled() {
+                return Err(ExportError::Cancelled);
+            }
             let chunk = ((OPUS_FRAME_SAMPLES * 4) as u64).min(a.remaining());
             let Some(planar) = a.pull(a.out.saturating_add(chunk as i64), sources) else {
                 break;
