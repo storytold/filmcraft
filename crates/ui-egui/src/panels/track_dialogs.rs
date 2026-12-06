@@ -61,9 +61,8 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
     ];
     let mut params = Vec::new();
     for (kind, title, tracks) in groups {
-        params.push(Param::section(title));
-        // Production framed each group's rows in a box under its heading.
-        params.push(Param::framed(""));
+        // Production framed each group's rows in a box with its title.
+        params.push(Param::framed(title));
         let amount = if kind == "submix" { 0 } else { 1 };
         params.push(Param::new(format!("{kind}.amount"), tl!("Amount"), ParamKind::int(Some(0), Some(99), amount)));
         // Placement n means n existing tracks precede the new tracks: 0 is before the first,
