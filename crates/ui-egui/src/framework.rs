@@ -52,10 +52,28 @@ static OVERRIDES: LazyLock<Arc<Overrides>> = LazyLock::new(|| {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install(ctx: &Context, app_id: &str) -> Result<(), craft_ui::InstallError> {
     let wake = ctx.clone();
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
+    let backend = backend_for(|key| std::env::var_os(key), Backend::from_env);
+    let spec = InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
         .app_id(app_id);
     embed::install(ctx, spec, &UiFonts::new(&I18nScripts)).map(drop)
+}
+
+/// Whether the desktop app opens its window through X11, with `var` reading the environment: on Linux and the BSDs
+/// whenever an X server is reachable (`DISPLAY`, which a Wayland session's XWayland sets), unless `FILMCRAFT_WAYLAND`
+/// keeps winit's native Wayland backend. winit delivers file drag-and-drop only on X11.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn forces_x11(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    cfg!(all(unix, not(target_os = "macos"))) && var("DISPLAY").is_some() && var("FILMCRAFT_WAYLAND").is_none()
+}
+
+/// The backend the desktop window opens on: X11 when [`forces_x11`], else `from_env`, winit's default for the
+/// environment. The runtime gives floating panels OS windows of their own only where window positions are reported,
+/// which a Wayland session's XWayland window does, so a window forced onto X11 must not count as Wayland just because
+/// `WAYLAND_DISPLAY` is set.
+#[cfg(not(target_arch = "wasm32"))]
+fn backend_for(var: impl Fn(&str) -> Option<std::ffi::OsString>, from_env: impl FnOnce() -> Backend) -> Backend {
+    if forces_x11(var) { Backend::X11 } else { from_env() }
 }
 
 /// Installs the runtime with no window services: the web shell, and every test harness that runs the app's UI.
@@ -312,5 +330,29 @@ pub fn zoom_keys(ctx: &Context) {
     }
     if ctx.input_mut(|input| input.consume_shortcut(&ZOOM_OUT)) {
         egui::gui_zoom::zoom_out(ctx);
+    }
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod backend_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+        move |key| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| OsString::from(value))
+    }
+
+    /// A Wayland session with XWayland: the window is forced onto X11, so the runtime must hear X11 and give floating
+    /// panels their own OS windows, though `WAYLAND_DISPLAY` is set.
+    #[test]
+    fn a_window_forced_onto_xwayland_is_not_taken_for_a_wayland_one() {
+        let session = env(&[("DISPLAY", ":1"), ("WAYLAND_DISPLAY", "wayland-1")]);
+        assert_eq!(backend_for(session, || Backend::Wayland), Backend::X11);
+    }
+
+    #[test]
+    fn filmcraft_wayland_keeps_the_native_wayland_backend() {
+        let session = env(&[("DISPLAY", ":1"), ("WAYLAND_DISPLAY", "wayland-1"), ("FILMCRAFT_WAYLAND", "1")]);
+        assert_eq!(backend_for(session, || Backend::Wayland), Backend::Wayland);
     }
 }
