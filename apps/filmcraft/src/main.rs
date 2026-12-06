@@ -420,16 +420,21 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
     );
     let png = if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 { nightly } else { stable };
     let defaults = craft::behavior::placement::Defaults::new([1600.0, 980.0], [900.0, 560.0]);
-    let backend = craft::host::target::Backend::from_env();
-    let decision = craft::window::policy::decide_for(craft::window::Prefix::new("FILMCRAFT"), backend, craft::window::policy::TitleBarPref::default());
     let mut spec = craft::ui::shell::app::AppSpec::new(filmcraft_ui_egui::os_window::app_id(), filmcraft_ui_egui::os_window::name(), defaults)
-        .frame(decision)
+        .frame(frame_decision())
         .icon(png)
         .prefer_x11_for_drops();
     if agent {
         spec = spec.automated();
     }
     craft::ui::shell::app::native_options(&spec)
+}
+
+/// Who draws the main window's frame: the window opens with it (`native_options`) and the runtime is told it
+/// (`app_creator`), so the header keeps the room of the macOS traffic lights over a full-size content view.
+fn frame_decision() -> craft::window::policy::Decision {
+    let backend = craft::host::target::Backend::from_env();
+    craft::window::policy::decide_for(craft::window::Prefix::new("FILMCRAFT"), backend, craft::window::policy::TitleBarPref::default())
 }
 
 /// What a Nightly window must say about the previous session (and that it cannot run the stable
@@ -454,7 +459,7 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
             files: Arc::new(files_service),
             clipboard: craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),
         };
-        filmcraft_ui_egui::framework::install(&cc.egui_ctx, filmcraft_ui_egui::os_window::app_id(), services)
+        filmcraft_ui_egui::framework::install(&cc.egui_ctx, filmcraft_ui_egui::os_window::app_id(), services, frame_decision())
             .map_err(|error| format!("the UI runtime could not be installed: {error}"))?;
         created.store(true, Ordering::Relaxed);
         // Start the control server before anything touches recovery state: `file.recover`
@@ -551,7 +556,6 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         if recover == Some(false) {
             app = app.with_offer_recovery(false);
         }
-        app.integrated_titlebar = cfg!(target_os = "macos");
         if let Some(rs) = cc.wgpu_render_state.clone()
             && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
         {
