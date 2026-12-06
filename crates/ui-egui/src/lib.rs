@@ -124,7 +124,7 @@ pub enum Dialog {
     Preferences,
     /// "Recover unsaved changes from `<time>`?" (shown at startup when a dead session left some).
     Recovery,
-    /// "Are you sure you want to discard your changes?" (File ▸ Revert).
+    /// File ▸ Revert's question, the shared unsaved-changes dialog (`panels::file_dialogs::show_revert`).
     RevertConfirm,
     /// Clip ▸ Audio Gain… (G).
     AudioGain,

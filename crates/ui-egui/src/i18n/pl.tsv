@@ -443,9 +443,6 @@
 	Discard	Odrzuć
 	Recover	Odzyskaj
 	Not Now	Nie teraz
-	Are you sure you want to discard your changes to '{file}'?	Czy na pewno odrzucić zmiany w „{file}”?
-	Yes	Tak
-	No	Nie
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Dodaj multimedia do projektu. Upuść pliki lub foldery w dowolnym miejscu okna lub wybierz źródło poniżej.
 	Browse files…	Przeglądaj pliki…
 	Movies, audio and stills from disk	Filmy, audio i zdjęcia z dysku
@@ -788,8 +785,6 @@
 	None	Brak
 	Always Deinterlace	Zawsze usuwaj przeplot
 	Flicker Removal	Usuwanie migotania
-	Save changes to “{project_name}” before closing?	Zapisać zmiany w „{project_name}” przed zamknięciem?
-	Don't Save	Nie zapisuj
 	All media is online.	Wszystkie multimedia są online.
 	{name} (copy)	{name} (kopia)
 	Offline	Offline

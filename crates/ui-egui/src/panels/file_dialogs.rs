@@ -3,8 +3,10 @@
 //! `panels::settings`.
 //!
 //! Automation ids: `recovery.item.<n>`, `recovery.recover`, `recovery.discard`, `recovery.later`;
-//! `revert.yes`, `revert.no`; `overwrite.replace`, `overwrite.cancel`.
+//! `revert.revert`, `revert.cancel` (also `revert.yes`, `revert.no`); `overwrite.replace`, `overwrite.cancel`.
 
+use craft_quit::{CloseAnswer, CloseScope};
+use craft_ui::dialog::UnsavedChangesDialog;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 use serde_json::json;
 
@@ -105,35 +107,83 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     open && !app.session.recovery_candidates().is_empty()
 }
 
-pub fn show_revert(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
-    let t = app.tokens;
+/// File ▸ Revert's question, the suite's shared unsaved-changes dialog: Cancel · Revert. Drawn
+/// each frame File ▸ Revert asked (`Dialog::RevertConfirm`); Revert discards the changes, so it
+/// is not the first focus and the dialog's Enter does not answer it (`focus_cancel_when_shown`).
+pub fn show_revert(app: &mut FilmcraftApp, ui: &mut Ui) {
+    if app.dialog != Some(Dialog::RevertConfirm) {
+        return;
+    }
     let file = app.session.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut open = true;
-    let r = egui::Modal::new(egui::Id::unique("revert-modal")).frame(modal_frame(&t)).show(ctx, |ui| {
-        ui.set_width(460.0);
-        Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 20 }).show(ui, |ui| {
-            ui.label(RichText::new(tl!("Revert")).size(18.0).strong().color(t.text));
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new(tlf!("Are you sure you want to discard your changes to '{file}'?", file)).size(13.5).color(t.text));
-            ui.add_space(18.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(app, ui, "revert.yes", tl!("Yes"), true) {
-                    if let Err(e) = app.session.execute("file.revert", json!({})) {
-                        app.ui.status = e.to_string();
-                    }
-                    open = false;
-                }
-                if button(app, ui, "revert.no", tl!("No"), false) {
-                    open = false;
-                }
-            });
-        });
-    });
-    // (the modal's own close also fires on Escape: not while a drag is being cancelled, #580)
-    // The runtime takes Escape from egui as the window's cancel, so the modal does not see it.
-    open && (!(r.should_close() || crate::framework::escape_pressed(ctx)) || ctx.input(|i| i.pointer.any_down()))
+    let dialog = UnsavedChangesDialog::new(CloseScope::Revert, file).document_wording(true);
+    let out = crate::panels::clip_dialogs::show_question(app, ui, "revert", dialog);
+    let answers = crate::panels::clip_dialogs::register_answers(app, &out.response, "revert", [("cancel", "Cancel"), ("revert", "Revert")]);
+    let cancel = answers.iter().find(|(suffix, _)| *suffix == "cancel").map(|(_, id)| *id);
+    focus_cancel_when_shown(ui.ctx(), cancel);
+    let Some(answer) = out.answer else { return };
+    if answer.answer == CloseAnswer::DontSave
+        && let Err(e) = app.session.execute("file.revert", json!({}))
+    {
+        app.ui.status = e.to_string();
+    }
+    app.dialog = None;
+}
+
+/// The shared dialog at this craft-libs pin makes Revert its accepting answer: the first focus,
+/// and Enter's answer. While the question shows, Cancel is asked to take the focus until it holds
+/// it, from the pass the question appears on; after that the focus is the user's. So Enter answers
+/// Cancel, and Revert takes a click, its letter, or a key on it once the user moved the focus there.
+fn focus_cancel_when_shown(ctx: &egui::Context, cancel: Option<egui::Id>) {
+    let key = egui::Id::unique("revert-question-cancel-focus");
+    let pass = ctx.cumulative_pass_nr();
+    // the last pass the question showed in, and whether Cancel has held the focus since it appeared
+    let (last, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap_or_default();
+    let mut held = held && last.saturating_add(1) >= pass && asked == cancel;
+    if !held && let Some(id) = cancel {
+        held = ctx.memory(|m| m.has_focus(id));
+        if !held {
+            craft_ui::runtime::focus::request(ctx, craft_ui::runtime::focus::FocusTarget::Id(id));
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(key, (pass, held, cancel)));
+}
+
+#[cfg(test)]
+mod revert_focus_tests {
+    use super::focus_cancel_when_shown;
+
+    #[test]
+    fn consecutive_replacement_does_not_inherit_the_old_questions_focus() {
+        let ctx = egui::Context::default();
+        let old = egui::Id::unique("first-question-cancel");
+        let new = egui::Id::unique("replacement-question-cancel");
+        let key = egui::Id::unique("revert-question-cancel-focus");
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(key, (pass, true, Some(old))));
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            focus_cancel_when_shown(ctx, Some(old));
+            let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
+            assert!(held, "the same question retains its focus state");
+            assert_eq!(asked, Some(old));
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            focus_cancel_when_shown(ctx, Some(new));
+            let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
+            assert!(!held, "a replacement must request Cancel focus again");
+            assert_eq!(asked, Some(new));
+        })
+        .textures_delta
+        .clear();
+    }
 }
 
 /// "“cut.fcproj” already exists in “edits”. Do you want to replace it?" for a save dialog's answer
@@ -178,7 +228,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context, d: Dialog) -> Option<bo
     match d {
         Dialog::Preferences => Some(crate::panels::settings::show(app, ctx)),
         Dialog::Recovery => Some(show_recovery(app, ctx)),
-        Dialog::RevertConfirm => Some(show_revert(app, ctx)),
+        // drawn by `show_revert` in the frame's pass
+        Dialog::RevertConfirm => Some(true),
         _ => None,
     }
 }
