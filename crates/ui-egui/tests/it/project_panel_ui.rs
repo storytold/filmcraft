@@ -800,7 +800,7 @@ fn file_dialog_import_uses_shown_bin_unless_explicit() {
     ] {
         app.ui.project_panel.bin = shown;
         app.ui.project_panel.active_tab = tab;
-        let result = app.file_dialog("file.import", &params).unwrap();
+        let result = app.file_dialog(None, "file.import", &params).unwrap();
         assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
         let item = ItemId(result["items"][0].as_u64().unwrap());
         let bin = app.session.project.root.find_bin(filmcraft_project::BinId(expected)).unwrap();
@@ -825,7 +825,7 @@ fn choosing_a_project_in_the_import_dialog_adds_its_sequence_to_the_current_bin(
         assert!(exts.contains(&"fcproj"));
         vec![path.to_string_lossy().into_owned()]
     }));
-    let result = app.file_dialog("file.import", &json!({})).unwrap();
+    let result = app.file_dialog(None, "file.import", &json!({})).unwrap();
     let sequence = ItemId(result["sequences"][0].as_u64().unwrap());
     assert_eq!(app.session.project.item(sequence).unwrap().name, "Reusable cut");
     assert_eq!(app.session.project.root.parent_of(sequence).unwrap().0, bin);
