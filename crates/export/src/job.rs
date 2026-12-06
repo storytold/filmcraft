@@ -572,6 +572,9 @@ impl Exporter {
             let mut audio_codec_private = Vec::new();
             let mut audio_seek_pre_roll_ns: i64 = 0;
             if let Some(a) = &self.audio {
+                if a.channels > 2 {
+                    return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
+                }
                 // Build Opus codec private header and seek pre-roll using session-scoped encoder
                 if self.opus_encoder.is_none() {
                     let bitrate_bps = self.settings.audio.bitrate_kbps.clamp(6, 510) * 1000;
@@ -599,11 +602,13 @@ impl Exporter {
             }
             self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Io(e.to_string()))?);
             self.webm_audio = webm_audio;
-            // Reset sample position, video tick counter, and Opus encoder state for a new export
+            // Reset sample position and video tick counter for a new export
             self.opus_sample_pos = 0;
             self.opus_pcm_leftover.clear();
             self.webm_video_ticks = 0;
-            self.opus_encoder = None;
+            if self.audio.is_none() {
+                self.opus_encoder = None;
+            }
             return Ok(());
         }
         let file = Out::create(&self.settings)?;
