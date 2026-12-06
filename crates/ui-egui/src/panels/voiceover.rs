@@ -46,12 +46,15 @@ pub fn header_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: TrackId, 
     let recording_here = app.session.voiceover.rec.as_ref().is_some_and(|x| x.track == track);
     let resp = ui.interact(r.intersect(visible), egui::Id::unique(("vo", track.0)), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 2.0, t.hover);
+        ui.painter().with_clip_rect(visible.intersect(ui.clip_rect())).rect_filled(r, 2.0, t.hover);
     }
     let col = if recording_here { RED } else { t.text_dim };
-    icons::paint(&ui.painter().with_clip_rect(visible), r.shrink(1.0), Icon::Mic, col);
+    icons::paint(&ui.painter().with_clip_rect(visible.intersect(ui.clip_rect())), r.shrink(1.0), Icon::Mic, col);
     let id = format!("timeline.track.{label}.voiceover");
-    app.auto.add(&id, r, if recording_here { "Stop Voice-over Recording" } else { "Voice-over Record" });
+    let target = r.intersect(visible);
+      if target.is_positive() {
+          app.auto.add(&id, target, if recording_here { "Stop Voice-over Recording" } else { "Voice-over Record" });
+      }
     let mut act = None;
     if resp.clicked() {
         act = Some(Action::Toggle(track));
