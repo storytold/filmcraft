@@ -119,6 +119,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DialogTabLook::Filled);
     // Production's Add Guide offered the orientation as radio buttons, Vertical first.
     env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
+    // Production's safe graphics notice was a small window: its title in the body weight over the message, a little
+    // more room above the buttons, and the buttons in the field's well with its edge.
+    env.values.set(craft::ui::notices::NoticeCardLook::Window);
     // The status bar's message reads small and quiet under the panels.
     env.values.set(craft::ui::bars::StatusMessageLook::Caption);
     // Production's Events rows lay straight on the panel, with no well under them.
