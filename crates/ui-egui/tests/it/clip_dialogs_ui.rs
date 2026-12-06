@@ -4,7 +4,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver, launch, start};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_engine::project::{ItemKind, Label};
@@ -16,6 +16,11 @@ driver! {
 }
 
 impl Driver {
+    fn new() -> Self {
+        let (harness, tx) = launch(demo_session(), builder());
+        start(Self { harness, tx })
+    }
+
     fn v1(&mut self, i: usize) -> filmcraft_engine::project::TrackItem {
         self.app().session.active_sequence().unwrap().video_tracks[0].items[i].clone()
     }
@@ -214,6 +219,22 @@ fn close_project_prompt_and_nested_menus() {
     d.click("closeProject.dontSave");
     assert!(d.app().session.project.items.is_empty(), "closed without saving");
     assert!(d.app().ui.clip_dialog.is_none());
+}
+
+#[test]
+fn close_project_prompt_remains_above_the_timeline_settings_menu() {
+    let mut d = Driver::new();
+    d.edit();
+    d.app().tl.track_slider_settings_pos = Some(egui::pos2(670.0, 280.0));
+    d.frames(3);
+    assert!(d.has("timeline.trackSlider.settings.controls"));
+
+    assert_eq!(d.menu("file.closeProject")["dialog"], "closeProject");
+    d.frames(2);
+    assert!(d.has("closeProject.cancel"));
+    d.click("closeProject.cancel");
+    assert!(d.app().ui.clip_dialog.is_none(), "the dialog above the settings menu receives the click");
+    assert!(!d.app().session.project.items.is_empty(), "the project remains open after cancel");
 }
 
 #[test]
@@ -642,7 +663,7 @@ fn close_all_projects_asks_to_save() {
     // nothing unsaved: no question
     d.exec("file.openDemoProject", json!({}));
     let path = std::env::temp_dir().join(format!("fc-close-all-{}.fcproj", std::process::id()));
-    d.exec("file.saveAs", json!({"path": path.to_string_lossy()}));
+    d.ok("ui.menu.invoke", json!({"id": "file.saveAs", "params": {"path": path.to_string_lossy()}}));
     assert!(!d.app().session.is_dirty());
     d.menu("file.closeAllProjects");
     let _ = std::fs::remove_file(&path);

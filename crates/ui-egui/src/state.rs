@@ -179,6 +179,9 @@ pub struct TimelineView {
     /// Pixels per second (animated toward `target_pps`).
     pub pps: f64,
     pub target_pps: f64,
+    /// Original zoom while the viewport temporarily clamps the visible value.
+    #[serde(skip)]
+    pub layout_zoom_clamp: Option<(f64, f64)>,
     /// Left edge time in seconds (animated toward `target_scroll`).
     pub scroll: f64,
     pub target_scroll: f64,
@@ -229,6 +232,7 @@ impl Default for TimelineView {
         Self {
             pps: 40.0,
             target_pps: 40.0,
+            layout_zoom_clamp: None,
             scroll: 0.0,
             target_scroll: 0.0,
             v_scroll: 0.0,
