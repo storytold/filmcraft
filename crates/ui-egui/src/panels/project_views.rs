@@ -30,6 +30,8 @@ pub(crate) struct FilmBins<'a> {
     pub top: BinId,
     /// The search bins listed at the top of the Project panel's List view.
     pub search_bins: bool,
+    /// The cards say their clips' durations (the Freeform view's Show Durations; the other views always do).
+    pub durations: bool,
 }
 
 impl BinModel<ProjectKey> for FilmBins<'_> {
@@ -97,7 +99,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     }
                 }
                 let duration = source.duration();
-                item.duration = Some(duration_text(duration));
+                item.duration = self.durations.then(|| duration_text(duration));
                 if duration.0 > 0 {
                     let marks = match &source.kind {
                         ItemKind::Media(media) => (media.mark_in, media.mark_out),
