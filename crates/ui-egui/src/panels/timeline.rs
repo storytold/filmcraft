@@ -907,6 +907,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if slider_cursor_hidden {
         ctx.set_cursor_icon(CursorIcon::None);
     } else if app.tl.track_slider_point_cursor {
+        craft_ui::runtime::cursor::request(
+            ctx,
+            craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand),
+            craft_behavior::CursorPriority::Part,
+        );
         ctx.set_cursor_icon(CursorIcon::PointingHand);
     } else if on_side {
         ctx.set_cursor_icon(CursorIcon::Default);
