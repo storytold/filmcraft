@@ -210,6 +210,11 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
     if let Some(time) = field.edit.events.landed() {
+        // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
+        // seeks do
+        if which == Which::Source {
+            app.stop_source();
+        }
         let command = if which == Which::Program { "playhead.set" } else { "source.setPlayhead" };
         if let Err(error) = app.session.execute(command, json!({"time": time.0})) {
             app.ui.status = error.to_string();
