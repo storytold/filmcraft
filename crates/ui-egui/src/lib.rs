@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+craft_wingman::host! {
 /// FilmCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,8 +53,6 @@ pub mod dock;
 mod dock_ui;
 pub mod exit_hook;
 mod legacy_dropdown;
-#[cfg(not(target_arch = "wasm32"))]
-craft_wingman::bind!(filmcraft);
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 
@@ -214,8 +213,6 @@ struct NativeTimelineDrop {
 }
 
 pub struct FilmcraftApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman: wingman::Pane,
     pub session: Session,
     pub(crate) script_practice: Option<panels::script::Practice>,
     pub ui: UiState,
@@ -456,3 +453,4 @@ pub struct GpuState {
     /// Largest texture side the device accepts.
     pub max_texture: u32,
 }
+} // wingman:host

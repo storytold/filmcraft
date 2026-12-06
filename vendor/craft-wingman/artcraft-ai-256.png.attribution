@@ -1,8 +1,0 @@
-asset:        artcraft-ai-256.png
-title:        Wingman launcher icon
-author:       CommanderTurtle
-source:       https://github.com/CommanderTurtle/gridcraft/blob/42556202b3bd204026cf4aab34e146a66fc9d376/assets/wingman/artcraft-ai-256.png
-license:      MIT OR Apache-2.0
-added:        2026-11-29 for the native Wingman pane
-license-file: vendor/craft-wingman/LICENSE-MIT-GridCraft
-notes:        Original GridCraft icon. The alternative Apache-2.0 terms are in vendor/craft-wingman/LICENSE-APACHE.
