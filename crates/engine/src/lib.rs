@@ -833,7 +833,7 @@ impl Session {
             // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
             // not make a per-frame dirty-view handoff wait behind a worker writing the current
             // project file under this fence.
-            let fingerprint = if dirty { None } else { self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fingerprint };
+            let (fingerprint, foreground_write_generation) = { let fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (if dirty { None } else { fence.fingerprint }, fence.foreground_write_generation) };
             if !dirty && (self.path.is_none() || fingerprint.is_none()) {
                 p.send_clean();
             } else {
@@ -842,7 +842,9 @@ impl Session {
                     media: self.media.clone(),
                     view,
                     revision: self.revision,
+                    document_epoch: self.document_epoch,
                     view_epoch: self.view_epoch,
+                    foreground_write_generation,
                     content_dirty: dirty,
                     path: self.path.clone(),
                     project_fingerprint: fingerprint,
