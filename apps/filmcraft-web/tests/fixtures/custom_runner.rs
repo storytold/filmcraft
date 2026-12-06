@@ -1,8 +1,13 @@
 use filmcraft_engine::{Services, Session};
 use filmcraft_ui_egui::FilmcraftApp;
+use std::cell::RefCell;
 use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
+
+thread_local! {
+    static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
+}
 
 #[wasm_bindgen]
 pub fn probe_exclusive_writes() -> Result<bool, JsValue> {
@@ -49,7 +54,11 @@ pub async fn start_custom() -> Result<(), JsValue> {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(config) = &mut options.wgpu_options.wgpu_setup {
         config.instance_descriptor.backends = eframe::wgpu::Backends::GL;
     }
-    eframe::WebRunner::new()
+    if let Some(previous) = RUNNER.with(|runner| runner.take()) {
+        previous.destroy();
+    }
+    let runner = eframe::WebRunner::new();
+    runner
         .start(
             canvas,
             options,
@@ -63,5 +72,8 @@ pub async fn start_custom() -> Result<(), JsValue> {
                 Ok(Box::new(filmcraft_web::WebApp::new(FilmcraftApp::new(session).with_control(receiver))))
             }),
         )
-        .await
+        .await?;
+    // The runner's callbacks hold weak references. Keep the app alive after startup resolves.
+    RUNNER.with(|active| active.replace(Some(runner)));
+    Ok(())
 }
