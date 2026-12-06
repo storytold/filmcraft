@@ -142,7 +142,7 @@ impl FilmcraftApp {
 
         let notices = NoticeCenter::new().show(ui);
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
-        crate::notices::ends(self, &notices.ends);
+        crate::notices::ends(self, &ctx, &notices.ends);
         panels::dialogs::show(self, &ctx);
         updates_ui::show(self, ui);
 

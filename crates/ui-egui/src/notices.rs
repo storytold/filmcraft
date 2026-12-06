@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
-use craft::ui::runtime::toast::ToastId;
+use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::toast::{self, ToastId};
 
 use crate::FilmcraftApp;
 
@@ -25,11 +26,15 @@ pub struct Notice {
     pub shown: Option<Arc<AtomicBool>>,
     /// The card the notice center shows, while one is posted.
     posted: Option<ToastId>,
+    /// The window's card limit dropped the card: it is posted again once there is room.
+    dropped: bool,
+    /// The pass whose frame showed the window's cards (`ends` ran in it).
+    drawn_in: Option<u64>,
 }
 
 impl Notice {
     pub fn new(title: impl Into<String>, lines: Vec<String>) -> Self {
-        Self { title: title.into(), lines, closed: false, shown: None, posted: None }
+        Self { title: title.into(), lines, closed: false, shown: None, posted: None, dropped: false, drawn_in: None }
     }
 
     /// Posts the card. A measuring run posts nothing, so the next real pass posts it.
@@ -39,45 +44,82 @@ impl Notice {
     }
 }
 
-/// Posts the notice once, while it is neither posted nor closed; a kept pass after the post
-/// acknowledges it (`Notice::shown`).
+/// Posts the notice while it is neither posted nor closed (after the window's card limit dropped
+/// it, once a card left); a kept pass whose frame showed the posted card acknowledges it
+/// (`Notice::shown`).
 pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(notice) = app.notice.as_mut() else { return };
     if notice.closed {
         return;
     }
     if notice.posted.is_none() {
-        notice.post(ctx);
+        if !notice.dropped || has_room(ctx) {
+            notice.dropped = false;
+            notice.post(ctx);
+        }
         return;
     }
-    // Only a pass the host keeps counts: a discarded pass must not consume the record the notice
-    // reports.
+    // Only a pass the host keeps, and whose frame showed the cards, counts: a discarded pass, or one
+    // whose frame failed before the cards, must not consume the record the notice reports.
     if let Some(shown) = &notice.shown
+        && notice.drawn_in == Some(ctx.cumulative_pass_nr())
         && !ctx.will_discard()
     {
         shown.store(true, Ordering::Relaxed);
     }
 }
 
-/// Acts on the ends the one `NoticeCenter` reported this pass, for the notice's own card only:
-/// however it ended, the notice is closed for this session.
-pub(crate) fn ends(app: &mut FilmcraftApp, ends: &[NoticeEnd]) {
+/// Whether the main window's cards leave room for one more without dropping another.
+pub(crate) fn has_room(ctx: &egui::Context) -> bool {
+    toast::cards(ctx, &WindowKey::main()).len() < toast::MAX_CARDS
+}
+
+/// Acts on the ends the one `NoticeCenter` reported this pass, for the notice's own card only: a
+/// close, an expiry, an action or Don't Show Again closes the notice for this session; a card the
+/// window's limit dropped is posted again once there is room. Runs in the frame, right after the
+/// window showed its cards.
+pub(crate) fn ends(app: &mut FilmcraftApp, ctx: &egui::Context, ends: &[NoticeEnd]) {
     let Some(notice) = app.notice.as_mut() else { return };
+    notice.drawn_in = Some(ctx.cumulative_pass_nr());
     let Some(id) = notice.posted else { return };
     for end in ends {
         match end {
-            NoticeEnd::Closed(ended)
-            | NoticeEnd::Expired(ended)
-            | NoticeEnd::Dropped(ended)
-            | NoticeEnd::Action(ended)
-            | NoticeEnd::Silenced { id: ended, .. }
-                if *ended == id =>
-            {
+            NoticeEnd::Dropped(ended) if *ended == id => {
+                notice.posted = None;
+                notice.dropped = true;
+                return;
+            }
+            NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Action(ended) | NoticeEnd::Silenced { id: ended, .. } if *ended == id => {
                 notice.posted = None;
                 notice.closed = true;
                 return;
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The notice is acknowledged only in a pass whose frame showed the cards (`ends` ran in it): a pass whose frame
+    /// failed before the cards (the UI pass caught a panic) acknowledges nothing, though the card was posted before.
+    #[test]
+    fn only_a_pass_that_showed_the_cards_acknowledges_the_notice() {
+        let ctx = egui::Context::default();
+        let drawn = Arc::new(AtomicBool::new(false));
+        let mut notice = Notice::new("FilmCraft Nightly", vec!["The previous session did not finish normally.".into()]);
+        notice.shown = Some(drawn.clone());
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.notice = Some(notice);
+        show(&mut app, &ctx);
+        assert!(app.notice.as_ref().is_some_and(|n| n.posted.is_some()), "the first pass posts the card");
+        // a pass whose frame failed: `ends` never ran in it
+        show(&mut app, &ctx);
+        assert!(!drawn.load(Ordering::Relaxed), "a frame that failed before the cards acknowledges nothing");
+        ends(&mut app, &ctx, &[]);
+        show(&mut app, &ctx);
+        assert!(drawn.load(Ordering::Relaxed), "a frame that showed the card acknowledges it");
     }
 }
