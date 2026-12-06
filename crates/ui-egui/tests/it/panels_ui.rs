@@ -777,3 +777,16 @@ fn a_request_behind_a_layout_change_reads_the_new_layout() {
     let elements = replies.1.expect("ui.elements answered");
     assert!(!elements["result"].as_array().expect("element rows").is_empty(), "the pipelined read sees the shown panel: {elements}");
 }
+
+/// `ui.elements` reports each element's widget id, and `ui.focus` takes it: a dock tab found by its key gets focus.
+#[test]
+fn a_dock_tab_widget_id_from_ui_elements_takes_focus() {
+    let mut d = Driver::demo();
+    let tab = d.find_element("panel.tab.Program").expect("the Program panel's tab");
+    let widget = tab["widgetId"].as_str().expect("a widget id").to_owned();
+    d.ok("ui.focus", json!({"id": widget}));
+    d.frames(3);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["widgetId"], json!(widget), "{focus}");
+    assert_eq!(focus["elementIds"], json!(["panel.tab.Program"]));
+}

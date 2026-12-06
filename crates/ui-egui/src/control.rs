@@ -211,7 +211,8 @@ fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
 }
 
 /// `ui.elements {prefix?}`: every node the access trees report whose automation key starts with
-/// `prefix`, in tree order: `{id: key, rect: [x, y, w, h] | null, label}`, the main window's
+/// `prefix`, in tree order: `{id: key, widgetId, rect: [x, y, w, h] | null, label}` (`widgetId` the
+/// node's id as `ui.focus`, `ui.click` and `ui.inspect` name it, decimal), the main window's
 /// first, then those of each floating window in its own OS window, which also carry `window`
 /// (`n` in `panel.float.<n>`) and a rect in that window's coordinates.
 fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
@@ -237,7 +238,7 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
             let Some(key) = tree.key_of(node).filter(|key| key.starts_with(prefix)) else { continue };
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
             let enabled = !tree.is_disabled_key(node);
-            let mut row = json!({"id": key, "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "enabled": enabled, "selected": tree.selected_of(node)});
+            let mut row = json!({"id": key, "widgetId": node.raw().to_string(), "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "enabled": enabled, "selected": tree.selected_of(node)});
             if let Some(window) = window {
                 row["window"] = json!(window);
             }
