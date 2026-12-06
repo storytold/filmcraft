@@ -115,7 +115,15 @@ fn encode_at(folder: &Path, records: ProjectRecords, destination: &Path) -> io::
 /// makes of it (with its repairs, such as a raised `next_id`).
 fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<(Vec<u8>, filmcraft_project::Project)> {
     paths::rebase(&mut records, &folder.join(ROOT), destination)?;
-    let document = records.into_document().map_err(invalid)?;
+    let version = filmcraft_format::detect_version(&records.envelope).map_err(invalid)?;
+    // The shared record layout preserves opaque fields, including project_links. Only its
+    // version guard predates that map. Adapt the in-memory tag; published documents keep v20.
+    if version == filmcraft_format::SCHEMA_VERSION {
+        records.envelope["schema_version"] = craft_fcproj_format::SCHEMA_VERSION.into();
+    }
+    let mut document = records.into_document().map_err(invalid)?;
+    document["schema_version"] = version.into();
+    let document = filmcraft_format::migrate_with(filmcraft_format::MIGRATIONS, document, version).map_err(invalid)?;
     let bytes = serde_json::to_vec(&document)?;
     let project = filmcraft_format::decode(&bytes).map_err(invalid)?.project;
     Ok((bytes, project))
@@ -138,7 +146,13 @@ pub(super) fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRe
     let mut records = {
         let bytes = read_regular_file_bounded(source, MAX_PROJECT_BYTES)?;
         filmcraft_format::decode(&bytes).map_err(invalid)?;
-        ProjectRecords::split(&bytes).map_err(invalid)?
+        let document: Value = serde_json::from_slice(&bytes)?;
+        let version = filmcraft_format::detect_version(&document).map_err(invalid)?;
+        let mut document = filmcraft_format::migrate_with(filmcraft_format::MIGRATIONS, document, version).map_err(invalid)?;
+        document["schema_version"] = craft_fcproj_format::SCHEMA_VERSION.into();
+        let mut records = ProjectRecords::split(&serde_json::to_vec(&document)?).map_err(invalid)?;
+        records.envelope["schema_version"] = filmcraft_format::SCHEMA_VERSION.into();
+        records
     };
     if records.bins.len().saturating_add(records.items.len()) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
