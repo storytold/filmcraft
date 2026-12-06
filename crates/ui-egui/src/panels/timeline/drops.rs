@@ -386,17 +386,24 @@ fn place_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, files: 
 /// first, so a drag imports only what is new (#1360).
 fn place_browser_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, paths: &[std::path::PathBuf]) {
     let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
-    let (mut items, fresh) = {
-        let session = &app.session;
-        let known = |path: &String| filmcraft_engine::media_browser::item_for_path(session, path.as_str());
-        let items: Vec<ItemId> = paths.iter().filter_map(known).collect();
-        let fresh: Vec<String> = paths.iter().filter(|p| known(p).is_none()).cloned().collect();
-        (items, fresh)
-    };
-    if !fresh.is_empty() {
-        items.extend(app.import_paths(ctx, fresh));
-    }
+    let items = browser_items(app, ctx, &paths);
     place_imported(app, ctx, spot, &items);
+}
+
+/// Media Browser files as items, in the order they were dragged: a file already in the project as
+/// its item, the others imported first. A file that does not import is left out; an import its path
+/// does not lead back to still goes in, after the rest.
+fn browser_items(app: &mut FilmcraftApp, ctx: &egui::Context, paths: &[String]) -> Vec<ItemId> {
+    let known = |app: &FilmcraftApp, path: &String| filmcraft_engine::media_browser::item_for_path(&app.session, path.as_str());
+    let fresh: Vec<String> = paths.iter().filter(|p| known(app, p).is_none()).cloned().collect();
+    let imported = if fresh.is_empty() { Vec::new() } else { app.import_paths(ctx, fresh) };
+    let mut items: Vec<ItemId> = paths.iter().filter_map(|p| known(app, p)).collect();
+    for item in imported {
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    items
 }
 
 /// Places `items` back to back from the drop, over the dropped-on row and its pair.
@@ -422,8 +429,10 @@ fn place_imported(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, item
 pub(crate) enum EmptyDrop {
     /// Project items: they make the sequence.
     Items(Vec<ItemId>),
-    /// Files (OS or Media Browser) still to import.
+    /// OS files still to import.
     Paths(Vec<String>),
+    /// Media Browser files: those already in the project go in as their items, the others are imported.
+    BrowserFiles(Vec<String>),
 }
 
 /// The empty Timeline's drop target over `rect`; `import` is the "drop imports to the timeline"
@@ -444,7 +453,7 @@ impl DropTarget<DragPayload> for EmptyTarget {
     fn accept(&self, payload: &DragPayload, _at: Pos2, _op: DropOperation) -> Option<EmptyDrop> {
         match payload {
             DragPayload::Item(items) if !items.is_empty() => Some(EmptyDrop::Items(items.clone())),
-            DragPayload::Files(paths) if !paths.is_empty() => Some(EmptyDrop::Paths(paths.iter().map(|p| p.to_string_lossy().to_string()).collect())),
+            DragPayload::Files(paths) if !paths.is_empty() => Some(EmptyDrop::BrowserFiles(paths.iter().map(|p| p.to_string_lossy().to_string()).collect())),
             _ => None,
         }
     }
@@ -479,19 +488,29 @@ pub(crate) fn empty_apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: Emp
         }
         EmptyDrop::Paths(paths) => {
             let items = app.import_paths(ctx, paths);
-            let Some((first, rest)) = items.split_first() else { return };
-            if let Err(e) = app.session.execute("file.newSequence", json!({"fromItem": first.0})) {
-                fail(app, e);
-                return;
-            }
-            let mut at = app.session.project.item(*first).map(|i| i.duration()).unwrap_or(Tick::ZERO);
-            for item in rest {
-                let params = json!({"item": item.0, "time": at.0, "insert": false});
-                match app.session.execute("timeline.place", params) {
-                    Ok(_) => at = Tick(at.0.saturating_add(app.session.project.item(*item).map(|i| i.duration().0.max(0)).unwrap_or(0))),
-                    Err(e) => fail(app, e),
-                }
-            }
+            sequence_from(app, &items);
+        }
+        EmptyDrop::BrowserFiles(paths) => {
+            let items = browser_items(app, ctx, &paths);
+            sequence_from(app, &items);
+        }
+    }
+}
+
+/// Makes a sequence from the first of `items` and places the rest back to back after it, each from
+/// the end of what is placed so far: the length the placement gave a clip (a still's is the Still
+/// Image Default Duration), not its media's.
+fn sequence_from(app: &mut FilmcraftApp, items: &[ItemId]) {
+    let Some((first, rest)) = items.split_first() else { return };
+    if let Err(e) = app.session.execute("file.newSequence", json!({"fromItem": first.0})) {
+        fail(app, e);
+        return;
+    }
+    let end = |app: &FilmcraftApp| app.session.active_sequence().map_or(Tick::ZERO, |q| q.duration());
+    for item in rest {
+        let params = json!({"item": item.0, "time": end(app).0, "insert": false});
+        if let Err(e) = app.session.execute("timeline.place", params) {
+            fail(app, e);
         }
     }
 }
