@@ -51,6 +51,9 @@ pub enum Language {
     Bs,
     /// Korean; Hangul needs an installed system font ([`korean_font_available`]).
     Ko,
+    /// Hindi. Devanagari is not in the UI font stack yet ([`hindi_font_available`], #3736);
+    /// until a catalog exists, untranslated strings stay English.
+    Hi,
     /// Czech; Latin with háčky and čárky, covered by the bundled fonts.
     Cs,
     /// Polish.
@@ -78,7 +81,7 @@ static SWEDISH: OnceLock<Catalog> = OnceLock::new();
 static TURKISH: OnceLock<Catalog> = OnceLock::new();
 
 impl Language {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::En,
         Self::Ja,
         Self::Es,
@@ -90,6 +93,7 @@ impl Language {
         Self::Fr,
         Self::Id,
         Self::Ko,
+        Self::Hi,
         Self::It,
         Self::Cs,
         Self::Pl,
@@ -115,6 +119,7 @@ impl Language {
             Self::It => "it",
             Self::Bs => "bs",
             Self::Ko => "ko",
+            Self::Hi => "hi",
             Self::Cs => "cs",
             Self::Pl => "pl",
             Self::Sv => "sv",
@@ -137,6 +142,7 @@ impl Language {
             Self::It => "Italiano",
             Self::Bs => "Bosanski",
             Self::Ko => "한국어",
+            Self::Hi => "हिन्दी",
             Self::Cs => "Čeština",
             Self::Pl => "Polski",
             Self::Sv => "Svenska",
@@ -159,6 +165,7 @@ impl Language {
             "it" => Some(Self::It),
             "bs" => Some(Self::Bs),
             "ko" => Some(Self::Ko),
+            "hi" => Some(Self::Hi),
             "cs" => Some(Self::Cs),
             "pl" => Some(Self::Pl),
             "sv" => Some(Self::Sv),
@@ -173,11 +180,12 @@ impl Language {
     /// any German (`de-AT`, `de_CH.UTF-8`…) gets the German one and any French (`fr-CA`, `fr_BE.UTF-8`…)
     /// the French one; any Indonesian (`id-ID`, `id_ID.UTF-8`, and the legacy `in-ID` that older Java
     /// and Android runtimes report) the Indonesian one; any Italian (`it-IT`, `it-CH`, `it_IT.UTF-8`…)
-    /// the Italian one; any Bosnian (`bs-BA`, `bs_BA.UTF-8`, `bs-Latn-BA`…) the Bosnian one; any Swedish (`sv-SE`, `sv-FI`, `sv_SE.UTF-8`…) the Swedish one; any Turkish (`tr`, `tr-TR`, `tr_TR.UTF-8`…) the Turkish one. Chinese gets the Simplified catalog
+    /// the Italian one; any Bosnian (`bs-BA`, `bs_BA.UTF-8`, `bs-Latn-BA`…) the Bosnian one; any Swedish (`sv-SE`, `sv-FI`, `sv_SE.UTF-8`…) the Swedish one; any Turkish (`tr`, `tr-TR`, `tr_TR.UTF-8`…) the Turkish one; any Hindi (`hi`, `hi-IN`,
+    /// `hi_IN.UTF-8`…) Hindi. Chinese gets the Simplified catalog
     /// only for Simplified locales (`zh`, `zh-CN`, `zh-SG`, `zh-Hans…`); Traditional ones (`zh-TW`,
     /// `zh-HK`, `zh-MO`, `zh-Hant…`) are skipped.
     pub fn from_locales(tags: &[String]) -> Self {
-        const PRIMARY: [(&str, Language); 17] = [
+        const PRIMARY: [(&str, Language); 18] = [
             ("en", Language::En),
             ("ja", Language::Ja),
             ("es", Language::Es),
@@ -191,6 +199,7 @@ impl Language {
             ("it", Language::It),
             ("bs", Language::Bs),
             ("ko", Language::Ko),
+            ("hi", Language::Hi),
             ("cs", Language::Cs),
             ("pl", Language::Pl),
             ("sv", Language::Sv),
@@ -228,6 +237,7 @@ impl Language {
             Self::It => "it",
             Self::Bs => "bs",
             Self::Ko => "ko",
+            Self::Hi => "hi",
             Self::Cs => "cs",
             Self::Pl => "pl",
             Self::Sv => "sv",
@@ -235,7 +245,7 @@ impl Language {
         }
     }
 
-    /// The language's catalog (none for English, the source language).
+    /// The language's catalog (none for English, the source language). Hindi has none yet.
     fn catalog(self) -> Option<&'static Catalog> {
         match self {
             Self::En => None,
@@ -251,6 +261,7 @@ impl Language {
             Self::It => Some(ITALIAN.get_or_init(|| Catalog::parse(include_str!("i18n/it.tsv")))),
             Self::Bs => Some(BOSNIAN.get_or_init(|| Catalog::parse(include_str!("i18n/bs.tsv")))),
             Self::Ko => Some(KOREAN.get_or_init(|| Catalog::parse(include_str!("i18n/ko.tsv")))),
+            Self::Hi => None,
             Self::Cs => Some(CZECH.get_or_init(|| Catalog::parse(include_str!("i18n/cs.tsv")))),
             Self::Pl => Some(POLISH.get_or_init(|| Catalog::parse(include_str!("i18n/pl.tsv")))),
             Self::Sv => Some(SWEDISH.get_or_init(|| Catalog::parse(include_str!("i18n/sv.tsv")))),
@@ -486,6 +497,20 @@ pub fn chinese_font_available() -> bool {
 /// is bundled. False on systems (and the web) without one.
 pub fn korean_font_available() -> bool {
     crate::cjk::korean_available()
+}
+
+/// Whether Hindi may be selected. A system face that covers the language name is enough for the
+/// gate, the same idea as [`korean_font_available`].
+///
+/// TODO(#3736): install that Devanagari face into every UI font family. Nothing here adds one,
+/// so the name can still draw as missing glyphs until that fallback lands.
+pub fn hindi_font_available() -> bool {
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
+    const SAMPLE: &str = "हिन्दी";
+    filmcraft_text::fonts::scan_system();
+    filmcraft_text::fonts::all_faces().iter().any(|f| f.info.origin == "system" && !f.info.italic && f.covers_text(SAMPLE))
 }
 
 #[cfg(test)]
