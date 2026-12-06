@@ -881,15 +881,35 @@ fn media_browser_drag_imports_into_the_project_panel() {
     d.frames(6);
     assert_eq!(d.app().session.project.items.len(), n0 + 1, "kept after a drop on the Timeline");
     assert_eq!(timeline_items(&mut d), clips0 + 1, "one item placed on the Timeline");
-    // dropped on the Project panel: imported into the bin it shows, and placed nowhere
+    // dropped on a Project bin (here a bin window, as the Project panel shares the browser's group): imported into
+    // the bin it shows, and placed nowhere
+    let bin = d.exec("file.newBin", json!({"name": "Drops"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(4);
+    let n = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin window");
+    // the window opens through the Project panel's group: show the browser in it again
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.wait_for("mediaBrowser.entry.a-interview.wav");
     let e = d.rect("mediaBrowser.entry.a-interview.wav");
     let from = (e[0] + 40.0, e[1] + e[3] / 2.0);
-    let project = d.rect("project.view");
-    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": project[0] + project[2] / 2.0, "y": project[1] + project[3] / 2.0}, "steps": 20}));
+    // the window's (empty) bin, under its header
+    let window = d.rect(&format!("panel.bin.{n}"));
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": window[0] + window[2] / 2.0, "y": window[1] + window[3] * 0.6}, "steps": 20}));
     d.frames(6);
     let imported = d.app().session.project.items.values().find(|item| item.name == "a-interview.wav").map(|item| item.id);
-    let imported = imported.expect("a drop on the Project panel imports the file");
-    assert_eq!(d.app().session.project.root.parent_of(imported), Some(d.app().session.project.root.id), "into the bin the panel shows");
+    let imported = imported.expect("a drop on a Project bin imports the file");
+    assert_eq!(d.app().session.project.root.parent_of(imported), Some(filmcraft_project::BinId(bin)), "into the bin it shows");
     assert_eq!(timeline_items(&mut d), clips0 + 1, "nothing more placed on the Timeline");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1039,8 +1059,7 @@ fn a_bin_windows_own_import_goes_to_its_bin() {
     let panel = d.rect(&format!("panel.bin.{n}"));
     // the window's empty background, under its (empty) view
     let at = egui::pos2(panel[0] + panel[2] / 2.0, panel[1] + panel[3] * 0.6);
-    let import = |d: &mut Driver, name: &str| {
-        let requests = files.requests().len();
+    let import = |d: &mut Driver, name: &str, requests: usize| {
         d.wait_until("import picker", |_| files.requests().len() > requests);
         let path = dir.join(name);
         std::fs::copy(dir.join("a-interview.wav"), &path).unwrap();
@@ -1051,11 +1070,13 @@ fn a_bin_windows_own_import_goes_to_its_bin() {
         assert_eq!(d.app().session.project.root.parent_of(item), Some(filmcraft_project::BinId(bin)), "{name} lands in the window's bin");
     };
     // the background menu's Import…
+    let requests = files.requests().len();
     d.ok("ui.click", json!({"x": at.x, "y": at.y, "button": "right"}));
     d.frames(2);
     d.click(&format!("projectBin.{n}.backgroundMenu.import"));
-    import(&mut d, "from-menu.wav");
+    import(&mut d, "from-menu.wav", requests);
     // a double-click on the background
+    let requests = files.requests().len();
     d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
     d.frames(1);
     for _ in 0..2 {
@@ -1069,7 +1090,7 @@ fn a_bin_windows_own_import_goes_to_its_bin() {
             d.frames(1);
         }
     }
-    import(&mut d, "from-double-click.wav");
+    import(&mut d, "from-double-click.wav", requests);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
