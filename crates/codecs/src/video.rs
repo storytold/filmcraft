@@ -58,8 +58,8 @@ pub trait VideoDecoder: Send {
 /// workers already decode different files in parallel.
 const BACKGROUND_H264_THREADS: usize = 2;
 
-/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit.
-fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
+/// NAL units of a length-prefixed (avcC / hvcC) sample, header byte included.
+fn nal_units(sample: &[u8], length_size: usize) -> impl Iterator<Item = &[u8]> + '_ {
     let mut pos = 0usize;
     std::iter::from_fn(move || {
         if length_size == 0 || length_size > 4 || pos + length_size > sample.len() {
@@ -70,10 +70,15 @@ fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u
         if len == 0 || pos + len > sample.len() {
             return None;
         }
-        let h = (sample[pos], if len > 1 { sample[pos + 1] } else { 0 });
+        let nal = &sample[pos..pos + len];
         pos += len;
-        Some(h)
+        Some(nal)
     })
+}
+
+/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit.
+fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
+    nal_units(sample, length_size).map(|n| (n[0], if n.len() > 1 { n[1] } else { 0 }))
 }
 
 /// H.264 (7.4.1): every coded slice (NAL types 1-5) of the access unit has nal_ref_idc 0.
@@ -103,6 +108,16 @@ pub fn h264_disposable_annexb(sample: &[u8]) -> bool {
         }
     }
     slices > 0
+}
+
+/// Whether an H.264 NAL unit (header included) starts a random-access access unit: an IDR slice, or
+/// a recovery point SEI with recovery_frame_cnt 0 (open GOP).
+fn h264_random_access_nal(nal: &[u8]) -> bool {
+    match nal.first().map(|h| h & 0x1f) {
+        Some(5) => true,
+        Some(6) => craft_media::mpegts::sei_has_recovery_point(nal),
+        _ => false,
+    }
 }
 
 /// HEVC (7.4.2.2): every VCL NAL unit is a sub-layer non-reference picture (TRAIL_N, TSA_N,
@@ -336,14 +351,10 @@ impl VideoDecoder for H264Decoder {
             // Annex B samples carry their parameter sets: an IDR access unit is a starting point, and
             // so is a non-IDR one with a recovery point SEI of recovery_frame_cnt 0 (open GOP), the
             // same rule as the transport stream splitter's `key`.
-            return Some(filmcraft_bitstream::annexb_nals(sample).iter().any(|n| match n.first().map(|h| h & 0x1f) {
-                Some(5) => true,
-                Some(6) => craft_media::mpegts::sei_has_recovery_point(n),
-                _ => false,
-            }));
+            return Some(filmcraft_bitstream::annexb_nals(sample).iter().any(|n| h264_random_access_nal(n)));
         }
-        // Length-prefixed (avcC): an IDR slice (NAL type 5) is a random-access point.
-        Some(nal_headers(sample, self.length_size).any(|(h, _)| h & 0x1f == 5))
+        // Length-prefixed (avcC): the same rule; the SEI is in the sample, not the parameter sets.
+        Some(nal_units(sample, self.length_size).any(h264_random_access_nal))
     }
 }
 
@@ -1063,7 +1074,7 @@ pub fn mpeg2_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
 
 #[cfg(test)]
 mod disposable_tests {
-    use super::{h264_disposable, hevc_disposable};
+    use super::{h264_disposable, h264_random_access_nal, hevc_disposable, nal_units};
 
     /// A 4-byte length-prefixed sample of the given NAL units.
     fn sample(nals: &[&[u8]]) -> Vec<u8> {
@@ -1086,6 +1097,18 @@ mod disposable_tests {
         // no slice at all, truncated data
         assert!(!h264_disposable(&sample(&[&[0x06, 5]]), 4));
         assert!(!h264_disposable(&[0, 0, 0, 9, 1], 4));
+    }
+
+    #[test]
+    fn h264_recovery_point_is_random_access() {
+        // SEI NAL: header (type 6), payloadType 6, payloadSize 1, ue(v) 0 = leading 1 bit
+        let sei = [0x06u8, 6, 1, 0x80];
+        assert!(h264_random_access_nal(&sei));
+        assert!(h264_random_access_nal(&[0x65, 0x88]));
+        assert!(!h264_random_access_nal(&[0x41, 0x9a]));
+        // a length-prefixed sample is scanned as whole NAL units, so the SEI is seen too
+        let s = sample(&[&[0x41, 0x9a], &sei]);
+        assert!(nal_units(&s, 4).any(h264_random_access_nal));
     }
 
     #[test]
