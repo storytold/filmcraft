@@ -652,6 +652,47 @@ impl Accel for Session {
         self.decode_picture(target, pic, iq, slices)
     }
 
+    fn decode_vp8(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferVP8,
+        iq: &ffi::VAIQMatrixBufferVP8,
+        prob: &ffi::VAProbabilityDataBufferVP8,
+        slice: &ffi::VASliceParameterBufferVP8,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let surface = *self.surfaces.get(target).ok_or("target surface out of range")?;
+        let mut buffers = vec![
+            self.create_buffer(ffi::VAPictureParameterBufferType, std::slice::from_ref(pic))?,
+            self.create_buffer(ffi::VAIQMatrixBufferType, std::slice::from_ref(iq))?,
+            self.create_buffer(ffi::VAProbabilityBufferType, std::slice::from_ref(prob))?,
+            self.create_buffer(ffi::VASliceParameterBufferType, std::slice::from_ref(slice))?,
+            self.create_buffer(ffi::VASliceDataBufferType, data)?,
+        ];
+        // SAFETY: `self.display`, `self.context`, and `surface` are live VA handles owned by `self`,
+        // and `buffers` holds valid VA buffer ids created above.
+        let r = unsafe {
+            let status = (self.api.begin_picture)(self.display, self.context, surface);
+            if status != ffi::VA_STATUS_SUCCESS {
+                Err(format!("vaBeginPicture failed ({status})"))
+            } else {
+                let render = (self.api.render_picture)(self.display, self.context, buffers.as_mut_ptr(), buffers.len() as c_int);
+                let end = (self.api.end_picture)(self.display, self.context);
+                if render != ffi::VA_STATUS_SUCCESS {
+                    Err(format!("vaRenderPicture failed ({render})"))
+                } else if end != ffi::VA_STATUS_SUCCESS {
+                    Err(format!("vaEndPicture failed ({end})"))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        for id in buffers {
+            self.destroy_buffer(id);
+        }
+        r
+    }
+
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
         if self.derive {
             match self.read_derived(index) {

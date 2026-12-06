@@ -68,6 +68,7 @@ pub const VA_INVALID_SURFACE: VASurfaceID = VA_INVALID_ID;
 pub const VAProfileH264Main: VAProfile = 6;
 pub const VAProfileH264High: VAProfile = 7;
 pub const VAProfileH264ConstrainedBaseline: VAProfile = 13;
+pub const VAProfileVP8Version0_3: VAProfile = 14;
 pub const VAProfileHEVCMain: VAProfile = 17;
 pub const VAProfileHEVCMain10: VAProfile = 18;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
@@ -83,6 +84,7 @@ pub const VAPictureParameterBufferType: VABufferType = 0;
 pub const VAIQMatrixBufferType: VABufferType = 1;
 pub const VASliceParameterBufferType: VABufferType = 4;
 pub const VASliceDataBufferType: VABufferType = 5;
+pub const VAProbabilityBufferType: VABufferType = 47;
 
 /// `VASliceParameterBuffer*::slice_data_flag`: the whole slice is in the buffer.
 pub const VA_SLICE_DATA_FLAG_ALL: u32 = 0x00;
@@ -569,3 +571,70 @@ pub struct VADRMPRIMESurfaceDescriptor {
 }
 pub type vaExportSurfaceHandle =
     unsafe extern "C" fn(dpy: VADisplay, surface: VASurfaceID, mem_type: c_uint, flags: c_uint, descriptor: *mut VADRMPRIMESurfaceDescriptor) -> VAStatus;
+
+// VP8 decode structures (va/va_dec_vp8.h, MIT-licensed libva).
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VABoolCoderContextVPX {
+    pub range: u8,
+    pub value: u8,
+    pub count: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VAPictureParameterBufferVP8 {
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub last_ref_frame: VASurfaceID,
+    pub golden_ref_frame: VASurfaceID,
+    pub alt_ref_frame: VASurfaceID,
+    pub out_of_loop_frame: VASurfaceID,
+    pub pic_fields: u32,
+    pub mb_segment_tree_probs: [u8; 3],
+    pub loop_filter_level: [u8; 4],
+    pub loop_filter_deltas_ref_frame: [i8; 4],
+    pub loop_filter_deltas_mode: [i8; 4],
+    pub prob_skip_false: u8,
+    pub prob_intra: u8,
+    pub prob_last: u8,
+    pub prob_gf: u8,
+    pub y_mode_probs: [u8; 4],
+    pub uv_mode_probs: [u8; 3],
+    pub mv_probs: [[u8; 19]; 2],
+    pub bool_coder_ctx: VABoolCoderContextVPX,
+    pub va_reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VAIQMatrixBufferVP8 {
+    pub quantization_index: [[u16; 6]; 4],
+    pub va_reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VAProbabilityDataBufferVP8 {
+    pub dct_coeff_probs: [[[[u8; 11]; 3]; 8]; 4],
+    pub va_reserved: [u32; 4],
+}
+
+impl Default for VAProbabilityDataBufferVP8 {
+    fn default() -> Self {
+        Self { dct_coeff_probs: [[[[0; 11]; 3]; 8]; 4], va_reserved: [0; 4] }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VASliceParameterBufferVP8 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub macroblock_offset: u32,
+    pub num_of_partitions: u8,
+    pub partition_size: [u32; 9],
+    pub va_reserved: [u32; 4],
+}

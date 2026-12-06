@@ -476,3 +476,26 @@ fn drm_prime_export_matches_the_header() {
     assert_eq!(offset_of!(VADRMPRIMESurfaceDescriptor, num_layers), 80, "descriptor.num_layers");
     assert_eq!(offset_of!(VADRMPRIMESurfaceDescriptor, layers), 84, "descriptor.layers");
 }
+
+#[test]
+fn vp8_constants_and_layouts_match_the_header() {
+    use std::mem::{offset_of, size_of};
+    assert_eq!(VAProfileVP8Version0_3, 14);
+    assert_eq!(VAProbabilityBufferType, 47);
+
+    assert_eq!(size_of::<VABoolCoderContextVPX>(), 3);
+    assert_eq!(size_of::<VAPictureParameterBufferVP8>(), 112);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, pic_fields), 24);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, bool_coder_ctx), 92);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, va_reserved), 96);
+
+    assert_eq!(size_of::<VAIQMatrixBufferVP8>(), 64);
+    assert_eq!(offset_of!(VAIQMatrixBufferVP8, va_reserved), 48);
+
+    assert_eq!(size_of::<VAProbabilityDataBufferVP8>(), 1072);
+    assert_eq!(offset_of!(VAProbabilityDataBufferVP8, va_reserved), 1056);
+
+    assert_eq!(size_of::<VASliceParameterBufferVP8>(), 72);
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, partition_size), 20);
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, va_reserved), 56);
+}

@@ -213,13 +213,11 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        filmcraft_codecs::hw::NalStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| {
-            #[cfg(target_pointer_width = "64")]
-            if nvdec::NvDecoder::new(info.clone()).is_ok() {
-                return true;
-            }
-            vaapi::VaDecoder::new(info).is_ok()
-        })
+        #[cfg(target_pointer_width = "64")]
+        if filmcraft_codecs::hw::NalStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| nvdec::NvDecoder::new(info).is_ok()) {
+            return true;
+        }
+        vaapi::stream_info(entry).is_some_and(|info| vaapi::VaDecoder::new(info).is_ok())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
@@ -265,7 +263,7 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
 }
 
-/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264 and HEVC
+/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264, HEVC, and VP8
 /// streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the software
 /// decoders).
 #[cfg(target_os = "linux")]
@@ -273,7 +271,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
     if !filmcraft_codecs::hw::hardware_decoding() {
         return None;
     }
-    let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
+    let info = vaapi::stream_info(entry)?;
     match vaapi::VaDecoder::new(info.clone()) {
         Ok(va) => Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), info)))),
         Err(why) => {
