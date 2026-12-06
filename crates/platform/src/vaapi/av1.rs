@@ -17,8 +17,6 @@ const NUM_REFS: usize = 8;
 /// Parsed fields of an AV1 sequence header that VA-API needs.
 #[derive(Clone, Copy)]
 struct SeqInfo {
-    profile: u8,
-    bit_depth: u32,
     width: u32,
     height: u32,
     still_picture: bool,
@@ -30,7 +28,6 @@ struct SeqInfo {
     subsampling_x: u8,
     subsampling_y: u8,
     mono_chrome: bool,
-    matrix_coefficients: u8,
 }
 
 /// Parsed fields of an AV1 frame header that VA-API needs.
@@ -40,11 +37,6 @@ struct FrameInfo {
     frame_type: u8, // 0=KEY, 1=INTER, 2=INTRA_ONLY, 3=SWITCH
     show_frame: bool,
     refresh_frame_flags: u8,
-    ref_frame_idx: [u8; 8],
-    tile_cols: u16,
-    tile_rows: u16,
-    tg_start: u16,
-    tg_end: u16,
 }
 
 /// AV1 front end of a stateless hardware decoder.
@@ -79,8 +71,6 @@ fn unsupported(what: &str) -> CodecError {
 fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
     let h = craft_video::av1::decode::SequenceHeader::parse(data).map_err(decode_err)?;
     Ok(SeqInfo {
-        profile: h.profile,
-        bit_depth: u32::from(h.color.bit_depth),
         width: h.max_frame_width,
         height: h.max_frame_height,
         still_picture: h.still_picture,
@@ -92,7 +82,6 @@ fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
         subsampling_x: h.color.subsampling_x,
         subsampling_y: h.color.subsampling_y,
         mono_chrome: h.color.mono_chrome,
-        matrix_coefficients: h.color.matrix_coefficients,
     })
 }
 
@@ -104,18 +93,7 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
     if show_existing_frame {
         // frame_to_show_map_idx (3 bits)
         let frame_to_show_map_idx = r.read_bits(3).map_err(decode_err)?;
-        return Ok(FrameInfo {
-            show_existing_frame: true,
-            frame_to_show_map_idx,
-            frame_type: 0,
-            show_frame: true,
-            refresh_frame_flags: 0,
-            ref_frame_idx: [0; 8],
-            tile_cols: 1,
-            tile_rows: 1,
-            tg_start: 0,
-            tg_end: 0,
-        });
+        return Ok(FrameInfo { show_existing_frame: true, frame_to_show_map_idx, frame_type: 0, show_frame: true, refresh_frame_flags: 0 });
     }
 
     let frame_type = r.read_bits(2).map_err(decode_err)? as u8;
@@ -131,18 +109,7 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
         }
     }
 
-    Ok(FrameInfo {
-        show_existing_frame: false,
-        frame_to_show_map_idx: 0,
-        frame_type,
-        show_frame,
-        refresh_frame_flags,
-        ref_frame_idx,
-        tile_cols: 1,
-        tile_rows: 1,
-        tg_start: 0,
-        tg_end: 0,
-    })
+    Ok(FrameInfo { show_existing_frame: false, frame_to_show_map_idx: 0, frame_type, show_frame, refresh_frame_flags })
 }
 
 /// Split an AV1 sample into OBUs: returns (type, payload) pairs.
@@ -397,8 +364,6 @@ mod tests {
     #[test]
     fn av1_pack_av1_seq_fields_sets_still_picture() {
         let seq = SeqInfo {
-            profile: 0,
-            bit_depth: 8,
             width: 320,
             height: 184,
             still_picture: true,
@@ -410,7 +375,6 @@ mod tests {
             subsampling_x: 1,
             subsampling_y: 1,
             mono_chrome: false,
-            matrix_coefficients: 2,
         };
         let fields = pack_av1_seq_fields(Some(&seq));
         // bit 0 = still_picture = 1
@@ -419,18 +383,7 @@ mod tests {
 
     #[test]
     fn av1_pack_av1_pic_fields_sets_frame_type() {
-        let info = FrameInfo {
-            show_existing_frame: false,
-            frame_to_show_map_idx: 0,
-            frame_type: 0, // key frame
-            show_frame: true,
-            refresh_frame_flags: 0xff,
-            ref_frame_idx: [0; 8],
-            tile_cols: 1,
-            tile_rows: 1,
-            tg_start: 0,
-            tg_end: 0,
-        };
+        let info = FrameInfo { show_existing_frame: false, frame_to_show_map_idx: 0, frame_type: 0, show_frame: true, refresh_frame_flags: 0xff };
         let fields = pack_av1_pic_fields(&info);
         // bits 0-1 = frame_type = 0
         assert_eq!(fields & 3, 0, "frame_type should be 0 for key frame");

@@ -199,7 +199,7 @@ mod linux {
             }
             let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or_default(), par: (1, 1) };
             // 8 reference slots + the picture being decoded + one spare.
-            let count = 10usize.min(18);
+            let count = 10usize;
             match info.codec {
                 FrameCodec::Av1 => {
                     let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
