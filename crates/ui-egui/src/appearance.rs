@@ -230,6 +230,31 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::display::StatusCardTitleSize::new(143));
     // Production's job status read 'Exporting… 40%' before its bar, then the cancel cross.
     env.values.set(craft::ui::bars::StatusProgressLayout::Caption);
+    // Production's timeline: the focus-ink playhead with a pentagon head on the ticks, the grey work-area bar, a fit
+    // with room past the end, a docked zoom bar, a marching-ants marquee, thick light clip outlines, names in a top band.
+    env.values.set(craft::timeline::ui::TimelineLook::Video);
+    // Production's locked tracks still let a click or the menu pick a clip; only its drags were refused.
+    env.values.set(craft::timeline::ui::LockedClips::Pickable);
+    // Production's transport: its own media glyphs at the tool size, lit toggles in the accent ink, a More menu when narrow.
+    env.values.set(craft::timeline::ui::TransportLook::Media);
+    // Production's export queue: names wrap over the status, Up, Down, Cancel or Retry and Remove under each item.
+    env.values.set(craft::timeline::ui::RenderQueueLook::Stacked);
+    // Production's property graphs drew a dragged key where the pointer took it, reading its value, until the drop.
+    env.values.set(craft::timeline::ui::GraphKeyDrag::Preview);
+    // Production's keyframes: small grey diamonds, filled-triangle navigators, an accent diamond at a key, a stopwatch.
+    env.values.set(craft::timeline::ui::KeyframeLook::Video);
+    // Production's timecode fields gave up the focus on Enter, and its Timecode panel captions named the monitor first.
+    env.values.set(craft::timeline::ui::TimecodeLook::Video);
+    // Production's canvases drew the lines a transform box snapped to themselves, over the picture.
+    env.values.set(craft::draw::ui::transform::BoxSnapLines::Canvas);
+    // Production's monitor rulers, their zero point locked, showed no "+" in the corner.
+    env.values.set(craft::ui::canvas::LockedZeroMark::Hidden);
+    // A monitor's picture holds no momentary Hand: Space reaches Play.
+    env.values.set(craft::ui::canvas::MomentaryKeys::PassedOn);
+    // Production's title editor filled its selection translucent over the canvas text, the letters reading through it.
+    env.values.set(craft::text::ui::editor::EditorSelectionFill::ReadThrough);
+    // Production's update dialogs set the app's mark as a thumbnail beside both head lines and wrote "v1.2 to 1.3".
+    env.values.set(craft::update::stack_dialogs::UpdateHeadLook::Card);
     env
 }
 
