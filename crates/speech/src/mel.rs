@@ -48,7 +48,6 @@ pub fn mel_filters(n_mels: usize) -> Vec<f32> {
     w
 }
 
-/// Power spectrum frames (`frames × N_BINS`) of `audio`, Whisper framing (see module docs).
 /// A zeroed buffer of `n` values, or an error naming what it was for when the memory is not
 /// there: the spectrogram of a long recording is gigabytes, and an infallible allocation would
 /// abort the editor instead of failing the transcription.
@@ -64,6 +63,7 @@ fn cells(rows: usize, cols: usize, what: &str) -> Result<usize, String> {
     rows.checked_mul(cols).ok_or_else(|| format!("the {what} is too large ({rows} × {cols})"))
 }
 
+/// Power spectrum frames (`frames × N_BINS`) of `audio`, Whisper framing (see module docs).
 pub fn power_spectrum(audio: &[f32]) -> Result<(usize, Vec<f32>), String> {
     let pad = N_FFT / 2;
     let n = audio.len();
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(peak, best);
     }
 
-    /// vangel76's #5373 review: a buffer the system cannot give is an error, not an abort.
+    /// A buffer the system cannot give is an error for this transcription, not an abort.
     #[test]
     fn an_impossible_buffer_is_an_error_not_an_abort() {
         let e = zeroed(usize::MAX / 8, "power spectrum").unwrap_err();

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use filmcraft_edit as edit;
 use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
-use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, MediaRef, Project, TrackId, Transcript};
+use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
 use filmcraft_speech::{Options, SpeechError, Transcriber};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
@@ -108,7 +108,11 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     out
 }
 
-/// The longest media item `transcript.generate` reads: 6 hours of mono 16 kHz audio is about 1.4 GB.
+/// The longest media item `transcript.generate` reads. 6 hours of mono 16 kHz audio is about
+/// 1.4 GB here; while Whisper analyses it, the padded copy (about 1.4 GB), the power spectrum
+/// (about 1.7 GB) and the mel spectrogram (about 0.7 GB) are alive too, so the peak is near 5 GB.
+/// Those buffers are reserved fallibly, so a refusal is an error, but a system that
+/// over-commits memory may not refuse.
 const MAX_TRANSCRIBE_SECONDS: i64 = 6 * 3600;
 /// How much audio is decoded at a time. The whole of a long recording in one read is over the
 /// media layer's per-buffer limit (`MAX_AUDIO_BUFFER_BYTES`: a 70-minute stereo file at 16 kHz
@@ -164,7 +168,7 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     let name = &project_item.name;
     // The pending flag is thread-local and may have been left by another media request.
     let _ = filmcraft_media::pending::take();
-    let Some(mut src) = s.source(item) else {
+    let Some(src) = s.source(item) else {
         if filmcraft_media::pending::take() {
             return Err(format!("{name}: media is still loading"));
         }
@@ -179,20 +183,6 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     if src.is_offline_slate() {
         let detail = offline_status.as_ref().map_or_else(|| "offline fallback source".to_string(), |offline| offline.error.clone());
         return Err(format!("{name}: media is offline: {detail}"));
-    }
-    if let Some(offline) = offline_status.filter(|offline| offline.reason == filmcraft_render::offline::OfflineReason::Unreadable) {
-        // Unreadable is also recorded when a readable file's video decoder fails. Re-open the
-        // original to distinguish that wrapper (which forwards audio) from a silent SlateSource.
-        let Some(MediaRef::File { path }) = project_item.as_media().map(|media| &media.media) else {
-            return Err(format!("{name}: media is offline: {}", offline.error));
-        };
-        let path = s.media.follow(path).map_err(|e| format!("{name}: media is offline: {e}"))?;
-        let _ = filmcraft_media::pending::take();
-        let reopened = s.media.open_file(&path, &*s.services);
-        if filmcraft_media::pending::take() {
-            return Err(format!("{name}: media is still loading"));
-        }
-        src = reopened.map_err(|e| format!("{name}: cannot read its audio source: {e}"))?;
     }
     if !src.info().has_audio() {
         return Ok(None);
