@@ -59,7 +59,7 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
             Ok((codec_id, nal.coded, geometry, nal.reorder, name))
         }
         StreamInfo::Frame(frame) => {
-            let bits = frame.bits;
+            let bits = frame.bit_depth;
             let (codec_id, name) = match frame.codec {
                 FrameCodec::Vp9 => {
                     if !matches!(frame.profile, 0 | 2) || !matches!(bits, 8 | 10) || frame.subsampling != (1, 1) {
@@ -74,10 +74,17 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
                     (ffi::cudaVideoCodec_AV1, "NVDEC AV1")
                 }
             };
-            let geometry = Geometry { crop: (0, 0, frame.size.0, frame.size.1), bits, color: frame.color, par: frame.par };
+            let geometry = Geometry { crop: (0, 0, frame.size.0, frame.size.1), bits, color: frame.color.unwrap_or_default(), par: (1, 1) };
             Ok((codec_id, frame.size, geometry, 0, name))
         }
     }
+}
+
+pub(crate) fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
+    if let Some(nal) = NalStreamInfo::from_entry(entry) {
+        return nal.ok().map(StreamInfo::Nal);
+    }
+    FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame)
 }
 
 impl NvDecoder {
