@@ -260,7 +260,6 @@ struct Pressed {
     bounds: DocRect,
     /// The graphic canvas → document mapping, which every layer of one graphic shares.
     canvas: Affine,
-    position: Vec2,
 }
 
 impl SelectionTool {
@@ -286,7 +285,6 @@ impl SelectionTool {
             quads,
             bounds: bounds.unwrap_or(DocRect::ZERO),
             canvas: v.canvas_to_screen,
-            position: v.spec.transform.position,
         }
     }
 }
@@ -331,7 +329,9 @@ impl CanvasTool for SelectionTool {
                     // all the layers of one graphic share its canvas: one delta moves them all
                     ("graphics.moveLayers", json!({"clip": layer.clip.0, "layers": layer.layers, "delta": [delta.x, delta.y]}))
                 } else {
-                    let p = layer.position;
+                    // from where the layer is now: playback or an edit may have moved it since the press
+                    let Some(now) = self.scene.layers.iter().find(|x| x.clip == layer.clip && x.layer == layer.layer) else { return };
+                    let p = now.spec.transform.position;
                     ("graphics.set", json!({"clip": layer.clip.0, "layer": layer.layer, "props": {"position": [p.x + delta.x, p.y + delta.y]}}))
                 };
                 self.actions.push(Action::Run(command.into(), params));

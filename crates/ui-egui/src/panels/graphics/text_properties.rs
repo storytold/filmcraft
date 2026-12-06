@@ -14,14 +14,18 @@ use crate::panels::graphics::session;
 struct TextPropsForm {
     clip: u64,
     layer: usize,
+    kind_was: &'static str,
     ligatures_was: bool,
 }
 
 impl FormOwner for TextPropsForm {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
-        let kind = fields.text("type").unwrap_or("point");
-        if let Err(error) = app.session.execute("graphics.setTextType", json!({"clip": self.clip, "layer": self.layer, "type": kind})) {
+        let kind = fields.text("type").unwrap_or(self.kind_was);
+        // only a changed type: vertical text, always point text, refuses even its own type
+        if kind != self.kind_was
+            && let Err(error) = app.session.execute("graphics.setTextType", json!({"clip": self.clip, "layer": self.layer, "type": kind}))
+        {
             app.ui.status = error.to_string();
         }
         let ligatures = fields.bool("ligatures").unwrap_or(self.ligatures_was);
@@ -62,7 +66,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, clip: u64, layer
         .values(Bind::bound(fields))
     })
     .instance((clip, layer));
-    if let Err(error) = command_forms::open(app, ctx, form, Box::new(TextPropsForm { clip, layer, ligatures_was: ligatures })) {
+    if let Err(error) = command_forms::open(app, ctx, form, Box::new(TextPropsForm { clip, layer, kind_was: kind, ligatures_was: ligatures })) {
         app.ui.status = error;
     }
 }
