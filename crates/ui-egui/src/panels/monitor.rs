@@ -338,6 +338,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     }
                 }
             }
+            // the motion path's keyframe squares, registered for automation once the picture is painted
+            let mut path_keys: Vec<(Rect, String)> = Vec::new();
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
                 if cinema {
@@ -347,7 +349,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     painter.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
                 }
                 if let Some(path) = &path {
-                    path.paint(painter, &view);
+                    path_keys = path.paint(painter, &view);
                 }
             });
             let key = if reference { "program.compare.reference".to_owned() } else { format!("{prefix}.picture") };
@@ -356,6 +358,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 raster = raster.checkerboard(Checker::new());
             }
             raster.show_at(ui, body.rect);
+            for (rect, id) in path_keys {
+                crate::automation::access_region(ui, &id, rect, "motion path keyframe");
+            }
             if let Some(tone) = dot {
                 use craft::ui::contract::Gap;
                 use craft::ui::display::Badge;

@@ -412,9 +412,20 @@ fn reference_monitor_parks_gangs_and_shows_scopes() {
     d.snapshot("panels-reference-composite", Some("reference."));
     // scopes of the reference frame
     d.ok("ui.set", json!({"panels": {"reference": {"display": "scopes"}}}));
+    d.frames(2);
+    assert!(d.has("reference.picture"), "the scope area keeps the picture's id");
     d.wait_for("reference.scopes.view.vectorscopeYuv");
     d.wait_for("reference.scopes.view.waveform");
     d.snapshot("panels-reference-scopes", Some("reference."));
+    // a restored list holding one kind twice: unchecking it still leaves a scope
+    d.ok("ui.set", json!({"panels": {"reference": {"scopes": ["waveform", "waveform"]}}}));
+    d.frames(2);
+    let area = d.expect_rect("reference.picture");
+    d.ok("ui.click", json!({"x": area[0] + area[2] / 2.0, "y": area[1] + area[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    d.click("reference.scope.waveform");
+    d.frames(2);
+    assert_eq!(d.ui_panels()["reference"]["scopes"], json!(["waveform", "waveform"]), "the only kind shown stays");
 }
 
 /// Select two different sources using the same Project-row and Timeline-clip clicks as an editor.
