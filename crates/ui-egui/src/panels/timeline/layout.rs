@@ -15,6 +15,8 @@ pub struct Row {
 pub struct Layout {
     pub content: Rect,
     pub ruler: Rect,
+    /// Top edge of the video-track pane, below caption tracks when they are present.
+    pub video_top: f32,
     pub rows: Vec<Row>,
     pub pps: f64,
     pub scroll: f64,
@@ -49,7 +51,7 @@ impl Layout {
         let mut r = row.rect;
         match row.kind {
             TrackKind::Video => {
-                r.min.y = r.min.y.max(self.content.min.y);
+                r.min.y = r.min.y.max(self.video_top);
                 r.max.y = r.max.y.min(self.split_y);
             }
             TrackKind::Audio => {
@@ -163,10 +165,25 @@ pub(crate) fn clamp_zoom_to_width(v: &mut TimelineView, sequence_seconds: f64, w
     if !width.is_finite() || width <= 1.0 {
         return;
     }
-    let ceiling = max_pps(width, min_view_secs);
-    let floor = min_pps(sequence_seconds, width).min(ceiling);
-    v.target_pps = v.target_pps.clamp(floor, ceiling);
+    let width = f64::from(width);
+    let requested = match v.layout_zoom_clamp {
+        Some((requested, effective)) if v.target_pps == effective => requested,
+        _ => v.target_pps,
+    };
+    let old_target_center = v.target_scroll + width / v.target_pps.max(1e-9) / 2.0;
+    let old_center = v.scroll + width / v.pps.max(1e-9) / 2.0;
+    let ceiling = max_pps(width as f32, min_view_secs);
+    let floor = min_pps(sequence_seconds, width as f32).min(ceiling);
+    let effective = requested.clamp(floor, ceiling);
+    v.layout_zoom_clamp = (effective != requested).then_some((requested, effective));
+    v.target_pps = effective;
     v.pps = v.pps.clamp(floor, ceiling);
+    if effective < requested {
+        let visible = width / effective;
+        v.target_scroll = (old_target_center - visible / 2.0).clamp(0.0, (timeline_extent(sequence_seconds) - visible).max(0.0));
+        let current_visible = width / v.pps.max(1e-9);
+        v.scroll = (old_center - current_visible / 2.0).clamp(0.0, (timeline_extent(sequence_seconds) - current_visible).max(0.0));
+    }
 }
 
 /// Zoom about a time (keeps it under the same screen x).
@@ -201,10 +218,31 @@ mod track_scroll_tests {
     fn video_rows_entirely_above_the_content_are_not_hit() {
         let content = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 400.0));
         let row = Row { track: TrackId(1), kind: TrackKind::Video, index: 0, rect: Rect::from_min_max(pos2(0.0, -30.0), pos2(800.0, -10.0)), lane: false };
-        let layout = Layout { content, ruler: content, rows: vec![row], pps: 100.0, scroll: 0.0, split_y: 250.0, v_scroll: 0.0, a_scroll: 0.0 };
+        let layout = Layout {
+            content,
+            ruler: content,
+            video_top: content.min.y,
+            rows: vec![row],
+            pps: 100.0,
+            scroll: 0.0,
+            split_y: 250.0,
+            v_scroll: 0.0,
+            a_scroll: 0.0,
+        };
 
         assert!(layout.shown(&layout.rows[0]).height() <= 0.0);
         assert!(layout.row_at(-20.0).is_none(), "a hidden row is not an interaction destination");
+    }
+
+    #[test]
+    fn video_rows_scrolled_under_caption_tracks_are_not_hit() {
+        let content = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 400.0));
+        let row = Row { track: TrackId(1), kind: TrackKind::Video, index: 0, rect: Rect::from_min_max(pos2(0.0, 30.0), pos2(800.0, 70.0)), lane: false };
+        let layout =
+            Layout { content, ruler: content, video_top: 80.0, rows: vec![row], pps: 100.0, scroll: 0.0, split_y: 250.0, v_scroll: 0.0, a_scroll: 0.0 };
+
+        assert!(layout.shown(&layout.rows[0]).height() <= 0.0);
+        assert!(layout.row_at(50.0).is_none(), "a video row hidden by caption tracks is not a Timeline hit target");
     }
 
     #[test]
@@ -215,7 +253,17 @@ mod track_scroll_tests {
         let track = sequence.video_tracks.first().expect("the fixture video track exists");
         let content = Rect::from_min_max(pos2(0.0, 200.0), pos2(800.0, 500.0));
         let row = Row { track: track.id, kind: TrackKind::Video, index: 0, rect: Rect::from_min_max(pos2(0.0, 150.0), pos2(800.0, 220.0)), lane: false };
-        let layout = Layout { content, ruler: content, rows: vec![row], pps: 100.0, scroll: 0.0, split_y: 250.0, v_scroll: 0.0, a_scroll: 0.0 };
+        let layout = Layout {
+            content,
+            ruler: content,
+            video_top: content.min.y,
+            rows: vec![row],
+            pps: 100.0,
+            scroll: 0.0,
+            split_y: 250.0,
+            v_scroll: 0.0,
+            a_scroll: 0.0,
+        };
 
         assert!(layout.row_at(100.0).is_none());
         assert!(new_track_at(sequence, &layout, 100.0, 100.0, 60.0).is_none());
@@ -234,5 +282,17 @@ mod zoom_width_tests {
 
         clamp_zoom_to_width(&mut view, 100.0, 100.0, 0.4);
         assert_eq!((view.pps, view.target_pps), (250.0, 250.0));
+    }
+
+    #[test]
+    fn narrowing_the_timeline_clamps_visible_zoom_without_replacing_the_request() {
+        let mut view = TimelineView { pps: 2_000.0, target_pps: 2_000.0, ..Default::default() };
+        clamp_zoom_to_width(&mut view, 100.0, 400.0, 0.4);
+        assert_eq!(view.target_pps, max_pps(400.0, 0.4));
+        assert_eq!(view.layout_zoom_clamp, Some((2_000.0, view.target_pps)));
+
+        clamp_zoom_to_width(&mut view, 100.0, 1_200.0, 0.4);
+        assert_eq!(view.target_pps, 2_000.0, "widening the pane restores the requested zoom");
+        assert_eq!(view.layout_zoom_clamp, None);
     }
 }

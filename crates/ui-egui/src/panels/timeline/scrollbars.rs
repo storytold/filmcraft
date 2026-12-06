@@ -94,9 +94,27 @@ pub(super) fn zoombar_settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 /// Commit a deferred settings change even if its popup stopped drawing during the gesture.
 pub fn flush_pending_zoombar_view_change(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let key = egui::Id::unique("tl-zoombar-view-pending");
-    if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) && !ctx.input(|i| i.pointer.any_down()) {
-        ctx.data_mut(|d| d.remove_temp::<bool>(key));
+    let pending_epoch = ctx.data(|data| data.get_temp::<u64>(key));
+    if pending_epoch.is_some_and(|epoch| epoch != app.session.document_epoch) {
+        // The project that owned the drag was replaced while the pointer was still down. Retire
+        // its deferred notification instead of marking the incoming project as edited.
+        ctx.data_mut(|d| d.remove_temp::<u64>(key));
+    } else if pending_epoch.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+        ctx.data_mut(|d| d.remove_temp::<u64>(key));
         app.session.project_view_changed();
+    }
+}
+
+/// Commit the outgoing project's deferred Timeline settings immediately before a document
+/// replacement, even if the pointer is still held over the popup.
+pub fn flush_pending_zoombar_view_change_before_document_replacement(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let key = egui::Id::unique("tl-zoombar-view-pending");
+    let pending_epoch = ctx.data(|data| data.get_temp::<u64>(key));
+    if pending_epoch.is_some() {
+        ctx.data_mut(|data| data.remove_temp::<u64>(key));
+        if pending_epoch == Some(app.session.document_epoch) {
+            app.session.project_view_changed();
+        }
     }
 }
 
@@ -280,6 +298,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ui.painter().galley(pos2(row.center().x - galley.size().x / 2.0, row.center().y - galley.size().y / 2.0), galley, app.tokens.text);
     // the arrow points at whichever side the flyout fits on, the same distance from that wall
     app.auto.add("timeline.zoomBar.settings.controls", row, "Controls");
+    let controls_gap = 2.0 / ui.ctx().pixels_per_point();
     let controls_right = hover_flyout(
         app,
         ui,
@@ -287,6 +306,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         row,
         content_right,
         CONTROLS_FLYOUT_W,
+        controls_gap,
         true,
         false,
         "timeline.zoomBar.settings.controlsFlyout",
@@ -614,7 +634,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let popup_left = row.min.x - f32::from(margin.left);
     let flyout_w = CONTENT_W + 16.0 + f32::from(margin.left) + f32::from(margin.right);
     let screen = ui.ctx().content_rect();
-    let gap = 4.0;
+    let gap = 2.0 / ui.ctx().pixels_per_point();
     let fits_right = popup_right + gap + flyout_w <= screen.right();
     let to_the_right = if was_open { ui.data(|d| d.get_temp::<bool>(side_key)).unwrap_or(fits_right) } else { fits_right };
     let x = if to_the_right { popup_right + gap } else { (popup_left - gap - flyout_w).max(screen.left()) };
@@ -730,36 +750,56 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 // Position Indicator Color: the colour of the "you are here" line. One call --
                 // copy this line for every future colour setting.
                 changed |= color_setting(
+                    &mut app.auto,
                     ui,
                     t,
-                    egui::Id::unique("timeline-zoombar-minimap-color"),
-                    tl!("Position Indicator Color:"),
+                    prev_flyout,
+                    ColorSettingSpec {
+                        id: egui::Id::unique("timeline-zoombar-minimap-color"),
+                        auto_id: "timeline.zoomBar.settings.positionIndicatorColor",
+                        label: tl!("Position Indicator Color:"),
+                        default: "#5895ec",
+                    },
                     &mut settings.position_indicator_color,
-                    "#5895ec",
                 );
                 changed |= color_setting(
+                    &mut app.auto,
                     ui,
                     t,
-                    egui::Id::unique("timeline-zoombar-minimap-video-color"),
-                    tl!("Video Indicator Color:"),
+                    prev_flyout,
+                    ColorSettingSpec {
+                        id: egui::Id::unique("timeline-zoombar-minimap-video-color"),
+                        auto_id: "timeline.zoomBar.settings.videoIndicatorColor",
+                        label: tl!("Video Indicator Color:"),
+                        default: "#64b5f6",
+                    },
                     &mut settings.video_indicator_color,
-                    "#64b5f6",
                 );
                 changed |= color_setting(
+                    &mut app.auto,
                     ui,
                     t,
-                    egui::Id::unique("timeline-zoombar-minimap-audio-color"),
-                    tl!("Audio Indicator Color:"),
+                    prev_flyout,
+                    ColorSettingSpec {
+                        id: egui::Id::unique("timeline-zoombar-minimap-audio-color"),
+                        auto_id: "timeline.zoomBar.settings.audioIndicatorColor",
+                        label: tl!("Audio Indicator Color:"),
+                        default: "#2e7d32",
+                    },
                     &mut settings.audio_indicator_color,
-                    "#2e7d32",
                 );
                 changed |= color_setting(
+                    &mut app.auto,
                     ui,
                     t,
-                    egui::Id::unique("timeline-zoombar-minimap-offline-color"),
-                    tl!("Offline Indicator Color:"),
+                    prev_flyout,
+                    ColorSettingSpec {
+                        id: egui::Id::unique("timeline-zoombar-minimap-offline-color"),
+                        auto_id: "timeline.zoomBar.settings.offlineIndicatorColor",
+                        label: tl!("Offline Indicator Color:"),
+                        default: "#d32f2f",
+                    },
                     &mut settings.offline_indicator_color,
-                    "#d32f2f",
                 );
             });
         });
@@ -795,7 +835,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if changed {
         // the colour wheel and the number fields report every frame of a drag: remember the
         // change, but bump the (cache-invalidating) revision only once the gesture ends
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
+        ui.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), app.session.document_epoch));
     }
     flush_pending_zoombar_view_change(app, ui.ctx());
 }
@@ -974,22 +1014,22 @@ fn set_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize, value: &
         _ => value,
     };
     let result = if value.is_empty() || value == "Unbound" {
-        app.session.shortcuts.clear(command, None, None).map(|_| ())
+        app.session.execute("shortcuts.clear", serde_json::json!({"command": command})).map(|_| ())
     } else if filmcraft_engine::shortcuts::Chord::parse(value).is_err() {
-        app.session.shortcuts.set_gesture(command, value)
+        app.session.execute("shortcuts.setGesture", serde_json::json!({"command": command, "gesture": value})).map(|_| ())
     } else {
-        app.session.shortcuts.set(command, value, None, false, true).map(|_| ())
+        app.session.execute("shortcuts.set", serde_json::json!({"command": command, "keys": value, "keepConflicts": true})).map(|_| ())
     };
     if let Err(error) = result {
-        app.ui.status = error;
+        app.ui.status = error.to_string();
     }
     refresh_slider_binding(app, track, slot);
 }
 
 fn reset_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize) {
     let Some((command, _)) = slider_command(track, slot) else { return };
-    if let Err(error) = app.session.shortcuts.reset_command_to_default(command) {
-        app.ui.status = error;
+    if let Err(error) = app.session.execute("shortcuts.resetCommandToDefault", serde_json::json!({"command": command})) {
+        app.ui.status = error.to_string();
     }
     refresh_slider_binding(app, track, slot);
 }
@@ -1498,11 +1538,55 @@ mod slider_clipboard_shortcut_tests {
         let before = app.session.view_epoch;
         let ctx = egui::Context::default();
         let key = egui::Id::unique("tl-zoombar-view-pending");
-        ctx.data_mut(|d| d.insert_temp(key, true));
+        ctx.data_mut(|data| data.insert_temp(key, app.session.document_epoch));
         let mut output = ctx.run_ui(Default::default(), |ui| super::flush_pending_zoombar_view_change(&mut app, ui.ctx()));
         output.textures_delta.clear();
         assert_eq!(app.session.view_epoch, before + 1);
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(key)), None);
+        assert_eq!(ctx.data(|data| data.get_temp::<u64>(key)), None);
+    }
+
+    #[test]
+    fn pending_zoom_change_is_discarded_after_its_project_is_replaced() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = crate::FilmcraftApp::new(session);
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("tl-zoombar-view-pending");
+        let outgoing_epoch = app.session.document_epoch;
+        ctx.data_mut(|data| data.insert_temp(key, outgoing_epoch));
+
+        app.session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        assert_ne!(app.session.document_epoch, outgoing_epoch);
+        let incoming_epoch = app.session.view_epoch;
+        let mut output = ctx.run_ui(Default::default(), |ui| super::flush_pending_zoombar_view_change(&mut app, ui.ctx()));
+        output.textures_delta.clear();
+
+        assert_eq!(app.session.view_epoch, incoming_epoch, "the outgoing project's deferred edit must not dirty the incoming project");
+        assert_eq!(ctx.data(|data| data.get_temp::<u64>(key)), None, "the stale notification is retired");
+    }
+
+    #[test]
+    fn pending_zoom_change_is_committed_to_the_outgoing_project_before_replacement() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = crate::FilmcraftApp::new(session);
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("tl-zoombar-view-pending");
+        ctx.data_mut(|data| data.insert_temp(key, app.session.document_epoch));
+        let outgoing_epoch = app.session.view_epoch;
+        let pos = egui::pos2(10.0, 10.0);
+        let mut input = egui::RawInput::default();
+        input.events.extend([
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ]);
+        let mut output = ctx.run_ui(input, |ui| {
+            assert!(ui.input(|input| input.pointer.any_down()), "the regression keeps the popup gesture held during replacement");
+            super::flush_pending_zoombar_view_change_before_document_replacement(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.session.view_epoch, outgoing_epoch + 1, "the outgoing document records its pending view edit before replacement");
+        assert_eq!(ctx.data(|data| data.get_temp::<u64>(key)), None);
     }
 
     #[test]
@@ -2139,6 +2223,7 @@ fn hover_flyout(
     row: Rect,
     content_right: f32,
     content_w: f32,
+    gap: f32,
     open_now: bool,
     track: bool,
     auto_id: &str,
@@ -2198,7 +2283,6 @@ fn hover_flyout(
     let popup_left = row.min.x - f32::from(margin.left);
     let flyout_w = content_w + 16.0 + f32::from(margin.left) + f32::from(margin.right);
     let screen = ui.ctx().content_rect();
-    let gap = 4.0;
     let to_the_right = flyout_to_the_right(ui, row, content_right, content_w);
     let (x, to_the_right) = if to_the_right { (popup_right + gap, true) } else { ((popup_left - gap - flyout_w).max(screen.left()), false) };
     let popup_bottom = row.max.y + f32::from(margin.bottom);
@@ -2636,7 +2720,22 @@ fn closest_six(digits: &str) -> String {
 /// code in white. Clicking the swatch (a pointing hand) opens the colour picker -- a hue /
 /// saturation wheel, a brightness slider and a hex field, everything live. ONE call draws the row
 /// and runs its picker; copy that one line to add another colour setting anywhere.
-fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color: &mut String, default: &str) -> bool {
+struct ColorSettingSpec<'a> {
+    id: egui::Id,
+    auto_id: &'a str,
+    label: &'a str,
+    default: &'a str,
+}
+
+fn color_setting(
+    auto: &mut crate::automation::Registry,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    menu_rect: Rect,
+    setting: ColorSettingSpec<'_>,
+    color: &mut String,
+) -> bool {
+    let ColorSettingSpec { id, auto_id, label, default } = setting;
     let mut changed = false;
     let row_w = ui.available_width().max(170.0);
     let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, 30.0), Sense::hover());
@@ -2649,6 +2748,7 @@ fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color
     let x0 = row.center().x - group_w / 2.0;
     let swatch = Rect::from_min_size(pos2(x0 + galley.size().x + gap, row.center().y - 11.0), egui::vec2(box_w, 22.0));
     let resp = ui.interact(swatch, id, Sense::click());
+    auto.add(&format!("{auto_id}.swatch"), swatch, label);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -2672,12 +2772,22 @@ fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color
         ui.data_mut(|d| d.insert_temp(color_open_key(), if open_now { None } else { Some(id) }));
     }
     if open_now {
+        // The wheel opens beside the whole settings flyout, not beneath the swatch. Choose the
+        // right when it fits; otherwise use the left and keep the complete wheel on-screen.
+        let wheel_size = ui.data(|d| d.get_temp::<egui::Vec2>(id.with("wheel-size"))).unwrap_or(egui::vec2(148.0, 176.0));
+        let screen = ui.ctx().content_rect();
+        let gap = ui.ctx().pixels_per_point().recip();
+        let right_x = menu_rect.right() + gap;
+        let fits_right = right_x + wheel_size.x <= screen.right();
+        let x = if fits_right { right_x } else { (menu_rect.left() - gap - wheel_size.x).max(screen.left()) };
+        let y = (swatch.center().y - wheel_size.y * 0.5).clamp(screen.top(), (screen.bottom() - wheel_size.y).max(screen.top()));
         let mut hex_focus = false;
         let panel = egui::Area::new(id.with("wheel"))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos2(swatch.min.x - 30.0, swatch.max.y + 4.0))
+            .fixed_pos(pos2(x, y))
             .fade_in(false)
             .interactable(true)
+            .accessible_name(label.to_string())
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     // the wheel: hue around the ring, saturation towards the edge. One seamless
@@ -2744,7 +2854,9 @@ fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color
                 });
             });
         family_push(ui, panel.response.rect);
+        auto.add(&format!("{auto_id}.wheel"), panel.response.rect, label);
         ui.data_mut(|d| d.insert_temp(color_rect_key(), panel.response.rect));
+        ui.data_mut(|d| d.insert_temp(id.with("wheel-size"), panel.response.rect.size()));
         // Working in the picker keeps every menu alive for three more seconds after it stops
         // (wheel drag, the hex field's focus, or simply pointing at the picker).
         let now = ui.input(|i| i.time);
@@ -3305,7 +3417,7 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
     // pinned), so it stays hidden there.
     app.tl.zoombar_point_cursor = app.tl.zoombar_cursor_lock.is_none() && (on_circle || edge_grab);
     if app.tl.zoombar_point_cursor {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     // The "you are here" marker on the fixed minimap: the true visible window in the plain linear
     // map, drawn as one blue line (2 pt) with a 1 pt gap to the slider -- above it normally, below
@@ -3625,8 +3737,15 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
             }
             let pinned = app.tl.zoombar_cursor_lock.unwrap_or(origin);
             let now = ui.input(|i| i.pointer.latest_pos().unwrap_or(pinned));
-            shift_dx = if just_control { f64::from(delta.x) } else { f64::from(now.x - pinned.x) };
-            shift_dy = now.y - pinned.y;
+            let pointer_delta = ui.input(|i| i.pointer.delta());
+            shift_dx = if just_control {
+                f64::from(delta.x)
+            } else if pointer_delta.x != 0.0 {
+                f64::from(now.x - pinned.x)
+            } else {
+                0.0
+            };
+            shift_dy = if pointer_delta.y != 0.0 { now.y - pinned.y } else { 0.0 };
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorPosition(pinned));
             ui.ctx().set_cursor_image(Some(transparent_cursor()));
         } else if let Some(_origin) = app.tl.zoombar_cursor_lock.take() {
@@ -3651,7 +3770,7 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
         // just changes the speed and never re-moves what was already dragged --
         // `zoombar_unlock_catchup` skips the one unlock frame whose warp would otherwise show up as
         // a bogus negative delta.
-        let plain_dx = resp.drag_delta().x;
+        let plain_dx = ui.input(|i| i.pointer.delta().x);
         let moved = if app.tl.zoombar_cursor_lock.is_some() {
             shift_dx
         } else if plain_dx.is_finite() && !app.tl.zoombar_unlock_catchup {
@@ -3721,14 +3840,7 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
                     app.tl.playhead_capture_vis = vis;
                     app.tl.playhead_capture_u = ((ph - v.scroll) / vis.max(1e-9)).clamp(0.0, 1.0);
                 }
-                let old_scroll = v.scroll;
                 zoom_about_center(v, view_w, total, view_w.max(1.0) as f64 / new_vis, min_view);
-                // Keep the opposite edge of the view fixed: the right handle changes the
-                // timeline's right edge while the left handle keeps its right edge in place.
-                let anchored_scroll = if mode == 2 { old_scroll } else { old_scroll + vis - new_vis };
-                let range = (total - new_vis).max(0.0);
-                v.scroll = anchored_scroll.clamp(0.0, range);
-                v.target_scroll = v.scroll;
                 app.tl.zoom_anchor = None;
                 // Playhead Centering: while a zoom drags the playhead into the visible range the
                 // view is caught ("gravity"). ONE smooth action afterwards: where the playhead sits
@@ -4356,7 +4468,13 @@ pub(super) fn vertical_scrollbar(
     // answer into the zoom bar's flag, which wins over the tracks' grab cursors later in the
     // frame). It stays a pointer for the WHOLE edge drag -- the slider can run away from the
     // cursor and the middle is never affected
-    let point = on_circle || (resp.dragged() && matches!(mode, 1 | 2));
+    let pressed_on_circle = ui.input(|i| {
+        i.pointer.primary_down()
+            && i.pointer.press_origin().is_some_and(|q| {
+                ((q.y - circle_t).abs() <= CIRCLE && (q.x - cx).abs() <= CIRCLE) || ((q.y - circle_b).abs() <= CIRCLE && (q.x - cx).abs() <= CIRCLE)
+            })
+    });
+    let point = on_circle || pressed_on_circle || (resp.dragged() && matches!(mode, 1 | 2));
     if point {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -4572,6 +4690,7 @@ fn track_slider_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         arow,
         r.max.x,
         CONTROLS_FLYOUT_W,
+        4.0,
         true,
         true,
         "timeline.trackSlider.settings.controlsFlyout",

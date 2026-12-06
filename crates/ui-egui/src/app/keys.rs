@@ -96,7 +96,7 @@ impl FilmcraftApp {
     /// (`DockOutput::forwarded_events`): they run the main window's bindings in the frame they
     /// arrive, so shortcuts work while a floating window has focus. craft-ui forwards nothing
     /// while that window's text field has focus.
-    pub(crate) fn handle_forwarded_keys(&mut self, ctx: &egui::Context, events: Vec<egui::Event>) {
+    pub fn handle_forwarded_keys(&mut self, ctx: &egui::Context, events: Vec<egui::Event>) {
         panels::timeline::reconcile_controls_capture(self, ctx);
         if events.is_empty() || panels::timeline::controls_listening(ctx) || self.dialog == Some(Dialog::Shortcuts) || self.modal_open(ctx) {
             return;
@@ -124,7 +124,7 @@ impl FilmcraftApp {
             .floating
             .iter()
             .filter(|window| window.native.is_some())
-            .map(|window| craft_ui::docking::DockArea::<PanelKind>::window_viewport(dock_ui::area_id(), window.id))
+            .filter_map(|window| self.dock_windows.iter().find_map(|(panel, viewport)| window.contains(panel).then_some(*viewport)))
             .find_map(|viewport| ctx.input_for(viewport, |i| (i.viewport().focused == Some(true)).then_some(i.modifiers)))
             .unwrap_or_default()
     }
@@ -140,6 +140,9 @@ impl FilmcraftApp {
         let focused = self.ui.focused.context_name();
         let mut fire = Vec::new();
         let modifiers = i.modifiers;
+        if label_selected && i.events.iter().any(|event| matches!(event, egui::Event::Copy | egui::Event::Cut)) {
+            return Vec::new();
+        }
         // With no text on the system clipboard, egui-winit drops the Ctrl+V press but still
         // passes its release: put the press back, so Paste can paste files or an image (#611).
         let mut swallowed = None;
@@ -191,6 +194,7 @@ impl FilmcraftApp {
             }
             if consume_chord(i, *m, *k, repeats_when_held(id)) {
                 fire.push(id.clone());
+                break;
             }
         }
         fire
@@ -408,23 +412,19 @@ mod forwarded_key_tests {
 
     #[test]
     fn forwarded_custom_slider_chord_reaches_the_general_shortcut_matcher() {
-        use egui_kittest::Harness;
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.control_settings = "Ctrl + K".into();
-        let mut harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |_cc| super::FilmcraftApp::new(session));
-        for _ in 0..4 {
-            harness.step();
-        }
-        harness.state_mut().ui.focused = crate::dock::PanelKind::Timeline;
-        harness.state_mut().bindings = vec![(Modifiers::CTRL, Key::K, "file.openDemoProject".into(), None)];
-        let ctx = harness.ctx.clone();
+        let mut app = super::FilmcraftApp::new(session);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        app.bindings = vec![(Modifiers::CTRL, Key::K, "file.openDemoProject".into(), None)];
+        let ctx = egui::Context::default();
         let key = Event::Key { key: Key::K, physical_key: Some(Key::K), pressed: true, repeat: false, modifiers: Modifiers::CTRL };
 
-        let before_epoch = harness.state().session.document_epoch;
-        harness.state_mut().handle_forwarded_keys(&ctx, vec![key]);
+        let before_epoch = app.session.document_epoch;
+        app.handle_forwarded_keys(&ctx, vec![key]);
         assert_eq!(ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("tl-controls-zoom-trigger"))), None);
-        assert_eq!(harness.state().session.document_epoch, before_epoch + 1, "the app shortcut handles the overlapping forwarded chord");
+        assert_eq!(app.session.document_epoch, before_epoch + 1, "the app shortcut handles the overlapping forwarded chord");
     }
 
     #[test]
