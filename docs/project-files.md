@@ -38,6 +38,23 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Reuse work from another project
+
+Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
+Its bins and items appear in the current Project panel bin. Open an imported sequence from
+that panel to edit its existing tracks, effects, transitions, keyframes, and graphics.
+The current project's name, settings, notes, and open tabs stay in place. Each imported
+project is one undo step.
+
+FilmCraft reads media and proxy paths relative to the source project. It references the
+original files in place. Missing originals and proxies are listed under File ▸ Link Media….
+The source project file and its media are left untouched.
+
+Use `file.import {paths: ["source.fcproj"], bin?}` through automation or
+`filmcraft-cli --project destination.fcproj --save import source.fcproj` from the shell.
+The result lists new timeline IDs in `sequences`. Each native-project entry under
+`documents` includes `path`, `items`, `sequences`, and `missingMedia`.
+
 ### Schema history
 
 | Version | Since | Shape |
@@ -146,6 +163,26 @@ an internal UTC edit time and revision number. Imported edit times start unknown
 The first changed save upgrades the folder to layout version 2, which retains its previous
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
+
+### Recover a sequence
+
+Run `project_folder history FOLDER` to list revision numbers and digests, newest first.
+Use `project_folder restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID`
+to add the old cut alongside the current one. The result prints the new project item ID
+and revision. The copy goes into the current cut's bin, or the root if the original
+was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
+one cut never changes the other. Existing media and nested sequences keep their IDs. If a
+required source is missing or changed, its attached data changed, or the project LUT
+library differs, use `rescue` to export the historical cut as a separate project. Sources
+saved again by the editor without changes still count as unchanged.
+
+`project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes
+a standard project with the selected cut, its transitive sources and a fresh root bin.
+It follows subclips, nested sequences, multicam angles and merged sources. File-backed
+media and proxy references are rebased to the destination. The root manifest, requested
+history chain, envelope and required item payloads must still be readable. Unrelated bins
+and items can be missing. This command leaves the damaged folder available for further
+recovery. Keep a separate backup for loss of the underlying volume.
 
 ## Saving is atomic
 
@@ -472,7 +509,7 @@ Create Proxies dialog ids: `proxies.preset.<id>`, `proxies.destination`, `proxie
 ### Ingest settings
 
 `project.ingestSettings {enabled, action: copy|transcode|createProxies|copyAndCreateProxies,
-destination?, preset?}` (Project Settings ▸ Ingest) acts on every `file.import`:
+destination?, preset?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
 
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;

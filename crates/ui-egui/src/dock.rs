@@ -183,7 +183,7 @@ pub const WORKSPACES: [&str; 10] =
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
 
-/// Window ▸ Workspaces: the user's own workspaces and saved changes to the built-in ones, and the
+/// Window â–¸ Workspaces: the user's own workspaces and saved changes to the built-in ones, and the
 /// workspace in use (reopened at launch).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -203,10 +203,6 @@ impl Default for WorkspacePrefs {
     }
 }
 
-/// A named workspace. Each representation stays as JSON so one unreadable entry does not
-/// lose the rest of the preferences. `workspace` is readable by the previous release, with
-/// the complete new layout in a nested `filmcraftV4` field the previous preferences writer
-/// carries through untouched entries. Older releases still read `layout` and `floating`.
 /// A named workspace. Each representation stays as JSON so one unreadable entry does not
 /// lose the rest of the preferences. `workspace` is readable by the previous release, with
 /// the complete new layout in a nested `filmcraftV4` field the previous preferences writer
@@ -274,7 +270,7 @@ impl WorkspacePrefs {
     }
 }
 
-/// A workspace's command-id key: `Captions and Graphics` → `captionsandgraphics`.
+/// A workspace's command-id key: `Captions and Graphics` â†’ `captionsandgraphics`.
 pub fn slug(name: &str) -> String {
     name.to_ascii_lowercase().replace(' ', "")
 }
@@ -283,7 +279,7 @@ pub fn is_builtin(name: &str) -> bool {
     WORKSPACES.contains(&name)
 }
 
-/// Every workspace, built-in and the user's own, in one alphabetical list (Premiere's Window ▸
+/// Every workspace, built-in and the user's own, in one alphabetical list (Premiere's Window â–¸
 /// Workspaces).
 pub fn names(prefs: &WorkspacePrefs) -> Vec<String> {
     let mut v: Vec<String> = WORKSPACES.iter().map(|s| s.to_string()).collect();
@@ -714,7 +710,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             hsplit(Ratio(0.26), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),
-        // Editing (default), Learning, Review — Premiere 26 factory layout:
+        // Editing (default), Learning, Review â€” Premiere 26 factory layout:
         // top: Source group | Program | Properties; bottom: Project group | Tools | Timeline | Meters.
         _ => vsplit(
             Ratio(0.57),
@@ -912,15 +908,15 @@ pub fn sequence_tabs_width(ui: &egui::Ui, seqs: &SeqTabs) -> f32 {
     sequence_widths(ui, seqs).iter().map(|w| w + DocumentTab::GAP).sum::<f32>() + DocumentTab::STRIP_INSET
 }
 
-/// Draw the Timeline panel's sequence tabs in `strip`: one tab per open sequence, × on the active
-/// one, drag to reorder, middle-click to close, the wheel to step through them, and a » list
+/// Draw the Timeline panel's sequence tabs in `strip`: one tab per open sequence, Ã— on the active
+/// one, drag to reorder, middle-click to close, the wheel to step through them, and a Â» list
 /// when they don't fit.
 pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens, reg: &mut crate::automation::Registry) -> Vec<SeqAction> {
     let mut actions = Vec::new();
     let painter = ui.painter_at(strip);
     let active_at = seqs.open.iter().position(|(id, _)| seqs.active == Some(*id)).unwrap_or(0);
     // Which tabs fit. The active tab is always shown: tabs before it are left out until it
-    // fits, then as many after it as there is room for. The » list reaches the rest.
+    // fits, then as many after it as there is room for. The Â» list reaches the rest.
     let widths = sequence_widths(ui, seqs);
     let span = |from: usize, to: usize| widths.get(from..=to).map_or(0.0, |w| w.iter().sum::<f32>() + DocumentTab::GAP * w.len() as f32);
     let room = strip.width() - DocumentTab::STRIP_INSET;
@@ -1008,7 +1004,7 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     {
         actions.push(SeqAction::Move(*id, to));
     }
-    // the » list: every open sequence, the shown one ticked
+    // the Â» list: every open sequence, the shown one ticked
     let list_open = ui.ctx().data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
     if let Some(r) = more.filter(|_| list_open) {
         let mut picked = None;
@@ -1019,7 +1015,7 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
                     // many open sequences: the list scrolls instead of leaving the window
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for (id, name) in &seqs.open {
-                            let label = if seqs.active == Some(*id) { format!("✓ {name}") } else { name.clone() };
+                            let label = if seqs.active == Some(*id) { format!("âœ“ {name}") } else { name.clone() };
                             let resp = ui.button(label);
                             reg.add_response(&format!("timeline.tabs.list.{id}"), &resp, name);
                             if resp.clicked() {
