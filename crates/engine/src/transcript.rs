@@ -596,11 +596,13 @@ fn indices_p(p: &Value, k: &str, cmd: &str) -> Result<Option<Vec<usize>>> {
     v.as_array().ok_or_else(refused)?.iter().map(|x| whole(x).ok_or_else(refused)).collect::<Result<Vec<_>>>().map(Some)
 }
 
-pub(crate) fn fillers_p(p: &Value) -> Vec<String> {
-    match p.get("fillers").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        None => tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect(),
-    }
+/// The filler words from `fillers`: the default list when the key is absent or null. Anything
+/// else that is not a list of words (one word instead of a list, an entry that is not text) is
+/// refused: read as absent, it would remove every default filler instead of those named.
+pub(crate) fn fillers_p(p: &Value, cmd: &str) -> Result<Vec<String>> {
+    let Some(v) = p.get("fillers").filter(|v| !v.is_null()) else { return Ok(tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect()) };
+    let refused = || bad(cmd, "`fillers` is a list of words, such as [\"um\", \"you know\"]");
+    v.as_array().ok_or_else(refused)?.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(refused)).collect()
 }
 
 pub(crate) fn min_pause_p(p: &Value) -> Tick {
@@ -624,7 +626,10 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
     // `at`: only the filler words that start at these words
     let only = indices_p(p, "at", "transcript.removeFillers")?;
-    let hits: Vec<_> = tx::find_fillers(&words, &fillers_p(p)).into_iter().filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start))).collect();
+    let hits: Vec<_> = tx::find_fillers(&words, &fillers_p(p, "transcript.removeFillers")?)
+        .into_iter()
+        .filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start)))
+        .collect();
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
     remove_ranges(s, "transcript.removeFillers", "Remove Filler Words", p, ranges)
 }

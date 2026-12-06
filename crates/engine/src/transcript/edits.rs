@@ -466,8 +466,9 @@ fn find_pauses(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `transcript.findFillers`: the filler words a review steps through.
 fn find_fillers(s: &mut Session, p: &Value) -> Result<Value> {
-    let words = view_words(s, p, "transcript.findFillers")?;
-    let list: Vec<Value> = tx::find_fillers(&words, &fillers_p(p))
+    let cmd = "transcript.findFillers";
+    let words = view_words(s, p, cmd)?;
+    let list: Vec<Value> = tx::find_fillers(&words, &fillers_p(p, cmd)?)
         .into_iter()
         .map(|h| {
             let text = words[h.clone()].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");

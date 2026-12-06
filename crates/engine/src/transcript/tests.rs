@@ -1174,3 +1174,21 @@ fn a_clip_not_in_the_source_monitor_has_no_current_word() {
     assert!((sec(0.5)..sec(0.8)).contains(&s.state.source_playhead.0), "inside \"One\" in the other clip's time too");
     assert_eq!(s.execute("transcript.inspect", json!({"item": b.0})).unwrap()["current"], Value::Null);
 }
+
+/// A `fillers` list that is not a list of words is refused: read as absent, Remove Filler Words
+/// would remove every default filler instead of the ones named.
+#[test]
+fn a_malformed_filler_list_is_refused() {
+    let (mut s, _) = session();
+    let snap = (*s.project).clone();
+    for fillers in [json!("like"), json!(["like", 1]), json!([null]), json!({"like": true})] {
+        let args = json!({"fillers": fillers});
+        assert!(s.execute("transcript.removeFillers", args.clone()).is_err(), "removeFillers accepted {args}");
+        assert_eq!(*s.project, snap, "removeFillers changed the project on {args}");
+        assert!(s.execute("transcript.findFillers", args.clone()).is_err(), "findFillers accepted {args}");
+    }
+    // a list of words, or none given, are as before
+    assert_eq!(s.execute("transcript.findFillers", json!({"fillers": ["like"]})).unwrap()["fillers"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(s.execute("transcript.findFillers", json!({"fillers": null})).unwrap()["fillers"].as_array().unwrap().len(), 1, "\"um\"");
+    assert_eq!(s.execute("transcript.findFillers", json!({})).unwrap()["fillers"].as_array().unwrap().len(), 1, "\"um\"");
+}
