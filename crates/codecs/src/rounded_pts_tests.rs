@@ -389,3 +389,24 @@ fn variable_rate_track_with_a_coarse_unit_keeps_its_off_grid_frame() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// An iPhone-style track (timescale 600, every standard integer rate a whole number of units a
+/// frame) whose clock slips: frames 40–59 start one unit after the grid. With no rounding to blame,
+/// the unit is drift, and each of those frames still shows on its own grid point.
+#[test]
+fn mp4_with_frames_one_unit_after_a_whole_unit_grid_shows_every_frame_once() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        let per_frame = (600 * rate.den / rate.num) as u32;
+        let durations: Vec<u32> = (0..frame_count(rate))
+            .map(|k| match k {
+                39 => per_frame + 1,
+                59 => per_frame - 1,
+                _ => per_frame,
+            })
+            .collect();
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        failures.extend(problems(src.as_ref(), rate).into_iter().map(|p| format!("{rate}: {p}")));
+    }
+    assert!(failures.is_empty(), "mov:\n{}", failures.join("\n"));
+}
