@@ -85,6 +85,8 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
     /// Lead-in before opening a linked script cue in the Source monitor.
     pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
@@ -105,10 +107,18 @@ pub struct PlaybackPrefs {
     pub hardware_decoding: String,
 }
 
+impl PlaybackPrefs {
+    /// Bound even manually constructed preferences before using the wait.
+    pub fn start_wait(&self) -> f64 {
+        if self.start_wait_seconds.is_finite() { self.start_wait_seconds.clamp(0.1, 2.0) } else { 0.5 }
+    }
+}
+
 impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            start_wait_seconds: 0.5,
             lined_script_preroll_seconds: 1.0,
             postroll_seconds: 2.0,
             step_many_frames: 5,
@@ -404,6 +414,7 @@ impl Preferences {
         self.auto_save.clamp();
         self.audio.clamp();
         let secs = |v: f64| if v.is_finite() { v.clamp(0.0, 60.0) } else { 0.0 };
+        self.playback.start_wait_seconds = self.playback.start_wait();
         self.playback.preroll_seconds = secs(self.playback.preroll_seconds);
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
@@ -683,11 +694,23 @@ fn view_recovery_project_status_for(path: Option<&str>, expected: Option<[u8; 32
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct AutoSaveFileIdentity { volume: u64, file: u64 }
+struct AutoSaveFileIdentity {
+    volume: u64,
+    file: u64,
+}
+
 fn auto_save_file_identity(path: &Path) -> Option<AutoSaveFileIdentity> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    #[cfg(unix)] { use std::os::unix::fs::MetadataExt; Some(AutoSaveFileIdentity { volume: metadata.dev(), file: metadata.ino() }) }
-    #[cfg(not(unix))] { let _ = metadata; None }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(AutoSaveFileIdentity { volume: metadata.dev(), file: metadata.ino() })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 const SNAPSHOT: &str = "snapshot.fcproj";
@@ -2572,25 +2595,26 @@ mod project_file_fence_tests {
         let retry = worker.auto_save().unwrap();
 
         assert_ne!(second, first, "a changed view gets its own collision-safe version instead of replacing a file in place");
-          if auto_save_file_identity(&second).is_some() {
-              assert_eq!(retry, second, "retrying an unchanged revision reuses only the file the worker wrote");
-          } else {
-              assert_ne!(retry, second, "when file identity is unavailable, retry writes a collision-safe version");
-          }
+        if auto_save_file_identity(&second).is_some() {
+            assert_eq!(retry, second, "retrying an unchanged revision reuses only the file the worker wrote");
+        } else {
+            assert_ne!(retry, second, "when file identity is unavailable, retry writes a collision-safe version");
+        }
         let original = filmcraft_format::decode(&fs::read(&first).unwrap()).unwrap();
         assert!(!original.view.unwrap().timeline_ui.zoom_bar_hidden, "the earlier version remains unchanged");
         let saved = filmcraft_format::decode(&fs::read(&second).unwrap()).unwrap();
         assert!(saved.view.unwrap().timeline_ui.zoom_bar_hidden, "the new version contains the latest Timeline settings");
-          let replacement = dir.join("replacement.fcproj");
-          fs::write(&replacement, fs::read(&second).unwrap()).unwrap();
-          fs::remove_file(&second).unwrap();
-          fs::rename(&replacement, &second).unwrap();
+
+        let replacement = dir.join("replacement.fcproj");
+        fs::write(&replacement, fs::read(&second).unwrap()).unwrap();
+        fs::remove_file(&second).unwrap();
+        fs::rename(&replacement, &second).unwrap();
         let third = worker.auto_save().unwrap();
-          if auto_save_file_identity(&second).is_some() {
-              assert_ne!(third, second, "a replacement file with identical contents is never treated as the worker's cached version");
-          } else {
-              assert_ne!(third, second, "when file identity is unavailable, the writer creates a collision-safe version");
-          }
+        if auto_save_file_identity(&second).is_some() {
+            assert_ne!(third, second, "a replacement file with identical contents is never treated as the worker's cached version");
+        } else {
+            assert_ne!(third, second, "when file identity is unavailable, the writer creates a collision-safe version");
+        }
         let recovered = filmcraft_format::decode(&fs::read(third).unwrap()).unwrap();
         assert_eq!(recovered.project.name, "View update");
     }
