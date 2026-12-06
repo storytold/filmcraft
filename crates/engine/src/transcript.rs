@@ -266,6 +266,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if work.is_empty() {
         return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
     }
+    // one at a time, here or in the background: a second would load another copy of the model next
+    // to the first
+    if running_job(s).is_some() {
+        return Err(EngineError::Other("a transcription is already running: wait for it, or cancel it in the Text panel".into()));
+    }
     // here until done (agents, the CLI and automatic transcription, as before): no job, and a
     // panic reaches the caller as it always did
     if bool_p(p, "wait").unwrap_or(true) {
@@ -280,11 +285,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         apply_transcripts(s, done, &bases)?;
         return Ok(json!({"items": report, "skipped": skipped}));
     }
-    // in the background (the app): progress and Cancel; `poll` stores the result. One at a time:
-    // a second would load another copy of the model next to the first
-    if running_job(s).is_some() {
-        return Err(EngineError::Other("a transcription is already running: wait for it, or cancel it in the Text panel".into()));
-    }
+    // in the background (the app): progress and Cancel; `poll` stores the result
     let label = format!("Transcribe ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
     let job = crate::narration::new_job(s, label);
     job.progress.total.store(work.len() as u64 * PROGRESS_STEPS, std::sync::atomic::Ordering::Relaxed);

@@ -456,13 +456,17 @@ fn a_transcript_set_meanwhile_is_kept() {
     assert_eq!(s.history.undo.len(), undo, "no empty undo step");
 }
 
-/// A second background transcription is refused while one runs (it would load a second model).
+/// A second transcription, in the background or not, is refused while one runs in the background
+/// (it would load a second model).
 #[test]
 fn one_background_transcription_at_a_time() {
     let (mut s, item, open) = gated_session();
     let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
     let again = s.execute("transcript.generate", json!({"items": [item.0], "wait": false}));
     assert!(again.unwrap_err().to_string().contains("already running"));
+    // a transcription here and now (agents, the CLI, automatic transcription) waits its turn too
+    let inline = s.execute("transcript.generate", json!({"items": [item.0]}));
+    assert!(inline.unwrap_err().to_string().contains("already running"));
     open.store(true, std::sync::atomic::Ordering::Release);
     finish_job(&mut s, id);
     assert!(s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).is_ok(), "allowed again once it is done");
