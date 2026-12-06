@@ -587,6 +587,10 @@ pub struct Session {
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// Cached graphics template library, invalidated when its directory changes.
+    pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
+    /// Revision of the cached graphics template library.
+    pub(crate) template_library_revision: u64,
     /// The export queue (session state, not saved with the project).
     pub export_queue: export_tools::ExportQueue,
     /// Exports run a batch at a time by [`Session::pump_jobs`] (hosts without threads: web).
@@ -619,22 +623,55 @@ pub struct SteppedJob {
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
+/// What a background job is, so readers need not parse its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobKind {
+    /// A foreground export.
+    Export,
+    /// A Quick Export.
+    QuickExport,
+    /// A render-queue item.
+    Queue,
+    /// A preview video segment render.
+    Preview,
+    /// An audio preview render.
+    AudioPreview,
+    /// Any other job.
+    #[default]
+    Other,
+}
+
 /// A background job with shared progress.
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,
     pub label: String,
+    /// What the job is; job records are not saved.
+    pub kind: JobKind,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
 impl Job {
+    /// A job record of the given kind, with fresh progress and no result.
+    pub fn new(id: u64, label: String, kind: JobKind) -> Self {
+        Self { id, label, kind, progress: Default::default(), result: Default::default() }
+    }
+
     pub fn to_json(&self) -> Value {
         use std::sync::atomic::Ordering;
         let res = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         serde_json::json!({
             "id": self.id,
             "label": self.label,
+            "kind": match self.kind {
+                JobKind::Export => "export",
+                JobKind::QuickExport => "quickExport",
+                JobKind::Queue => "queue",
+                JobKind::Preview => "preview",
+                JobKind::AudioPreview => "audioPreview",
+                JobKind::Other => "other",
+            },
             "progress": self.progress.fraction(),
             // seconds left at the job's recent speed; null until it can tell
             "etaSeconds": self.progress.eta().map(|d| d.as_secs_f64()),
@@ -696,6 +733,8 @@ impl Session {
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
+            template_library: None,
+            template_library_revision: 0,
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
@@ -818,7 +857,7 @@ impl Session {
     /// settings name the folders agents may use, so only the person changes them, in the dialog.
     /// A save that fails leaves the settings as they were, so the dialog's next OK still sees the
     /// change and tries again.
-    pub fn set_agent_settings(&mut self, agents: craft_control::agents::AgentSettings) -> std::io::Result<()> {
+    pub fn set_agent_settings(&mut self, agents: craft::control::agents::AgentSettings) -> std::io::Result<()> {
         let before = self.prefs.integrations.clone();
         let mut next = self.prefs.clone();
         next.integrations = agents;
@@ -832,10 +871,14 @@ impl Session {
 
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
+        let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
         self.prefs = p;
         // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
-        self.prefs.apply_hardware_decoding();
+        // The switch is process-wide: a change of another setting leaves it as it is.
+        if decoding_changed {
+            self.prefs.apply_hardware_decoding();
+        }
         if cache_changed {
             self.apply_media_cache();
         }
@@ -886,6 +929,15 @@ impl Session {
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
+        }
+        // a live switching pass held open past its stop ends before any other edit
+        if self.exec_depth == 0
+            && journal
+            && self.mcrec.held()
+            && !multicam::keeps_held_pass(id)
+            && let Err(e) = multicam::close_held(self)
+        {
+            self.log.push(panels::Level::Warning, "multicam.recordStop", e.to_string());
         }
         if let Err(why) = self.enabled_for(spec, &params) {
             let e = EngineError::Disabled(id.to_string(), why);

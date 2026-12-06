@@ -37,7 +37,7 @@ pub struct CommandSpec {
     /// (see [`Session::execute`]). Set once for the whole registry by [`command_specs`] from the
     /// parameter doc, and checked against what each command really reads by the
     /// `named_targets_are_read_by_the_commands_that_declare_them` test; a command that documents
-    /// a key but reads only the selection is listed in [`SELECTION_ONLY`].
+    /// a key but reads only the selection is listed in `SELECTION_ONLY`.
     pub named: NamedKeys,
 }
 
@@ -326,6 +326,14 @@ fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
 }
 pub(crate) fn bool_p(p: &Value, k: &str) -> Option<bool> {
     p.get(k).and_then(Value::as_bool)
+}
+/// Whether a command's edits fold into the previous undo step: `merge` is `true` or a gesture's
+/// key (the command builds its own key from what it edits).
+pub(crate) fn merge_p(p: &Value) -> bool {
+    match p.get("merge") {
+        Some(Value::String(key)) => !key.is_empty(),
+        other => other.and_then(Value::as_bool).unwrap_or(false),
+    }
 }
 pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
@@ -1412,7 +1420,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
 impl Session {
     /// How many video and audio tracks placing `item` (its `range`) fills, counted from the
     /// destination tracks: video lanes go up from the video destination, audio lanes down from the
-    /// audio destination. It follows [`place_item`]: one lane per stream the item carries, one
+    /// audio destination. It follows `place_item`: one lane per stream the item carries, one
     /// audio lane per Modify ▸ Audio Channels clip and further container stream, and with the nest
     /// toggle off one lane per source-sequence track that has clips in `range`. `video` / `audio`
     /// off leave that kind out. Used by the Timeline's drop preview (#1887).
@@ -3328,7 +3336,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Source monitor =================
-        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?}"#, always, |s, p| {
+        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?,"ifDifferent":bool?}"#, always, |s, p| {
             if let Some(clip) = clip_p(p, "clip") {
                 return crate::source_monitor::open_clip(s, clip);
             }
@@ -3338,6 +3346,9 @@ fn build() -> Vec<CommandSpec> {
             let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             if matches!(source.kind, ItemKind::Script(_)) {
                 return Err(bad("source.open", "Scripts open in the Lined Script panel"));
+            }
+            if p.get("ifDifferent").and_then(Value::as_bool) == Some(true) && s.state.source_item == Some(id) {
+                return Ok(Value::Null);
             }
             s.state.source_item = Some(id);
             // a subclip opens at its In point
@@ -4048,6 +4059,15 @@ fn build() -> Vec<CommandSpec> {
             keyframe_op(s, p, "delete")
         }),
         cmd!(
+            "effects.deleteKeyframes",
+            "Delete Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}]}"#,
+            has_seq,
+            crate::keyframe_move::delete_many
+        ),
+        cmd!(
             "effects.moveKeyframe",
             "Move Keyframe",
             [],
@@ -4267,7 +4287,8 @@ fn build() -> Vec<CommandSpec> {
                 command_specs()
                     .iter()
                     .map(|c| {
-                        let all: Vec<&str> = s.shortcuts.for_command(c.id).iter().map(|b| b.keys.as_str()).collect();
+                        let bound = s.shortcuts.for_command(c.id);
+                        let all: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
                         json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok()})
                     })
                     .collect(),
@@ -4387,7 +4408,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         _ => "Keyframe Interpolation",
     };
     // a keyframe dragged on the timeline is one undo step, like a dragged value
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
+    let merge = merge_p(p).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
@@ -5204,7 +5225,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("setTransition:{id}"));
+    let merge = merge_p(p).then(|| format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
             edit::transitions::set_span(q, tid, st, d, frame, frame)?;

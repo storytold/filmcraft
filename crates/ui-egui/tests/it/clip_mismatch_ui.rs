@@ -8,7 +8,7 @@
 use crate::support::{Drive, builder, demo_session, driver, launch, save_snapshot, start, with_snapshots};
 use filmcraft_project::BinEntry;
 use filmcraft_time::FrameRate;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// The empty sequence the tests open, and the demo's movies, which don't match it.
 const SEQUENCE: (u32, u32, FrameRate) = (1280, 720, FrameRate::FPS_25);
@@ -39,8 +39,8 @@ impl Driver {
         panic!("{id} never appeared");
     }
 
-    fn dialog(&mut self) -> Value {
-        self.ok("ui.inspect", json!({}))["dialog"].clone()
+    fn dialog(&mut self) -> bool {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "clipMismatch")
     }
 
     fn settings(&mut self) -> (u32, u32, FrameRate) {
@@ -93,12 +93,12 @@ fn a_first_clip_that_does_not_match_asks_and_the_sequence_can_take_its_settings(
     let movie = d.movie();
     d.drag_to_timeline(movie);
     let status = d.app().ui.status.clone();
-    assert_eq!(d.dialog(), json!("ClipMismatch"), "status: {status}");
+    assert!(d.dialog(), "status: {status}");
     assert_eq!(d.clips(), 0, "nothing goes in before the answer");
-    assert!(d.has("clipMismatch.change") && d.has("clipMismatch.keep"));
     d.snapshot("clip-mismatch");
-    d.click("clipMismatch.change");
-    assert_eq!(d.dialog(), Value::Null);
+    d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
+    d.frames(3);
+    assert!(!d.dialog());
     assert_eq!((d.settings(), d.clips()), (CLIP, 2), "picture and sound, in a sequence that took the clip's settings");
     // one undo takes the clip out and puts the sequence's settings back
     d.exec("edit.undo", json!({}));
@@ -110,13 +110,14 @@ fn keep_existing_settings_puts_the_clip_in_as_it_is() {
     let mut d = Driver::new();
     let movie = d.movie();
     d.drag_to_timeline(movie);
-    assert_eq!(d.dialog(), json!("ClipMismatch"));
-    d.click("clipMismatch.keep");
-    assert_eq!(d.dialog(), Value::Null);
+    assert!(d.dialog());
+    d.ok("ui.click", json!({"label": "Keep Existing Settings"}));
+    d.frames(3);
+    assert!(!d.dialog());
     assert_eq!((d.settings(), d.clips()), (SEQUENCE, 2));
     // the sequence holds clips now: the next one goes in without asking
     d.drag_to_timeline(movie);
-    assert_eq!(d.dialog(), Value::Null);
+    assert!(!d.dialog());
 }
 
 #[test]
@@ -124,10 +125,10 @@ fn escape_puts_nothing_in() {
     let mut d = Driver::new();
     let movie = d.movie();
     d.drag_to_timeline(movie);
-    assert_eq!(d.dialog(), json!("ClipMismatch"));
+    assert!(d.dialog());
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(3);
-    assert_eq!(d.dialog(), Value::Null);
+    assert!(!d.dialog());
     assert_eq!((d.settings(), d.clips()), (SEQUENCE, 0));
 }
 
@@ -137,8 +138,27 @@ fn with_the_warning_turned_off_the_clip_goes_in_as_it_is() {
     d.exec("prefs.set", json!({"key": "timeline.clipMismatchWarning", "value": false}));
     let movie = d.movie();
     d.drag_to_timeline(movie);
-    assert_eq!(d.dialog(), Value::Null);
+    assert!(!d.dialog());
     assert_eq!((d.settings(), d.clips()), (SEQUENCE, 2));
+}
+
+/// The question open over the empty sequence settles: a few frames after it opens, no frame ends still asking egui to
+/// run its pass again (the Program monitor's time strip, fitted to a sequence with no length, once corrected and wrote
+/// back its view in every pass, and egui drew its discard warning over the menu bar).
+#[test]
+fn the_open_question_over_an_empty_sequence_settles() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.exec("source.open", json!({"item": movie}));
+    d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
+    d.frames(6);
+    assert!(d.dialog());
+    let mut asked = Vec::new();
+    for _ in 0..6 {
+        crate::support::step_repaint(&mut d.harness);
+        asked.push(d.harness.output().platform_output.request_discard_reasons.iter().map(|c| c.reason.to_string()).collect::<Vec<_>>());
+    }
+    assert!(asked.iter().all(Vec::is_empty), "frames still asking for a rerun: {asked:?}");
 }
 
 #[test]
@@ -150,8 +170,9 @@ fn overwrite_from_the_source_monitor_asks_too() {
     let r = d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
     assert_eq!(r, json!({"dialog": "clipMismatch"}));
     d.frames(2);
-    assert_eq!(d.dialog(), json!("ClipMismatch"));
+    assert!(d.dialog());
     assert_eq!(d.clips(), 0);
-    d.click("clipMismatch.change");
+    d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
+    d.frames(3);
     assert_eq!((d.settings(), d.clips()), (CLIP, 2));
 }

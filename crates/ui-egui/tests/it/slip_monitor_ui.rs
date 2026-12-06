@@ -4,13 +4,12 @@
 //! release exactly what it showed; Escape drops it. The real `FilmcraftApp` under `egui_kittest`
 //! with the demo project, the pointer moving a few pixels per frame as a mouse does.
 
-use crate::support::{Drive, Launch, builder, driver, screenshot};
+use crate::support::{Drive, Launch, builder, driver};
 use egui::{Pos2, pos2};
 use filmcraft_engine::Session;
 use filmcraft_project::{ClipId, ItemId, TrackItem};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::panels::timeline::Drag;
 use filmcraft_ui_egui::state::Tool;
 use serde_json::{Value, json};
 
@@ -49,17 +48,17 @@ impl Driver {
         self.frames(2);
     }
 
-    /// The Slip Monitor's elements (id → label) of the frame before the last.
-    fn slip_elements(&self) -> Vec<(String, String)> {
-        let v = serde_json::to_value(self.app().auto.query("slipMonitor.")).unwrap_or_default();
+    /// The Slip Monitor's keyed elements (id → label).
+    fn slip_elements(&mut self) -> Vec<(String, String)> {
+        let v = self.ok("ui.elements", json!({"prefix": "slipMonitor."}));
         v.as_array().into_iter().flatten().map(|e| (e["id"].as_str().unwrap_or("").to_string(), e["label"].as_str().unwrap_or("").to_string())).collect()
     }
 
     /// The preview the Slip drag in progress shows.
     fn slip_preview(&self) -> Value {
-        match &self.app().tl.drag {
-            Some(Drag::Slip { preview: Some(p), .. }) => (**p).clone(),
-            other => panic!("no slip preview: {other:?}"),
+        match self.app().tl.preview.slip() {
+            Some(p) => (**p).clone(),
+            None => panic!("no slip preview"),
         }
     }
 
@@ -102,11 +101,6 @@ impl Driver {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         false
-    }
-
-    /// Render the window to `<target tmp>/ui-screenshots/<name>.png` (needs a GPU).
-    fn screenshot(&mut self, name: &str) -> std::path::PathBuf {
-        screenshot(self, name)
     }
 }
 
@@ -151,7 +145,7 @@ fn dragging_with_the_slip_tool_shows_the_four_up_and_follows_the_pointer() {
     // past egui's drag threshold: the four-up is up at once (the Program monitor is drawn before
     // the Timeline, and the automation ids are the last frame's)
     d.move_to(at + egui::vec2(8.0, 0.0));
-    assert!(matches!(d.app().tl.drag, Some(Drag::Slip { preview: Some(_), .. })), "the slip drag started");
+    assert!(d.app().tl.preview.slip().is_some(), "the slip drag started");
     d.frames(2);
     let els = d.slip_elements();
     for id in [
@@ -206,7 +200,7 @@ fn dragging_with_the_slip_tool_shows_the_four_up_and_follows_the_pointer() {
     let end = at + egui::vec2(*path.last().unwrap(), 0.0);
     d.release(end);
     assert!(d.slip_elements().is_empty(), "the Slip Monitor is gone after the release");
-    assert!(d.app().tl.drag.is_none());
+    assert!(!d.app().tl.preview.is_running());
     assert_eq!(d.app().session.history.undo.len(), undo0 + 1, "one undo step");
     for c in p["clips"].as_array().unwrap() {
         let it = d.clip(ClipId(c["clip"].as_u64().unwrap()));
@@ -243,7 +237,8 @@ fn escape_drops_the_slip_and_its_monitor() {
     assert_ne!(d.slip_preview()["offsetFrames"], json!(0));
     d.key(egui::Key::Escape);
     d.frames(1);
-    assert!(d.app().tl.drag.is_none(), "Escape ended the drag");
+    assert!(!d.app().tl.preview.is_running(), "Escape ended the drag");
+    assert!(d.app().tl.preview.slip().is_none(), "Escape discarded the slip preview");
     assert!(d.slip_elements().is_empty(), "and closed the Slip Monitor");
     d.release(at + egui::vec2(60.0, 0.0));
     assert_eq!(d.clip(clip), before, "nothing slipped");
@@ -258,13 +253,21 @@ fn a_slip_far_past_the_media_stops_at_its_end_and_commits_that() {
     d.key(egui::Key::Y);
     d.press(at);
     // far to the left: later and later media, past what the file has
-    for i in 1..=40 {
-        d.move_to(at - egui::vec2(25.0 * i as f32, 0.0));
+    // (the timeline's own zoom decides how many frames a point is, so go on until the preview holds)
+    let mut far = 0.0_f32;
+    for _ in 0..400 {
+        far += 100.0;
+        d.move_to(at - egui::vec2(far, 0.0));
+        if d.slip_preview()["atLimit"] == json!(true) {
+            break;
+        }
     }
+    d.move_to(at - egui::vec2(far + 100.0, 0.0));
     let p = d.slip_preview();
     assert_eq!(p["atLimit"], json!(true), "held at the media's end: {p}");
+    assert_counters_show(&mut d, &p);
     assert!(d.slip_elements().iter().any(|(id, l)| id == "slipMonitor.offset" && l.contains("limit")));
-    d.release(at - egui::vec2(1000.0, 0.0));
+    d.release(at - egui::vec2(far + 100.0, 0.0));
     for c in p["clips"].as_array().unwrap() {
         assert_eq!(d.clip(ClipId(c["clip"].as_u64().unwrap())).source_in.0, c["sourceIn"].as_i64().unwrap());
     }
@@ -292,8 +295,7 @@ fn a_fast_slip_keeps_one_decode_per_picture_waiting() {
 
 #[test]
 fn slip_and_trim_tools_still_edit_after_a_slip() {
-    // Trim Monitor drags and ordinary trims keep working once a slip has run (the pictures share
-    // `trim_monitor::picture`)
+    // Trim Monitor and ordinary trims keep working once a slip has run.
     let mut d = Driver::demo_snap_off();
     let (clip, at) = d.middle_clip();
     d.key(egui::Key::Y);
@@ -309,32 +311,8 @@ fn slip_and_trim_tools_still_edit_after_a_slip() {
     assert_eq!(d.clip(clip).duration, before.duration - d.app().session.sequence_rate().tick_of(3));
     d.ok("engine.execute", json!({"command": "trim.selectEditPoint", "params": {"clip": clip.0, "edge": "out", "kind": "roll"}}));
     d.frames(3);
-    let els = serde_json::to_value(d.app().auto.query("trimMonitor.")).unwrap_or_default();
+    let els = d.ok("ui.elements", json!({"prefix": "trimMonitor."}));
     assert!(els.as_array().is_some_and(|a| a.iter().any(|e| e["id"] == "trimMonitor.outgoing")), "the Trim Monitor still shows");
-}
-
-/// Screenshots of the Slip Monitor mid-drag, for looking at (needs a GPU):
-/// `cargo test -p filmcraft-ui-egui --test it slip_monitor_ui:: -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn slip_monitor_screenshots() {
-    let mut d = Driver::demo_snap_off();
-    let (_, at) = d.middle_clip();
-    d.screenshot("slip-before");
-    d.key(egui::Key::Y);
-    d.press(at);
-    for (i, dx) in [40.0, -80.0].into_iter().enumerate() {
-        for s in 1..=10 {
-            d.move_to(at + egui::vec2(dx * s as f32 / 10.0, 0.0));
-        }
-        let p = d.slip_preview();
-        let (fin, fout) = (d.media_frame(&p["in"]), d.media_frame(&p["out"]));
-        d.wait_for_texture("slip-in", fin);
-        d.wait_for_texture("slip-out", fout);
-        d.screenshot(&format!("slip-dragging-{i}"));
-    }
-    d.release(at + egui::vec2(-80.0, 0.0));
-    d.screenshot("slip-released");
 }
 
 /// A 20 s 3840×2160 25 fps movie with sound in `codec` (ffmpeg's libx264 / libx265), a keyframe

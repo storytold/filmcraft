@@ -29,7 +29,7 @@ use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_p, str_p, u64_p};
 use crate::graphics::{layer_effect_index, place_video_clip, set_props, target_clip};
 use crate::{EngineError, Result, Session};
 
@@ -91,6 +91,25 @@ pub fn library(s: &Session) -> Vec<LibraryEntry> {
         }
     }
     v
+}
+
+/// Return the shared library and the revision identifying its contents.
+pub fn shared_library(s: &mut Session) -> (u64, Arc<Vec<LibraryEntry>>) {
+    let entries = match &s.template_library {
+        Some(entries) => Arc::clone(entries),
+        None => {
+            let entries = Arc::new(library(s));
+            s.template_library = Some(Arc::clone(&entries));
+            entries
+        }
+    };
+    (s.template_library_revision, entries)
+}
+
+/// Invalidate the shared library after its directory changes.
+pub fn library_changed(s: &mut Session) {
+    s.template_library = None;
+    s.template_library_revision = s.template_library_revision.wrapping_add(1);
 }
 
 fn is_mogrt(path: &str) -> bool {
@@ -527,6 +546,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     s.services.write_file(&path, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    library_changed(s);
     // the clip's layers keep the uids the template refers to
     if base_uids.contains(&0) {
         let uids: Vec<u64> = t.layers.iter().map(layer_uid).collect();
@@ -560,6 +580,7 @@ fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = std::fs::create_dir_all(&dir);
     let dest = dir.join(format!("{}.{TEMPLATE_EXTENSION}", gtemplate::slug(&t.name))).to_string_lossy().to_string();
     s.services.write_file(&dest, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
+    library_changed(s);
     let fonts = register_fonts(&t);
     s.toast(format!("Installed graphics template \"{}\"", t.name));
     Ok(json!({"id": t.id, "name": t.name, "path": dest, "fontsRegistered": fonts}))
@@ -584,6 +605,7 @@ fn remove_template(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let path = e.path.ok_or_else(|| bad("graphics.template.remove", "built-in templates cannot be removed"))?;
     std::fs::remove_file(&path).map_err(|x| EngineError::Other(format!("{path}: {x}")))?;
+    library_changed(s);
     Ok(json!({"removed": e.template.id}))
 }
 
@@ -832,7 +854,7 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
     let tl = s.playhead();
     let (start, end) = (u64_p(p, "start").map(|v| v as usize), u64_p(p, "end").map(|v| v as usize));
     // A pointer gesture shares one undo step only within the same clip, layer and range.
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
+    let merge = merge_p(p).then(|| format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }

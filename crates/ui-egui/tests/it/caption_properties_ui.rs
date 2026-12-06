@@ -44,7 +44,7 @@ fn properties_panel_edits_the_selected_caption() {
     d.ok("ui.click", json!({"id": "properties.caption.text"}));
     d.ok("ui.key", json!({"key": "End"}));
     d.ok("ui.type", json!({"text": " edited"}));
-    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
     d.frames(3);
     let caps = d.captions();
     assert_eq!(caps[0]["text"], "First line edited", "{caps:?}");

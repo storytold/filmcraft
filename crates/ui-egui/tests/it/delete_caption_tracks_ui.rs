@@ -59,12 +59,9 @@ fn delete_tracks_dialog_has_a_caption_section() {
     let mut d = setup();
     d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions"}));
-    d.frames(2);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions", "value": true}));
     // one specific track: C3 (E2)
-    d.ok("ui.click", json!({"id": "deleteTracks.captions.target"}));
-    d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions.option.C3"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions.target", "value": "C3"}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
     d.frames(3);
@@ -72,9 +69,13 @@ fn delete_tracks_dialog_has_a_caption_section() {
     // All Empty Tracks (the default choice)
     d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions", "value": true}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
     d.frames(3);
     assert_eq!(d.caption_tracks(), [("Keep".into(), 1)]);
+    d.exec("captions.deleteTrack", json!({"track": "C1"}));
+    d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
+    d.frames(3);
+    assert!(d.ids("deleteTracks.captions").is_empty(), "no caption section without caption tracks");
 }

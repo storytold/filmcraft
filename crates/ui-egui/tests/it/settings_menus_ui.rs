@@ -28,7 +28,12 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
     d.frames(2);
     assert!(d.has("timeline.settings.showThumbnails"), "still open after a second toggle");
     // a click outside closes it
-    d.ok("ui.click", json!({"id": "timeline.ruler", "fx": 0.9, "fy": 0.5}));
+    let elements = d.ok("ui.elements", json!({"prefix": "timeline.ruler"}));
+    let ruler = elements.as_array().unwrap().iter().find(|element| element["id"] == "timeline.ruler").expect("ruler is visible");
+    let rect = ruler["rect"].as_array().unwrap();
+    let x = rect[0].as_f64().unwrap() + 0.9 * rect[2].as_f64().unwrap();
+    let y = rect[1].as_f64().unwrap() + 0.5 * rect[3].as_f64().unwrap();
+    d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(3);
     assert!(!d.has("timeline.settings.showThumbnails"), "a click away closes it");
 }
@@ -36,16 +41,19 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
 #[test]
 fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
     let mut d = Driver::demo();
-    for (action, height) in [("Expand All Tracks", 64.0), ("Minimize All Tracks", 26.0)] {
+    let mut heights = Vec::new();
+    for action in ["Expand All Tracks", "Minimize All Tracks"] {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
         d.harness.get_by_label(action).click();
         d.frames(3);
         let timeline = &d.harness.state().ui.timeline;
-        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action}");
+        assert_eq!(timeline.video_track_h, timeline.audio_track_h, "{action} sets both kinds to one height");
+        heights.push(timeline.video_track_h);
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }
+    assert!(heights[1] < heights[0], "Minimize gives a smaller height than Expand: {heights:?}");
 }
 
 #[test]

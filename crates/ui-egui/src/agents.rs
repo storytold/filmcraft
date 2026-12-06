@@ -3,25 +3,20 @@
 //! data folder, and publishes where in `agent-connection.json` beside it; `filmcraft-cli mcp` reads
 //! that file on every tool call. When the switch turns off, the server stops and the file goes,
 //! without a restart. The link, the switch and the Agents page are the framework's
-//! (`craft_automation::agents`, `craft_automation::ui::agents`); FilmCraft runs the requests through
-//! its own control methods ([`crate::control::handle`]).
+//! (`craft::automation::agents`, `craft::automation::ui::agents`): while the link runs, its server's requests are
+//! the app's control channel, run through FilmCraft's own control methods ([`crate::control::handle`]).
 //!
 //! `filmcraft --control` manages its own server for the whole run instead; the Agents page then says
 //! the launch options manage the connection.
 
-use std::sync::mpsc::Receiver;
+use craft::automation::agents::{AgentLink, AgentLinkStatus, AgentSettings, AgentSwitch, LinkUpdate};
+use craft::ui::runtime::windows::WindowHost;
 
-use craft_automation::agents::{AgentLink, AgentLinkStatus, AgentSettings, AgentSwitch};
-use craft_ui::runtime::windows::WindowHost;
-
-use crate::ControlRequest;
-
-/// The agent link, the switch it follows and the requests of the server it runs.
+/// The agent link and the switch it follows.
 #[derive(Default)]
 pub struct Agents {
     link: Option<AgentLink>,
     switch: Option<AgentSwitch>,
-    requests: Option<Receiver<craft_automation::ControlRequest>>,
     /// `--control` runs a server of its own: the page names the launch options.
     launch_flags: Option<u16>,
 }
@@ -29,12 +24,12 @@ pub struct Agents {
 impl Agents {
     /// The link the app runs while `switch` lets agents in.
     pub fn new(link: AgentLink, switch: AgentSwitch) -> Self {
-        Agents { link: Some(link), switch: Some(switch), requests: None, launch_flags: None }
+        Agents { link: Some(link), switch: Some(switch), launch_flags: None }
     }
 
     /// `filmcraft --control <port>` serves the control channel for the whole run: no agent link.
     pub fn managed_by_launch(port: u16, switch: AgentSwitch) -> Self {
-        Agents { link: None, switch: Some(switch), requests: None, launch_flags: Some(port) }
+        Agents { link: None, switch: Some(switch), launch_flags: Some(port) }
     }
 
     /// Where the link stands, for the Agents page and `ui.inspect`.
@@ -59,28 +54,21 @@ impl Agents {
     }
 
     /// Once per frame: brings the link in line with the switch and Settings ▸ AI Integrations (start,
-    /// move, stop, or nothing while neither changed), then hands over the requests its server
-    /// received, as the app's own control requests. A request whose client already gave up is dropped.
-    pub(crate) fn sync(&mut self, settings: &AgentSettings, ctx: &egui::Context) -> Vec<ControlRequest> {
+    /// move, stop, or nothing while neither changed). A server that started hands over its requests
+    /// (`LinkUpdate::requests`), which the app drains as its control channel; one that stopped says so
+    /// (`LinkUpdate::stopped`), and the app drops that channel.
+    pub(crate) fn sync(&mut self, settings: &AgentSettings, ctx: &egui::Context) -> LinkUpdate {
         let allowed = self.allowed();
-        let Some(link) = self.link.as_mut() else { return Vec::new() };
-        let update = link.sync(allowed.then_some(settings), &WindowHost::of(ctx));
-        if update.stopped {
-            self.requests = None;
-        }
-        if let Some(requests) = update.requests {
-            self.requests = Some(requests);
-        }
-        let Some(requests) = &self.requests else { return Vec::new() };
-        requests.try_iter().filter(|req| req.dispatch.start()).map(|req| ControlRequest { method: req.method, params: req.params, reply: req.reply }).collect()
+        let Some(link) = self.link.as_mut() else { return LinkUpdate::default() };
+        link.sync(allowed.then_some(settings), &WindowHost::of(ctx))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft_automation::agents::{TOKEN_FILE, read_connection};
-    use craft_automation::client::ControlClient;
+    use craft::automation::agents::{TOKEN_FILE, read_connection};
+    use craft::automation::client::ControlClient;
     use serde_json::json;
     use std::time::{Duration, Instant};
 
@@ -93,7 +81,7 @@ mod tests {
         let ctx = egui::Context::default();
         let settings = AgentSettings::default();
         let mut agents = Agents::new(AgentLink::new(Some(dir.path().to_path_buf()), "FilmCraft test"), AgentSwitch::fixed(true, true));
-        assert!(agents.sync(&settings, &ctx).is_empty());
+        let requests = agents.sync(&settings, &ctx).requests.expect("the started server hands over its requests");
         let port = agents.status().port.expect("listening while the switch allows");
         assert!(read_connection(dir.path()).unwrap().is_some_and(|c| c.port == port));
 
@@ -103,18 +91,21 @@ mod tests {
         });
         let deadline = Instant::now() + Duration::from_secs(20);
         let req = loop {
-            if let Some(req) = agents.sync(&settings, &ctx).pop() {
+            let update = agents.sync(&settings, &ctx);
+            assert!(!update.stopped && update.requests.is_none(), "the link keeps its server while nothing changes");
+            if let Ok(req) = requests.try_recv() {
                 break req;
             }
             assert!(Instant::now() < deadline, "the request never reached the app");
             std::thread::sleep(Duration::from_millis(10));
         };
+        assert!(req.dispatch.start(), "the client still waits for it");
         assert_eq!(req.method, "ui.inspect");
         req.reply.send(json!({"ok": true, "result": {"answered": true}})).unwrap();
         assert_eq!(client.join().unwrap(), Ok(json!({"answered": true})));
 
         agents.switch = Some(AgentSwitch::fixed(true, false));
-        agents.sync(&settings, &ctx);
+        assert!(agents.sync(&settings, &ctx).stopped, "the app hears that its channel closed");
         assert_eq!(agents.status().port, None, "stopped when the switch turned off");
         assert!(read_connection(dir.path()).unwrap().is_none(), "and its connection file is gone");
     }

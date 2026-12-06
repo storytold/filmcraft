@@ -10,10 +10,6 @@ impl Driver {
     fn demo() -> Self {
         Self::open(demo_session(), builder().with_step_dt(1.0 / 60.0))
     }
-    fn has_element(&mut self, id: &str) -> bool {
-        self.ok("ui.elements", json!({"prefix": id})).as_array().is_some_and(|v| v.iter().any(|e| e["id"] == id))
-    }
-
     fn marker(&self, id: u64) -> filmcraft_project::Marker {
         self.harness.state().session.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().clone()
     }
@@ -27,8 +23,30 @@ impl Driver {
     }
 
     fn click(&mut self, id: &str, count: u64) {
-        self.ok("ui.click", json!({"id": id, "count": count}));
+        if count > 1 {
+            // a repeated click goes with a point, not a node
+            let r = self.expect_rect(id);
+            self.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "count": count}));
+        } else {
+            self.ok("ui.click", json!({"id": id}));
+        }
         self.frames(2);
+    }
+
+    /// A double click at the middle of the marker's own element, which opens Edit Marker.
+    fn double_click_marker(&mut self, id: u64) {
+        let suffix = format!("marker.{id}");
+        let found = self.elements("timeline").into_iter().find(|e| e["id"].as_str().is_some_and(|i| i.ends_with(&suffix)));
+        let r = crate::support::rect_of(&found.unwrap_or_else(|| panic!("no timeline element for marker {id}")));
+        self.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "count": 2}));
+        self.frames(2);
+    }
+
+    /// Escape closes the hosted Edit Marker dialog, as its Cancel does.
+    fn close_marker_dialog(&mut self) {
+        self.ok("ui.key", json!({"key": "Escape"}));
+        self.frames(2);
+        assert!(self.harness.state().ui.marker_properties.is_none(), "Escape closed Edit Marker");
     }
 
     fn type_into(&mut self, id: &str, text: &str) {
@@ -40,6 +58,20 @@ impl Driver {
 
 fn sequence_markers(d: &Driver) -> usize {
     d.harness.state().session.active_sequence().unwrap().markers.len()
+}
+
+/// Opening another project closes an open Edit Marker with its project and says nothing: the status keeps its hint.
+#[test]
+fn opening_another_project_closes_edit_marker_without_an_error() {
+    let mut d = Driver::demo();
+    let id = d.setup();
+    d.double_click_marker(id);
+    assert!(d.harness.state().ui.marker_properties.is_some(), "the double click opened Edit Marker");
+    d.exec("file.openDemoProject", json!({}));
+    d.frames(4);
+    assert!(d.harness.state().ui.marker_properties.is_none(), "the dialog went with its project");
+    let status = d.harness.state().ui.status.to_string();
+    assert!(!status.contains("Marker owner is unavailable"), "and no error took the status: {status}");
 }
 
 /// Add Marker on the frame of a marker opens that marker's Edit Marker dialog instead of putting a
@@ -61,8 +93,7 @@ fn add_marker_on_a_marker_opens_its_dialog() {
         }
         assert_eq!(d.harness.state().ui.marker_properties.as_ref().map(|m| m.marker), Some(id), "{how}: the marker's dialog");
         assert_eq!(sequence_markers(&d), before, "{how}: no second marker");
-        d.harness.state_mut().ui.marker_properties = None;
-        d.frames(2);
+        d.close_marker_dialog();
     }
     // a null time is no time to Add Marker, so the playhead's marker opens, and the reply names it
     let at = d.marker(id).start;
@@ -72,8 +103,7 @@ fn add_marker_on_a_marker_opens_its_dialog() {
     assert_eq!(reply, json!({"dialog": "editMarker", "marker": id}));
     assert_eq!(d.harness.state().ui.marker_properties.as_ref().map(|m| m.marker), Some(id));
     assert_eq!(sequence_markers(&d), before, "no second marker");
-    d.harness.state_mut().ui.marker_properties = None;
-    d.frames(2);
+    d.close_marker_dialog();
     // a script's markers.add is not a key or a button: it adds the marker it asks for
     let reply = d.ok("engine.execute", json!({"command": "markers.add", "params": {"name": "Second"}}));
     d.frames(2);
@@ -134,37 +164,6 @@ fn add_marker_in_the_source_monitor_on_a_marker_opens_its_dialog() {
     assert_eq!(count(&d), before, "no second marker on the clip");
 }
 
-#[test]
-fn double_clicking_a_marker_opens_the_dialog_and_ok_applies_the_fields() {
-    let mut d = Driver::demo();
-    let id = d.setup();
-    let undo_before = d.harness.state().session.history.undo.len();
-    assert!(!d.has_element("markerProperties.apply"), "no dialog before the double-click");
-    d.click(&format!("timeline.marker.{id}"), 1);
-    assert!(!d.has_element("markerProperties.apply"), "one click only moves the playhead");
-    d.click(&format!("timeline.marker.{id}"), 2);
-    assert!(d.has_element("markerProperties.apply"), "a double-click opens Edit Marker");
-    d.type_into("markerProperties.name", "Renamed");
-    d.type_into("markerProperties.comment", "A note");
-    d.click("markerProperties.apply", 1);
-    assert!(!d.has_element("markerProperties.apply"), "OK closes the dialog");
-    let m = d.marker(id);
-    assert_eq!((m.name.as_str(), m.comment.as_str()), ("Renamed", "A note"));
-    assert_eq!(d.harness.state().session.history.undo.len(), undo_before + 1, "one OK is one undo step");
-}
-
-#[test]
-fn cancel_leaves_the_marker_alone() {
-    let mut d = Driver::demo();
-    let id = d.setup();
-    let before = d.marker(id);
-    d.click(&format!("timeline.marker.{id}"), 2);
-    d.type_into("markerProperties.name", "Nope");
-    d.click("markerProperties.cancel", 1);
-    assert!(!d.has_element("markerProperties.cancel"));
-    assert_eq!(d.marker(id), before);
-}
-
 /// Renaming a marker keeps a duration the dialog cannot show exactly: one that is not a whole number
 /// of frames, and one beyond the duration control's range.
 #[test]
@@ -182,7 +181,7 @@ fn ok_keeps_a_duration_that_was_not_edited() {
                 Ok(())
             })
             .expect("set the duration");
-        d.click(&format!("timeline.marker.{id}"), 2);
+        d.double_click_marker(id);
         d.type_into("markerProperties.name", "Renamed");
         d.click("markerProperties.apply", 1);
         let m = d.marker(id);

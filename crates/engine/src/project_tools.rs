@@ -1,4 +1,4 @@
-//! File / Edit / Clip menu long tail (M3.11), and [`apply_layout`], which puts these commands (and
+//! File / Edit / Clip menu long tail (M3.11), and `apply_layout`, which puts these commands (and
 //! those of `sequence_extras` and `scene_detect`) in Premiere's menu order.
 //!
 //! | Id | Menu |

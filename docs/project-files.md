@@ -8,7 +8,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 ```json
 {
   "format": "filmcraft.project",
-  "schema_version": 19,
+  "schema_version": 22,
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -78,6 +78,26 @@ The result lists new timeline IDs in `sequences`. Each native-project entry unde
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
 | 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
+| 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges; no-op step |
+| 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
+| 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as adaptive; no-op step |
+
+### Releases
+
+Which released FilmCraft reads which schema. A release refuses a project written in a newer schema
+(see [Newer files](#newer-files)) and opens every older one.
+
+| Release | Writes | Reads |
+|---|---|---|
+| 0.21.0 | v19 | v1 to v19 |
+| the next release after 0.21.0 | v22 | v1 to v22 |
+
+**After 0.21.0, projects are saved in schema v22.** Projects saved by FilmCraft after 0.21.0 need
+that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
+by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
+open it." They do not open part of the file. Older projects open and upgrade as before. The first
+save over an older project keeps the original next to it as a backup (see below), and FilmCraft
+0.21.0 can still open that backup.
 
 ### Migrations
 
@@ -311,8 +331,8 @@ write (two fsynced files).
 | `file.listAutoSaves` | auto-save files of the current project, newest first |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
-UI automation ids: `recovery.recover`, `recovery.later`, `recovery.discard`, `recovery.item.<n>`;
-`revert.yes`, `revert.no` (File ▸ Revert asks first when invoked without params).
+Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params.
 
 ## Settings
 

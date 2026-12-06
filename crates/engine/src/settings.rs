@@ -1,4 +1,4 @@
-//! **Settings** (Premiere: app menu ▸ Settings ▸ <category>; the window is titled "Preferences").
+//! **Settings** (Premiere: app menu ▸ Settings ▸ `<category>`; the window is titled "Preferences").
 //!
 //! The values live in [`crate::autosave::Preferences`] (persisted as `preferences.json` in the
 //! per-user data directory, never in the project). Every value is a dotted camelCase key whose first
@@ -38,8 +38,8 @@ pub use prefs::{
     PluginPrefs, TimelinePrefs, timebase_rate,
 };
 pub use schema::{
-    APPEARANCE_MODES, Category, DARK_THEMES, DURATION_UNITS, DeviceList, Field, Kind, LIGHT_THEMES, Row, UI_SCALES, categories, category, field, fields,
-    is_unit_key, migrate, sanitize, validate,
+    APPEARANCE_MODES, Category, Columns, DARK_THEMES, DURATION_UNITS, DeviceList, Field, Kind, LIGHT_THEMES, Row, UI_SCALES, categories, category, field,
+    fields, is_unit_key, migrate, sanitize, validate,
 };
 
 /// Version of the preferences file layout ([`crate::autosave::Preferences::version`]).

@@ -1,3 +1,4 @@
+@id	language.name	Русский
 # Russian (ru) catalog. Columns separated by TAB: context <TAB> source <TAB> translation
 # Empty context is a plain UI string. Escapes: \n, \t, \\; preserve placeholders and trailing …
 # Full interface coverage: every string of the reference catalog is translated into Russian with
@@ -561,6 +562,7 @@
 	Create a caption track or import a caption file.	Создание дорожки субтитров или импорт файла субтитров.
 	Create new caption track	Создать новую дорожку субтитров
 	Import captions file…	Импортировать файл субтитров…
+	Import Captions…	Импортировать файл субтитров…
 	New {format} track	Новая дорожка {format}
 	Add caption at playhead	Добавить субтитр в позиции курсора
 	Split caption at playhead	Разделить субтитр в позиции курсора

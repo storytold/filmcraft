@@ -4,15 +4,15 @@
 //! by eframe's web runner on WebGPU (WebGL2 fallback). What the desktop shell gets from the OS,
 //! this crate gets from the browser:
 //!
-//! | Desktop | Web ([module]) |
+//! | Desktop | Web (`module`) |
 //! |---|---|
-//! | file system ([`filmcraft_engine::FsServices`]) | virtual file table of `File`/`Blob`s with chunked range reads, downloads ([`fs`]) |
-//! | file dialogs (rfd) | `<input type=file>` / File System Access pickers, drag-and-drop ([`import`]) |
-//! | auto-save + recovery journal (data dir) | OPFS snapshot + media copies ([`recovery`], [`opfs`]) |
-//! | cpal audio output | WebAudio `AudioWorklet`, played-frame clock ([`audio`]) |
-//! | VideoToolbox… | WebCodecs `VideoDecoder` ([`webcodecs`]) |
+//! | file system (`filmcraft_engine::FsServices`) | virtual file table of `File`/`Blob`s with chunked range reads, downloads (`fs`) |
+//! | file dialogs (rfd) | `<input type=file>` / File System Access pickers, drag-and-drop (`import`) |
+//! | auto-save + recovery journal (data dir) | OPFS snapshot + media copies (`recovery`, `opfs`) |
+//! | cpal audio output | WebAudio `AudioWorklet`, played-frame clock (`audio`) |
+//! | VideoToolbox… | WebCodecs `VideoDecoder` (`webcodecs`) |
 //! | frame worker threads | cooperative frame queue pumped between UI frames (`FrameServer::pump`) |
-//! | TCP control channel / MCP | `window.filmcraft` JavaScript API ([`api`]) |
+//! | TCP control channel / MCP | `window.filmcraft` JavaScript API (`api`) |
 //!
 //! Everything here is `wasm32`-only; on other targets the crate is empty.
 #![cfg(target_arch = "wasm32")]
@@ -20,14 +20,12 @@
 
 pub mod api;
 pub mod audio;
-pub mod download_pacing;
 pub mod fs;
 pub mod host;
 pub mod hostmode;
 pub mod import;
 pub mod opfs;
 pub mod recovery;
-pub mod recovery_policy;
 pub mod webcodecs;
 
 use std::cell::RefCell;
@@ -93,6 +91,10 @@ pub struct WebApp {
     /// the host instead of downloads, it hears about unsaved changes, and it opens the files it
     /// sends.
     pub host: Option<host::Bridge>,
+    /// Writes waiting for delivery through the browser file service.
+    pub saves: host::Saves,
+    /// Browser picks and window drops waiting to be imported.
+    pub intake: craft::platform::open::FileIntake,
 }
 
 impl eframe::App for WebApp {
@@ -100,19 +102,25 @@ impl eframe::App for WebApp {
         self.app.raw_input_hook(ctx, raw_input);
     }
 
-    /// Hidden logic pass: host actions, app logic, API replies, jobs, host saves and dirty reports, audio, autosave, then IME reset; it does not draw UI.
+    /// Hidden logic pass for actions, jobs, saves, audio and recovery.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let actions = ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
             f(self, ctx);
         }
         self.app.logic_inner(ctx);
+        for event in self.intake.take() {
+            if let craft::platform::open::Intake::Dropped { files, .. } = event {
+                import::take_dropped(&mut self.app, files);
+            }
+        }
         // exports advance between frames (no threads)
         if self.app.session.pump_jobs(std::time::Duration::from_millis(30)) {
             ctx.request_repaint();
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.
+        self.saves.flush(ctx, &self.app.session);
         if let Some(host) = &self.host {
             host.sync(&self.app.session);
         }
@@ -120,7 +128,6 @@ impl eframe::App for WebApp {
             a.pump();
         }
         self.autosave.tick(&self.app.session, ctx);
-        self.app.finish_ime_reset_logic(ctx);
         filmcraft_ui_egui::framework::close_path(ctx, &mut self.app);
     }
 
@@ -164,7 +171,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     webcodecs::probe().await;
 
     api::install()?;
-    import::install_drop_handlers()?;
+    filmcraft_ui_egui::framework::start_font_catalog(craft::font_catalog::app::AppFonts::default());
 
     let demo = !in_host_mode && !query_flag("empty");
     let mut web_options = eframe::WebOptions::default();
@@ -182,23 +189,38 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
             canvas,
             web_options,
             Box::new(move |cc| {
-                filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-                filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
+                let wake = cc.egui_ctx.clone();
+                let files = craft::platform::browser_files::BrowserFiles::new(move || wake.request_repaint()).page_saves(craft::web_host::files::page_save);
+                let pass = cc.egui_ctx.clone();
+                let copy = cc.egui_ctx.clone();
+                let clipboard = craft::platform::clipboard::EventClipboard::new(
+                    move || pass.cumulative_pass_nr(),
+                    move |flavors| {
+                        for (index, flavor) in flavors.iter().enumerate() {
+                            if flavor.mime == craft::platform::clipboard::TEXT
+                                && let Ok(text) = std::str::from_utf8(&flavor.data)
+                            {
+                                copy.copy_text(text.to_owned());
+                                return Ok(index);
+                            }
+                        }
+                        Err(craft::platform::clipboard::ClipboardError::NoFormat)
+                    },
+                );
+                let services =
+                    filmcraft_ui_egui::framework::HostServices { files: Arc::new(files), clipboard: craft::platform::clipboard::Clipboard::new(clipboard) };
+                filmcraft_ui_egui::framework::install_web(&cc.egui_ctx, services);
                 set_context(cc.egui_ctx.clone());
                 let ctx = cc.egui_ctx.clone();
-                fs::set_on_data(move || ctx.request_repaint());
+                let data_wake = ctx.clone();
+                fs::set_on_data(move || data_wake.request_repaint());
                 // Host mode: written files (saved projects, exports, …) are handed to the host
                 // instead of downloading, and it opens the files it sends. Otherwise the app
                 // offers what it writes as a browser download.
-                match &host_for_app {
-                    Some(bridge) => bridge.install(),
-                    None => {
-                        fs::set_on_write(|path, data| {
-                            if let Err(e) = fs::download(path, data) {
-                                log::warn!("download {path}: {e:?}");
-                            }
-                        });
-                    }
+                let saves = host_for_app.as_ref().map(host::Bridge::saves).unwrap_or_default();
+                saves.install();
+                if let Some(bridge) = &host_for_app {
+                    bridge.install();
                 }
                 webcodecs::install();
                 let mut session = Session::new(Arc::new(fs::WebServices));
@@ -217,14 +239,12 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 } else if demo {
                     let _ = session.execute("file.openDemoProject", json!({}));
                 }
-                let mut app = FilmcraftApp::new(session);
-                import::install_hooks(&mut app);
-                // Settings ▸ General ▸ Interface Language ▸ System Language (#218): the browser's languages.
-                app.hooks.system_languages =
-                    Some(Box::new(|| web_sys::window().map(|w| w.navigator().languages().iter().filter_map(|v| v.as_string()).collect()).unwrap_or_default()));
+                let mut app = FilmcraftApp::new(session, &ctx);
+                let wake = ctx.clone();
+                let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(move || wake.request_repaint()));
                 let (tx, rx) = std::sync::mpsc::channel();
                 api::set_sender(tx);
-                app = app.with_control(rx);
+                app = app.with_intake(sender).with_control(rx);
                 if let Some(t) = toast {
                     app.status(t);
                 }
@@ -247,7 +267,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 }
                 set_info("audio", json!(audio.is_some()));
                 set_info("restoredMedia", json!(restored));
-                Ok(Box::new(WebApp { app, audio, autosave: recovery::Autosave::default(), host: host_for_app }))
+                Ok(Box::new(WebApp { app, audio, autosave: recovery::Autosave::default(), host: host_for_app, saves, intake }))
             }),
         )
         .await;

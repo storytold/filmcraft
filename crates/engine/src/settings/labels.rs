@@ -318,7 +318,7 @@ impl Session {
     }
 
     /// Copy the preset file at `path` into the presets folder, replacing a preset of the same
-    /// name, and return it. One named like a built-in preset becomes "<name> (imported)".
+    /// name, and return it. One named like a built-in preset becomes "`<name>` (imported)".
     pub fn import_label_preset(&self, path: &Path) -> std::result::Result<LabelPreset, String> {
         let mut p = LabelPreset::read(path)?;
         if is_builtin_label_preset(&p.name) {

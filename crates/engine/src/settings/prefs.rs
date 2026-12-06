@@ -86,6 +86,11 @@ pub struct AppearancePrefs {
     /// "Animate zoom, scrolling and menus" (#2325): off, the Timeline zooms and scrolls in one
     /// step and menus, collapsing sections and tooltips appear without a fade.
     pub animations: bool,
+    /// The app's saved copy of the suite theme store's accepted selection (`theme_store::Accepted`),
+    /// which the store opens over; `Null` until the store accepts a first selection. Opaque here: the
+    /// interface reads and writes it whole and saves the file itself, never through `prefs.set`, which
+    /// refuses an object slot. The fields above stay as the one-time seed of that store.
+    pub last_suite: serde_json::Value,
 }
 
 impl Default for AppearancePrefs {
@@ -100,6 +105,7 @@ impl Default for AppearancePrefs {
             highlight_color: DEFAULT_HIGHLIGHT.into(),
             ui_scale: "auto".into(),
             animations: true,
+            last_suite: serde_json::Value::Null,
         }
     }
 }

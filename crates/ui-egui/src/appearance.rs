@@ -1,0 +1,507 @@
+//! The window's theme, fonts and root environment, from the suite's accepted selection.
+//!
+//! The suite theme store is the one theme source: [`open_store`] opens it over the copy the app
+//! saved in its preferences (`appearance.lastSuite`), [`save_accepted`] keeps that copy current,
+//! and [`root_env`] turns the accepted selection into the window's [`RootEnv`]. The old appearance
+//! preferences (`appearanceMode`, `darkTheme`, `lightTheme`, `accessibleContrast`) are read once,
+//! as the seed of a store that holds no choice yet.
+
+use std::sync::{Arc, LazyLock};
+
+use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
+use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
+use craft::ui::bars::BreadcrumbLook;
+use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
+use craft::ui::choice::ChoiceLook;
+use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
+use craft::ui::controls::disclosure::DropdownArrow;
+use craft::ui::dialog::{DialogTitleAlign, PromptLook, SaveQuestionLook};
+use craft::ui::rails::FlyoutReleaseAway;
+use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
+use craft::ui::list::{ChosenOption, CommandHighlight};
+use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
+use craft::ui::patterns::form_dialogs::FormLook;
+use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
+use craft::ui::patterns::panels::InspectorEmptyLook;
+use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
+use craft::ui::runtime::focus::DialogFocus;
+use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
+use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
+use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
+use craft::ui::text::{NumberLook, NumberPrecision};
+use craft::ui::value_drag::DialLook;
+use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
+use serde::Deserialize as _;
+
+use crate::FilmcraftApp;
+
+/// FilmCraft's id in a theme's per-app pins (`apps.filmcraft`).
+pub const APP_ID: &str = "filmcraft";
+
+/// The suite theme FilmCraft's Darkest look pins: FilmCraft Dark.
+const STUDIO: &str = "craft.studio";
+/// The suite theme FilmCraft's Dark (Medium) and Light looks pin.
+const PRO: &str = "craft.pro";
+
+/// The egui family the medium-weight labels draw with.
+const MEDIUM: &str = "medium";
+
+/// The font stack's names of the app's own faces.
+const INTER: &str = "inter";
+const INTER_MEDIUM_FACE: &str = "inter-medium";
+const INTER_SEMIBOLD_FACE: &str = "inter-semibold";
+const JBMONO: &str = "jbmono";
+
+/// The app's size overrides (`sizes.json`), parsed once; a bad file is logged and ignored
+/// (`sizes_json_parses` fails CI on one).
+static SIZES: LazyLock<Arc<AppSizes>> = LazyLock::new(|| Arc::new(AppSizes::parse_or_default(include_bytes!("sizes.json"))));
+
+/// The craft-fonts faces this build embedded (empty without `CRAFT_FONTS_DIR`), as the font stack
+/// takes them.
+static CRAFT_FACES: LazyLock<Vec<EmbeddedFace>> = LazyLock::new(|| {
+    filmcraft_text::fonts::CRAFT_FONTS
+        .iter()
+        .map(|f| EmbeddedFace { family: f.family, style: f.style, scripts: f.scripts, index: 0, bytes: f.bytes, role: None })
+        .collect()
+});
+
+/// A theme id of the crate's own constants; an id that does not parse is the suite default.
+fn theme_id(id: &str) -> ThemeId {
+    ThemeId::parse(id).unwrap_or_else(|_| ThemeId::suite_default())
+}
+
+/// What FilmCraft shows for every field the suite has not chosen: FilmCraft Dark in dark mode,
+/// the light look in light mode, dark mode, the compact sizes and the creative component set (the
+/// defaults of the old `darkTheme`, `lightTheme` and `appearanceMode`).
+fn defaults() -> AppDefaults {
+    AppDefaults {
+        theme: ThemePair { light: theme_id(PRO), dark: theme_id(STUDIO) },
+        mode: ModeChoice::Dark,
+        size: Size::Compact,
+        sizes: (**SIZES).clone(),
+        set: ComponentSet::Creative,
+    }
+}
+
+/// The root environment for the suite store's accepted selection, the system's appearance and the
+/// saved highlight colour (`appearance.highlightColor`): the chosen fields over FilmCraft's
+/// defaults, the theme of the mode shown (a `System` mode with no answer from the OS shows light,
+/// as `RootEnv::resolved_for` resolves it), the highlight as the accent ([`accent`]), the app's
+/// sizes, held shortcut keys that repeat, FilmCraft's document tabs (the Timeline's sequence
+/// tabs): labels on the panel surface, the shown one underlined, as production drew them, and
+/// number fields that write their step's decimals in full ("0.0", "1.00"), and marker flags whose
+/// names show in their tooltips, as production did.
+pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> RootEnv {
+    let defaults = defaults();
+    let chosen = selection.suite.with_defaults(&defaults);
+    let mode = match chosen.mode {
+        ModeChoice::Light => Mode::Light,
+        ModeChoice::Dark => Mode::Dark,
+        ModeChoice::System => system.appearance.mode.unwrap_or(Mode::Light),
+    };
+    let slot = chosen.theme.slot(mode);
+    let theme = if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() };
+    let mut env = RootEnv::new().mode(chosen.mode).contrast(chosen.contrast).density(chosen.size).theme(theme).set(chosen.set).accent(accent(highlight));
+    env.motion = chosen.motion;
+    env.text_size = chosen.text_size;
+    env.sizes = Arc::clone(&SIZES);
+    env.shortcuts_repeat = true;
+    // Production's dialogs open with nothing focused, except the few that ask for their field (a rename).
+    env.dialog_focus = DialogFocus::Unfocused;
+    // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
+    env.canvas_pattern = false;
+    env.values.set(DocumentTabLook::Underline);
+    // Production titled a group of options with a bare bold caption (Working Color Space, Synchronize Point, Audio,
+    // Camera Names); Interpret's one plain caption with a colon follows that one way.
+    env.values.set(HeadCaptionColon::Bare);
+    // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
+    env.values.set(DialogTabLook::Filled);
+    // Production's Add Guide offered the orientation as radio buttons, Vertical first.
+    env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
+    // The status bar's message reads small and quiet under the panels.
+    env.values.set(craft::ui::bars::StatusMessageLook::Caption);
+    // Production's Events rows lay straight on the panel, with no well under them.
+    env.values.set(craft::ui::list::LogListLook::Plain);
+    // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
+    env.values.set(craft::ui::docking::SplitterRest::Clear);
+    env.values.set(NumberPrecision::Stepped);
+    // Production wrote a space before its percent and degree signs, as before its other units ("100 %", "0.0 °").
+    env.values.set(SignSpacing::Spaced);
+    env.values.set(MarkerNames::Tooltip);
+    // Production drew the marker flags in the Timeline's ruler and on the monitors' scrub bars, over the work-area bar's
+    // top edge, where a press took the marker (L-marker).
+    env.values.set(MarkerPlacement::InRuler);
+    // Production's monitors (Reference, Trim, Slip) stood their frames on the panel surface, with no black bars.
+    env.values.set(Letterbox::Surface);
+    // Each scope's plot fills its cell, its name over the plot.
+    env.values.set(craft::imaging::ui::ScopeCells::Plot);
+    // Production's vectorscopes: a ring ticked in degrees, a half ring and the axes, hairline targets.
+    env.values.set(craft::imaging::ui::VectorscopeGraticule::Degrees);
+    // Production's monitor rulers wrote their left numbers upright, cut at the strip's edge.
+    env.values.set(craft::ui::canvas::RulerNumbers::Upright);
+    // Production's canvases showed no values beside the pointer while a shape was drawn or moved.
+    env.values.set(craft::ui::canvas::ShowReadouts(false));
+    // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
+    env.values.set(craft::ui::style::ZoomEnds::Grips);
+    // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
+    env.values.set(craft::ui::style::ScrollBarRest::Solid);
+    // Production's sliders showed the groove alone, with no fill up to the thumb.
+    env.values.set(craft::ui::style::TrackFill::Plain);
+    // Production's colour wells were desktop colour buttons, wider than high (Effect Controls, Label Colors).
+    env.values.set(craft::ui::choice::SwatchWidth::Wide);
+    // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
+    env.values.set(craft::ui::text::HexPrefix::Hash);
+    // Production's transform box had small handles and a ringed reference point.
+    env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
+    // Production's mask paths drew 8 px vertices, and their feather and expansion marks 8 px across on short stems.
+    env.values.set(craft::draw::ui::PathHandles::Fine);
+    // Production's canvas handles (mask vertices, transform handles) kept their white fill under the pointer (row 1812).
+    env.values.set(HandleHover::Plain);
+    // Production's property graphs drew X in blue, Y in green and the velocity in amber.
+    env.values.set(craft::timeline::ui::GraphInks::Video);
+    // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
+    // the track headers letter Mute and Solo (M, S).
+    env.values.set(SwitchTones::Status);
+    env.values.set(SwitchFaces::Letters);
+    // Production's targeting switch shows the track's label (V1, A1), filled while targeted, with the track's name
+    // muted under the header's switches.
+    env.values.set(HeaderLayout::LabelTarget);
+    // Production's path names its current place in the plain text of its ancestors.
+    env.values.set(BreadcrumbLook::Plain);
+    // Production's Import page stands a page margin from the window's edges (q842).
+    env.values.set(craft::ui::shell::GreetingInset::PageMargin);
+    // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
+    // column's whole width.
+    env.values.set(craft::ui::table::LabelChips::Strip);
+    // Production's inspectors with nothing selected show only their quiet message in the middle, with no header.
+    env.values.set(InspectorEmptyLook::Caption);
+    // An icon toggle or a segment that is on shows the pressed fill with its glyph in the text colour, as most of
+    // FilmCraft's toggles and switchers did.
+    env.values.set(ActiveLook::Pressed);
+    // A toggle with a text label that is on (a pinned edge, Comparison View) is a solid accent tile with its label in
+    // the ink that reads on it, and its label alone while off, as production's labelled toggles were.
+    env.values.set(TextToggleLook::new(ActiveLook::Solid).flat());
+    // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
+    // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
+    // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
+    // selected rows stay grey, dialogs with a centred title over an undimmed window, form headings in plain text with
+    // their notes muted, a form's check boxes and uncaptioned rows at the row start, under the captions, and a form's
+    // selects and text fields filling the width their captions leave.
+    env.values.set(ChoiceLook::Well);
+    env.values.set(ChosenOption::Accent);
+    env.values.set(PushButtonLook::Filled);
+    env.values.set(DialogButtonLook::Filled);
+    env.values.set(NumberLook::Inline);
+    env.values.set(DropdownArrow::Triangle);
+    env.values.set(CommandHighlight::Hover);
+    env.values.set(DialogTitleAlign::Centre);
+    // Production's dials (the mixer's pan knobs): an open ring and a pointer in its ink, brighter under the pointer.
+    env.values.set(DialLook::Ring);
+    env.values.set(ModalBackdrop::Clear);
+    env.values.set(FormLook::Plain);
+    env.values.set(UncaptionedRows::Start);
+    // Production's hot numbers took no hover fill: the pointer lit their text and underlined it (L-sync7a).
+    env.values.set(InlineHover::Plain);
+    env.values.set(FormControls::Fill);
+    // Production's right-click menus show no shortcut column; its menu bar's menus do.
+    env.values.set(ContextMenuShortcuts::Hidden);
+    // Production's menus are text only: no row shows an icon (row 240).
+    env.values.set(MenuIcons::Hidden);
+    // A value menu marks its current value with the chosen option's fill and no glyph, as production's did.
+    env.values.set(ValueMark::Fill);
+    // Production's section headers were one wide button a control high: the whole row took the hover fill.
+    env.values.set(SectionHeaderLook::Row);
+    // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
+    env.values.set(PromptLook::Message);
+    // Its save question (Save Project) was one of its form dialogs, the title on the centre (row 1582).
+    env.values.set(SaveQuestionLook::Dialog);
+    // A drag-opened tool flyout stays open when the press is released away from it, as production's.
+    env.values.set(FlyoutReleaseAway::StaysOpen);
+    // Production's links (the About tab's, the contributors' names, Import's community links) were accent text alone.
+    env.values.set(LinkLook::Plain);
+    // Production's preset menus named a built-in preset by its name alone (Essential Sound's "Podcast Voice").
+    env.values.set(craft::ui::patterns::presets::BuiltInMark::Untagged);
+    // Production drew a disabled primary button (Add to timeline with no text) as a disabled plain one (q836).
+    env.values.set(craft::ui::style::DisabledSolidLook::Neutral);
+    // Production's voice-over card said its phase words ('● Recording', 'Post-roll') at 20 px, the 14 px title at 143%.
+    env.values.set(craft::ui::display::StatusCardTitleSize::new(143));
+    // Production's job status read 'Exporting… 40%' before its bar, then the cancel cross.
+    env.values.set(craft::ui::bars::StatusProgressLayout::Caption);
+    env
+}
+
+/// The accent seed the saved highlight colour (`appearance.highlightColor`, `#rrggbb`) asks for:
+/// `None` for the default highlight, which keeps the theme's own accent, and for a value that is
+/// no colour.
+pub fn accent(highlight: &str) -> Option<Rgba> {
+    if highlight.eq_ignore_ascii_case(DEFAULT_HIGHLIGHT) {
+        return None;
+    }
+    Rgba::from_hex(highlight)
+}
+
+/// Where the interface fonts come from: the craft-fonts faces and the system's fallback faces. The
+/// app holds one, set when it is made ([`FilmcraftApp::with_font_source`]); every language change
+/// installs the fonts for that language from it, so whether a language can be drawn depends on
+/// the source alone.
+#[derive(Clone)]
+pub struct FontSource {
+    craft: &'static [EmbeddedFace],
+    system: Option<Arc<dyn egui::FontProvider>>,
+}
+
+impl Default for FontSource {
+    /// The faces this build embedded and the system's own fallback faces.
+    fn default() -> Self {
+        Self { craft: CRAFT_FACES.as_slice(), system: None }
+    }
+}
+
+impl FontSource {
+    /// A source of the craft faces `craft` whose system fallback faces come from `system`: a
+    /// machine with other fonts installed.
+    pub fn with(craft: &'static [EmbeddedFace], system: Arc<dyn egui::FontProvider>) -> Self {
+        Self { craft, system: Some(system) }
+    }
+
+    /// The interface fonts for the interface language `ui_language` (a saved code such as
+    /// `pt-br`): Inter leads the proportional, medium and semibold families, JetBrains Mono the
+    /// monospace one, then the source's craft faces, ordered for every offered language, then the
+    /// source's system faces.
+    pub fn fonts<'a>(&self, scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
+        let fonts = fonts_with(scripts, ui_language, self.craft);
+        match &self.system {
+            Some(system) => fonts.system_provider(Arc::clone(system)),
+            None => fonts,
+        }
+    }
+}
+
+/// The interface fonts over the craft faces `craft` ([`FontSource::fonts`]).
+pub(crate) fn fonts_with<'a>(scripts: &'a I18nScripts, ui_language: &str, craft: &[EmbeddedFace]) -> UiFonts<'a> {
+    use filmcraft_text::fonts::{INTER_MEDIUM, INTER_REGULAR, INTER_SEMIBOLD, JETBRAINS_MONO_REGULAR};
+    let languages: Vec<&str> = crate::i18n::LANGUAGES.iter().map(|(code, _)| *code).collect();
+    UiFonts::new(scripts)
+        .app_face(INTER, egui::FontData::from_static(INTER_REGULAR), &[FontRef::proportional()])
+        .app_face(INTER_MEDIUM_FACE, egui::FontData::from_static(INTER_MEDIUM), &[FontRef::named(MEDIUM)])
+        .app_face(INTER_SEMIBOLD_FACE, egui::FontData::from_static(INTER_SEMIBOLD), &[FontRef::named(SEMIBOLD)])
+        .app_face(JBMONO, egui::FontData::from_static(JETBRAINS_MONO_REGULAR), &[FontRef::monospace()])
+        .family(Family::named(MEDIUM).weight(500))
+        .family(Family::named(SEMIBOLD).weight(600))
+        .craft_faces(craft)
+        .languages(languages.as_slice())
+        .ui_language(ui_language)
+}
+
+/// Whether the fonts installed in `ctx` (the craft faces and the system's) can draw the language
+/// `code`: switching to a language they cannot draw is refused.
+pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
+    craft::ui::fonts::covers_language(ctx, code, true)
+}
+
+/// The Color Themes FilmCraft offers, in menu order: the `view.theme.<suffix>` command suffix, the
+/// saved name (`appearance.darkTheme`, `appearance.lightTheme`, `appearance.favoriteThemes`) and the
+/// English label. View ▸ Appearance and Settings ▸ Appearance list this table; [`theme_for`] gives
+/// each name's suite theme and mode.
+pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
+
+/// The saved Color Theme name a theme's given name stands for: a [`COLOR_THEMES`] command suffix
+/// (`dark`, `medium`, `light`, as the control channel's `ui.set {theme}` and `view.theme.<suffix>`
+/// name them), or one of production's other names for them (`darkest`, `grey`, `gray`), in any case.
+pub fn saved_theme_name(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    let suffix = match name.as_str() {
+        "darkest" => "dark",
+        "grey" | "gray" => "medium",
+        other => other,
+    };
+    COLOR_THEMES.iter().find(|(command, ..)| *command == suffix).map(|(_, saved, _)| *saved)
+}
+
+/// The suite theme and mode a saved Color Theme name of [`COLOR_THEMES`] stands for; any other
+/// value is the default Color Theme, `darkest`.
+pub fn theme_for(saved: &str) -> (ThemeId, Mode) {
+    match saved {
+        "dark" => (theme_id(PRO), Mode::Dark),
+        "light" => (theme_id(PRO), Mode::Light),
+        _ => (theme_id(STUDIO), Mode::Dark),
+    }
+}
+
+/// The selection the app saved (`appearance.lastSuite`); `Null` or a value that is no selection
+/// reads as nothing accepted.
+fn saved_accepted(saved: &serde_json::Value) -> Accepted {
+    Accepted::deserialize(saved).unwrap_or_default()
+}
+
+/// Opens the suite theme store over the app's saved copy of its selection (`appearance.lastSuite`),
+/// which it shows until the suite folder has been read. The store's worker repaints `ctx` when the
+/// suite's selection changes, so a theme another suite app picks shows in an idle window too.
+///
+/// An `isolated` app (one whose preferences are not persisted, such as a test harness's) keeps its
+/// selection in memory: it neither follows the suite folder nor writes its own theme picks there,
+/// where every other suite app on the machine would take them up.
+pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) -> SuiteClient {
+    let options = StoreOptions::new(concat!("filmcraft ", env!("CARGO_PKG_VERSION"))).last_accepted(saved_accepted(saved));
+    let ctx = ctx.clone();
+    SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(isolated), options, move || ctx.request_repaint()))
+}
+
+/// The change that seeds a store with no choice from the old appearance prefs: `appearanceMode`
+/// (`auto`, `light`, `dark`), the dark and light themes through [`theme_for`],
+/// `accessibleContrast`, and `animations` off as reduced motion (on, the old default, leaves the
+/// suite's default, which follows the OS).
+fn seed_change(prefs: &AppearancePrefs) -> SelectionChange {
+    let mode = match prefs.appearance_mode.as_str() {
+        "auto" => ModeChoice::System,
+        "light" => ModeChoice::Light,
+        _ => ModeChoice::Dark,
+    };
+    let dark = match theme_for(&prefs.dark_theme) {
+        (id, Mode::Dark) => id,
+        _ => theme_id(STUDIO),
+    };
+    let light = match theme_for(&prefs.light_theme) {
+        (id, Mode::Light) => id,
+        _ => theme_id(PRO),
+    };
+    let contrast = if prefs.accessible_contrast { ContrastChoice::High } else { ContrastChoice::Standard };
+    let change =
+        SelectionChange::mode(mode).then(SelectionChange::theme_dark(dark)).then(SelectionChange::theme_light(light)).then(SelectionChange::contrast(contrast));
+    if prefs.animations { change } else { change.then(SelectionChange::motion(MotionChoice::Reduced)) }
+}
+
+/// Writes the app's saved copy of the suite selection (`appearance.lastSuite`) when the store
+/// accepted one it does not hold, and saves the preferences file itself: `prefs.set` refuses an
+/// object slot. While neither the store nor the saved copy holds a choice, it seeds the store once
+/// from the old appearance prefs; the seed's acceptance then fills the saved copy, which ends the
+/// seeding. A failed seed is not sent again. Called once per frame, after the client is synced.
+pub fn save_accepted(app: &mut FilmcraftApp) {
+    let accepted = app.theme.accepted();
+    let appearance = &app.session.prefs.appearance;
+    if *accepted != saved_accepted(&appearance.last_suite) {
+        match serde_json::to_value(accepted) {
+            Ok(value) => app.session.prefs.appearance.last_suite = value,
+            Err(e) => {
+                log::warn!("the suite theme selection could not be saved: {e}");
+                return;
+            }
+        }
+        if let Some(path) = &app.session.prefs_path
+            && let Err(e) = app.session.prefs.save(path)
+        {
+            log::warn!("the suite theme selection could not be saved: {e}");
+        }
+        return;
+    }
+    let client = &app.theme;
+    let unseeded = appearance.last_suite.is_null() && accepted.suite.is_empty();
+    if unseeded && client.selection_read() && !client.is_pending() && client.failure().is_none() {
+        let change = seed_change(appearance);
+        app.theme.change(change);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::theme::SuiteChoice;
+    use craft::ui::fonts::SystemFonts;
+
+    /// A selection of `theme` for `mode`, both chosen.
+    fn chosen(theme: &str, mode: Mode) -> Accepted {
+        let id = Some(theme_id(theme));
+        let suite = match mode {
+            Mode::Dark => SuiteChoice { theme_dark: id, mode: Some(ModeChoice::Dark), ..SuiteChoice::default() },
+            Mode::Light => SuiteChoice { theme_light: id, mode: Some(ModeChoice::Light), ..SuiteChoice::default() },
+        };
+        Accepted { suite, ..Accepted::default() }
+    }
+
+    /// Only a highlight of one's own replaces the theme's accent: the saved default, in any case, and
+    /// a value that is no colour keep it.
+    #[test]
+    fn the_default_highlight_keeps_the_theme_accent() {
+        assert_eq!(accent(DEFAULT_HIGHLIGHT), None, "the default highlight keeps the theme's own accent");
+        assert_eq!(accent(&DEFAULT_HIGHLIGHT.to_uppercase()), None, "in any case");
+        assert_eq!(accent("not a colour"), None);
+        assert!(accent("#e0457b").is_some(), "a colour of one's own is an accent");
+    }
+
+    /// The control channel's `dark` is production's Darkest look, not the saved name `dark` (the medium
+    /// Dark look), and a name it does not know is refused.
+    #[test]
+    fn control_theme_names_are_productions() {
+        assert_eq!(theme_for(saved_theme_name("dark").unwrap_or_default()), theme_for("darkest"));
+        assert_eq!(theme_for(saved_theme_name("Gray").unwrap_or_default()), theme_for("dark"));
+        assert_ne!(theme_for("darkest"), theme_for("dark"), "the two dark looks differ");
+        assert_eq!(saved_theme_name("sepia"), None);
+    }
+
+    /// A build without craft-fonts still leads every family with FilmCraft's own face.
+    #[test]
+    fn works_without_craft_fonts() {
+        let stack = fonts_with(&I18nScripts, "en", &[]).system_fonts(SystemFonts::Off).stack();
+        for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD), FontRef::monospace()] {
+            assert!(!stack.chain(&family).is_empty(), "a family has no face to lead with");
+        }
+    }
+
+    #[test]
+    fn sizes_json_parses() {
+        let sizes = AppSizes::parse(include_bytes!("sizes.json")).map_err(|e| e.0.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert!(sizes.as_ref().is_ok_and(|s| !s.is_empty()), "{sizes:?}");
+    }
+
+    /// The Light look's chrome, lanes, wells and pressed fills are lighter than both dark looks', and
+    /// on Light the grips and icons stay darker than the wells and pressed fills they sit on: FilmCraft's
+    /// pins in the suite themes, resolved as the window resolves them.
+    #[test]
+    fn light_theme_has_light_chrome_and_plot_surfaces() {
+        use craft::theme::{AppId, Appearance, Contrast, TextSize, Tokens, builtins, relative_luminance, resolve};
+        let app = AppId::parse(APP_ID).expect("FilmCraft's app id has the id form");
+        let themes = builtins();
+        let system = craft::ui::runtime::env::system_appearance(&egui::Context::default());
+        let tokens = |theme: &str, mode: Mode| -> Tokens {
+            let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
+            let def = themes.iter().find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
+            let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
+            resolve(def, appearance, Some(&app)).tokens
+        };
+        let light = tokens(PRO, Mode::Light);
+        let darks = [("Darkest", tokens(STUDIO, Mode::Dark)), ("Dark", tokens(PRO, Mode::Dark))];
+        let surfaces = |t: &Tokens| {
+            let c = &t.color;
+            [
+                ("panel", c.surface.panel),
+                ("chrome", c.surface.chrome),
+                ("canvas", c.surface.canvas),
+                ("lane", c.surface.lane),
+                ("well", c.surface.sunken),
+                ("control", c.surface.control),
+                ("pressed", c.state.pressed),
+            ]
+        };
+        for (look, dark) in &darks {
+            for ((name, lit), (_, unlit)) in surfaces(&light).into_iter().zip(surfaces(dark)) {
+                assert!(relative_luminance(lit) > relative_luminance(unlit), "Light's {name} is lighter than {look}'s");
+            }
+        }
+        let c = &light.color;
+        assert!(relative_luminance(c.line.grip) < relative_luminance(c.surface.sunken), "a grip stands out darker on Light's well");
+        assert!(relative_luminance(c.text.normal) < relative_luminance(c.state.pressed), "an icon stays darker than Light's pressed fill");
+    }
+
+    /// The saved copy reads back as the selection written, and a missing or damaged copy as nothing
+    /// accepted, so an old preferences file opens the store with no choice.
+    #[test]
+    fn the_saved_copy_reads_back_as_the_accepted_selection() {
+        let accepted = Accepted { revision: 4, library_revision: 2, ..chosen(PRO, Mode::Light) };
+        let saved = serde_json::to_value(&accepted).expect("a selection serializes");
+        assert_eq!(saved_accepted(&saved), accepted);
+        for damaged in [serde_json::Value::Null, serde_json::json!("pro"), serde_json::json!({"suite": 3})] {
+            assert_eq!(saved_accepted(&damaged), Accepted::default(), "{damaged}");
+        }
+    }
+}
