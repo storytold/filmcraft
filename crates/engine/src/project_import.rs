@@ -41,7 +41,7 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
     let first = ItemId(s.project.next_id);
     let sequences = source.sequences().map(|item| item.id).collect();
     let label = format!("Import {}", source.name);
-    let fragment = Imported { project: source, sequences };
+    let fragment = Imported { project: source, sequences, source_size_sequences: Vec::new() };
     let sequences =
         s.edit(&label, |project, _| Ok(filmcraft_interchange::merge_into(project, fragment, bin))).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut items = Vec::new();
