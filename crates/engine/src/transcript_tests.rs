@@ -454,6 +454,28 @@ fn a_transcript_set_meanwhile_is_kept() {
     let t = &s.project.transcripts[&item];
     assert_eq!(t.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Mine"], "the set transcript is kept");
     assert_eq!(s.history.undo.len(), undo, "no empty undo step");
+    // the job's outcome says so too, not only a toast
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("left as they are"), "{jobs}");
+}
+
+/// A transcription that finishes during a dynamic trim is stored once the trim is committed: the
+/// trim's live updates re-apply the project from before it and would drop it.
+#[test]
+fn a_transcription_finishing_during_a_dynamic_trim_is_kept() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": "out", "kind": "roll"})).unwrap();
+    s.execute("trim.shuttle", json!({"direction": "forward", "clock": 10.0})).unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    wait_finished(&progress_of(&s, id));
+    s.poll_persistence();
+    s.execute("trim.tick", json!({"clock": 10.5})).unwrap();
+    s.execute("trim.shuttleStop", json!({"clock": 11.0})).unwrap();
+    s.poll_persistence();
+    assert!(s.project.transcripts.contains_key(&item), "stored after the trim");
+    assert!(crate::transcript::running_job(&s).is_none());
 }
 
 /// A second transcription, in the background or not, is refused while one runs in the background

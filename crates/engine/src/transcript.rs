@@ -430,6 +430,11 @@ fn apply_transcripts(s: &mut Session, done: Vec<(ItemId, Transcript)>, bases: &[
 /// before each command in headless sessions ([`Session::execute`]).
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
+    // a dynamic trim re-applies the project from before it on every tick and on cancel, which
+    // would drop a transcript stored now: results wait until the trim is committed or cancelled
+    if s.trim_play.dynamic.is_some() {
+        return;
+    }
     let mut i = 0;
     while i < s.transcribe_jobs.len() {
         let job = s.jobs.iter().find(|j| j.id == s.transcribe_jobs[i].job);
@@ -441,17 +446,31 @@ pub fn poll(s: &mut Session) {
         }
         let pj = s.transcribe_jobs.remove(i);
         let Some(done) = lock(&pj.results).take().filter(|_| !cancelled) else { continue };
+        let total = done.len();
         if pj.epoch != s.document_epoch {
+            job_outcome(s, pj.job, "nothing was stored: another project was opened meanwhile");
             s.error_toast("transcript.generate", "Transcribe: another project was opened meanwhile; nothing was changed");
             continue;
         }
         match apply_transcripts(s, done, &pj.bases) {
             Ok(0) => {}
             Ok(n) => {
-                s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"))
+                job_outcome(s, pj.job, &format!("stored for {} clip(s); {n} deleted or changed meanwhile were left as they are", total - n));
+                s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"));
             }
-            Err(e) => s.error_toast("transcript.generate", format!("Transcribe: {e}")),
+            Err(e) => {
+                job_outcome(s, pj.job, &format!("nothing was stored: {e}"));
+                s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+            }
         }
+    }
+}
+
+/// Add what happened to a finished job's results to its outcome (`jobs.list`, Progress).
+fn job_outcome(s: &Session, job: u64, note: &str) {
+    if let Some(j) = s.jobs.iter().find(|j| j.id == job) {
+        let mut status = lock(&j.progress.status);
+        *status = format!("{status}; {note}");
     }
 }
 
