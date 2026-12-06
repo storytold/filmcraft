@@ -453,7 +453,7 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
 `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
-Make Offline: `makeOffline.keep|delete|ok|cancel`. In the Project panel, offline items get a
+Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
 a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot
 be read, such as "no decoder for Apple Intermediate Codec video".

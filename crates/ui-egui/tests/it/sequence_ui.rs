@@ -1285,6 +1285,48 @@ fn sequence_settings_dialog_applies_in_one_undo_step() {
     assert_eq!((st.display, st.drop_frame), (filmcraft_engine::time::TimeDisplay::Feet16, false));
 }
 
+/// On a drop-frame sequence, Non Drop-Frame Timecode chosen before Frames is kept with Frames; Frames chosen straight
+/// from drop-frame keeps drop-frame.
+#[test]
+fn sequence_settings_keep_a_timecode_choice_made_before_frames() {
+    let mut d = Driver::demo();
+    d.exec("sequence.settings", json!({"fps": 29.97, "dropFrame": true, "videoDisplay": "timecode"}));
+    for (choices, drop_frame) in [(&["ndf", "frames"][..], false), (&["frames"][..], true)] {
+        d.exec("sequence.settings", json!({"dropFrame": true, "videoDisplay": "timecode"}));
+        d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+        d.frames(10);
+        for choice in choices {
+            d.ok("ui.dialog.set", json!({"dialog": "top", "field": "videoDisplay", "value": choice}));
+            d.frames(2);
+        }
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        d.frames(3);
+        let st = d.app().session.active_sequence().unwrap().settings.clone();
+        assert_eq!(st.display, filmcraft_engine::time::TimeDisplay::Frames, "{choices:?}");
+        assert_eq!(st.drop_frame, drop_frame, "{choices:?}");
+    }
+}
+
+/// Sequence Settings opened for one sequence does not apply to another made active while it is open: OK says so and
+/// the form stays open.
+#[test]
+fn sequence_settings_refuse_another_active_sequence() {
+    let mut d = Driver::demo();
+    let first = d.app().session.state.active_sequence.unwrap();
+    let width = d.app().session.active_sequence().unwrap().settings.width;
+    d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+    d.frames(10);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "width", "value": width / 2}));
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    assert_ne!(d.app().session.state.active_sequence, Some(first), "the new sequence is active");
+    let other_width = d.app().session.active_sequence().unwrap().settings.width;
+    d.call("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!d.ids("sequenceSettings.").is_empty(), "the form stays open");
+    assert_eq!(d.app().session.active_sequence().unwrap().settings.width, other_width, "the other sequence keeps its size");
+    assert_eq!(d.app().session.project.sequence(first).unwrap().settings.width, width);
+}
+
 /// The General tab's Sequence Name renames the sequence (its Project panel item) together with
 /// the other settings, in the same undo step; a blank name keeps the old one.
 #[test]

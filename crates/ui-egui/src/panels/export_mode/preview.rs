@@ -147,7 +147,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     };
     let busy = is_export_busy(app);
     let queue_active = app.session.export_queue.is_active();
-    let active = crate::jobs::running_export(app).is_some();
+    // The export the button cancels: the click acts on the job its label was drawn for, not one looked up again.
+    let running = crate::jobs::running_export(app).map(|job| std::sync::Arc::clone(&job.progress));
+    let active = running.is_some();
     let label = if queue_active {
         tl!("Exporting")
     } else if active {
@@ -181,8 +183,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         });
     let app = app.into_inner();
     if go.get() {
-        if let Some(job) = crate::jobs::running_export(app) {
-            crate::jobs::cancel(job);
+        if let Some(progress) = running {
+            // Cancel of an export that has finished meanwhile does nothing; it never starts another one.
+            if !progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
+                progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         } else {
             match app.session.execute("file.exportMedia", export_params(app)) {
                 Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),

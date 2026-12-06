@@ -166,18 +166,28 @@ impl FilmcraftApp {
             .filter(crate::i18n::I18N.t(crate::i18n::lang(), filter), &[ext])
             .file_name(format!("{stem}.{ext}"))
             .suggested_extension(ext);
-        let mut p = params.as_object().cloned().unwrap_or_default();
+        let p = params.as_object().cloned().unwrap_or_default();
         let id = id.to_string();
+        // The browser's save panel takes bytes, not a path: the export is written where the web host downloads it.
+        if let Some(path) = crate::native_dialogs::browser_export_path(ctx, &format!("{stem}.{ext}")) {
+            return export_to(self, &id, p, path);
+        }
         self.pick(request, move |app, picked| {
             let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-            p.insert("path".into(), json!(path));
-            let r = app.session.execute(&id, Value::Object(p)).map_err(|e| e.to_string());
-            app.ui.status = match r {
-                Ok(_) => tlf!("Exported {path}", path),
-                Err(e) => e,
-            };
+            let _ = export_to(app, &id, p, path);
         })
     }
+}
+
+/// Runs the export command `id` with `params` to `path`; the outcome goes to the status line.
+fn export_to(app: &mut FilmcraftApp, id: &str, mut params: serde_json::Map<String, Value>, path: String) -> Result<Value, String> {
+    params.insert("path".into(), json!(path));
+    let r = app.session.execute(id, Value::Object(params)).map_err(|e| e.to_string());
+    app.ui.status = match &r {
+        Ok(_) => tlf!("Exported {path}", path),
+        Err(e) => e.clone(),
+    };
+    r
 }
 
 #[cfg(test)]

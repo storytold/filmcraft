@@ -108,3 +108,25 @@ fn recovery_lists_every_session_and_not_now_keeps_them() {
     drop(d);
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// The offer's answer acts on the session chosen in the list as it was offered, even when another command removed an
+/// earlier session while the offer was open.
+#[test]
+fn recovery_discards_the_session_chosen_in_the_offered_list() {
+    let data = temp_dir("offered");
+    for _ in 0..3 {
+        crash_in(&data);
+    }
+    let mut d = Driver::new(launch_in(&data));
+    d.frames(3);
+    let ids = d.candidate_ids();
+    assert_eq!(ids.len(), 3);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "document", "value": ids[1]}));
+    // the first session goes through another path while the offer is open
+    d.exec("file.discardRecovery", json!({"id": ids[0]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "discard"}));
+    d.frames(3);
+    assert_eq!(d.candidate_ids(), [ids[2].clone()], "the chosen session is discarded and the other one kept");
+    drop(d);
+    let _ = std::fs::remove_dir_all(&data);
+}

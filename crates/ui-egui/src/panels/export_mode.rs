@@ -96,6 +96,16 @@ impl craft::behavior::Codec for NonBlank {
     }
 }
 
+impl ExportUi {
+    /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
+    /// picker): a `ui.set` patch replaces the state through JSON, which leaves these out.
+    pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
+        self.queue_selection = old.queue_selection;
+        self.manager_dialog = old.manager_dialog;
+        self.picker = old.picker;
+    }
+}
+
 impl Default for ExportUi {
     fn default() -> Self {
         let preset = filmcraft_engine::export::presets::find_builtin(DEFAULT_PRESET).map(|p| p.settings).unwrap_or_default();

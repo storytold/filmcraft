@@ -352,6 +352,48 @@ fn link_media_dialog_relinks_moved_media() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The browser's Locate… (answered by reference, through the window's file intake) asks the Script-marks question like
+/// a native pick, and its confirmation relinks the clip keeping the marks.
+#[test]
+fn a_browser_locate_asks_the_script_marks_question() {
+    let root = tmp_dir("locate-script-marks");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let item = s.project.items.iter().find(|(_, i)| i.name == "Harbour.mov").map(|(id, _)| id.0).expect("Harbour.mov");
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "a line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(filmcraft_engine::project::ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item": script, "source": item, "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+    let other = root.join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    let replacement = other.join("Harbour.mov");
+    make_movie(&replacement, DemoScene::Dunes, 640, 360, 24);
+    let replacement = replacement.to_string_lossy().into_owned();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert!(d.dialog_id("linkMedia").is_some(), "Link Media is open");
+    let ctx = d.harness.ctx.clone();
+    let params = json!({"item": item, "force": true, "relinkOthers": false});
+    assert!(filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, replacement.clone()).is_ok());
+    d.frames(4);
+    let question = d.dialog_id("linkMedia.scriptMarks").expect("the Script-marks question");
+    d.ok("ui.dialog.confirm", json!({"dialog": question, "choice": "proceed"}));
+    d.frames(4);
+    let media = d.app().session.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).map(|m| m.media.clone());
+    assert_eq!(media, Some(MediaRef::File { path: replacement }), "the confirmed relink goes through");
+    let marks = d
+        .app()
+        .session
+        .project
+        .item(filmcraft_engine::project::ItemId(script))
+        .and_then(|i| i.as_script())
+        .and_then(|doc| doc.take(filmcraft_project::ScriptTakeId(take)))
+        .map_or(0, |t| t.marks.len());
+    assert_eq!(marks, 1, "the Script marks are kept");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn offline_badges_proxy_toggle_and_dialogs() {
     let root = tmp_dir("badges");
@@ -420,9 +462,42 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     assert_eq!(sizes_label(&mut d), placeholder, "an edit clears the estimate");
     d.click("pm.mode.collect");
     d.click("pm.calculate");
+    // The estimate counts proxies and preview files, so including them clears it too.
+    for option in ["pm.includeProxies", "pm.includePreviews"] {
+        assert_ne!(sizes_label(&mut d), placeholder);
+        d.click(option);
+        assert_eq!(sizes_label(&mut d), placeholder, "{option} clears the estimate");
+        d.click(option);
+        d.click("pm.calculate");
+    }
     d.snapshot("media-project-manager");
     d.click("pm.ok");
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().all(|dialog| dialog["key"] != "pm")));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Make Offline acts on the clips its dialog counted, not on what is selected when it is accepted.
+#[test]
+fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
+    let root = tmp_dir("make-offline");
+    let files = [root.join("A.mov"), root.join("B.mov")];
+    for file in &files {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [items[0]]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.makeOffline"}));
+    d.frames(3);
+    assert!(d.dialog_id("makeOffline").is_some(), "Make Offline is open");
+    d.exec("project.select", json!({"items": [items[1]]}));
+    d.click("makeOffline.ok");
+    let offline =
+        |d: &mut Driver, id: u64| d.app().session.project.item(filmcraft_engine::project::ItemId(id)).and_then(|i| i.as_media()).is_some_and(|m| m.offline);
+    assert!(offline(&mut d, items[0]), "the counted clip goes offline");
+    assert!(!offline(&mut d, items[1]), "the clip selected later stays online");
     let _ = std::fs::remove_dir_all(&root);
 }
 

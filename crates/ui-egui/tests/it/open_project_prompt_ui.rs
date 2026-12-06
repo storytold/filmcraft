@@ -371,6 +371,7 @@ fn save_is_blocked_while_a_save_as_pick_is_pending() {
     let saved = dir.join("saved.fcproj");
     d.answer(Picked::Saved { path: saved.clone(), file_type: None });
     assert!(saved.exists());
-    assert!(!d.prompt());
+    assert!(!d.prompt_keyed("closeProject"), "the Close Project prompt closes once saved");
+    assert_eq!(d.path(), None, "and the project closes");
     let _ = std::fs::remove_dir_all(&dir);
 }

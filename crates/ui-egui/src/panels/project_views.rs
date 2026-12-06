@@ -30,6 +30,8 @@ pub(crate) struct FilmBins<'a> {
     pub top: BinId,
     /// The search bins listed at the top of the Project panel's List view.
     pub search_bins: bool,
+    /// The cards say their clips' durations (the Freeform view's Show Durations; the other views always do).
+    pub durations: bool,
 }
 
 impl BinModel<ProjectKey> for FilmBins<'_> {
@@ -97,7 +99,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     }
                 }
                 let duration = source.duration();
-                item.duration = Some(duration_text(duration));
+                item.duration = self.durations.then(|| duration_text(duration));
                 if duration.0 > 0 {
                     let marks = match &source.kind {
                         ItemKind::Media(media) => (media.mark_in, media.mark_out),
@@ -481,6 +483,12 @@ pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
     ]
 }
 
+/// The rows of a search bin's context menu in the panel keyed `prefix`: a search bin lists its matches under its
+/// disclosure and opens nowhere else, and it is deleted as a search bin, not cleared as a bin of the project.
+pub(crate) fn search_bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
+    vec![row("project.deleteSearchBin", json!({"bin": bin}), "Delete Search Bin", format!("{prefix}.binMenu.deleteSearchBin"))]
+}
+
 /// The New Item rows, making their item in `bin` (`None`: the root).
 pub(crate) fn new_item_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
     crate::panels::project::NEW_ITEMS
@@ -501,7 +509,8 @@ pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
         row("file.newSearchBin", json!({}), "New Search Bin", k("newSearchBin")),
         row("edit.find", json!({}), "Find…", k("find")),
         row("clip.automateToSequence", json!({}), "Automate to Sequence…", k("automateToSequence")),
-        row("file.import", json!({}), "Import…", k("import")),
+        // a floating bin's own Import goes to that bin; the root's to the default
+        row("file.import", bin.map_or_else(|| json!({}), |bin| json!({"bin": bin})), "Import…", k("import")),
         Node::submenu(I18N.t(lang(), "New Item").to_string(), new_item_nodes(prefix, bin)).keyed(k("newItem")),
     ]
 }

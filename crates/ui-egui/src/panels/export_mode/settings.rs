@@ -466,6 +466,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
         f @ (Format::H264 | Format::Hevc | Format::Av1) => {
             // H.265 and AV1: hardware encoders only (one profile, level chosen by the encoder)
             let hevc = f != Format::H264;
+            let cqp_before = offers_hw_rate_control(s, seq_hdr);
             if hevc {
                 if f == Format::Av1 {
                     Field::new(tl!("Profile")).value(tl!("Main (8-bit)")).show(ui, |ui, _| {
@@ -515,11 +516,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
             }
-            // the hardware encoder declines 10-bit, all-intra and HDR H.264
-            let h264_declined_by_hw = !hevc && (s.h264_profile == H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr));
-            // constant QP and the hardware rate controls need a hardware encoder that takes these settings
-            let hw_rate_control =
-                (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format);
+            let hw_rate_control = offers_hw_rate_control(s, seq_hdr);
             Field::new(tl!("Bitrate Encoding")).show(ui, |ui, _| {
                 // a hardware encoder has one pass and no constant-quality mode: H.265 / AV1 offer neither
                 let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf, BitrateMode::Cqp];
@@ -688,6 +685,11 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     });
                 });
             }
+            // A change that takes constant QP away (hardware encoding off, High 10, all-intra) leaves a mode the
+            // export takes; a stored CQP the controls did not change stays.
+            if s.bitrate_mode == BitrateMode::Cqp && cqp_before && !offers_hw_rate_control(s, seq_hdr) {
+                s.bitrate_mode = BitrateMode::Vbr1Pass;
+            }
         }
         Format::ProRes => {
             Field::new(tl!("Profile")).show(ui, |ui, _| {
@@ -768,6 +770,14 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
     // a check box row of a form starts in the control column on its own
     Checkbox::new(Bind::bound(&mut s.render_at_max_depth)).label(tl!("Render at Maximum Depth")).automation_key("export.video.maxDepth").show(ui);
     Checkbox::new(Bind::bound(&mut s.max_render_quality)).label(tl!("Use Maximum Render Quality")).automation_key("export.video.maxQuality").show(ui);
+}
+
+/// Whether constant QP and the hardware rate controls are on offer: they need a hardware encoder that takes these
+/// settings, and the hardware encoder declines 10-bit, all-intra and HDR H.264.
+fn offers_hw_rate_control(s: &ExportSettings, seq_hdr: bool) -> bool {
+    let hevc = s.video_format() != Format::H264;
+    let h264_declined_by_hw = !hevc && (s.h264_profile == H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr));
+    (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format)
 }
 
 fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {

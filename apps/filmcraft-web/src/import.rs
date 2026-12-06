@@ -230,7 +230,17 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
             params = json!({});
         }
         params["path"] = json!(path);
-        let outcome = on_ui(move |w, _| w.app.session.execute(&command, params).map_err(|e| e.to_string())).await;
+        let outcome = on_ui(move |w, ctx| {
+            // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
+            if command == "media.relink" {
+                match filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path) {
+                    Ok(()) => return Ok(Value::Null),
+                    Err(back) => params = back,
+                }
+            }
+            w.app.session.execute(&command, params).map_err(|e| e.to_string())
+        })
+        .await;
         crate::post(move |w, _| match outcome {
             Ok(v) => {
                 if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {

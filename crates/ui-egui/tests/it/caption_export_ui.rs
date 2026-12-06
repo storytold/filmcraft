@@ -26,8 +26,12 @@ driver! {
 
 impl Driver {
     fn new(session: Session, save_to: std::path::PathBuf) -> Self {
+        Self::with_files(session, save_to, ScriptedFiles::held())
+    }
+
+    fn with_files(session: Session, save_to: std::path::PathBuf, files: ScriptedFiles) -> Self {
         let (tx, rx) = channel();
-        let files = Arc::new(ScriptedFiles::held());
+        let files = Arc::new(files);
         let host_files = files.clone();
         let typed = Arc::<Mutex<Option<String>>>::default();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
@@ -68,7 +72,11 @@ impl Driver {
 
 /// A sequence "Main Edit" with one caption at one second.
 fn session() -> Session {
-    let mut s = Session::default();
+    captioned(Session::default())
+}
+
+/// `s` with a sequence "Main Edit" holding one caption at one second.
+fn captioned(mut s: Session) -> Session {
     s.execute("file.newSequence", json!({"name": "Main Edit", "audio": 1, "video": 1})).unwrap();
     s.execute("captions.add", json!({"text": "Hello captions", "seconds": 1.0})).unwrap();
     s
@@ -181,4 +189,17 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.answer_save();
     assert!(read("missing.vtt").contains("Hello captions"), "{}", d.status());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn caption_export_in_the_browser_writes_where_the_web_host_downloads() {
+    let services = Arc::new(crate::support::MemoryServices::default());
+    let mut d = Driver::with_files(captioned(Session::new(services.clone())), std::path::PathBuf::new(), ScriptedFiles::held().in_browser());
+    d.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"format": "vtt"}}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "captionExport.ok"}));
+    d.frames(4);
+    assert!(d.files.requests().is_empty(), "no save panel is asked for a path");
+    let vtt = services.file("/exports/Main_Edit.vtt").map(String::from_utf8).and_then(Result::ok);
+    assert!(vtt.as_deref().is_some_and(|v| v.starts_with("WEBVTT")), "captions written: {vtt:?}; status {}", d.status());
 }
