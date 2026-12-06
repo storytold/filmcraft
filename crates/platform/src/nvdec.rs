@@ -81,10 +81,10 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
 }
 
 pub(crate) fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
-    if let Some(nal) = NalStreamInfo::from_entry(entry) {
+    if let Some(nal) = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry) {
         return nal.ok().map(StreamInfo::Nal);
     }
-    FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame)
+    filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame)
 }
 
 impl NvDecoder {
