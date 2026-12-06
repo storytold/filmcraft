@@ -12,6 +12,10 @@ workspace = true
 [dependencies]
 craft-jsonrpc = { workspace = true }
 craft-control-protocol = { workspace = true }
+# The open window through the ArtCraft Launcher's switch: the connection file, the switch and the shared live client.
+craft-control = { workspace = true, features = ["agents"] }
+# The control channel's challenge handshake, which the agent link's server speaks.
+craft-automation = { workspace = true }
 filmcraft-engine = { workspace = true }
 filmcraft-time = { workspace = true }
 serde = { workspace = true }
