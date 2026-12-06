@@ -999,14 +999,10 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
             // the same ramp up and down the tracks: dragging a clip past the top or bottom of its
             // own pane moves that pane's track slider (the video clips scroll the video slider,
             // audio clips theirs), so a drag can reach tracks that are off screen
-            if let Some(Drag::Move { clips, start_track, .. }) = app.tl.drag.clone() {
-                let video = clips
-                    .first()
-                    .and_then(|c| seq.find_item(*c).and_then(|(tid, _)| seq.track(tid)))
-                    .or_else(|| seq.track(start_track))
-                    .is_some_and(|t| t.kind == TrackKind::Video);
+            if let Some(Drag::Move { start_track, .. }) = app.tl.drag.clone() {
+                let video = drag_started_in_video_pane(seq, start_track);
                 let (top, bottom) =
-                    if video { (layout.content.min.y, layout.split_y) } else { (layout.split_y + super::DIVIDER_H, layout.content.max.y - super::MASTER_H) };
+                    if video { (layout.video_top, layout.split_y) } else { (layout.split_y + super::DIVIDER_H, layout.content.max.y - super::MASTER_H) };
                 // only past the pane's own edges (above it / below it), ramped over 24 pt
                 let up = ((top - p.y) / 24.0).clamp(0.0, 1.0);
                 let down = ((p.y - bottom) / 24.0).clamp(0.0, 1.0);
@@ -1035,6 +1031,10 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
 fn auto_scroll_zone_widths(content_width: f32) -> (f32, f32) {
     let scale = (content_width.max(0.0) / 120.0).min(1.0);
     (40.0 * scale, 80.0 * scale)
+}
+
+fn drag_started_in_video_pane(seq: &Sequence, start_track: TrackId) -> bool {
+    seq.track(start_track).is_some_and(|track| track.kind == TrackKind::Video)
 }
 
 /// Resolve the row or new track under a dragged clip, keeping it in its source track kind.
@@ -1785,10 +1785,20 @@ mod marquee_tests {
         }
     }
 
+    #[test]
+    fn vertical_auto_scroll_uses_the_drag_origin_track_kind() {
+        let mut project = filmcraft_project::Project::new("linked drag auto-scroll");
+        let id = project.new_sequence("Sequence", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let sequence = project.sequence(id).expect("the fixture sequence exists");
+
+        assert!(drag_started_in_video_pane(sequence, sequence.video_tracks[0].id));
+        assert!(!drag_started_in_video_pane(sequence, sequence.audio_tracks[0].id));
+    }
+
     fn layout(v_scroll: f32, a_scroll: f32) -> Layout {
         let content = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 600.0));
         let ruler = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 20.0));
-        Layout { content, ruler, rows: Vec::new(), pps: 100.0, scroll: 0.0, split_y: 300.0, v_scroll, a_scroll }
+        Layout { content, ruler, video_top: content.min.y, rows: Vec::new(), pps: 100.0, scroll: 0.0, split_y: 300.0, v_scroll, a_scroll }
     }
 
     /// #2978: V1 scrolled down under the audio tracks, behind A1. A box drawn on A1 takes A1's
