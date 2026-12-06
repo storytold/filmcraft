@@ -48,6 +48,28 @@ fn a_clean_view_change_does_not_write_a_recovery_snapshot() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+#[test]
+fn shutdown_sends_the_latest_view_inside_the_frame_throttle_window() {
+    let d = temp_dir("shutdown-view-throttle");
+    let mut s = demo();
+    start(&mut s, &d);
+    s.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
+
+    s.state.timeline_ui.inverted_controls = false;
+    s.view_changed();
+    s.sync_persistence();
+    s.persistence.as_mut().unwrap().flush().unwrap();
+    s.persistence.as_mut().unwrap().last_view_sent = Some(web_time::Instant::now());
+
+    s.state.timeline_ui.inverted_controls = true;
+    s.view_changed();
+    s.shutdown();
+
+    let candidates = autosave::scan_candidates(&d, None);
+    let candidate = candidates.first().expect("dirty session remains recoverable");
+    assert_eq!(candidate.meta.recovery_view.as_ref().map(|view| view.timeline_ui.inverted_controls), Some(true));
+    let _ = std::fs::remove_dir_all(d);
+}
 fn journaled(s: &mut Session) -> u64 {
     s.poll_persistence();
     s.persistence.as_ref().unwrap().status.journaled_revision
