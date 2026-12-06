@@ -8,7 +8,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
     D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
 };
-use windows::Win32::Media::MediaFoundation::{MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90};
+use windows::Win32::Media::MediaFoundation::{
+    MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP80, MFVideoFormat_VP90,
+};
 use windows::core::GUID;
 
 use super::gpu::SurfaceFormat;
@@ -168,7 +170,7 @@ impl Stream {
                     format,
                     attrs: Vec::new(),
                 },
-                FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP90, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
+                FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP80, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
             },
         }
     }
