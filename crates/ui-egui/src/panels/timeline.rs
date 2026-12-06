@@ -908,7 +908,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ctx.set_cursor_icon(CursorIcon::None);
     } else if app.tl.track_slider_point_cursor {
         craft_ui::runtime::cursor::request(
-            ctx,
+            &ctx,
             craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand),
             craft_behavior::CursorPriority::Part,
         );
