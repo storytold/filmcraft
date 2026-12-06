@@ -1633,3 +1633,45 @@ fn new_items_land_in_the_bin_of_the_panel_they_were_made_in() {
     let id = newest(&mut d);
     assert_eq!(parent(&mut d, id), Some(filmcraft_project::BinId(other)), "no bin: the shown one");
 }
+
+/// A bin window belongs to its project: opening another project, even one numbering a bin the same (the demo opened
+/// again), closes it rather than showing the new project's bin.
+#[test]
+fn a_bin_window_closes_when_its_project_is_replaced() {
+    let mut d = project_driver();
+    let (footage, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
+    d.frames(3);
+    let bin_panels = |d: &mut Driver| d.app().ui.dock.panels().into_iter().filter(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).count();
+    assert_eq!(bin_panels(&mut d), 1, "the premise: a bin window");
+    d.exec("file.openDemoProject", json!({}));
+    assert!(d.app().session.project.root.find_bin(filmcraft_project::BinId(footage)).is_some(), "the premise: the new project numbers a bin the same");
+    d.frames(3);
+    assert_eq!(bin_panels(&mut d), 0, "the window of the replaced project's bin closed");
+}
+
+/// Saved shortcuts to Move Selection and Extend Selection still move the Project selection through the shown items
+/// in display order.
+#[test]
+fn move_and_extend_selection_step_through_the_shown_items() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let (bin, items) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.wait_for(&format!("project.item.{}", items[0]));
+    let shown: Vec<u64> = {
+        let mut rects: Vec<(u64, f32)> = items.iter().map(|i| (*i, d.rect(&format!("project.item.{i}"))[1])).collect();
+        rects.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rects.into_iter().map(|(i, _)| i).collect()
+    };
+    assert!(shown.len() >= 3, "the premise: three items in Footage");
+    let selection = |d: &mut Driver| d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveHome"}));
+    assert_eq!(selection(&mut d), [shown[0]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveDown"}));
+    assert_eq!(selection(&mut d), [shown[1]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.extendDown"}));
+    assert_eq!(selection(&mut d), [shown[1], shown[2]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveEnd"}));
+    assert_eq!(selection(&mut d), [*shown.last().unwrap()]);
+}

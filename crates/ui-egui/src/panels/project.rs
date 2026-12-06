@@ -74,6 +74,8 @@ pub struct BinPanel {
     /// The bin the panel opened on; its breadcrumb and Up stop there.
     pub bin: u64,
     pub state: BinState<ProjectKey>,
+    /// The project the bin belongs to: another project (one opened over it) may number a bin of its own the same.
+    pub project: std::sync::Arc<()>,
 }
 
 /// Which Project panel a body draws: the main one, or a bin panel by its number.
@@ -418,17 +420,19 @@ fn open_tab(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64) 
 fn new_bin_panel(app: &mut FilmcraftApp, from: Panel, bin: u64) -> u32 {
     let mut state = BinState::default();
     state.settings = settings_of(app, from);
+    let project = app.session.project_instance.clone();
     let pp = &mut app.ui.project_panel;
     let n = pp.next_bin;
     pp.next_bin += 1;
-    pp.bins.insert(n, BinPanel { bin, state });
+    pp.bins.insert(n, BinPanel { bin, state, project });
     n
 }
 
-/// Whether the bin panel `n` has no bin to show any more (its bin was deleted, or it was never
-/// opened in this session): the dock closes it.
+/// Whether the bin panel `n` has no bin to show any more (its bin was deleted, its project was replaced, or it
+/// was never opened in this session): the dock closes it.
 pub(crate) fn bin_panel_gone(app: &FilmcraftApp, n: u32) -> bool {
-    valid_bin(app, app.ui.project_panel.bins.get(&n).map(|p| p.bin)).is_none()
+    let panel = app.ui.project_panel.bins.get(&n).filter(|p| std::sync::Arc::ptr_eq(&p.project, &app.session.project_instance));
+    valid_bin(app, panel.map(|p| p.bin)).is_none()
 }
 
 /// Items of a panel in display order (Select All while a search filters).
@@ -726,9 +730,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
 /// ("Bin: name") with its close button. Returns the panel of the shown tab.
 fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> Panel {
     let project = &app.session.project;
+    let instance = &app.session.project_instance;
     let pp = &mut app.ui.project_panel;
     let bins = &pp.bins;
-    pp.tabs.retain(|n| bins.get(n).is_some_and(|p| project.root.find_bin(BinId(p.bin)).is_some()));
+    pp.tabs.retain(|n| bins.get(n).is_some_and(|p| std::sync::Arc::ptr_eq(&p.project, instance) && project.root.find_bin(BinId(p.bin)).is_some()));
     if pp.tabs.is_empty() {
         pp.active_tab = None;
         return Panel::Main;
@@ -1256,8 +1261,55 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let Some(item) = params.get("item").and_then(Value::as_u64) else { return Some(Err("need `item`".into())) };
             crate::menus::invoke(app, ctx, "sequence.open", json!({"item": item})).and_then(|_| crate::menus::invoke(app, ctx, "sequence.settings", json!({})))
         }
+        "moveUp" | "moveDown" | "moveLeft" | "moveRight" | "moveHome" | "moveEnd" | "movePageUp" | "movePageDown" | "extendUp" | "extendDown"
+        | "extendLeft" | "extendRight" => move_selection(app, panel, op),
         _ => return None,
     })
+}
+
+/// Move Selection and Extend Selection (`projectPanel.move*`, `projectPanel.extend*`), which saved shortcuts may
+/// name: the selection steps through the shown panel's items in display order. In List view Up and Down step a row
+/// and Left and Right stay; in Icon and Freeform views every direction steps one card in reading order, as the bin
+/// reports no column count. A page is ten steps; Extend keeps the first selected item as the anchor.
+fn move_selection(app: &mut FilmcraftApp, panel: Panel, op: &str) -> Result<Value, String> {
+    const PAGE: isize = 10;
+    let items = visible_items(app, panel);
+    let Some(last_index) = items.len().checked_sub(1) else { return Ok(json!({"items": []})) };
+    let list = view_state(app, panel).is_none_or(|(view, ..)| view == BinView::List);
+    let across = if list { 0 } else { 1 };
+    let (step, extend): (Option<isize>, bool) = match op {
+        "moveUp" => (Some(-1), false),
+        "moveDown" => (Some(1), false),
+        "moveLeft" => (Some(-across), false),
+        "moveRight" => (Some(across), false),
+        "movePageUp" => (Some(-PAGE), false),
+        "movePageDown" => (Some(PAGE), false),
+        "extendUp" => (Some(-1), true),
+        "extendDown" => (Some(1), true),
+        "extendLeft" => (Some(-across), true),
+        "extendRight" => (Some(across), true),
+        _ => (None, false),
+    };
+    let selection = &app.session.state.project_selection;
+    let at = |id: Option<&ItemId>| id.and_then(|id| items.iter().position(|item| item == id));
+    let target = match (step, at(selection.last())) {
+        (None, _) if op == "moveHome" => 0,
+        (None, _) => last_index,
+        (Some(d), Some(i)) => i.saturating_add_signed(d).min(last_index),
+        (Some(d), None) if d < 0 => last_index,
+        (Some(_), None) => 0,
+    };
+    let chosen: Vec<ItemId> = if extend {
+        let anchor = at(selection.first()).unwrap_or(target);
+        let span = items.get(anchor.min(target)..=anchor.max(target)).unwrap_or_default();
+        // the anchor first and the moving end last
+        if target < anchor { span.iter().rev().copied().collect() } else { span.to_vec() }
+    } else {
+        items.get(target).copied().into_iter().collect()
+    };
+    let ids: Vec<u64> = chosen.iter().map(|item| item.0).collect();
+    app.session.execute("project.select", json!({"items": ids})).map_err(|e| e.to_string())?;
+    Ok(json!({"items": ids}))
 }
 
 /// I / O over a hover-scrubbed card set that item's In / Out at the hovered time; otherwise the
