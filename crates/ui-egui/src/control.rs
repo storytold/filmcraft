@@ -120,6 +120,11 @@ fn modifier_fields(p: &Value) -> Map<String, Value> {
 /// with automation key `key`.
 fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
     let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    rect_in(&tree, key)
+}
+
+/// The rect of the one node of `tree` keyed `key`.
+fn rect_in(tree: &craft::ui::runtime::egui::access::AccessTree, key: &str) -> Result<egui::Rect, String> {
     match tree.find_key(key).as_slice() {
         [one] => tree
             .bounds_of(*one)
@@ -774,6 +779,14 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     };
     #[cfg(target_arch = "wasm32")]
     let agents = Value::Null;
+    let mut ui = serde_json::to_value(&app.ui).unwrap_or(Value::Null);
+    // the text session's offsets go out as UTF-8 bytes, as `ui.set {gfxEdit}` takes them
+    if let Some((caret, anchor)) = crate::panels::graphics::session::control_offsets(app)
+        && let Some(edit) = ui.get_mut("gfx_edit").and_then(Value::as_object_mut)
+    {
+        edit.insert("caret".into(), json!(caret));
+        edit.insert("anchor".into(), json!(anchor));
+    }
     json!({
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
@@ -783,7 +796,7 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
         "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
         "agents": agents,
-        "ui": app.ui,
+        "ui": ui,
         "sourcePlayback": {"playing": app.source_playback.clock.playing, "audioClock": app.source_playback.clock.audio_clock, "playhead": app.session.state.source_playhead.0},
         "playback": {"playing": app.playback.playing, "speed": app.playback.speed, "loop": app.playback.looping, "audioClock": app.playback.audio_clock, "dropped": app.playback.meter.counts().1, "shown": app.playback.meter.counts().0, "preroll": app.playback.preroll.is_some()},
         "playhead": app.session.playhead().0,

@@ -656,3 +656,18 @@ fn shift_click_selects_several_layers_and_a_drag_moves_them_together() {
     assert!(moved(0).0 < -20.0 && near(moved(0), moved(2)), "{before:?} → {after:?}");
     assert_eq!(after[1], before[1]);
 }
+
+/// `ui.set {gfxEdit}` names the caret in UTF-8 bytes, as the control channel always has: after `é` (two bytes) a
+/// typed `X` goes between `é` and `A`, and `ui.inspect` reads the caret back in bytes.
+#[test]
+fn a_control_caret_is_a_byte_offset() {
+    let mut d = Driver::new();
+    let clip = new_text_layer(&mut d, None, "\u{e9}AB", 500.0);
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 2, "anchor": 2}}));
+    d.frames(3);
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["gfx_edit"]["caret"], json!(2));
+    d.ok("ui.type", json!({"text": "X"}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), vec!["\u{e9}XAB".to_owned()]);
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["gfx_edit"]["caret"], json!(3), "after X, in bytes");
+}
