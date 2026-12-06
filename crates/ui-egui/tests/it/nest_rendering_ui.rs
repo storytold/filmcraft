@@ -51,3 +51,17 @@ fn the_sound_clip_of_a_nest_gets_a_waveform_of_its_sequence() {
     let quiet = d.peaks_when(nested, |p| loudest(p) < 0.001);
     assert_eq!(quiet.len(), peaks.len());
 }
+
+/// The Source monitor's waveform of a sound clip arrives with the Timeline closed: the monitor
+/// builds and empties the peak queue itself rather than waiting for the Timeline to draw.
+#[test]
+fn the_source_waveform_arrives_with_the_timeline_closed() {
+    let mut d = Driver::demo();
+    let sound = d.app().session.project.items.values().find(|i| i.has_audio() && !i.has_video()).map(|i| i.id.0).expect("a sound clip in the demo");
+    d.ok("ui.menu.invoke", json!({"id": "window.closePanel", "params": {"panel": "Timeline"}}));
+    d.frames(2);
+    assert!(d.element("panel.Timeline").is_none(), "the Timeline is closed");
+    d.exec("source.open", json!({"item": sound}));
+    let peaks = d.peaks_when(sound, |p| !p.is_empty());
+    assert!(!peaks.is_empty());
+}
