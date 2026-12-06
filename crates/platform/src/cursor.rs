@@ -1,11 +1,11 @@
 //! The mouse position in screen pixels, for when the windowing layer has none.
 //!
-//! While files are dragged in from the OS file manager, winit on Windows delivers no cursor events
-//! (it only reports hovered and dropped files), so the UI cannot learn where a drop landed.
+//! While files are dragged in from the OS file manager, winit on Windows and macOS delivers no cursor
+//! events (it only reports hovered and dropped files), so the UI cannot learn where a drop landed.
 //!
-//! This is the one non-media OS call in this crate: `crates/platform` is the only crate allowed
-//! `unsafe` (AGENTS.md rule 13, `unsafe`, ADR 0001), so the single `GetCursorPos` call lives here rather than
-//! in the UI. It is read-only, has a safe `Option`-returning API, and every other platform (and a
+//! These are the only non-media OS calls in this crate: `crates/platform` is the only crate allowed
+//! `unsafe` (AGENTS.md rule 13, `unsafe`, ADR 0001), so the `GetCursorPos` call (Windows) and the Quartz
+//! `CGEventGetLocation` call (macOS) live here rather than in the UI. They are read-only, have a safe `Option`-returning API, and every other platform (and a
 //! failed call) falls back to the last pointer position egui saw. Drop it once winit reports the
 //! pointer position during an OS drag-and-drop.
 
@@ -68,7 +68,7 @@ pub fn cursor_screen_position() -> Option<(i32, i32)> {
 
 /// A Quartz global point rounded to whole points; `None` if either coordinate is non-finite. Out-of-range
 /// values saturate (`as` casts), and negative coordinates (displays left of or above the main one) are kept.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn quartz_point_to_px(x: f64, y: f64) -> Option<(i32, i32)> {
     (x.is_finite() && y.is_finite()).then_some((x.round() as i32, y.round() as i32))
 }
