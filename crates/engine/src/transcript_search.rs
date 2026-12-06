@@ -248,16 +248,4 @@ mod tests {
         let reopened: Project = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(search(&reopened, "hello world", 100, || true).unwrap().matches.len(), 3);
     }
-
-    #[test]
-    #[ignore = "manual bounded search throughput measurement"]
-    fn project_search_throughput() {
-        let (mut s, a, _) = session();
-        let transcript = Arc::make_mut(Arc::make_mut(&mut s.project).transcripts.get_mut(&a).unwrap());
-        transcript.words = (0..200_000).map(|i| filmcraft_project::Word::new("interview", Tick(i * 100), Tick(i * 100 + 90))).collect();
-        let start = web_time::Instant::now();
-        let r = search(&s.project, "unmatched phrase", 100, || true).unwrap();
-        eprintln!("search_words={} elapsed_ms={:.2}", r.scanned_words, start.elapsed().as_secs_f64() * 1000.0);
-        assert!(r.matches.is_empty());
-    }
 }

@@ -100,6 +100,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             .char_limit(1024)
             .desired_width(f32::INFINITY),
     );
+    // the hint is not a name: screen readers get the field's purpose
+    let response = crate::widgets::accessible_name(response, tl!("Search all source transcripts"));
     app.auto.add("text.search.query", response.rect, "Search all source transcripts");
     let busy = app.media_search.update(&app.session.project, &app.ui.project_transcript_query);
     if busy {
@@ -113,17 +115,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             child.label(tl!("Find spoken words in any transcribed source, including unused clips."));
         }
         Some(Err(error)) => {
-            child.colored_label(app.tokens.danger, error);
+            let r = child.colored_label(app.tokens.danger, error);
+            announce(&r);
         }
         Some(Ok(report)) => {
-            child.label(tlf!(
+            let r = child.label(tlf!(
                 "{count} results · {sources} transcribed · {missing} not transcribed",
                 count = report.matches.len(),
                 sources = report.transcribed_sources,
                 missing = report.untranscribed_sources
             ));
+            announce(&r);
             if report.incomplete {
-                child.label(tl!("Search limit reached. Refine your query."));
+                let r = child.label(tl!("Search limit reached. Refine your query."));
+                announce(&r);
             }
             let height = child.available_height().max(0.0);
             egui::ScrollArea::vertical().max_height(height).show_rows(&mut child, 66.0, report.matches.len(), |ui, rows| {
@@ -150,6 +155,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             Err(e) => app.ui.status = e.to_string(),
         }
     }
+}
+
+/// Results arrive while focus stays in the query field: screen readers announce them.
+fn announce(r: &egui::Response) {
+    r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
 }
 
 #[cfg(test)]
