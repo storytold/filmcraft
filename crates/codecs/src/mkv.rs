@@ -568,8 +568,13 @@ impl MkvSource {
                     }
                 }
                 let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
-                st.last_decoded = Some(i);
-                r.unwrap_or_default()
+                match r {
+                    Ok(samples) => {
+                        st.last_decoded = Some(i);
+                        samples
+                    }
+                    Err(_) => return Err(CodecError::Decode("failed to decode audio packet".into())),
+                }
             }
         };
         let p = Arc::new(decoded);
