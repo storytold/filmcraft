@@ -77,7 +77,12 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
         );
         rows.push(Param::new("breakoutToMono", tl!("Breakout to mono"), ParamKind::bool(false)).check_caption(""));
         // Production's rows stood 30 px apart.
-        ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows).row_gap(craft::ui::contract::Gap::Stack)
+        ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows)
+            .row_gap(craft::ui::contract::Gap::Stack)
+            // Production's captions stood at the row start, "Audio File Format:" and the rest left-aligned.
+            .env(|values| {
+                values.set(craft::ui::contract::CaptionAlign::Start);
+            })
     });
     command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title, sequence }))
 }
