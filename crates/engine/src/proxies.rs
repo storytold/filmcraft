@@ -368,7 +368,8 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     s.media_jobs.push(PendingJob { job: id, on_done, outputs, source_durations, started_from, epoch: s.document_epoch });
     if wait || cfg!(target_arch = "wasm32") {
         run();
-        poll(s);
+        let only = s.background_edits_held().then_some(id);
+        apply_finished_jobs(s, only);
     } else {
         std::thread::Builder::new().name("filmcraft-proxies".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
@@ -377,11 +378,16 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
 
 /// Apply the outputs of finished media jobs (attach proxies, switch to transcodes).
 pub fn poll(s: &mut Session) {
+    apply_finished_jobs(s, None);
+}
+
+fn apply_finished_jobs(s: &mut Session, only: Option<u64>) {
     use std::sync::atomic::Ordering;
     let finished: Vec<usize> = s
         .media_jobs
         .iter()
         .enumerate()
+        .filter(|(_, pj)| only.is_none_or(|job| pj.job == job))
         .filter(|(_, pj)| s.jobs.iter().find(|j| j.id == pj.job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)))
         .map(|(i, _)| i)
         .collect();

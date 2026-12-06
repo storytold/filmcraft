@@ -809,7 +809,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
             settings,
         ),
-        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true}"#, import),
+        c(
+            "mediaBrowser.import",
+            "Import",
+            r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true,"singleUndo":bool=false}"#,
+            |s, p| {
+                if bool_p(p, "singleUndo").unwrap_or(false) { s.edit_group("Import", |s| import(s, p)) } else { import(s, p) }
+            },
+        ),
         CommandSpec {
             id: "mediaBrowser.openInSource",
             label: "Open In Source Monitor",
