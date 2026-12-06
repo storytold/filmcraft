@@ -560,6 +560,7 @@ pub fn probe() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ffi::cudaVideoCodec_HEVC;
     use super::*;
     fn geometry() -> Geometry {
         Geometry { crop: (0, 0, 640, 360), bits: 8, color: filmcraft_color::ColorInfo::REC709, par: (1, 1) }

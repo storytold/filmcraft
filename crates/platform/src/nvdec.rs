@@ -171,55 +171,17 @@ impl VideoDecoder for NvDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_isobmff::{Av1Config, CodecConfig, SampleEntry, Vp9Config};
 
-    fn entry(codec: CodecConfig) -> SampleEntry {
-        SampleEntry { codec, width: 1920, height: 1080, pixel_aspect: None, colour: None, clean_aperture: None, hdr: None, alpha_mode: None }
+    fn frame(codec: FrameCodec, profile: u8, bits: u32, subsampling: (u8, u8)) -> StreamInfo {
+        StreamInfo::Frame(FrameStreamInfo::for_tests(codec, profile, bits, subsampling, (1920, 1080)))
     }
 
     #[test]
     fn sample_entries_select_vp9_and_av1_nvdec_codecs() {
-        let vp9_8 = entry(CodecConfig::Vp9(Vp9Config {
-            profile: 0,
-            level: 40,
-            bit_depth: 8,
-            chroma_subsampling: 0,
-            video_full_range: false,
-            colour_primaries: 1,
-            transfer_characteristics: 1,
-            matrix_coefficients: 1,
-        }));
-        let info = StreamInfo::from_entry(&vp9_8).unwrap().unwrap();
-        assert_eq!(select_codec(&info).unwrap().0, ffi::cudaVideoCodec_VP9);
-
-        let av1_10 = entry(CodecConfig::Av1(Av1Config {
-            seq_profile: 0,
-            seq_level_idx_0: 8,
-            seq_tier_0: false,
-            high_bitdepth: true,
-            twelve_bit: false,
-            monochrome: false,
-            chroma_subsampling_x: true,
-            chroma_subsampling_y: true,
-            chroma_sample_position: 0,
-            config_obus: Vec::new(),
-        }));
-        let info = StreamInfo::from_entry(&av1_10).unwrap().unwrap();
-        assert_eq!(select_codec(&info).unwrap().0, ffi::cudaVideoCodec_AV1);
-
-        let av1_high = entry(CodecConfig::Av1(Av1Config {
-            seq_profile: 1,
-            seq_level_idx_0: 8,
-            seq_tier_0: false,
-            high_bitdepth: false,
-            twelve_bit: false,
-            monochrome: false,
-            chroma_subsampling_x: false,
-            chroma_subsampling_y: false,
-            chroma_sample_position: 0,
-            config_obus: Vec::new(),
-        }));
-        let info = StreamInfo::from_entry(&av1_high).unwrap().unwrap();
-        assert!(select_codec(&info).is_err());
+        assert_eq!(select_codec(&frame(FrameCodec::Vp9, 0, 8, (1, 1))).unwrap().0, ffi::cudaVideoCodec_VP9);
+        assert_eq!(select_codec(&frame(FrameCodec::Vp9, 2, 10, (1, 1))).unwrap().0, ffi::cudaVideoCodec_VP9);
+        assert_eq!(select_codec(&frame(FrameCodec::Av1, 0, 8, (1, 1))).unwrap().0, ffi::cudaVideoCodec_AV1);
+        assert_eq!(select_codec(&frame(FrameCodec::Av1, 0, 10, (1, 1))).unwrap().0, ffi::cudaVideoCodec_AV1);
+        assert!(select_codec(&frame(FrameCodec::Av1, 1, 8, (0, 0))).is_err());
     }
 }
