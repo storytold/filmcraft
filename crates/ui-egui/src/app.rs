@@ -343,6 +343,7 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_command_inbox(ctx);
+        self.logic_os_events(ctx);
         self.advance_playback(ctx);
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
             self.advance_source_playback(ctx);
