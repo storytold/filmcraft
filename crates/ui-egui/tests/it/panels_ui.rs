@@ -37,6 +37,20 @@ impl Driver {
             .collect()
     }
 
+    /// The place of the icon of the row keyed `row`, as the last frame's pointer record has it: a
+    /// row's icon is a pointer part of the row, with no access node of its own (the row's name says
+    /// what it shows). `None` when the row shows no icon, or no single row has the key.
+    fn row_icon(&mut self, row: &str) -> Option<egui::Rect> {
+        let ctx = self.harness.ctx.clone();
+        let tree = craft::ui::runtime::windows::WindowHost::of(&ctx).access_tree_view(egui::ViewportId::ROOT)?;
+        let nodes = tree.find_key(row);
+        let [node] = nodes.as_slice() else { return None };
+        let icon = craft::ui::testing::pointer::part_rect_of_node(&ctx, (*node).into(), craft::behavior::PartKey::new("icon"))?;
+        let bounds = tree.bounds_of(*node)?;
+        assert!(bounds.contains_rect(icon), "{row}'s icon {icon:?} lies inside the row {bounds:?}");
+        Some(icon)
+    }
+
     fn label(&mut self, id: &str) -> String {
         let v = self.ok("ui.elements", json!({"prefix": id}));
         v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).and_then(|e| e["label"].as_str().map(str::to_string)).unwrap_or_default()
@@ -182,17 +196,17 @@ fn history_rows_show_the_command_icon() {
     d.frames(3);
     let (bin, marker) = (format!("history.row.{}", n0 + 1), format!("history.row.{}", n0 + 2));
     assert_eq!(d.label("history.row.0"), "Open");
-    assert!(!d.has("history.row.0.icon"), "the starting state is not an action");
-    assert!(d.has(&format!("{bin}.icon")), "an action row shows an icon");
-    assert!(d.has(&format!("{marker}.icon")), "an undone step keeps its icon");
+    assert!(d.row_icon("history.row.0").is_none(), "the starting state is not an action");
+    assert!(d.row_icon(&bin).is_some(), "an action row shows an icon");
+    assert!(d.row_icon(&marker).is_some(), "an undone step keeps its icon");
     assert!(!d.has(&format!("history.row.{}", n0 + 3)));
 
     d.click(&marker);
     assert_eq!(d.app().session.history.redo.len(), 0, "clicking the undone row redoes it");
-    assert!(d.has(&format!("{marker}.icon")));
+    assert!(d.row_icon(&marker).is_some());
     d.click(&bin);
     assert_eq!(d.app().session.history.redo.len(), 1);
-    assert!(d.has(&format!("{marker}.icon")), "the icon stays with its row through undo");
+    assert!(d.row_icon(&marker).is_some(), "the icon stays with its row through undo");
 }
 
 #[test]
