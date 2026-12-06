@@ -124,6 +124,9 @@ pub struct ProjectPanelUi {
     /// The bin selected in the panel (rename, Clear); the items' selection is the engine's.
     pub selected_bin: Option<u64>,
     pub hover: Option<Hover>,
+    /// The Project panel's zoom while a drag of its size slider holds it: the cards show it, and the preference is
+    /// written only when the drag commits.
+    pub zoom_drag: Option<f64>,
     /// The entry whose in-place rename the shown panel starts in its next pass.
     pub rename: Option<ProjectKey>,
     /// Reveal in Project: the item the Project panel scrolls into view in its next pass.
@@ -274,7 +277,7 @@ fn main_settings(app: &FilmcraftApp) -> BinSettings {
     let prefs = &app.session.prefs.project_panel;
     let mut settings = BinSettings::default();
     settings.view = bin_view(prefs.view.mode);
-    settings.zoom = f64::from(prefs.view.icon_size) / card_side();
+    settings.zoom = app.ui.project_panel.zoom_drag.unwrap_or_else(|| f64::from(prefs.view.icon_size) / card_side());
     settings.thumbnails = if prefs.thumbnails { ThumbSize::Medium } else { ThumbSize::None };
     settings.sort = sort_of(&prefs.view.sort);
     settings.icon_sort = sort_of(&prefs.view.icon_sort);
@@ -1015,11 +1018,16 @@ fn apply_events(
             BinEvent::View(view) if main => actions.push(("project.view.set".into(), json!({"view": view_mode(view)}))),
             // a drag's in-flight value is its gesture's: the preference is written once, when it
             // commits, and not at all when it is cancelled
-            BinEvent::Zoom(edit) if main => {
-                if let (None | Some(GesturePhase::Commit), Some(zoom)) = (edit.phase(), edit.value()) {
+            BinEvent::Zoom(edit) if main => match (edit.phase(), edit.value()) {
+                // the held drag shows its zoom in the next passes too, which read the settings again
+                (Some(GesturePhase::Begin | GesturePhase::Update), Some(zoom)) => app.ui.project_panel.zoom_drag = Some(*zoom),
+                (Some(GesturePhase::Cancel), _) => app.ui.project_panel.zoom_drag = None,
+                (None | Some(GesturePhase::Commit), Some(zoom)) => {
+                    app.ui.project_panel.zoom_drag = None;
                     actions.push(("project.view.set".into(), json!({"iconSize": zoom * card_side()})));
                 }
-            }
+                _ => {}
+            },
             BinEvent::Column(ColumnEvent::Resized { key, width, settled: true }) if main => {
                 actions.push(("project.columns.resize".into(), json!({"column": column_name(&key), "width": width})));
             }
