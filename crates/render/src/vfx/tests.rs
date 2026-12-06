@@ -1328,6 +1328,53 @@ mod pipeline {
     }
 
     #[test]
+    fn move_and_its_shutter_cover_both_transition_handles() {
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("move");
+        let mut map = SourceMap::default();
+        let white = add(&mut p, &mut map, GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, 64, 36, r, r.tick_of(120)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 36, frame_rate: r, ..Default::default() }, 1, 0, None);
+        let mut movement = inst("move");
+        set(&mut movement, "from", ParamValue::Vec2(Vec2::ZERO));
+        set(&mut movement, "to", ParamValue::Vec2(Vec2::new(48.0, 0.0)));
+        set(&mut movement, "easing", ParamValue::Choice(0));
+        setf(&mut movement, "motion_blur", 100.0);
+        place(&mut p, seq, 0, white, vec![movement]);
+        let id = p.sequence(seq).unwrap().video_tracks[0].items[0].id;
+        let render = |p: &Project, f| crate::render_clip(p, seq, id, r.tick_of(f), RenderOptions::default(), &map).unwrap();
+        let reference = [4, 8, 18, 30, 40, 44].map(|f| (f, render(&p, f)));
+        assert!(max_diff(&reference[0].1, &reference[1].1) > 0.5);
+
+        // Trim the middle clip to 12..36. The two dissolves show its original first and last
+        // twelve frames, so the moving edge and its blur should still match the full-length clip.
+        place(&mut p, seq, 0, white, vec![]);
+        place(&mut p, seq, 0, white, vec![]);
+        let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+        track.items[0].start = r.tick_of(12);
+        track.items[0].source_in = r.tick_of(12);
+        track.items[0].duration = r.tick_of(24);
+        track.items[1].duration = r.tick_of(12);
+        track.items[2].start = r.tick_of(36);
+        track.items[2].duration = r.tick_of(12);
+        for (from, to, start) in [(track.items[1].id, id, 0), (id, track.items[2].id, 24)] {
+            track.transitions.push(filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(100 + start as u64),
+                effect: inst("cross_dissolve"),
+                start: r.tick_of(start),
+                duration: r.tick_of(24),
+                from: Some(from),
+                to: Some(to),
+                align: Default::default(),
+                reverse: false,
+            });
+        }
+        track.sort();
+        for (f, expected) in reference {
+            assert!(max_diff(&render(&p, f), &expected) < 1e-4, "Move at frame {f}");
+        }
+    }
+
+    #[test]
     fn temporal_and_track_effects_render_through_the_sequence() {
         let mut p = Project::new("vfx");
         let mut map = SourceMap::default();

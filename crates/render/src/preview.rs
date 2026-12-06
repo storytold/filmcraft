@@ -39,7 +39,7 @@
 //! size and rate match the sequence. Green (a valid preview exists) is decided by the preview
 //! store, which knows which hashes have files.
 
-use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, TrackItem, TrackKind, Transition};
+use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, Track, TrackItem, TrackKind, Transition};
 use filmcraft_time::{FrameRate, Tick};
 use serde::Serialize;
 
@@ -166,7 +166,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             match l {
                 Layer::Item(ti, it) => {
                     h.json(&("item", ti));
-                    hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                    hash_video_item(&mut h, project, &seq.video_tracks[*ti], it, t, 0);
                     absolute |= prints_time(it);
                     clips.push(it.id);
                 }
@@ -180,7 +180,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     for side in [a, b] {
                         match side {
                             Some(it) => {
-                                hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                                hash_video_item(&mut h, project, &seq.video_tracks[*ti], it, t, 0);
                                 absolute |= prints_time(it);
                                 clips.push(it.id);
                             }
@@ -300,6 +300,21 @@ fn prints_time(it: &TrackItem) -> bool {
     it.effects.iter().any(|e| e.enabled && e.effect == "timecode")
 }
 
+fn hash_video_item(h: &mut Fnv128, project: &Project, track: &Track, it: &TrackItem, origin: Tick, depth: u32) {
+    // Duration-based motion uses both handles even in segments that don't contain a transition.
+    // Include the span for animated transforms too, so previews rendered with a frozen edge expire.
+    let preset = it.effects.iter().any(|e| e.enabled && crate::vfx::uses_clip_progress(&e.effect));
+    if preset || it.effects.iter().any(|e| e.enabled && matches!(e.effect.as_str(), "motion" | "transform") && e.is_animated()) {
+        let span = track.visible_item_range(it);
+        // Older previews held presets at their first frame on adjustment layers and in temporal
+        // effect samples, including on clips without a transition.
+        if preset || span != it.range() {
+            h.json(&("motion handles", span.start - it.start, span.duration));
+        }
+    }
+    hash_item(h, project, it, origin, TrackKind::Video, depth);
+}
+
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
 /// contributes only the tracks of that kind, so editing its picture keeps its sound's previews.
 fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
@@ -368,7 +383,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
             for (ti, tr) in s.video_tracks.iter().enumerate() {
                 h.json(&("track", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
-                    hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
+                    hash_video_item(h, project, tr, it, Tick::ZERO, depth + 1);
                 }
                 for x in &tr.transitions {
                     let mut xc = x.clone();

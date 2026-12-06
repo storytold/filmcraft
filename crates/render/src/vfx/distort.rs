@@ -4,7 +4,7 @@ use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
 use super::{
-    Affine, FxCtx, Image, Tick, Vec2, affine_warp, blend_simple, bv, chv, clip_progress, cv, ease, fbm, fv, lin, noise1, offv, over, place, pv, smoothstep,
+    Affine, FxCtx, Image, Tick, Vec2, affine_warp, blend_simple, bv, chv, cv, ease, fbm, fv, lin, motion_progress, noise1, offv, over, place, pv, smoothstep,
 };
 use crate::effects::{warp, warp_opt};
 
@@ -281,7 +281,8 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Grow / Shrink: scale animated across the clip from Scale From to Scale To.
 pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let p = ease(chv(e, "easing"), clip_progress(cx));
+    let (progress, _) = motion_progress(cx);
+    let p = ease(chv(e, "easing"), progress);
     let (a, b) = (fv(e, "from", cx) as f64, fv(e, "to", cx) as f64);
     let s = (a + (b - a) * p) / 100.0;
     let c = pv(e, "center", cx, img);
@@ -309,11 +310,10 @@ fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync)
 
 /// Move: the layer slides from Offset From to Offset To across the clip.
 pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let p = clip_progress(cx);
+    let (p, span) = motion_progress(cx);
     let kind = chv(e, "easing");
     let (a, b) = (offv(e, "from", cx), offv(e, "to", cx));
     let blur = fv(e, "motion_blur", cx) as f64 / 100.0;
-    let span = cx.env.map_or(0.0, |env| 1.0 / (env.frame_rate() * env.clip_seconds()).max(1.0));
     let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
     let n = if blur > 0.0 && span > 0.0 { 5 } else { 1 };
     motion_blurred(img, n, |im, k| {
@@ -324,7 +324,8 @@ pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Spin: rotates by Rotation Amount across the clip.
 pub fn spin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let p = ease(chv(e, "easing"), clip_progress(cx));
+    let (progress, _) = motion_progress(cx);
+    let p = ease(chv(e, "easing"), progress);
     let ang = fv(e, "amount", cx) as f64 * p;
     let s = fv(e, "scale", cx) as f64 / 100.0;
     let c = pv(e, "center", cx, img);

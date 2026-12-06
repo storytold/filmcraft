@@ -236,6 +236,10 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         return canvas;
     }
     let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
+    let adjust = |item: &TrackItem, below: &Image| {
+        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want: opts.scale, layer_size: (w, h), layer_to_output: Affine::IDENTITY, tc: &tc };
+        adjustment_layer(&env, below)
+    };
     for (ti, track) in seq.video_tracks.iter().enumerate() {
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
         if filmcraft_media::cancel::cancelled() {
@@ -246,19 +250,18 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         }
         // transition covering t?
         if let Some(tr) = track.transitions.iter().find(|tr| tr.range().contains(t)) {
-            let a = tr.from.and_then(|id| track.item(id)).filter(|i| i.enabled);
-            let b = tr.to.and_then(|id| track.item(id)).filter(|i| i.enabled);
+            let [a, b] = transitions::inputs(track, tr, seq.frame_rate(), t);
             // An adjustment layer has no picture of its own: in a transition it is the frame below
             // with its effects, so a dissolve fades the effects in or out.
             let layer = |i: &TrackItem, below: &Image| -> Option<(Image, Blend)> {
                 if is_adjustment(project, i) {
-                    return opts.effects.then(|| adjustment_layer(project, seq, i, t, opts, &tc, below));
+                    return opts.effects.then(|| adjust(i, below));
                 }
                 item_layer(project, seq, i, t, opts, sources, &tc).map(|(img, op, bl)| (with_opacity(img, op), bl))
             };
             let below = canvas.snapshot();
-            let la = a.and_then(|i| layer(i, &below));
-            let lb = b.and_then(|i| layer(i, &below));
+            let la = a.as_deref().and_then(|i| layer(i, &below));
+            let lb = b.as_deref().and_then(|i| layer(i, &below));
             // a fade from or to nothing keeps the one layer's blend mode (an adjustment layer in
             // Multiply ends the fade as it carries on); between two layers they mix normally
             let bl = match (&la, &lb) {
@@ -287,7 +290,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
                 continue;
             }
             let below = canvas.snapshot();
-            let (adj, bl) = adjustment_layer(project, seq, item, t, opts, &tc, &below);
+            let (adj, bl) = adjust(item, &below);
             if bl == Blend::Normal {
                 // The adjusted picture already replaces the original (see `adjustment_layer`).
                 canvas.set(adj);
@@ -343,7 +346,8 @@ fn is_adjustment(project: &Project, item: &TrackItem) -> bool {
 /// An adjustment layer as a layer over `below` (the composite of the tracks under it): `below`
 /// with the layer's effects, faded by its opacity and opacity masks and limited to its
 /// (Motion-transformed) frame, and the blend mode it mixes with.
-fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opts: RenderOptions, tc: &str, below: &Image) -> (Image, Blend) {
+fn adjustment_layer(env: &vfx::ItemEnv<'_>, below: &Image) -> (Image, Blend) {
+    let vfx::ItemEnv { project, seq, item, t, opts, tc, .. } = *env;
     let (w, h) = (below.w, below.h);
     let mt = item.effect_time_at(t);
     let mut adj = below.clone();
@@ -361,14 +365,17 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
     };
     let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
-        // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
-        // the `timecode` string
+        // Only the duration-based motion effects need the clip's timeline span. Burn-in uses
+        // the sequence timecode, and adjustment layers supply no source for frame-reading effects.
         match vfx::film_time_format(e) {
             Some(display) => {
                 let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
                 mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
             }
-            None => mask::apply_effect(&mut adj, e, &cx),
+            None => {
+                let env = vfx::uses_clip_progress(&e.effect).then_some(env as &dyn vfx::FxEnv);
+                mask::apply_effect(&mut adj, e, &effects::FxCtx { env, ..cx });
+            }
         }
     }
     let (op, bl) = opacity_blend(item, mt);

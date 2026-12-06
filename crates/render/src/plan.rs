@@ -413,8 +413,8 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
             // These dissolves are symmetric: Reverse (play B→A backwards) renders the same frames.
             let p = trn.progress(t) as f32;
-            let a = trn.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
-            let b = trn.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
+            let inputs = crate::transitions::inputs(tr, trn, seq.frame_rate(), t);
+            let [a, b] = inputs.each_ref().map(|item| item.as_deref());
             match trn.effect.effect.as_str() {
                 "push" => {
                     let mut inputs = [Vec::new(), Vec::new()];
