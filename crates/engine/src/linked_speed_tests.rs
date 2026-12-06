@@ -260,3 +260,32 @@ fn speed_with_ripple_and_marker_ripple_off_leaves_markers() {
     let at = |name: &str| q.markers.iter().find(|m| m.name == name).map(|m| m.start);
     assert_eq!((at("early"), at("late")), (Some(early), Some(late)), "both markers stay");
 }
+
+/// A split edit sped up with ripple: the sound runs 12 frames past its picture. The markers move
+/// from the earlier member end, the picture's, by the picture's change, as far as the next picture,
+/// whichever clip of the pair is picked. Picking the sound rippled the markers from the sound's
+/// end and left the markers over the next picture behind it.
+#[test]
+fn speed_up_with_ripple_on_a_split_edit_moves_markers_whichever_clip_is_picked() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let [_, (picture2, sound2), (picture3, sound3)] = three_clips(&mut s);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+        s.state.ripple_sequence_markers = true;
+        for n in [80, 100, 130] {
+            s.execute("markers.add", json!({"time": f(n).0, "name": format!("m{n}")})).unwrap();
+        }
+        let pick = if pick_sound { sound2 } else { picture2 };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        assert_eq!(range(&s, picture3).0, f(72), "the next picture moves back 24 frames");
+        let q = s.active_sequence().unwrap();
+        let marks: Vec<_> = q.markers.iter().map(|m| (m.name.as_str(), m.start)).collect();
+        assert_eq!(marks, [("m100", f(76)), ("m130", f(106))], "sound picked: {pick_sound}");
+    }
+}

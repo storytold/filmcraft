@@ -2485,11 +2485,13 @@ fn build() -> Vec<CommandSpec> {
                             return Err(edit::EditError::Locked.into());
                         }
                         // where the later material starts and how far it moves: set_speed_group ripples
-                        // from the first member's old end by the largest change in a member's length
+                        // the later clips by the greatest signed change in a member's length (on a
+                        // speed-up, the smallest shrink), so no member is overlapped
                         let lens = |q: &filmcraft_project::Sequence| -> Vec<Tick> {
                             unlocked.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.duration)).collect()
                         };
-                        let from = unlocked.first().and_then(|c| q.find_item(*c)).map(|(_, i)| i.end());
+                        // the earliest old end of a member, whichever clip of the pair was picked
+                        let from = unlocked.iter().filter_map(|c| q.find_item(*c)).map(|(_, i)| i.end()).min();
                         let before = lens(q);
                         edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
                         if ripple
