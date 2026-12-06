@@ -516,6 +516,53 @@ mod graph_drag_tests {
         assert_ne!(old.y, new.y);
         assert_eq!(after[1], second);
     }
+
+    /// A double-click on the empty value graph keys the parameter there; a scalar takes the pointer's value.
+    #[test]
+    fn a_double_click_on_the_value_graph_adds_a_keyframe() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let first = Keyframe::new(item.source_in + Tick(item.duration.0 / 4), ParamValue::Float(20.0));
+        let second = Keyframe::new(item.source_in + Tick(item.duration.0 * 3 / 4), ParamValue::Float(80.0));
+        let index = item.effects.iter().position(|effect| effect.effect == "motion").unwrap();
+        item.effects[index].params.insert("rotation".into(), Param { value: first.value.clone(), keyframes: vec![first, second] });
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let mut harness = ui_harness(vec2(800.0, 300.0), app, move |ui, app| {
+            let item = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+            let effect = &item.effects[index];
+            let definition = effect.def().unwrap().param("rotation").unwrap();
+            let format = TimeFormat::timecode(app.session.sequence_rate());
+            let range = TimeRange::new(item.start, Tick(item.duration.0.max(1)));
+            let view = TimeView::fit(range, ui.available_width(), 0.0);
+            TimelineView::new("Graph", Bind::given(view), format, range.end()).show(ui, |ui, _| {
+                let at = ParamAt { clip, it: &item, idx: index, e: effect, mask: None, pd: definition };
+                graphs::show(app, ui, Cell::DetailLane, at, false);
+            });
+        });
+        let ctx = harness.ctx.clone();
+        crate::framework::before_input(&ctx, harness.state_mut());
+        ctx.request_repaint();
+        harness.step();
+        let plot = harness.query_by(|node| node.author_id() == Some("effectControls.rotation.graph")).expect("the graph").rect();
+        // near the clip's start, away from both keys
+        let at = egui::pos2(plot.left() + plot.width() * 0.08, plot.center().y);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        // a click a pass, the passes inside the double-click delay
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true), press(false)], vec![press(true), press(false)], Vec::new()] {
+            harness.input_mut().events.extend(events);
+            let ctx = harness.ctx.clone();
+            crate::framework::before_input(&ctx, harness.state_mut());
+            ctx.request_repaint();
+            harness.step();
+        }
+        let item = harness.state().session.active_sequence().unwrap().find_item(clip).unwrap().1;
+        let keys = &item.effects[index].params["rotation"].keyframes;
+        assert_eq!(keys.len(), 3, "the double-click added a keyframe: {keys:?}");
+        assert!(keys[0].time < item.source_in + Tick(item.duration.0 / 4), "before the first key, where it was clicked");
+    }
 }
 
 #[cfg(test)]

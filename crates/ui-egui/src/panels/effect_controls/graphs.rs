@@ -1,7 +1,8 @@
 //! Inline value and velocity graphs for an effect parameter.
 
-use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphScale, HandleSide, KeyframeId};
+use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale, HandleSide, KeyframeId};
 use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::runtime::env::Env;
 use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
@@ -25,6 +26,22 @@ fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Ti
     params
 }
 
+/// The velocity between each two samples `secs` apart (in media order): a scalar's slope, or a point's speed. A
+/// reversed clip plays the samples backwards, so a scalar's slope flips sign on the timeline; a speed has no direction.
+fn velocities(vals: &[Vec<f64>], secs: f64, reverse: bool) -> Vec<f64> {
+    let direction = if reverse { -1.0 } else { 1.0 };
+    vals.windows(2)
+        .map(|w| {
+            let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return f64::NAN };
+            let d: Vec<f64> = a.iter().zip(b).map(|(a, b)| (b - a) / secs).collect();
+            match d.as_slice() {
+                [v] => v * direction,
+                _ => d.iter().map(|v| v * v).sum::<f64>().sqrt(),
+            }
+        })
+        .collect()
+}
+
 /// Fills one detail cell with the parameter's inline graph or its range labels.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: ParamAt<'_>, speed: bool) {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
@@ -41,16 +58,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let media = |f: f64| it.source_in + Tick((f * duration * rate) as i64);
     let vals: Vec<Vec<f64>> = (0..=n).map(|i| components(&param.value_at(media(i as f64 / n as f64)))).collect();
     let secs = (duration * rate / TICKS_PER_SECOND as f64 / n as f64).max(1e-9);
-    let velocity: Vec<f64> = vals
-        .windows(2)
-        .map(|w| {
-            let d: Vec<f64> = w[0].iter().zip(&w[1]).map(|(a, b)| (b - a) / secs).collect();
-            match d.as_slice() {
-                [v] => *v,
-                _ => d.iter().map(|v| v * v).sum::<f64>().sqrt(),
-            }
-        })
-        .collect();
+    let velocity = velocities(&vals, secs, it.reverse);
     let vmax = velocity.iter().filter(|v| v.is_finite()).fold(1e-6_f64, |a, v| a.max(v.abs())) * 1.15;
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
     range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
@@ -130,11 +138,16 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     if !app.ui.graph_ranges.contains_key(&range_key) {
         (range.low, range.high) = craft::timeline::ui::auto_range(&curves, range.mode);
     }
+    // read before the editor runs: its plot takes the clicks
+    let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
     let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
         .layout(GraphLayout::Inline)
         .automation_key(format!("effectControls.{}.graph", pd.id))
         .show(ui);
     app.ui.graph_ranges.insert(range_key, range);
+    if !speed {
+        insert_on_double_click(app, ui, double, &output.response, at, &curves, range);
+    }
     if let Some(change) = &output.selection {
         keys::select(app, change, &refs);
     }
@@ -182,5 +195,95 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         && let Some(i) = ids.iter().position(|key| *key == id)
     {
         keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);
+    }
+}
+
+/// A double-click on the value graph's empty plot adds a keyframe there, or sets the one at that frame: on a frame
+/// inside the clip, so the keyframe navigator reaches it. A point is one keyframe: the curve nearer the pointer takes
+/// the pointer's value, the other coordinate keeps the value sampled at that time.
+fn insert_on_double_click(
+    app: &mut FilmcraftApp,
+    ui: &egui::Ui,
+    double: Option<egui::Pos2>,
+    response: &egui::Response,
+    at: ParamAt<'_>,
+    curves: &[GraphCurve],
+    range: GraphRange,
+) {
+    let ParamAt { clip, it, idx, e, mask, pd } = at;
+    let plot = response.rect;
+    let Some(pos) = double else { return };
+    if !plot.contains(pos) || !ui.rect_contains_pointer(plot) {
+        return;
+    }
+    let Some(axis) = craft::timeline::ui::time_axis(&Env::of(ui).view()) else { return };
+    // The plot's value scale, as the inline graph draws it: its range widened to its curves.
+    let auto = craft::timeline::ui::auto_range(curves, range.mode);
+    let (low, high) = (range.low.min(auto.0), range.high.max(auto.1));
+    let span = (high - low).max(f64::EPSILON);
+    let height = f64::from(plot.height().max(f32::EPSILON));
+    let y_of = |v: f64| plot.bottom() - ((v - low) / span * height) as f32;
+    let v_of = |y: f32| low + f64::from(plot.bottom() - y) / height * span;
+    // A double-click on a key picks the key; only the empty plot adds one.
+    let reach = Env::of(ui).hit_reach();
+    if curves.iter().flat_map(|c| &c.keys).any(|k| (egui::pos2(axis.x_of(k.time, plot.left()), y_of(k.value)) - pos).length() <= reach) {
+        return;
+    }
+    let rate = app.session.sequence_rate();
+    let mut timeline = rate.snap_nearest(axis.tick_at(pos.x, plot.left())).max(it.start);
+    if timeline >= it.end() {
+        timeline = rate.snap((it.end() - Tick(1)).max(it.start));
+    }
+    let param = match mask {
+        Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
+        None => e.params.get(pd.id),
+    };
+    let Some(param) = param else { return };
+    // Sampled where the command stores the keyframe.
+    let mut sampled = components(&param.value_at(it.effect_time_at(timeline)));
+    let value = match sampled.len() {
+        0 | 1 => json!(v_of(pos.y)),
+        _ if sampled.iter().all(|v| v.is_finite()) => {
+            let nearest = sampled.iter().enumerate().min_by(|(_, a), (_, b)| (y_of(**a) - pos.y).abs().total_cmp(&(y_of(**b) - pos.y).abs())).map(|(i, _)| i);
+            if let Some(slot) = nearest.and_then(|i| sampled.get_mut(i)) {
+                *slot = v_of(pos.y);
+            }
+            json!(sampled)
+        }
+        // An automatic (NaN) coordinate has no JSON form: the keyframe takes the sampled point.
+        _ => {
+            if !param.keyframes.iter().any(|k| k.time == it.effect_time_at(timeline)) {
+                let mut body = json!({"clip": clip.0, "effect": idx, "param": pd.id, "time": timeline.0});
+                if let Some(mask) = mask {
+                    body["mask"] = json!(mask);
+                }
+                if let Err(error) = app.session.execute("effects.addKeyframe", body) {
+                    app.ui.status = error.to_string();
+                }
+            }
+            return;
+        }
+    };
+    // Insert or update: the value goes through `setParam`'s hard-range check.
+    let mut body = json!({"clip": clip.0, "effect": idx, "param": pd.id, "time": timeline.0, "value": value, "keyframe": true});
+    if let Some(mask) = mask {
+        body["mask"] = json!(mask);
+    }
+    if let Err(error) = app.session.execute("effects.setParam", body) {
+        app.ui.status = error.to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::velocities;
+
+    #[test]
+    fn a_reversed_clip_flips_a_scalars_velocity_and_keeps_a_speed() {
+        let rising = vec![vec![0.0], vec![10.0]];
+        assert_eq!(velocities(&rising, 1.0, false), vec![10.0]);
+        assert_eq!(velocities(&rising, 1.0, true), vec![-10.0], "played backwards, the value falls");
+        let point = vec![vec![0.0, 0.0], vec![3.0, 4.0]];
+        assert_eq!(velocities(&point, 1.0, true), vec![5.0], "a point's speed stays positive");
     }
 }
