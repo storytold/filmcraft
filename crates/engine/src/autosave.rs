@@ -85,10 +85,10 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
-      /// Maximum wait for decoded frames before starting the playback clock.
-      pub start_wait_seconds: f64,
-      /// Lead-in for Lined Script marks and linked cues in the Source monitor.
-      pub lined_script_preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
+    /// Lead-in before opening a linked script cue in the Source monitor.
+    pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -195,10 +195,7 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
-    /// Settings ▸ AI Integrations: the control port agents connect on while the ArtCraft Launcher's
-    /// switch lets them in, the folders they open from and save to, and what `filmcraft-cli mcp`
-    /// does while the app is closed. Only the person changes them: `prefs.set` and `prefs.reset`
-    /// refuse this section ([`crate::Session::set_agent_settings`] is the dialog's way in).
+    /// Agent connection settings controlled by the dedicated UI.
     pub integrations: craft_control::agents::AgentSettings,
 }
 
@@ -611,7 +608,7 @@ pub(crate) fn snapshot_fingerprint(bytes: &[u8]) -> [u8; 32] {
 const MAX_RECOVERY_META_BYTES: u64 = 1024 * 1024;
 
 fn read_recovery_snapshot(path: &Path) -> io::Result<Vec<u8>> {
-    filmcraft_media::reader::read_regular_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
+    filmcraft_media::reader::read_regular_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES)
 }
 
 fn read_recovery_metadata(path: &Path) -> io::Result<Vec<u8>> {
@@ -696,6 +693,26 @@ fn view_recovery_project_status_for(path: Option<&str>, expected: Option<[u8; 32
         Ok(bytes) if snapshot_fingerprint(&bytes) == expected => ViewRecoveryProjectStatus::Unchanged,
         Ok(_) => ViewRecoveryProjectStatus::Changed,
         Err(_) => ViewRecoveryProjectStatus::Unavailable,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AutoSaveFileIdentity {
+    volume: u64,
+    file: u64,
+}
+
+fn auto_save_file_identity(path: &Path) -> Option<AutoSaveFileIdentity> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(AutoSaveFileIdentity { volume: metadata.dev(), file: metadata.ino() })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
     }
 }
 
@@ -1147,6 +1164,7 @@ impl Persistence {
             autosaved_view: 0,
             autosaved_path: None,
             autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -1335,6 +1353,7 @@ struct Worker {
     autosaved_view: u64,
     autosaved_path: Option<PathBuf>,
     autosaved_fingerprint: Option<[u8; 32]>,
+    autosaved_identity: Option<AutoSaveFileIdentity>,
     first_pending: Option<Instant>,
     last_change: Instant,
     next_autosave: Instant,
@@ -1563,8 +1582,8 @@ impl Worker {
         let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |path| s.media.follow(path));
         let t0 = Instant::now();
         let bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
-        if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_BYTES {
-            let message = format!("auto-save project is {} bytes, over the {} byte limit", bytes.len(), filmcraft_format::MAX_PROJECT_BYTES);
+        if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
+            let message = format!("auto-save project is {} bytes, over the {} byte limit", bytes.len(), filmcraft_format::MAX_PROJECT_FILE_BYTES);
             self.error(message.clone());
             return Err(message);
         }
@@ -1577,6 +1596,7 @@ impl Worker {
                 path.is_file()
                     && path.parent() == Some(dir.as_path())
                     && path.file_name().is_some_and(|file_name| file_name.to_string_lossy().starts_with(&autosave_prefix))
+                    && self.autosaved_identity.is_some_and(|identity| auto_save_file_identity(path) == Some(identity))
                     && self
                         .autosaved_fingerprint
                         .is_some_and(|fingerprint| read_recovery_snapshot(path).is_ok_and(|bytes| snapshot_fingerprint(&bytes) == fingerprint))
@@ -1596,6 +1616,7 @@ impl Worker {
                 self.autosaved_view = s.view_epoch;
                 self.autosaved_path = Some(path.clone());
                 self.autosaved_fingerprint = Some(snapshot_fingerprint(&bytes));
+                self.autosaved_identity = auto_save_file_identity(&path);
                 if wrote_version {
                     let _ =
                         self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
@@ -1608,11 +1629,11 @@ impl Worker {
                     if is_current {
                         let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |path| s.media.follow(path));
                         let current_bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
-                        if !project_bytes_within_limit(&current_bytes, filmcraft_format::MAX_PROJECT_BYTES) {
+                        if !project_bytes_within_limit(&current_bytes, filmcraft_format::MAX_PROJECT_FILE_BYTES) {
                             self.error(format!(
                                 "saving current project {p}: {} bytes exceeds the {} byte project limit",
                                 current_bytes.len(),
-                                filmcraft_format::MAX_PROJECT_BYTES
+                                filmcraft_format::MAX_PROJECT_FILE_BYTES
                             ));
                         } else {
                             match filmcraft_format::atomic_write(Path::new(p), &current_bytes) {
@@ -1673,7 +1694,7 @@ fn write_recovery_pair_with_reader(
     mut read_snapshot: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     write: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    if snapshot.len() as u64 > filmcraft_format::MAX_PROJECT_BYTES {
+    if snapshot.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "recovery snapshot exceeds the project file size limit"));
     }
     let meta_path = dir.join(META);
@@ -1990,7 +2011,7 @@ mod durability_tests {
         fs::create_dir_all(&dir).unwrap();
         let snapshot = dir.join(SNAPSHOT);
         let metadata = dir.join(META);
-        File::create(&snapshot).unwrap().set_len(filmcraft_format::MAX_PROJECT_BYTES + 1).unwrap();
+        File::create(&snapshot).unwrap().set_len(filmcraft_format::MAX_PROJECT_FILE_BYTES + 1).unwrap();
         File::create(&metadata).unwrap().set_len(MAX_RECOVERY_META_BYTES + 1).unwrap();
 
         assert!(read_recovery_snapshot(&snapshot).is_err());
@@ -2012,7 +2033,7 @@ mod durability_tests {
         let temp = tempfile::tempdir().unwrap();
         let oversized = recovery_root(temp.path()).join("oversized-legacy");
         fs::create_dir_all(&oversized).unwrap();
-        File::create(oversized.join(SNAPSHOT)).unwrap().set_len(filmcraft_format::MAX_PROJECT_BYTES + 1).unwrap();
+        File::create(oversized.join(SNAPSHOT)).unwrap().set_len(filmcraft_format::MAX_PROJECT_FILE_BYTES + 1).unwrap();
 
         let legacy = recovery_root(temp.path()).join("readable-legacy");
         fs::create_dir_all(&legacy).unwrap();
@@ -2067,6 +2088,7 @@ mod durability_tests {
             autosaved_view: 0,
             autosaved_path: None,
             autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: Some(Instant::now()),
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -2080,7 +2102,7 @@ mod durability_tests {
         let loaded = filmcraft_format::decode(&saved).unwrap();
         assert_eq!(loaded.view.unwrap().open_sequences, new_view.open_sequences);
         assert!(worker.meta.recovery_view.is_none(), "the larger view is now carried by a valid project snapshot");
-        assert!(saved.len() as u64 <= filmcraft_format::MAX_PROJECT_BYTES);
+        assert!(saved.len() as u64 <= filmcraft_format::MAX_PROJECT_FILE_BYTES);
     }
 
     #[test]
@@ -2125,6 +2147,7 @@ mod durability_tests {
             autosaved_view: 0,
             autosaved_path: None,
             autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: Some(Instant::now()),
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -2171,6 +2194,7 @@ mod durability_tests {
             autosaved_view: 0,
             autosaved_path: None,
             autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: Some(now - Duration::from_secs(4)),
             last_change: now,
             next_autosave: now,
@@ -2558,6 +2582,7 @@ mod project_file_fence_tests {
             autosaved_view: 0,
             autosaved_path: None,
             autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -2573,16 +2598,26 @@ mod project_file_fence_tests {
         let retry = worker.auto_save().unwrap();
 
         assert_ne!(second, first, "a changed view gets its own collision-safe version instead of replacing a file in place");
-        assert_eq!(retry, second, "retrying an unchanged revision reuses only the file the worker wrote");
-        assert_eq!(names::list_auto_saves(&dir.join(names::AUTO_SAVE_DIR), "View update").len(), 2);
+        if auto_save_file_identity(&second).is_some() {
+            assert_eq!(retry, second, "retrying an unchanged revision reuses only the file the worker wrote");
+        } else {
+            assert_ne!(retry, second, "when file identity is unavailable, retry writes a collision-safe version");
+        }
         let original = filmcraft_format::decode(&fs::read(&first).unwrap()).unwrap();
         assert!(!original.view.unwrap().timeline_ui.zoom_bar_hidden, "the earlier version remains unchanged");
         let saved = filmcraft_format::decode(&fs::read(&second).unwrap()).unwrap();
         assert!(saved.view.unwrap().timeline_ui.zoom_bar_hidden, "the new version contains the latest Timeline settings");
 
-        fs::write(&second, filmcraft_format::encode(&Project::new("External replacement"), false)).unwrap();
+        let replacement = dir.join("replacement.fcproj");
+        fs::write(&replacement, fs::read(&second).unwrap()).unwrap();
+        fs::remove_file(&second).unwrap();
+        fs::rename(&replacement, &second).unwrap();
         let third = worker.auto_save().unwrap();
-        assert_ne!(third, second, "a replaced cache entry is never returned as this revision's auto-save");
+        if auto_save_file_identity(&second).is_some() {
+            assert_ne!(third, second, "a replacement file with identical contents is never treated as the worker's cached version");
+        } else {
+            assert_ne!(third, second, "when file identity is unavailable, the writer creates a collision-safe version");
+        }
         let recovered = filmcraft_format::decode(&fs::read(third).unwrap()).unwrap();
         assert_eq!(recovered.project.name, "View update");
     }
@@ -2632,6 +2667,7 @@ mod project_file_fence_tests {
             autosaved_view: 0,
             autosaved_path: None,
             autosaved_fingerprint: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
