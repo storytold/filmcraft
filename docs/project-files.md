@@ -96,8 +96,8 @@ Which released FilmCraft reads which schema. A release refuses a project written
 that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
 by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
 open it." They do not open part of the file. Older projects open and upgrade as before. The first
-save over an older project keeps the original next to it as a backup (see below), and FilmCraft
-0.21.0 can still open that backup.
+save over an older project keeps the original next to it as a backup (see below). The backup keeps
+the original's schema, so FilmCraft 0.21.0 can open it only when that schema is v19 or earlier.
 
 ### Migrations
 
@@ -332,7 +332,8 @@ write (two fsynced files).
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
-`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params.
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params on a project with
+unsaved changes; on a clean project it reverts without a prompt.
 
 ## Settings
 
