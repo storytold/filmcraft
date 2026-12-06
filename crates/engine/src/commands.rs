@@ -274,6 +274,10 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
     if key == "integrations" || key.starts_with("integrations.") {
         return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
     }
+    // The saved suite theme selection is the theme store's own copy, which only the interface writes.
+    if crate::settings::is_last_suite_key(key) {
+        return Err(bad(cmd, "the saved theme selection (`appearance.lastSuite`) is written only by the interface; choose a theme with View ▸ Appearance"));
+    }
     Ok(())
 }
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`

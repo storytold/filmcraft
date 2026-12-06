@@ -1301,6 +1301,29 @@ fn a_saved_suite_selection_round_trips_and_older_files_load() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Only the interface writes the saved suite theme selection: `prefs.set` refuses the slot and every
+/// key under it, whether the slot holds a selection or is still `null`.
+#[test]
+fn prefs_set_refuses_the_saved_suite_selection() {
+    let mut s = Session::default();
+    let refused = |s: &mut Session| {
+        for params in [
+            json!({"key": "appearance.lastSuite", "value": {"mode": "light"}}),
+            json!({"key": "appearance.lastSuite.mode", "value": "light"}),
+            json!({"values": {"appearance.lastSuite.suite": {"mode": "light"}}}),
+        ] {
+            assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        }
+    };
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, Value::Null, "a null slot stays null");
+    let accepted = json!({"suite": {"mode": "dark"}});
+    s.prefs.appearance.last_suite = accepted.clone();
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, accepted);
+    assert!(s.execute("prefs.set", json!({"key": "appearance.lastSuiteNote", "value": 1})).is_err(), "an unknown key is still unknown");
+}
+
 /// The agent settings (Settings ▸ AI Integrations) name the folders agents may use, so no command
 /// changes them: an agent could otherwise widen its own folders over `prefs.set` or put them back to
 /// the defaults with `prefs.reset`. The dialog saves them through `set_agent_settings`.
