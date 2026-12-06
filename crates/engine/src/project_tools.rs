@@ -98,7 +98,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Import from Media Browser",
             &["File"],
             Some("Cmd+Alt+I"),
-            r#"{"paths":[str]?,"imageSequence":bool?}"#,
+            r#"{"paths":[str]?,"imageSequence":bool?,"bin":binId?}"#,
             always,
             |s, p| {
                 // the Media Browser's selection unless `paths` are given
@@ -110,7 +110,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                     return Err(bad("file.importFromMediaBrowser", "select files in the Media Browser"));
                 }
                 let seq = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-                s.execute("file.import", json!({"paths": paths, "imageSequence": seq}))
+                s.execute("file.import", json!({"paths": paths, "imageSequence": seq, "bin": p.get("bin")}))
             },
         ),
         // File ▸ Import with "Image Sequence" checked (the UI asks for the first frame).

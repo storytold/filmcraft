@@ -129,6 +129,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
     uic!("script.playTake", "Play Lined Script Take", [], None),
@@ -208,7 +209,25 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
     if text_field_window(ctx).is_some() && edits_text(id) {
         return activate_native(app, ctx, id);
     }
+    if let Some(reply) = open_marker_at_playhead(app, id, &params) {
+        return Ok(reply);
+    }
     invoke_command(app, ctx, id, params)
+}
+
+/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
+/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
+/// always adds, so scripts and agents get the marker they ask for.
+fn open_marker_at_playhead(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Value> {
+    if id != "markers.add" {
+        return None;
+    }
+    let mut params = params.clone();
+    if params.get("target").is_none() && targets_source(app, &params) {
+        params.as_object_mut()?.insert("target".into(), json!("source"));
+    }
+    let marker = crate::panels::marker_properties::open_at_playhead(app, &params)?;
+    Some(json!({"dialog": "editMarker", "marker": marker}))
 }
 
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
@@ -282,11 +301,28 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if matches!(id, "source.insert" | "source.overwrite") && crate::panels::clip_mismatch::ask(app, id, &params) {
         return Ok(json!({"dialog": "clipMismatch"}));
     }
-    // New Item and File ▸ New make their item in the bin the Project panel shows (the dialogs of
-    // Sequence and Color Matte take it when they open); a `bin` of the caller wins, null included
-    // (the engine's root)
-    if matches!(id, "file.newAdjustmentLayer" | "file.newBarsAndTone" | "file.newBlackVideo" | "file.newCountingLeader" | "file.newTransparentVideo")
-        && params.get("bin").is_none()
+    // From a menu, a shortcut or `ui.menu.invoke`, a command without parameters opens the dialog
+    // that asks for them. From the control channel's `engine.execute` it does not (#1540): an agent
+    // can neither see nor close a dialog, so the engine command runs with what was given, and
+    // Sequence Settings… answers the settings it would have shown.
+    let menu = !app.engine_call;
+    if !menu && id == "sequence.settings" && (params.is_null() || params.as_object().is_some_and(|m| m.is_empty())) {
+        filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+        let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
+        return Ok(json!({"settings": seq["settings"]}));
+    }
+    // Create items and import from the Media Browser into the shown Project bin. An explicit
+    // `bin`, including null for the project root, takes precedence.
+    if matches!(
+        id,
+        "file.newAdjustmentLayer"
+            | "file.newBarsAndTone"
+            | "file.newBlackVideo"
+            | "file.newCountingLeader"
+            | "file.newTransparentVideo"
+            | "file.importFromMediaBrowser"
+            | "mediaBrowser.import"
+    ) && params.get("bin").is_none()
         && let Some(bin) = crate::panels::project::shown_bin(app)
         && let Some(object) = params.as_object_mut()
     {
@@ -868,6 +904,9 @@ pub fn activate_native(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) ->
         return Ok(graphic_text_command(app, ctx, id));
     }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
+        if let Some(reply) = open_marker_at_playhead(app, id, &json!({})) {
+            return Ok(reply);
+        }
         return invoke_command(app, ctx, id, json!({}));
     };
     // Retain main's immediate Select All for the root window, including Project search. Floating
@@ -1032,7 +1071,13 @@ fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<
         },
     };
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
-    Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
+    let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
+    if let Ok(value) = &result
+        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+    {
+        app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    }
+    Some(result)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image
@@ -1814,7 +1859,7 @@ mod tests {
             let id = format!("window.workspace.{}", crate::dock::slug(name));
             assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
-        assert!(!ws.iter().any(|it| it.id == "window.workspace.script"));
+        assert!(ws.iter().any(|it| it.id == "window.workspace.linedscript" && it.label == "Lined Script"));
         assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
