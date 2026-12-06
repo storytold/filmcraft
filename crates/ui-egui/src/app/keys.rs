@@ -4,6 +4,13 @@ impl FilmcraftApp {
     /// Per-pass shortcut handling: reset the pasted image, rebuild bindings only when the shortcut revision or workspace set changes, and leave unmodified keys
     /// to a focused text field.
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        panels::timeline::reconcile_controls_capture(self, ctx);
+        // Controls capture owns the whole input pass. Record its input and remove it before any
+        // editor panel can interpret the same key or pointer gesture as an editing command.
+        if panels::timeline::controls_listening(ctx) {
+            panels::timeline::capture_controls(self, ctx);
+            return;
+        }
         // A paste image payload belongs to the paste event in this pass only.
         self.pasted_image = None;
         let workspaces = (dock::names(&self.workspaces), self.ui.workspace.clone());
@@ -65,11 +72,12 @@ impl FilmcraftApp {
             return;
         }
         // A focused text field takes every unmodified key, including the ones our shortest
-        // shortcuts use, so an input method can compose there (Vietnamese Telex, Korean, …; #243).
+        // shortcuts use, so an input method can compose there (Vietnamese Telex, Korean, â€¦; #243).
         // `egui_wants_keyboard_input` above is not enough: it is read before this pass lays the UI
         // out, so it still reports the previous pass, and it is true for any focused widget, which
         // would leave the editor without its single-key tool shortcuts while a slider has focus.
         let text_focused = ctx.text_edit_focused();
+        panels::timeline::route_slider_shortcut(self, ctx);
         // read before `input_mut`: the plugin lock must not be taken inside the input lock
         let label_selected = ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
         // Esc cancels a dynamic trim in progress
@@ -134,7 +142,7 @@ impl FilmcraftApp {
         candidates.sort_by_key(|b| std::cmp::Reverse(menus::specificity(b.0)));
         for (m, k, id, _) in candidates {
             // With a text field focused, an unmodified key belongs to the field (and to the input
-            // method composing in it), not to a tool shortcut: `J`, `Z`, `R`, `A`… are the keys
+            // method composing in it), not to a tool shortcut: `J`, `Z`, `R`, `A`â€¦ are the keys
             // Vietnamese Telex combines into diacritics (#243). Chords with a modifier stay:
             // Ctrl+S and friends are not something a text field or an IME consumes.
             if lets_text_field_keep(*m, text_focused) {
@@ -262,7 +270,7 @@ fn repeats_when_held(id: &str) -> bool {
 
 /// Like `InputState::consume_key`, but the held modifiers must be exactly the chord's
 /// (`menus::chord_held`): egui's `consume_key` ignores extra modifiers, so Ctrl+Alt+Cmd+N ran
-/// File ▸ New ▸ Project (Cmd+Alt+N). Every press of the chord is consumed; it fires on key repeats
+/// File â–¸ New â–¸ Project (Cmd+Alt+N). Every press of the chord is consumed; it fires on key repeats
 /// too when `repeats`, else only on a fresh press, and the repeats are still consumed so they
 /// can't reach a less specific binding.
 fn consume_chord(i: &mut egui::InputState, modifiers: egui::Modifiers, key: egui::Key, repeats: bool) -> bool {
@@ -280,7 +288,7 @@ fn consume_chord(i: &mut egui::InputState, modifiers: egui::Modifiers, key: egui
 /// Whether a shortcut chord must be left alone because a text field is focused.
 ///
 /// A focused text field owns every unmodified key: an input method composes there from plain
-/// letters (Vietnamese Telex builds `á` from `a` + `s`, `ả` from `a` + `r`, `ạ` from `a` + `j`),
+/// letters (Vietnamese Telex builds `Ã¡` from `a` + `s`, `áº£` from `a` + `r`, `áº¡` from `a` + `j`),
 /// and our single-key tool shortcuts would swallow them before the field sees them (#243). Chords
 /// with a modifier are not what a text field or an IME consumes, so they keep working.
 fn lets_text_field_keep(modifiers: egui::Modifiers, text_focused: bool) -> bool {
@@ -351,8 +359,8 @@ mod text_focus_shortcut_tests {
     use super::lets_text_field_keep;
     use egui::{Key, Modifiers};
 
-    /// Vietnamese Telex composes diacritics from unmodified letters (`a` + `s` → `á`, `a` + `r` →
-    /// `ả`, `a` + `j` → `ạ`), and the editor binds `J`, `Z`, `R`, `A`, `C`, `T`, `K`, `L`, `B`, `N`,
+    /// Vietnamese Telex composes diacritics from unmodified letters (`a` + `s` â†’ `Ã¡`, `a` + `r` â†’
+    /// `áº£`, `a` + `j` â†’ `áº¡`), and the editor binds `J`, `Z`, `R`, `A`, `C`, `T`, `K`, `L`, `B`, `N`,
     /// `P`, `V`, `Y`, `U`, `H` as single-key tool shortcuts. While a text field is focused those
     /// keys must reach the field, or no diacritic can ever be typed (#243).
     #[test]
@@ -452,7 +460,7 @@ mod exact_modifier_tests {
         app.match_shortcuts(&mut input, false, false, false)
     }
 
-    /// The bug: on a Mac, Ctrl+Opt+Cmd+N ran File ▸ New ▸ Project (Cmd+Opt+N) and its "discard
+    /// The bug: on a Mac, Ctrl+Opt+Cmd+N ran File â–¸ New â–¸ Project (Cmd+Opt+N) and its "discard
     /// the open project" path, because egui ignores an extra Control when matching a Cmd chord.
     /// The native menu bar matches key equivalents exactly, so the press reached these bindings.
     #[test]

@@ -1,6 +1,6 @@
-//! Headless UI tests of the Edit / Clip / File menu dialogs (M3.10): Paste Attributes, Make
-//! Subclip, Frame Hold Options, Modify ▸ Audio Channels, the Close Project prompt, and nested
-//! menus (Clip ▸ Video Options ▸ Time Interpolation).
+﻿//! Headless UI tests of the Edit / Clip / File menu dialogs (M3.10): Paste Attributes, Make
+//! Subclip, Frame Hold Options, Modify Ã¢â€“Â¸ Audio Channels, the Close Project prompt, and nested
+//! menus (Clip Ã¢â€“Â¸ Video Options Ã¢â€“Â¸ Time Interpolation).
 
 use std::sync::mpsc::channel;
 
@@ -165,7 +165,7 @@ fn make_subclip_frame_hold_and_audio_channel_dialogs() {
     let ItemKind::Subclip { range, .. } = sub.kind else { panic!() };
     assert_eq!(range.duration, filmcraft_time::FrameRate::FPS_23_976.tick_of(24));
 
-    // Frame Hold Options on the selected clip: Hold On ▸ Playhead
+    // Frame Hold Options on the selected clip: Hold On Ã¢â€“Â¸ Playhead
     let c = d.v1(1);
     d.exec("timeline.select", json!({"clips": [c.id.0]}));
     d.exec("playhead.set", json!({"time": (c.start + filmcraft_time::FrameRate::FPS_23_976.tick_of(5)).0}));
@@ -179,7 +179,7 @@ fn make_subclip_frame_hold_and_audio_channel_dialogs() {
     assert_eq!(got.frame_hold, Some(c.source_in + filmcraft_time::FrameRate::FPS_23_976.tick_of(5)));
     assert!(got.hold_filters);
 
-    // Modify ▸ Audio Channels (Shift+G) on a project item: Mono makes one clip per channel
+    // Modify Ã¢â€“Â¸ Audio Channels (Shift+G) on a project item: Mono makes one clip per channel
     d.exec("project.select", json!({"items": [ocean]}));
     d.menu("clip.audioChannels");
     assert!(d.has("audioChannels.clip.0.ch.1"));
@@ -217,6 +217,22 @@ fn close_project_prompt_and_nested_menus() {
 }
 
 #[test]
+fn close_project_prompt_remains_above_the_timeline_settings_menu() {
+    let mut d = Driver::demo();
+    d.edit();
+    d.app().tl.track_slider_settings_pos = Some(egui::pos2(670.0, 280.0));
+    d.frames(3);
+    assert!(d.has("timeline.trackSlider.settings.controls"));
+
+    assert_eq!(d.menu("file.closeProject")["dialog"], "closeProject");
+    d.frames(2);
+    assert!(d.has("closeProject.cancel"));
+    d.click("closeProject.cancel");
+    assert!(d.app().ui.clip_dialog.is_none(), "the dialog above the settings menu receives the click");
+    assert!(!d.app().session.project.items.is_empty(), "the project remains open after cancel");
+}
+
+#[test]
 fn subclip_in_the_source_monitor_and_project_menu() {
     let mut d = Driver::demo();
     let r24 = filmcraft_time::FrameRate::FPS_23_976;
@@ -236,7 +252,7 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     d.ok("ui.click", json!({"x": x + 1.0, "y": y + h / 2.0}));
     d.frames(3);
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(24));
-    // Project panel ▸ right-click ▸ Edit Subclip… opens the dialog; Convert to Master Clip converts
+    // Project panel Ã¢â€“Â¸ right-click Ã¢â€“Â¸ Edit SubclipÃ¢â‚¬Â¦ opens the dialog; Convert to Master Clip converts
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.exec("project.view.set", json!({"view": "list"}));
     d.exec("project.select", json!({"items": [sub]}));
@@ -283,7 +299,7 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     }
 }
 
-/// #201: the clip's right-click Speed/Duration… opens the dialog instead of applying 50%; OK
+/// #201: the clip's right-click Speed/DurationÃ¢â‚¬Â¦ opens the dialog instead of applying 50%; OK
 /// applies the speed typed there, Cancel leaves the clip alone.
 #[test]
 fn speed_duration_from_the_clip_menu_opens_the_dialog() {
@@ -313,7 +329,7 @@ fn speed_duration_from_the_clip_menu_opens_the_dialog() {
     assert_eq!(got.time_interpolation, filmcraft_project::TimeInterpolation::FrameBlending);
 }
 
-/// The Properties panel's speed footer opens Clip ▸ Speed/Duration… on click instead of doing
+/// The Properties panel's speed footer opens Clip Ã¢â€“Â¸ Speed/DurationÃ¢â‚¬Â¦ on click instead of doing
 /// nothing; Cancel leaves the clip alone.
 #[test]
 fn the_properties_speed_button_opens_the_speed_dialog() {
@@ -361,7 +377,7 @@ fn speed_duration_reopens_with_the_clips_reverse_state() {
 }
 
 /// #786: the clip's right-click Label menu lists the labels by the user's names (with their
-/// colours, as Edit ▸ Label does) and each choice labels the clip.
+/// colours, as Edit Ã¢â€“Â¸ Label does) and each choice labels the clip.
 #[test]
 fn the_clip_menu_label_choices_use_the_user_names() {
     let mut d = Driver::demo();
@@ -378,7 +394,7 @@ fn the_clip_menu_label_choices_use_the_user_names() {
     assert_eq!(d.v1(0).label, Label::Iris);
 }
 
-/// #1018: Scene Edit Detection… is in the clip's right-click menu and opens its dialog.
+/// #1018: Scene Edit DetectionÃ¢â‚¬Â¦ is in the clip's right-click menu and opens its dialog.
 #[test]
 fn scene_edit_detection_from_the_clip_menu_opens_the_dialog() {
     let mut d = Driver::demo();
@@ -595,7 +611,7 @@ fn clip_context_menu_adds_a_marker_at_the_playhead_with_one_undo() {
     }
 }
 
-/// #1885: Project panel ▸ right-click one of several selected clips ▸ Proxy ▸ Create Proxies…
+/// #1885: Project panel Ã¢â€“Â¸ right-click one of several selected clips Ã¢â€“Â¸ Proxy Ã¢â€“Â¸ Create ProxiesÃ¢â‚¬Â¦
 /// makes proxies for all of them, as in Premiere; a clip right-clicked outside the selection gets
 /// one for itself only.
 #[test]
@@ -616,7 +632,7 @@ fn create_proxies_from_the_item_menu_takes_the_whole_selection() {
         d.click("project.itemMenu.proxy");
         d.click("project.itemMenu.proxy.create");
         let draft = d.app().ui.create_proxies.take().map(|p| p.items);
-        draft.unwrap_or_else(|| panic!("Create Proxies… did not open its dialog"))
+        draft.unwrap_or_else(|| panic!("Create ProxiesÃ¢â‚¬Â¦ did not open its dialog"))
     };
     // right-click the second of the two selected clips: both get a proxy
     assert_eq!(create_from(&mut d, items[1]), vec![items[0], items[1]]);
@@ -625,7 +641,7 @@ fn create_proxies_from_the_item_menu_takes_the_whole_selection() {
     assert_eq!(create_from(&mut d, items[2]), vec![items[2]]);
 }
 
-/// File ▸ Close All Projects with unsaved changes refused ("save it first, or pass force"); like
+/// File Ã¢â€“Â¸ Close All Projects with unsaved changes refused ("save it first, or pass force"); like
 /// Close Project, it asks Save / Don't Save / Cancel, and closes right away when nothing is unsaved.
 #[test]
 fn close_all_projects_asks_to_save() {
@@ -642,14 +658,14 @@ fn close_all_projects_asks_to_save() {
     // nothing unsaved: no question
     d.exec("file.openDemoProject", json!({}));
     let path = std::env::temp_dir().join(format!("fc-close-all-{}.fcproj", std::process::id()));
-    d.exec("file.saveAs", json!({"path": path.to_string_lossy()}));
+    d.ok("ui.menu.invoke", json!({"id": "file.saveAs", "params": {"path": path.to_string_lossy()}}));
     assert!(!d.app().session.is_dirty());
     d.menu("file.closeAllProjects");
     let _ = std::fs::remove_file(&path);
     assert!(d.app().ui.clip_dialog.is_none());
     assert!(d.app().session.project.items.is_empty(), "closed at once");
 }
-/// Clip ▸ Rename… asked for nothing and failed with "need `name`": it opens a Rename dialog with
+/// Clip Ã¢â€“Â¸ RenameÃ¢â‚¬Â¦ asked for nothing and failed with "need `name`": it opens a Rename dialog with
 /// the selected clip's name (its linked partner is renamed with it), or the selected Project item's
 /// when the Project panel has focus, and says what to select when nothing is.
 #[test]
@@ -789,9 +805,9 @@ impl Driver {
     }
 }
 
-/// #3843: a project file dropped on the window opens, as File ▸ Open does, instead of being
+/// #3843: a project file dropped on the window opens, as File Ã¢â€“Â¸ Open does, instead of being
 /// imported (which did nothing). With unsaved changes Save / Don't Save / Cancel is asked first,
-/// as it now is for File ▸ Open and Open Recent too.
+/// as it now is for File Ã¢â€“Â¸ Open and Open Recent too.
 #[test]
 fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -849,14 +865,14 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     assert!(d.app().session.is_dirty(), "its changes are kept");
     assert!(d.app().ui.status.contains("broken.fcproj"), "the reason is shown: {}", d.app().ui.status);
 
-    // Open Recent and File ▸ Open ask the same question
+    // Open Recent and File Ã¢â€“Â¸ Open ask the same question
     assert_eq!(d.menu("file.openRecent.1")["dialog"], "openProject");
     d.click("openProject.cancel");
     assert_eq!(d.path().as_deref(), Some(a_path.as_str()));
     let picked = b.to_string_lossy().into_owned();
     d.app().hooks.pick_open_project = Some(Box::new(move || Some(picked.clone())));
     d.menu("file.open");
-    assert!(d.has("openProject.dontSave"), "File ▸ Open asks too");
+    assert!(d.has("openProject.dontSave"), "File Ã¢â€“Â¸ Open asks too");
     d.click("openProject.dontSave");
     assert!(d.path().is_some_and(|p| p.ends_with("B.FCPROJ")));
 }
