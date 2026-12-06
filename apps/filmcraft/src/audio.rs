@@ -469,8 +469,13 @@ impl AudioOut for CpalOut {
         let h = host(&self.hw.device_class);
         let outputs = h.output_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
         let inputs = h.input_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
-        let output_channels =
-            output_device(&h, &self.hw.default_output, &self.fallback).and_then(|c| self.config(&c.device).ok()).map(|cfg| cfg.channels()).unwrap_or(0);
+        let output_channels = output_device(&h, &self.hw.default_output, &self.fallback).map_or(0, |c| match self.config(&c.device) {
+            Ok(cfg) => cfg.channels(),
+            Err(e) => {
+                log::debug!("output device configuration unavailable: {e}");
+                0
+            }
+        });
         AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels }
     }
     fn configure(&mut self, hw: &AudioHardwarePrefs, document_rate: Option<u32>) {
@@ -633,9 +638,13 @@ fn run_scrub<S>(
 /// The rate the scrub grain is mixed at: the device's configuration, without opening a stream.
 fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
     let host = host(&hw.device_class);
-    output_device(&host, &hw.default_output, &Mutex::new(None))
-        .and_then(|c| stream_config(hw, document_rate, &c.device).ok())
-        .map_or(48_000, |c| c.sample_rate().0)
+    output_device(&host, &hw.default_output, &Mutex::new(None)).map_or(48_000, |c| match stream_config(hw, document_rate, &c.device) {
+        Ok(cfg) => cfg.sample_rate().0,
+        Err(e) => {
+            log::debug!("scrub stream configuration unavailable: {e}");
+            48_000
+        }
+    })
 }
 
 fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
