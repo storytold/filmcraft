@@ -456,6 +456,38 @@ fn a_dragged_lumetri_curve_point_undoes_and_redoes() {
     assert_eq!(curve(&mut d), edited, "one Cmd+Z undoes the second drag only");
 }
 
+/// Dragging one curve point keeps the stored coordinates of the points the drag left alone, finer than the graph's
+/// whole levels.
+#[test]
+fn a_curve_drag_keeps_the_untouched_points_as_stored() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    let index = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    let fine = [0.2344_f32, 0.7654_f32];
+    d.exec("effects.setParam", json!({"clip": clip, "effect": index, "param": "curve_luma", "value": [[0.0, 0.0], fine, [1.0, 1.0]]}));
+    d.frames(3);
+    d.click("lumetri.section.Curves");
+    d.frames(2);
+    let curve = |d: &mut Driver| {
+        let q = d.app().session.active_sequence().unwrap().clone();
+        let (_, it) = q.find_item(filmcraft_project::ClipId(clip)).unwrap();
+        let e = it.effects.iter().find(|e| e.effect == "lumetri").unwrap();
+        e.param("curve_luma").and_then(|p| p.value.as_curve().map(|c| c.to_vec())).unwrap_or_default()
+    };
+    let before = curve(&mut d);
+    let r = d.element("lumetri.curve.curve_luma").expect("the luma curve has an automation element");
+    // a new point near the top right, dragged: the fine point is not under it
+    let (x, y) = (r[0] + r[2] * 0.75, r[1] + r[3] * 0.25);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y + r[3] * 0.1}, "steps": 6}));
+    d.frames(3);
+    let edited = curve(&mut d);
+    assert_ne!(edited, before, "the drag changed the curve");
+    assert!(edited.contains(&fine), "the untouched point keeps its stored coordinates: {edited:?}");
+}
+
 #[test]
 fn lumetri_panel_menu_offers_export_cube() {
     // #4127: the Color Grading panel menu has Export .cube… for the selected clip's grade
@@ -543,4 +575,70 @@ fn lumetri_index(d: &mut Driver, clip: u64) -> usize {
     let items = seq["video"][0]["items"].as_array().unwrap().clone();
     let it = items.into_iter().find(|i| i["clip"] == clip).unwrap();
     it["effects"].as_array().unwrap().iter().position(|e| e["effect"] == "lumetri").unwrap()
+}
+
+#[test]
+fn sequence_color_form_closes_when_the_active_sequence_changes() {
+    let mut d = Driver::demo();
+    d.frames(3);
+    let first = d.app().session.state.active_sequence.map(|q| q.0).expect("an active sequence");
+    let before = d.exec("sequence.colorSettings", json!({}))["workingSpace"].clone();
+    let r = d.ok("ui.menu.invoke", json!({"id": "sequence.colorSettings"}));
+    assert_eq!(r["dialog"], "sequenceColor");
+    d.frames(3);
+    d.click("colorDialog.working.rec2100-pq");
+    // another sequence becomes active while the form is open
+    let second = d.exec("file.newSequence", json!({"name": "Second"}))["sequence"].clone();
+    d.exec("sequence.open", json!({"item": second}));
+    d.frames(3);
+    assert!(!d.has("colorDialog.ok"), "the form closed with its sequence");
+    let st = d.exec("sequence.colorSettings", json!({}));
+    assert_ne!(st["workingSpace"], "rec2100-pq", "the second sequence kept its settings: {st}");
+    d.exec("sequence.open", json!({"item": first}));
+    let st = d.exec("sequence.colorSettings", json!({}));
+    assert_eq!(st["workingSpace"], before, "{st}");
+}
+
+#[test]
+fn effect_controls_lut_browse_skips_a_slot_another_effect_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("swap.cube");
+    let mut cube = String::from("LUT_3D_SIZE 2\n");
+    for b in 0..2 {
+        for g in 0..2 {
+            for r in 0..2 {
+                cube.push_str(&format!("{b} {g} {r}\n"));
+            }
+        }
+    }
+    std::fs::write(&path, cube).unwrap();
+    let mut d = Driver::demo();
+    let files = d.scripted_files();
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.frames(4);
+    d.click("effectControls.lumetri.input_lut");
+    d.frames(2);
+    let over = d.expect_rect("effectControls.lumetri.input_lut.lut.none");
+    for _ in 0..20 {
+        if d.has("effectControls.lumetri.input_lut.browse") {
+            break;
+        }
+        d.ok("ui.scroll", json!({"x": over[0] + over[2] / 2.0, "y": over[1] + over[3] / 2.0, "dy": -120.0}));
+        d.frames(2);
+    }
+    d.click("effectControls.lumetri.input_lut.browse");
+    assert_eq!(files.requests().len(), 1, "the file picker is open");
+    // while the picker is open, the first Lumetri goes and the second moves into its slot
+    let index = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    d.exec("effects.remove", json!({"clip": clip, "index": index}));
+    files.answer_next(Picked::Paths(vec![path.clone()])).unwrap();
+    d.frames(6);
+    let e = lumetri(&mut d, clip);
+    assert_eq!(e["params"]["input_lut"]["value"], json!("Text(\"\")"), "the Lumetri that moved into the slot keeps its LUT: {e}");
+    assert!(d.harness.state().ui.status.contains("effects changed"), "{}", d.harness.state().ui.status);
 }
