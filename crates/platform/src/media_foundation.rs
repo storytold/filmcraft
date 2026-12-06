@@ -35,7 +35,7 @@ mod stream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use filmcraft_codecs::hw::{NalCodec, StreamInfo};
+use filmcraft_codecs::hw::{FrameCodec, NalCodec, StreamInfo};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
 use self::gpu::{Gpu, Readback, SurfaceFormat};
@@ -244,12 +244,14 @@ impl MfDecoder {
         Err("the decoder keeps producing output".into())
     }
 
-    fn feed(&mut self, annex_b: &[u8], pts: i64) -> std::result::Result<Vec<DecodedFrame>, String> {
+    fn feed(&mut self, annex_b: &[u8], pts: i64, expects_picture: bool) -> std::result::Result<Vec<DecodedFrame>, String> {
         let mut out = Vec::new();
         for attempt in 0..2 {
             let Some(mft) = self.mft.as_ref() else { return Err("no decoder".into()) };
             if mft.input(self.api, annex_b, pts)? {
-                self.in_flight.push(pts);
+                if expects_picture {
+                    self.in_flight.push(pts);
+                }
                 self.need_headers = false;
                 self.collect(&mut out)?;
                 // a decoder holds back a DPB's worth of pictures at most
@@ -310,7 +312,9 @@ impl VideoDecoder for MfDecoder {
             self.need_headers = true;
         }
         let (t0, spent) = (Instant::now(), self.timings.readback + self.timings.convert);
-        let r = self.feed(&annex_b, pts).map_err(|e| {
+        // VP8's show_frame bit is bit 4 of the frame tag. Hidden frames still update references.
+        let expects_picture = !matches!(&self.stream, Stream::Frame(info) if info.codec == FrameCodec::Vp8) || sample.first().is_none_or(|tag| tag & 0x10 != 0);
+        let r = self.feed(&annex_b, pts, expects_picture).map_err(|e| {
             self.gpu.note_failure();
             CodecError::Decode(e)
         });

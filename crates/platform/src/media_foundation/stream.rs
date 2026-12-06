@@ -156,14 +156,7 @@ impl Stream {
                 }
             }
             Self::Frame(info) => match info.codec {
-                FrameCodec::Vp8 => Spec {
-                    subtype: MFVideoFormat_VP80,
-                    label: "VP8",
-                    missing: " (the Web Media Extensions are not installed)",
-                    size: info.size,
-                    format,
-                    attrs: Vec::new(),
-                },
+                FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP80, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
                 FrameCodec::Vp9 => Spec {
                     subtype: MFVideoFormat_VP90,
                     label: "VP9",
