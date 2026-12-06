@@ -75,6 +75,9 @@ pub(crate) fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<Stre
     if let Some(nal) = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry) {
         return nal.ok().map(StreamInfo::Nal);
     }
+    if entry.format.0 != *b"vp08" {
+        return None;
+    }
     filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame)
 }
 
@@ -162,6 +165,19 @@ mod tests {
 
     fn frame(codec: FrameCodec, profile: u8, bits: u32, subsampling: (u8, u8)) -> StreamInfo {
         StreamInfo::Frame(filmcraft_codecs::hw::FrameStreamInfo::for_tests(codec, profile, bits, subsampling, (1920, 1080)))
+    }
+
+    #[test]
+    fn stream_discovery_skips_vp9_before_probing_nvdec() {
+        use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
+
+        let vp8 = FourCc(*b"vp08");
+        let vp8_entry = SampleEntry::video(vp8, CodecConfig::Unknown { fourcc: vp8, raw: Vec::new() }, 640, 480);
+        let vp9_entry = SampleEntry::video(FourCc(*b"vp09"), CodecConfig::Vp9(Default::default()), 640, 480);
+
+        assert!(matches!(stream_info(&vp8_entry), Some(StreamInfo::Frame(info)) if info.codec == FrameCodec::Vp8));
+        assert!(filmcraft_codecs::hw::FrameStreamInfo::from_entry(&vp9_entry).is_some());
+        assert!(stream_info(&vp9_entry).is_none());
     }
 
     #[test]
