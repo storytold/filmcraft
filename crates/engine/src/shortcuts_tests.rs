@@ -71,6 +71,25 @@ fn defaults_follow_the_registry_and_the_premiere_audit() {
     assert_eq!(ae["shortcut"], json!("Cmd+K"));
 }
 
+/// `command.list` says why a disabled command cannot run, instead of leaving an agent to
+/// discover it by executing it: the reason is the enablement function's own message.
+#[test]
+fn command_list_reports_why_disabled_commands_cannot_run() {
+    let mut s = Session::default();
+    let list = s.execute("command.list", json!({})).unwrap();
+    let entries = list.as_array().unwrap();
+    let find = |id: &str| entries.iter().find(|c| c["id"] == id).unwrap();
+    // With no project open, sequence edits are disabled — and say so.
+    let add_edit = find("sequence.addEdit");
+    assert_eq!(add_edit["enabled"], json!(false), "{add_edit}");
+    assert!(add_edit["enabled_reason"].as_str().is_some_and(|r| !r.is_empty()), "{add_edit}");
+    assert_eq!(add_edit["surface"], json!("engine"), "{add_edit}");
+    // Enabled commands carry no reason.
+    let list_itself = find("command.list");
+    assert_eq!(list_itself["enabled"], json!(true), "{list_itself}");
+    assert!(list_itself["enabled_reason"].is_null(), "{list_itself}");
+}
+
 #[test]
 fn assign_reassigns_conflicts_and_undoes() {
     let mut s = Session::default();

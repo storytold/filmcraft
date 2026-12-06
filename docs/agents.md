@@ -103,7 +103,8 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 
 | Tool | Modes | Purpose |
 |---|---|---|
-| `command_list` | both | every command: id, label, menu, shortcut, params, enabled now (`filter`, `enabled_only`) |
+| `session_info` | both | which backend this session drives: configured backend, effective target (`session` / `window` / unresolved), whether `ui_*` applies, whether a live session went headless for good. Call first; never starts the app |
+| `command_list` | both | every command this session can run: id, label, menu, shortcut, params, enabled now and `enabled_reason` when disabled (`filter`, `enabled_only`). Headless lists engine commands (`surface: engine`); in the window it also carries frontend-only commands (`surface: frontend`, `params: null` where undocumented) |
 | `command_run` | both | run a command `{id, params}`; edits are undoable |
 | `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}` |
 | `doc_inspect` | both | the project tree and the active sequence in one call (`project_inspect` + `sequence_inspect`) |
@@ -121,8 +122,8 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 | `ui_screenshot` | bridge | PNG of the window or one `panel` |
 | `ui_control` | bridge | call any control-channel method directly (`ui.set`, `ui.scroll`, `ui.timeline.locate`, …) |
 
-Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_run` → `render_frame` or
-`ui_screenshot` → look at the result → `edit.undo` if it's wrong.
+Typical loop: `session_info` → `project_inspect` / `sequence_inspect` → get ids → `command_run` →
+`render_frame` or `ui_screenshot` → look at the result → `edit.undo` if it's wrong.
 
 ### Conventions
 

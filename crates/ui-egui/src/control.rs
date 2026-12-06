@@ -517,7 +517,12 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
         }
         "engine.commands" => match app.session.execute("command.list", json!({})) {
-            Ok(v) => ok(v),
+            Ok(mut v) => {
+                if let Value::Array(entries) = &mut v {
+                    crate::menus::append_frontend_commands(app, entries);
+                }
+                ok(v)
+            }
             Err(e) => err(e),
         },
         "ui.menu.list" => ok(serde_json::to_value(crate::menus::menu_items_with_focus(app, ctx)).unwrap_or_default()),

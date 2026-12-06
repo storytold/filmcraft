@@ -110,7 +110,8 @@ async fn tools_are_titled_and_annotated() {
         }
     }
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    for want in ["command_list", "command_run", "command_batch", "doc_inspect", "render_preview", "project_inspect", "render_frame", "ui_click"] {
+    for want in ["session_info", "command_list", "command_run", "command_batch", "doc_inspect", "render_preview", "project_inspect", "render_frame", "ui_click"]
+    {
         assert!(names.contains(&want), "{want} not listed");
     }
     let ro = |n: &str| tools.iter().find(|t| t["name"] == n).map(|t| t["annotations"]["readOnlyHint"].clone());
@@ -591,4 +592,49 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
     assert_eq!(v["read_folder"], json!(mine.to_string_lossy()));
     assert_eq!(v["write_folder"], json!(dir.path().join("Agents").to_string_lossy()), "an empty setting is the default agent folder");
     assert_eq!(v["confined"], json!(false));
+}
+
+async fn session_info(m: &FilmcraftMcp) -> Value {
+    let r = m.session_info().await.unwrap();
+    assert_ne!(r.is_error, Some(true), "{r:?}");
+    serde_json::from_str(&r.content[0].as_text().unwrap().text).unwrap()
+}
+
+/// `session_info` says which backend a call would drive, so an agent doesn't edit an empty
+/// headless session while the person's window sits untouched.
+#[tokio::test]
+async fn session_info_names_the_headless_backend() {
+    let v = session_info(&FilmcraftMcp::headless(Session::default())).await;
+    assert_eq!(v["backend"], json!("headless"), "{v}");
+    assert_eq!(v["target"], json!("session"), "{v}");
+    assert_eq!(v["window_connected"], json!(false), "{v}");
+    assert_eq!(v["ui_tools_available"], json!(false), "{v}");
+    assert_eq!(v["headless_sticky"], json!(false), "{v}");
+    assert_eq!(v["deprecated"], json!(false), "{v}");
+}
+
+/// A live session nothing has resolved yet reports no target — and asking did not resolve it
+/// (resolving can start the app, which a read-only question must not do).
+#[tokio::test]
+async fn session_info_reports_an_unresolved_live_session_without_resolving_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = session_info(&live(dir.path(), || true)).await;
+    assert_eq!(v["backend"], json!("live"), "{v}");
+    assert!(v["target"].is_null(), "{v}");
+    assert_eq!(v["ui_tools_available"], json!(false), "{v}");
+}
+
+/// Once a live session has resolved headless (the switch is off), it has gone headless for the
+/// rest of the MCP session — and `session_info` says so, instead of letting the agent discover
+/// it from failing ui_* calls.
+#[tokio::test]
+async fn session_info_reports_a_live_session_that_went_headless() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = live(dir.path(), || false);
+    assert!(m.run("command.list", json!({})).await.unwrap().is_array());
+    let v = session_info(&m).await;
+    assert_eq!(v["backend"], json!("live"), "{v}");
+    assert_eq!(v["target"], json!("session"), "{v}");
+    assert_eq!(v["headless_sticky"], json!(true), "{v}");
+    assert_eq!(v["ui_tools_available"], json!(false), "{v}");
 }

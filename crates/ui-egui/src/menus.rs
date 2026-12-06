@@ -880,7 +880,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
-    let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    let mut r = app.session.execute(id, params).map_err(|e| e.to_string());
+    // Automation discovering commands from the window sees the frontend-only ones too.
+    if id == "command.list"
+        && let Ok(Value::Array(entries)) = &mut r
+    {
+        append_frontend_commands(app, entries);
+    }
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {
@@ -1486,6 +1492,38 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
+/// Append the frontend-only commands (`tool.*`, `playback.*`, `window.*`, …) to an engine
+/// `command.list` result, so a session driving the open app discovers every command it can run
+/// from that one list — headless sessions never see them, because the commands cannot run there.
+/// Entries from the live menu carry its label, enablement and check state; menu-less commands
+/// (tools, transport) follow from the shortcut registry ([`external_commands`]). Their parameter
+/// doc is null: the frontend handlers read what they need from the JSON params, and a doc that
+/// guessed would mislead. Ids already listed (the engine commands the menu also carries) are
+/// skipped, so each id appears once, tagged by `surface`.
+pub(crate) fn append_frontend_commands(app: &FilmcraftApp, list: &mut Vec<Value>) {
+    use std::collections::HashSet;
+    let mut seen: HashSet<String> = list.iter().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+    let externals = external_commands();
+    let default_shortcut = |id: &str| externals.iter().find(|c| c.id == id).and_then(|c| c.defaults.first()).map(|d| d.0.clone());
+    let mut adopted: HashSet<String> = HashSet::new();
+    for it in menu_items(app) {
+        if !seen.insert(it.id.clone()) {
+            continue;
+        }
+        adopted.insert(it.id.clone());
+        let shortcuts: Vec<&str> = app.session.shortcuts.for_command(&it.id).iter().map(|b| b.keys.as_str()).collect();
+        let fallback_shortcut = default_shortcut(&it.id);
+        list.push(json!({"id": it.id, "label": it.label, "menu": it.path, "shortcut": it.shortcut, "shortcuts": shortcuts, "defaultShortcut": fallback_shortcut, "params": Value::Null, "enabled": it.enabled, "enabled_reason": Value::Null, "surface": "frontend", "checked": it.checked}));
+    }
+    for c in &externals {
+        if adopted.contains(&c.id) || !seen.insert(c.id.clone()) {
+            continue;
+        }
+        let shortcuts: Vec<&str> = app.session.shortcuts.for_command(&c.id).iter().map(|b| b.keys.as_str()).collect();
+        list.push(json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": app.session.shortcuts.primary(&c.id), "shortcuts": shortcuts, "defaultShortcut": default_shortcut(&c.id), "params": Value::Null, "enabled": true, "enabled_reason": Value::Null, "surface": "frontend", "checked": Value::Null}));
+    }
+}
+
 /// Draw the in-window menu bar.
 pub fn menu_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("interface-language"), app.ui.language));
@@ -1857,6 +1895,29 @@ mod tests {
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands");
         assert!(items.iter().any(|it| it.id == "file.save" && it.path == ["File"]));
+    }
+
+    /// The `command.list` an agent gets from the open app carries the frontend-only commands
+    /// (transport, tools, panels) the engine registry doesn't know, each id exactly once and
+    /// tagged by surface, so discovery in the window matches what `command_run` can run there.
+    #[test]
+    fn command_list_appends_frontend_commands_once() {
+        use std::collections::HashSet;
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let v = app.session.execute("command.list", serde_json::json!({})).unwrap();
+        let mut list = v.as_array().cloned().unwrap();
+        append_frontend_commands(&app, &mut list);
+        let ids: Vec<&str> = list.iter().filter_map(|c| c["id"].as_str()).collect();
+        assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len(), "each id appears once");
+        let find = |id: &str| list.iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("{id} listed"));
+        for id in ["playback.toggle", "tool.razor"] {
+            let e = find(id);
+            assert_eq!(e["surface"], serde_json::json!("frontend"), "{e}");
+            assert!(e["params"].is_null(), "{e}: frontend commands carry no guessed parameter doc");
+            assert!(e["label"].as_str().is_some_and(|l| !l.is_empty()), "{e}");
+        }
+        assert!(ids.iter().any(|id| id.starts_with("window.panel.")), "panel commands are listed");
+        assert_eq!(find("timeline.razor")["surface"], serde_json::json!("engine"));
     }
 
     /// #1500: like a native menu bar, while one menu is open hovering another title opens it.

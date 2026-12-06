@@ -314,6 +314,51 @@ impl FilmcraftMcp {
         }
     }
 
+    /// What this MCP session drives right now, without resolving anything: resolving a live
+    /// session can start the app (the closed-app choice), and a read-only question must not.
+    /// A live session no tool call has resolved yet therefore reports a null target; its first
+    /// resolving call decides, and a headless outcome then sticks for the rest of the session.
+    fn session_info_value(&self) -> Value {
+        let (backend, target, deprecated, note) = match &*self.backend {
+            Backend::Headless(_) => (
+                "headless",
+                "session",
+                false,
+                "Calls run in an in-process engine session with no window. The ui_* tools are unavailable and frontend-only commands (tool.*, playback.*, window.*) fail here; edits do not appear in any open FilmCraft window.",
+            ),
+            Backend::Bridge(_) => (
+                "bridge",
+                "window",
+                true,
+                "Calls go to the desktop app started with `filmcraft --control`, over the deprecated bridge; the ui_* tools apply there. Prefer plain `filmcraft-cli mcp` (live) with the ArtCraft Launcher's AI agents switch on.",
+            ),
+            Backend::Live(live) => match live.current() {
+                Some(Target::Window(_)) => ("live", "window", false, "Calls go to the open FilmCraft window; the ui_* tools apply there."),
+                Some(Target::Headless(_)) => (
+                    "live",
+                    "session",
+                    false,
+                    "This MCP session works without a window and stays that way even if FilmCraft opens later; the ui_* tools are unavailable. Start a new MCP session to drive the window.",
+                ),
+                None => (
+                    "live",
+                    "",
+                    false,
+                    "No tool call has resolved this live session yet: the first resolving call goes to the open window while agents may use it, and otherwise to a headless session (which then sticks). This call did not resolve it, so it cannot say which.",
+                ),
+            },
+        };
+        json!({
+            "backend": backend,
+            "target": if target.is_empty() { Value::Null } else { json!(target) },
+            "window_connected": target == "window",
+            "ui_tools_available": target == "window",
+            "headless_sticky": backend == "live" && target == "session",
+            "deprecated": deprecated,
+            "note": note,
+        })
+    }
+
     /// Why a tool that needs the open window has none in this session.
     fn no_window(&self) -> String {
         match &*self.backend {
@@ -339,8 +384,17 @@ impl FilmcraftMcp {
 #[tool_router]
 impl FilmcraftMcp {
     #[tool(
+        title = "Session info",
+        description = "Which backend this MCP session drives right now: the configured backend (headless, live or the deprecated bridge), the effective target (an in-process session, the open window, or not yet resolved), whether the ui_* tools apply, and whether a live session has gone headless for the rest of this MCP session. Call this first so edits don't land in an empty session while a window sits untouched. Never starts the app.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn session_info(&self) -> Result<CallToolResult, McpError> {
+        Ok(ok_json(&self.session_info_value()))
+    }
+
+    #[tool(
         title = "List commands",
-        description = "List every command (id, label, menu path, shortcut, parameter doc, enabled now). Menus, shortcuts, panels and timeline gestures all map to these ids.",
+        description = "List every command this session can run (id, label, menu path, shortcut, parameter doc, enabled now and, when disabled, enabled_reason). Headless sessions list engine commands only; with the open app the list also carries frontend-only commands (surface: frontend; params is null where no parameter doc exists). Menus, shortcuts, panels and timeline gestures all map to these ids.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
@@ -674,7 +728,7 @@ impl FilmcraftMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
+const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Call `session_info` first: it reports whether this session drives the open window or an in-process session without one (the ui_* tools and frontend-only commands only work in the window). Every edit is a command: `command_list` to discover ids/params (disabled entries carry enabled_reason), `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
 
 /// Resources: the project (as `doc_inspect`) and the command catalog (as `command_list`).
 const DOCUMENT_URI: &str = "filmcraft://document";
