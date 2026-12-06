@@ -184,6 +184,32 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     assert_eq!(text_of(&layers(&s, clip)[0]), "");
 }
 
+/// The older convention of a typing session: a first change with `merge: false` (or none), the
+/// rest with `merge: true`, is one undo step; the next session's first change starts another.
+#[test]
+fn typing_that_starts_without_merge_is_still_one_undo_step() {
+    let mut s = demo();
+    let r = s.execute("graphics.newText", json!({"text": ""})).unwrap();
+    let clip = ClipId(r["clip"].as_u64().unwrap());
+    let before = s.history.undo.len();
+    for (i, t) in ["T", "Ti", "Tit"].iter().enumerate() {
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": i > 0})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), before + 1, "one undo step for the typing session");
+    for (i, t) in ["Tit!", "Tit!!"].iter().enumerate() {
+        let mut p = json!({"clip": clip.0, "layer": 0, "text": t});
+        if i > 0 {
+            p["merge"] = json!(true);
+        }
+        s.execute("graphics.setText", p).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), before + 2, "the next session is its own step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&layers(&s, clip)[0]), "Tit");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&layers(&s, clip)[0]), "");
+}
+
 /// A drag of a property is one undo step: `graphics.set` with `merge` folds consecutive calls
 /// into the step the first change of the press began (`begin`), so one undo restores the
 /// original value (the color picker in Essential Graphics was committing one step per frame).

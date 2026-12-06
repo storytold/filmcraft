@@ -16,7 +16,7 @@ use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_p, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_key_p, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -1111,17 +1111,19 @@ pub fn commands() -> Vec<CommandSpec> {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
             let (layer, ei) = layer_effect_index(s, clip, p)?;
             let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
+            // A key names one gesture. Without one, a typing session is a change with `merge: false`
+            // (or none) followed by changes with `merge: true`: all of it is one undo step.
             let merge = match p.get("merge") {
-                Some(Value::String(key)) => Some(format!("graphics.setText:{}:{key}", clip.0)),
-                _ => bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.setText:{}:{layer}", clip.0)),
+                Some(Value::String(key)) => format!("graphics.setText:{}:{key}", clip.0),
+                _ => format!("graphics.setText:{}:{layer}", clip.0),
             };
-            if bool_p(p, "begin").unwrap_or(false) {
+            if bool_p(p, "begin").unwrap_or(false) || !matches!(p.get("merge"), Some(Value::String(_) | Value::Bool(true))) {
                 s.history.merge_key = None;
             }
             let mut props = serde_json::Map::new();
             props.insert("text".into(), Value::String(text));
             let ph = s.playhead();
-            set_props(s, clip, ei, &props, ph, "Edit Text", merge.as_deref())?;
+            set_props(s, clip, ei, &props, ph, "Edit Text", Some(merge.as_str()))?;
             Ok(Value::Null)
         }),
         spec(
@@ -1150,7 +1152,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
-                let merge = merge_p(p).then(|| format!("graphics.set:{key}"));
+                let merge = merge_key_p(p, || format!("graphics.set:{key}"));
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }
