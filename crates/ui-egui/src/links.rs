@@ -14,6 +14,8 @@ pub const WEBSITE: &str = "https://getartcraft.com";
 pub const APP_PAGE: &str = "https://getartcraft.com/apps/filmcraft";
 /// FilmCraft's source repository.
 pub const GITHUB: &str = "https://github.com/storytold/filmcraft";
+/// Lined Script's user guide in FilmCraft Help.
+pub const LINED_SCRIPT_HELP: &str = "https://github.com/storytold/filmcraft/blob/main/docs/lined-script.md";
 /// New issue on FilmCraft's repository.
 pub const ISSUES: &str = "https://github.com/storytold/filmcraft/issues";
 
@@ -116,7 +118,7 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ctx: &egui::Context) {
     for (id, r, label) in elems {
         app.auto.add(id, r, &label);
     }
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape) && !i.pointer.any_down()) {
+    if close || (crate::framework::escape_pressed(ctx) && !ctx.input(|i| i.pointer.any_down())) {
         app.ui.failed_link = None;
     }
 }
