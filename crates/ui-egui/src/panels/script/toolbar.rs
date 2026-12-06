@@ -22,8 +22,8 @@ use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 
 use super::{
-    Action, Arc, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, ScriptColor, ScriptDocument, ScriptLine, ScriptUi, current_line, guide, json, script_color,
-    search_matches, select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
+    Action, Arc, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, ScriptColor, ScriptDocument, ScriptLine, ScriptUi, candle_color_params, current_line, guide,
+    json, script_color, search_matches, select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
 };
 
 /// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
@@ -266,20 +266,9 @@ fn candle_color(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Scri
     }
     let Some(doc) = doc else { return };
     let Some(take) = take_by_id(doc, app.ui.script.selected_take) else { return };
-    let ids = selected_take_lines(doc, &app.ui.script, take);
-    if ids.is_empty() {
-        return;
+    if let Some(params) = candle_color_params(&app.ui.script, doc, take) {
+        actions.push(Action::Command("script.setTakeStyle", params));
     }
-    let mut updated = take.line_colors.clone();
-    updated.retain(|entry| !ids.contains(&entry.line));
-    if app.ui.script.paint_color != take.color {
-        updated.extend(ids.into_iter().map(|line| filmcraft_project::ScriptLineColor { line, color: app.ui.script.paint_color }));
-    }
-    actions.push(Action::Command(
-        "script.setTakeStyle",
-        json!({"item": app.ui.script.item, "take": take.id.0,
-            "lineColors": updated.iter().map(|entry| json!({"line":entry.line.0,"color":entry.color.name()})).collect::<Vec<_>>()}),
-    ));
 }
 
 /// A jump select over the rows labelled with a scene (or a page), every such row in row order even where labels
@@ -398,7 +387,11 @@ fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Script
         let name = tlf!("Choose linked take ({count})", count = matches.len());
         let picked =
             Select::new(name.clone(), Bind::given(usize::MAX), &entries).placeholder(name).automation_key("script.findSource").show(ui).value().copied();
-        if let Some(entry) = picked.and_then(|at| matches.get(at)) {
+        // the open row or label edit is saved before the chosen take's script opens; one that cannot be saved keeps
+        // the editor on this script
+        if let Some(entry) = picked.and_then(|at| matches.get(at))
+            && super::finish_script_fields(app)
+        {
             select_source_match(&mut app.ui.script, entry);
             app.ui.script.find_source = None;
         }

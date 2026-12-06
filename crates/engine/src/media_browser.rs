@@ -399,12 +399,14 @@ fn favorite(s: &mut Session, p: &Value) -> Result<Value> {
 fn settings(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs.clone();
     let mb = &mut prefs.media_browser;
+    let mut filter = None;
     if let Some(v) = str_p(p, "fileTypes") {
         let v = v.trim().trim_start_matches('.').to_ascii_lowercase();
         if !FILE_TYPES.iter().any(|f| f.0 == v) && !extensions().contains(&v.as_str()) {
             return Err(bad("mediaBrowser.settings", format!("unknown file type `{v}`")));
         }
-        mb.file_types = v;
+        mb.file_types.clone_from(&v);
+        filter = Some(v);
     }
     if let Some(v) = str_p(p, "view") {
         mb.view = match v.to_ascii_lowercase().as_str() {
@@ -443,6 +445,14 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         mb.thumbnail_size = (v as f32).clamp(THUMBNAIL_SIZE_MIN, THUMBNAIL_SIZE_MAX);
     }
     save_prefs(s, prefs)?;
+    // Files the new filter hides leave the selection, so Import and Open In Source act only on files the listing shows
+    // (folders always show).
+    if let Some(filter) = filter {
+        s.browser.selection.retain(|path| {
+            let name = base_name(path);
+            kind_of(&name).is_none_or(|kind| passes(&filter, kind, &name))
+        });
+    }
     Ok(serde_json::to_value(&s.prefs.media_browser).unwrap_or_default())
 }
 

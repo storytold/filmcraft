@@ -113,15 +113,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     if let Some(output) = ruler_output {
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
-            if which == Which::Source {
-                app.stop_source();
-            } else {
-                app.stop_for_scrub();
-            }
-            let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
-            if let Err(e) = app.session.execute(command, json!({"time":ctx.rate.snap(playhead).0})) {
-                app.ui.status = e.to_string();
-            }
+            seek(app, which, ctx.rate.snap(playhead));
         }
         if let Some(event) = output.in_out {
             range_event(app, which, ctx, item, event);
@@ -129,10 +121,19 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     }
     if let (Some(output), Some(owner)) = (marker_output, owner) {
         for edit in output.edits {
-            if let MarkerEdit::Open(id) = edit
-                && let Some(marker) = markers.iter().find(|m| m.id.0 == id.0)
-            {
-                super::marker_properties::open_owned(app, ui.ctx(), marker, owner);
+            match edit {
+                MarkerEdit::Open(id) => {
+                    if let Some(marker) = markers.iter().find(|m| m.id.0 == id.0) {
+                        super::marker_properties::open_owned(app, ui.ctx(), marker, owner);
+                    }
+                }
+                // a press on either flag of a marker seeks to its start, as a press on the ruler seeks
+                MarkerEdit::Pressed(id) => {
+                    if let Some(start) = markers.iter().find(|m| m.id.0 == id.0).map(|m| m.start) {
+                        seek(app, which, ctx.rate.snap(start.max(Tick::ZERO)));
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(id) = output.context {
@@ -164,21 +165,37 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     }
 }
 
+/// Stops `which`'s transport and moves its playhead to `time`.
+fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
+    if which == Which::Source {
+        app.stop_source();
+    } else {
+        app.stop_for_scrub();
+    }
+    let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
+    if let Err(e) = app.session.execute(command, json!({"time": time.0})) {
+        app.ui.status = e.to_string();
+    }
+}
+
 /// The waveform of `which`.
 pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
     let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
-    let peaks = item.and_then(|item| super::timeline::request_peaks(app, item, 0));
+    let peaks = item.and_then(|item| super::timeline::request_peaks(app, ui.ctx(), item, 0));
     let data = match peaks.as_deref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
         None => {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             WaveData::Pending
         }
         Some(pairs) if pairs.is_empty() => WaveData::Silent,
-        Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, ctx.origin),
+        // The peaks are of the whole media from its start: a restricted subclip's strip starts at the subclip's start,
+        // in the media's time, so its buckets still start at zero.
+        Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, Tick::ZERO),
     };
     let (mut view, _) = time_view(app, ui, which, ctx, ui.available_width().max(1.0));
     let mut playhead = ctx.time;
-    let source = if which == Which::Source { source_drag::payload(app, true, true) } else { None };
+    // the waveform lifts the marked audio alone, as the Drag Audio Only button does
+    let source = if which == Which::Source { source_drag::payload(app, false, true) } else { None };
     let drag = source.map(|source| {
         let drag = crate::drag::DragPayload::Source(source);
         let preview = drag.preview(app);
@@ -200,15 +217,7 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             app.stop_source();
         }
         if !output.playhead.events.is_empty() {
-            if which == Which::Source {
-                app.stop_source();
-            } else {
-                app.stop_for_scrub();
-            }
-            let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
-            if let Err(e) = app.session.execute(command, json!({"time":ctx.rate.snap(playhead).0})) {
-                app.ui.status = e.to_string();
-            }
+            seek(app, which, ctx.rate.snap(playhead));
         }
     }
 }

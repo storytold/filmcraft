@@ -67,7 +67,12 @@ pub fn build(b: HarnessBuilder<FilmcraftApp>, app: FilmcraftApp) -> AppHarness {
 /// The app on `session`, listening on a control channel; returns the harness and the sender.
 pub fn launch(session: Session, b: HarnessBuilder<FilmcraftApp>) -> (AppHarness, Sender<ControlRequest>) {
     let (tx, rx) = channel();
-    (build(b, FilmcraftApp::new(session, &egui::Context::default()).with_control(rx)), tx)
+    // built on the harness's own context: what the app keeps of it (the theme store's repaint) wakes this harness
+    let harness = b.build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+    });
+    (harness, tx)
 }
 
 /// Run the first frames (theme and fonts installed) of a freshly built driver.
@@ -299,6 +304,29 @@ pub fn painted_texts(h: &AppHarness) -> Vec<egui::epaint::TextShape> {
     let mut out = Vec::new();
     h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out
+}
+
+/// Engine file services held in memory, standing in for the browser's file table: what the app
+/// writes is kept under its path (the web host offers it as a download).
+#[derive(Default)]
+pub struct MemoryServices(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl MemoryServices {
+    /// The bytes written at `path`.
+    pub fn file(&self, path: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned()
+    }
+}
+
+impl filmcraft_engine::Services for MemoryServices {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.file(path).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
 }
 
 /// The demo's Footage bin and its media items.

@@ -100,7 +100,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(at) = keys.into_iter().last()
                 {
-                    app.ui.mode = MODES[at.min(MODES.len() - 1)];
+                    // `set_mode` stops the transports before Export, which only previews
+                    app.set_mode(MODES[at.min(MODES.len() - 1)]);
                 }
             }
             if show_menu_bar {
@@ -168,7 +169,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .automation_key("header.notifications")
                 .show(ui);
             if clicked(&progress) {
-                app.ui.mode = Mode::Export;
+                app.set_mode(Mode::Export);
             }
             let search = IconButton::new(IconId::new("search"))
                 .label(tl!("Search").to_string())

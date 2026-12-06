@@ -1,3 +1,6 @@
+use craft::theme::MotionChoice;
+use craft::theme_store::SelectionChange;
+
 use super::{FilmcraftApp, dock, i18n, state};
 
 impl FilmcraftApp {
@@ -77,6 +80,15 @@ impl FilmcraftApp {
         if prev.as_ref().is_none_or(|q| q.general.show_tool_tips != p.general.show_tool_tips) {
             self.apply_tooltips(ctx);
         }
+        // The suite holds the motion choice (it seeds from this preference once); a later write of the preference
+        // (`prefs.set`, the CLI, an agent) sets the suite's motion, as production's applied it to the running UI.
+        if let Some(q) = prev.as_ref()
+            && q.appearance.animations != p.appearance.animations
+        {
+            let motion = if p.appearance.animations { MotionChoice::System } else { MotionChoice::Reduced };
+            self.theme.change(SelectionChange::motion(motion));
+            ctx.request_repaint();
+        }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
             // `apply_language` maps the code, installs fonts,
             // falls back to English with the status text when the script is not covered, then `set_lang`.
@@ -121,7 +133,7 @@ impl FilmcraftApp {
                 self.workspace_restored = true;
                 self.set_workspace(&w);
                 self.restore_remembered_layout(&w);
-            } else if self.workspaces.edited.is_empty() {
+            } else if self.unrestored_layout.is_none() {
                 self.workspace_restored = true;
             }
         }
@@ -181,5 +193,27 @@ impl FilmcraftApp {
             self.timeline_view_last = Some(s);
             self.session.state.timeline_views.insert(active, s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::theme::MotionChoice;
+    use serde_json::json;
+
+    use crate::FilmcraftApp;
+
+    /// Writing `appearance.animations` after the suite was seeded sets the suite's motion, so the running UI follows.
+    #[test]
+    fn the_animations_preference_sets_the_suite_motion() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.apply_prefs(&ctx);
+        app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": false})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.theme.shown().motion, Some(MotionChoice::Reduced));
+        app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": true})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.theme.shown().motion, Some(MotionChoice::System));
     }
 }

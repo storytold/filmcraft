@@ -90,6 +90,18 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("timeline.decreaseAudioHeight", "Decrease Audio Tracks Height", [], None),
     uic!("timeline.nextScreen", "Show Next Screen", [], None),
     uic!("timeline.prevScreen", "Show Previous Screen", [], None),
+    uic!("projectPanel.moveUp", "Move Selection Up", [], None),
+    uic!("projectPanel.moveDown", "Move Selection Down", [], None),
+    uic!("projectPanel.moveLeft", "Move Selection Left", [], None),
+    uic!("projectPanel.moveRight", "Move Selection Right", [], None),
+    uic!("projectPanel.moveHome", "Move Selection Home", [], None),
+    uic!("projectPanel.moveEnd", "Move Selection End", [], None),
+    uic!("projectPanel.movePageUp", "Move Selection Page Up", [], None),
+    uic!("projectPanel.movePageDown", "Move Selection Page Down", [], None),
+    uic!("projectPanel.extendUp", "Extend Selection Up", [], None),
+    uic!("projectPanel.extendDown", "Extend Selection Down", [], None),
+    uic!("projectPanel.extendLeft", "Extend Selection Left", [], None),
+    uic!("projectPanel.extendRight", "Extend Selection Right", [], None),
     uic!("projectPanel.viewList", "List", [], None),
     uic!("projectPanel.viewIcon", "Icon", [], None),
     uic!("projectPanel.viewFreeform", "Freeform", [], None),
@@ -400,6 +412,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
             _ => Ok(Value::Null),
         };
     }
+    let selected = crate::panels::text::transcript::selection(app);
     let content = app.transcript_cache.content(&app.session);
     let (words, paras) = (&content.words, &content.paragraphs);
     if words.is_empty() {
@@ -408,7 +421,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     let n = words.len();
     let para_of = |i: usize| paras.iter().position(|p| p.contains(&i)).unwrap_or(0);
     // a selection left over from a longer transcript (e.g. after `transcript.extract` over the control channel) counts as none, as when drawing
-    let (anchor, cur) = app.ui.transcript_sel.filter(|(a, b)| *a < n && *b < n).unwrap_or_else(|| {
+    let (anchor, cur) = selected.filter(|(a, b)| *a < n && *b < n).unwrap_or_else(|| {
         let i = filmcraft_edit::transcript::word_at(words, app.session.playhead()).unwrap_or(0);
         (i, i)
     });
@@ -430,7 +443,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
         "selectToSegmentStart" => (paras[para_of(cur)].start, true),
         "selectToSegmentEnd" => (paras[para_of(cur)].end - 1, true),
         "delete" | "rippleDelete" => {
-            let Some((a, b)) = app.ui.transcript_sel else { return Err("select text in the transcript".into()) };
+            let Some((a, b)) = selected else { return Err("select text in the transcript".into()) };
             let cmd = if op == "delete" { "transcript.lift" } else { "transcript.extract" };
             let r = app.session.execute(cmd, json!({"from": a.min(b), "to": a.max(b)})).map_err(|e| e.to_string())?;
             app.ui.transcript_sel = None;

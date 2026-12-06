@@ -190,6 +190,11 @@ pub struct Playback {
     stopping_by_itself: Option<u64>,
     /// The frame of the stop a live switching pass is held open at (`panels::multicam::on_stop`).
     held_since: Option<u64>,
+    /// Where a stop by itself rests on the end of its range rather than on the last frame played (a
+    /// postroll's end): a pass held there cuts on the frame before, and ends here.
+    pub(crate) stop_end: Option<Tick>,
+    /// The end a held live switching pass ends at, when it is not the time it is held at.
+    pub(crate) held_end: Option<Tick>,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar
@@ -222,9 +227,10 @@ pub struct FilmcraftApp {
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick; never saved.
     pub(crate) pending_relink: Option<(String, serde_json::Value)>,
-    /// Whether the browser files on their way through the intake were picked by File ▸ Import,
-    /// which imports a project into the current one where a drop opens it; never saved.
-    pub(crate) pending_import: bool,
+    /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
+    /// the bin each goes into: they are imported, a project into the current one, where a dropped
+    /// file in the same or another batch opens; never saved.
+    pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves.
@@ -413,9 +419,6 @@ pub struct FilmcraftApp {
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
-    // Kept for test readers until they move to the control channel's edit-command path
-    /// Commands from outside the UI (native menu bar), invoked on the UI thread.
-    pub command_inbox: Option<std::sync::mpsc::Receiver<String>>,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
@@ -427,6 +430,9 @@ pub struct FilmcraftApp {
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
+    /// The layout `workspaces.json` remembered (`last`) when the workspace in use it names is none (an edited or
+    /// damaged file): no workspace's edit, so it is written back as it was while no workspace is current.
+    pub(crate) unrestored_layout: Option<dock::SavedWorkspace>,
     /// The app's workspaces: built with `.edits(WorkspaceEdits::UntilSaved)`.
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }

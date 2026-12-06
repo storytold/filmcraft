@@ -52,6 +52,34 @@ fn transcript_tab_selects_and_extracts_words() {
     assert_eq!(d.ids("text.transcript.word.").len(), 3);
 }
 
+/// A transcript selection belongs to its sequence: showing another sequence drops it, so Extract and Lift never take
+/// the other sequence's words at the same indices.
+#[test]
+fn another_sequence_drops_the_transcript_selection() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words: Vec<Value> = ["One", "two", "three", "four", "five", "six", "seven"]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": tk(0.5 + i as f64 * 0.5), "end": tk(0.9 + i as f64 * 0.5), "speaker": 0}))
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.1"}));
+    d.frames(3);
+    assert!(d.app().ui.transcript_sel.is_some(), "a word is selected");
+    // a second sequence of the same clip: its transcript has as many words
+    d.ok("engine.execute", json!({"command": "file.newSequenceFromClip", "params": {"items": [a.item.0]}}));
+    d.frames(3);
+    assert!(d.app().ui.transcript_sel.is_none(), "the other sequence starts with no selection");
+}
+
 /// #2402: when speech-to-text is unavailable, Transcribe is disabled.
 #[test]
 fn transcribe_is_disabled_without_speech_to_text() {

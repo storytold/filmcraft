@@ -120,6 +120,11 @@ fn modifier_fields(p: &Value) -> Map<String, Value> {
 /// with automation key `key`.
 fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
     let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    rect_in(&tree, key)
+}
+
+/// The rect of the one node of `tree` keyed `key`.
+fn rect_in(tree: &craft::ui::runtime::egui::access::AccessTree, key: &str) -> Result<egui::Rect, String> {
     match tree.find_key(key).as_slice() {
         [one] => tree
             .bounds_of(*one)
@@ -128,6 +133,24 @@ fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
         [] => Err(format!("no element `{key}` (see ui.elements)")),
         many => Err(format!("{} elements are keyed `{key}`", many.len())),
     }
+}
+
+/// The window that shows the one node keyed `key`, and its rect in that window's coordinates: the main window's,
+/// else a floating panel's own OS window (as `ui.elements` reports it with `window`).
+fn keyed_place(app: &FilmcraftApp, ctx: &egui::Context, key: &str) -> Result<(ViewportId, egui::Rect), String> {
+    let host = WindowHost::of(ctx);
+    let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    if !main.find_key(key).is_empty() {
+        return rect_in(&main, key).map(|rect| (ViewportId::ROOT, rect));
+    }
+    for (_, viewport) in &app.dock_windows {
+        if let Some(tree) = host.access_tree_view(*viewport)
+            && !tree.find_key(key).is_empty()
+        {
+            return rect_in(&tree, key).map(|rect| (*viewport, rect));
+        }
+    }
+    Err(format!("no element `{key}` (see ui.elements)"))
 }
 
 /// Resolve a point from `{id, fx?, fy?}` (a fraction of the keyed element's rect, its centre by
@@ -211,7 +234,8 @@ fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
 }
 
 /// `ui.elements {prefix?}`: every node the access trees report whose automation key starts with
-/// `prefix`, in tree order: `{id: key, rect: [x, y, w, h] | null, label}`, the main window's
+/// `prefix`, in tree order: `{id: key, widgetId, rect: [x, y, w, h] | null, label}` (`widgetId` the
+/// node's id as `ui.focus`, `ui.click` and `ui.inspect` name it, decimal), the main window's
 /// first, then those of each floating window in its own OS window, which also carry `window`
 /// (`n` in `panel.float.<n>`) and a rect in that window's coordinates.
 fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
@@ -237,7 +261,7 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
             let Some(key) = tree.key_of(node).filter(|key| key.starts_with(prefix)) else { continue };
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
             let enabled = !tree.is_disabled_key(node);
-            let mut row = json!({"id": key, "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "enabled": enabled, "selected": tree.selected_of(node)});
+            let mut row = json!({"id": key, "widgetId": node.raw().to_string(), "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "enabled": enabled, "selected": tree.selected_of(node)});
             if let Some(window) = window {
                 row["window"] = json!(window);
             }
@@ -304,9 +328,10 @@ fn menu_rows(nodes: &[craft::menu::Node], path: &mut Vec<String>, rows: &mut Vec
     }
 }
 
-/// What a `ui.screenshot` captures: `path` and `region` as the framework reads them, or the
-/// region of the panel (`panel`) or keyed element (`id`) the request names.
-fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams, String> {
+/// What a `ui.screenshot` captures, and in which window: `path` and `region` as the framework reads them (of the
+/// main window), or the region of the panel (`panel`) or keyed element (`id`) the request names, in the window that
+/// shows it.
+fn screenshot_params(app: &FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(ScreenshotParams, ViewportId), String> {
     let named = match (p.get("panel").and_then(Value::as_str), p.get("id").and_then(Value::as_str)) {
         (Some(_), Some(_)) => return Err("`panel` and `id` exclude each other".into()),
         (Some(panel), None) => {
@@ -320,6 +345,7 @@ fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams,
     rest.remove("panel");
     rest.remove("id");
     let mut params = ScreenshotParams::from_params(&Value::Object(rest))?;
+    let mut viewport = ViewportId::ROOT;
     if let Some(key) = named {
         if params.region.is_some() {
             return Err("`region` and `panel` or `id` exclude each other".into());
@@ -327,9 +353,11 @@ fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams,
         // `Reply::Screenshot` takes a rect, so a named part is placed from the access tree of the frame last
         // presented when the request runs; the framework re-checks it against the window at admission and the
         // capture is issued after the settle passes. A part that moves in between needs a symbolic region there.
-        params.region = Some(keyed_rect(ctx, &key)?);
+        let (shown_in, rect) = keyed_place(app, ctx, &key)?;
+        viewport = shown_in;
+        params.region = Some(rect);
     }
-    Ok(params)
+    Ok((params, viewport))
 }
 
 /// The `ui.set` keys this setter writes; the hold keys (`projectName`, `prefsSetError`,
@@ -408,7 +436,9 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         }
         let mut cur = serde_json::to_value(&app.ui.export).unwrap_or_default();
         merge(&mut cur, patch);
-        app.ui.export = serde_json::from_value(cur).map_err(|e| format!("`export`: {e}"))?;
+        let patched = serde_json::from_value(cur).map_err(|e| format!("`export`: {e}"))?;
+        let old = std::mem::replace(&mut app.ui.export, patched);
+        app.ui.export.keep_unserialized(old);
     }
     // panel settings (`panels::panel_state`): {"scopes": {...}, "timecode": {...}, …}, merged
     if let Some(patch) = p.get("panels") {
@@ -666,8 +696,8 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
             ok(json!({"playing": app.playback.playing, "playhead": app.session.playhead().0}))
         }
-        "ui.screenshot" => match screenshot_params(ctx, p) {
-            Ok(params) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, ViewportId::ROOT),
+        "ui.screenshot" => match screenshot_params(app, ctx, p) {
+            Ok((params, viewport)) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, viewport),
             Err(e) => err(e),
         },
         "ui.pick" => match craft::host::Host::try_of_ctx(ctx).and_then(|host| craft::automation::files::pick_method(host.files(), &req.method, p)) {
@@ -747,6 +777,14 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     };
     #[cfg(target_arch = "wasm32")]
     let agents = Value::Null;
+    let mut ui = serde_json::to_value(&app.ui).unwrap_or(Value::Null);
+    // the text session's offsets go out as UTF-8 bytes, as `ui.set {gfxEdit}` takes them
+    if let Some((caret, anchor)) = crate::panels::graphics::session::control_offsets(app)
+        && let Some(edit) = ui.get_mut("gfx_edit").and_then(Value::as_object_mut)
+    {
+        edit.insert("caret".into(), json!(caret));
+        edit.insert("anchor".into(), json!(anchor));
+    }
     json!({
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
@@ -756,7 +794,7 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
         "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
         "agents": agents,
-        "ui": app.ui,
+        "ui": ui,
         "sourcePlayback": {"playing": app.source_playback.clock.playing, "audioClock": app.source_playback.clock.audio_clock, "playhead": app.session.state.source_playhead.0},
         "playback": {"playing": app.playback.playing, "speed": app.playback.speed, "loop": app.playback.looping, "audioClock": app.playback.audio_clock, "dropped": app.playback.meter.counts().1, "shown": app.playback.meter.counts().0, "preroll": app.playback.preroll.is_some()},
         "playhead": app.session.playhead().0,

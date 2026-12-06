@@ -1161,6 +1161,34 @@ fn empty_items_do_not_panic_keyframe_commands() {
     assert!(error.to_string().contains("non-positive duration"), "expected the ordinary invariant error, got: {error}");
 }
 
+/// A gesture's own merge key keeps two drags of the same keyframes apart even without `begin`
+/// (the Timeline's Volume line sends no command when a drag starts): each drag is one undo step.
+#[test]
+fn two_keyframe_drags_with_their_own_keys_are_two_undo_steps() {
+    let mut s = demo();
+    let c = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let level = |s: &Session| -> Vec<(i64, f64)> {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+        it.effect("volume").unwrap().params["level"].keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+    };
+    s.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
+    s.execute("effects.addKeyframe", json!({"clip": c, "effect": "volume", "param": "level"})).unwrap();
+    let [(t0, _)] = level(&s)[..] else { panic!("one keyframe: {:?}", level(&s)) };
+    let drag = |s: &mut Session, gesture: &str, values: &[f64]| {
+        for v in values {
+            let p = json!({"clip": c, "effect": "volume", "param": "level", "mediaTime": t0, "value": v, "merge": gesture});
+            s.execute("effects.setKeyframe", p).unwrap();
+        }
+    };
+    let before = s.history.undo.len();
+    drag(&mut s, "line:clip:1:GestureId(1)", &[-1.0, -2.0]);
+    let after_first = level(&s);
+    drag(&mut s, "line:clip:1:GestureId(2)", &[-3.0, -4.0]);
+    assert_eq!(s.history.undo.len(), before + 2, "one undo step per drag");
+    s.undo();
+    assert_eq!(level(&s), after_first, "undo takes back only the second drag");
+}
+
 /// #201: a drag of an effect parameter (`merge`, starting with `begin`) is one undo step, and the
 /// next drag is another.
 #[test]

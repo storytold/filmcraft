@@ -48,8 +48,8 @@ fn remember_tabs(app: &mut FilmcraftApp) {
     view.active = state.item.map(ItemId);
 }
 
-/// Drops the tabs of scripts that are gone, and shows another tab when the shown one went with them: Help when it is
-/// open or no other tab is, else the last tab.
+/// Drops the tabs of scripts that are gone. When the shown script went with them, shows the last remaining tab (Help
+/// when that is Help's tab, or when no tab remains); Help stays shown only when it was shown and its tab is open.
 pub(super) fn reconcile(app: &mut FilmcraftApp) {
     let project = &app.session.project;
     let exists = |id| project.item(ItemId(id)).is_some_and(|item| item.as_script().is_some());

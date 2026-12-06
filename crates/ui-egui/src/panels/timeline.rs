@@ -63,6 +63,8 @@ pub struct TlState {
     pub axis: Option<craft::timeline::ui::TimeAxis>,
     /// Last frame's edge zones, `None` before the first shown pass.
     pub zones: Option<craft::timeline::EdgeZones>,
+    /// The sequence the cached rows, axis and zones lay out.
+    pub laid_out: Option<ItemId>,
 }
 
 impl TlState {
@@ -72,6 +74,12 @@ impl TlState {
         self.peaks.clear();
         self.duplicates.clear();
         self.thumbs.clear();
+    }
+
+    /// Whether the cached rows, axis and zones lay out `sequence`: after a switch to another sequence
+    /// they hold the old one's tracks and time mapping until the Timeline is shown again.
+    pub fn lays_out(&self, sequence: Option<ItemId>) -> bool {
+        sequence.is_some() && self.laid_out == sequence
     }
 }
 
@@ -149,6 +157,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     clips::pump(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
+    app.tl.preview.keep_for(app.session.state.active_sequence);
     let Some((seq_id, seq)) = app.session.state.active_sequence.and_then(|id| Some((id, project.sequence(id)?))) else {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;
@@ -226,6 +235,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);
+        app.tl.laid_out = Some(seq_id);
     }
     if let Some(toolbar) = &output.toolbar {
         toolbar::after(app, ui.ctx(), toolbar);

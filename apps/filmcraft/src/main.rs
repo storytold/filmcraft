@@ -207,7 +207,7 @@ fn main() -> eframe::Result {
     let test_setup = |mode| {
         let mut options = native_options(false);
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            startup::apply(setup, mode);
+            apply_graphics(setup, mode);
         }
         options.wgpu_options.wgpu_setup
     };
@@ -332,7 +332,7 @@ fn main() -> eframe::Result {
         let mut options = native_options(launch.control.port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            startup::apply(setup, lock_graphics(&graphics).mode());
+            apply_graphics(setup, lock_graphics(&graphics).mode());
         }
         let app_created = Arc::new(AtomicBool::new(false));
         let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone());
@@ -409,6 +409,20 @@ fn lock_graphics(graphics: &Mutex<Start>) -> MutexGuard<'_, Start> {
 }
 
 /// The main window's options; built for each start attempt (they hold a one-shot hook).
+/// The suite's start-up policy for `mode` ([`startup::apply`]), and the compositor's optional device
+/// features wherever the adapter has them (16-bit normalized textures: 10-bit video uploads as its
+/// codes instead of converted half-float planes). The test start and the window both use it, so the
+/// test creates the device the window will.
+fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
+    startup::apply(setup, mode);
+    let device_descriptor = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut descriptor = device_descriptor(adapter);
+        descriptor.required_features |= filmcraft_gpu::optional_features(adapter);
+        descriptor
+    });
+}
+
 fn native_options(agent: bool) -> eframe::NativeOptions {
     #[cfg(target_os = "macos")]
     let (stable, nightly): (&[u8], &[u8]) =

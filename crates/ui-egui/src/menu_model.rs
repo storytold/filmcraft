@@ -59,8 +59,13 @@ pub fn list(bar: &MenuBar) -> Vec<MenuEntry> {
 
 /// The menu bar of a default app, as the shipped menu: English, default preferences.
 pub fn shipped() -> Vec<MenuEntry> {
-    let app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
-    list(&build(&app))
+    // English whatever language this thread's interface shows
+    crate::i18n::in_english(|| {
+        let mut session = filmcraft_engine::Session::default();
+        session.prefs.general.interface_language = "en".into();
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        list(&build(&app))
+    })
 }
 
 fn translate(text: &str) -> String {
@@ -93,6 +98,10 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
                 let name = prefs.labels.name(l);
                 Row::new(c.menu, c.id, translate(&name)).english(name.clone()).swatch(crate::panels::labels::rgba(&prefs.labels, l, None))
             }
+            // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
+            None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
+                Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
+            }
             None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
         };
         rows.push(hint(row));
@@ -114,7 +123,7 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         rows.splice(at + 1..at + 1, sub);
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
-    // plain commands whose check state is the command's (`command_states`).
+    // plain commands whose check state is the command's (`menus::state_of`: open or not).
     for p in PanelKind::ALL {
         let label = menus::panel_menu_label(p);
         rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
@@ -317,6 +326,18 @@ mod tests {
         assert_eq!(undo.enabled, app.session.is_enabled("edit.undo"));
     }
 
+    /// The shipped menu is English after the interface switched language on the same thread, which keeps its own.
+    #[test]
+    fn the_shipped_menu_is_english_whatever_the_interface_shows() {
+        let _english = crate::i18n::English::hold();
+        let german = crate::i18n::code_lang("de").expect("German is offered");
+        crate::i18n::set_lang(&egui::Context::default(), german);
+        let menu = shipped();
+        let open = menu.iter().find(|it| it.id == "file.open").expect("File ▸ Open Project…");
+        assert_eq!((open.path[0].as_str(), open.label.as_str()), ("File", "Open Project…"));
+        assert_eq!(crate::i18n::lang(), german, "the interface keeps its language");
+    }
+
     /// The rows of the submenu `path` (titles by their English names) of `bar`, in order.
     fn rows<'a>(bar: &'a MenuBar, path: &[&str]) -> Vec<&'a Node> {
         let name = |label: &'a str, english: &'a Option<String>| english.as_deref().unwrap_or(label);
@@ -374,6 +395,28 @@ mod tests {
         let after = iris(&app);
         assert!(after.is_some_and(|s| s.is_some()) && after != before, "{before:?} -> {after:?}");
         assert!(build(&app).find(&CommandRef::new("edit.undo")).is_some_and(|it| it.swatch.is_none()));
+    }
+
+    /// Clip ▸ Link shows "Unlink" while any selected clip is linked (#1103), so the label says
+    /// what Cmd+L will do; an unlinked selection shows "Link" again.
+    #[test]
+    fn clip_link_menu_label_follows_the_selection() {
+        use serde_json::json;
+
+        let _english = crate::i18n::English::hold();
+        let mut app = default_app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        let label = |app: &FilmcraftApp| build(app).find(&CommandRef::new("clip.link")).map(|it| it.label.clone()).unwrap_or_default();
+        assert_eq!(label(&app), "Link", "nothing selected yet");
+        let q = app.session.active_sequence().unwrap().clone();
+        let linked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_some()).unwrap().id;
+        let unlinked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_none()).unwrap().id;
+        app.session.execute("timeline.select", json!({"clips": [linked.0]})).unwrap();
+        assert_eq!(label(&app), "Unlink", "a linked selection unlinks");
+        app.session.execute("timeline.select", json!({"clips": [unlinked.0], "add": true})).unwrap();
+        assert_eq!(label(&app), "Unlink", "an unlinked clip among them still unlinks (#1103)");
+        app.session.execute("timeline.select", json!({"clips": [unlinked.0]})).unwrap();
+        assert_eq!(label(&app), "Link", "an unlinked selection links");
     }
 
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.

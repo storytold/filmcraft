@@ -28,19 +28,19 @@ impl FilmcraftApp {
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
         let offer_recovery = !session.recovery_candidates().is_empty();
-        let workspaces = session
-            .prefs_path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE)))
-            .unwrap_or_default()
+        let workspace_prefs =
+            session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
+        let remembered_layout = workspace_prefs.last.clone();
+        let workspaces = workspace_prefs
             .into_set(&dock::builtin_set())
             .edits(craft::behavior::dock::WorkspaceEdits::UntilSaved)
             .order(craft::behavior::dock::WorkspaceOrder::ByName)
             .deletes(craft::behavior::dock::WorkspaceDeletes::Current);
+        // a layout remembered for a workspace in use that names none is no edit of the set; it stays as written
+        let unrestored_layout = remembered_layout.filter(|_| workspaces.current().is_none());
         // The code of the saved language (`system` resolved); `i18n::apply_language` installs its fonts, and
         // falls back to English when none cover it, on the first logic pass.
-        let language = i18n::code(i18n::lang_for_pref(&session.prefs.general.interface_language, &[])).to_owned();
+        let language = i18n::code(i18n::pref_lang(&session.prefs.general.interface_language, &HostHooks::default())).to_owned();
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
@@ -53,7 +53,7 @@ impl FilmcraftApp {
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
-            pending_import: false,
+            pending_import: Vec::new(),
             offer_recovery,
             control: None,
             resizes: Vec::new(),
@@ -142,13 +142,13 @@ impl FilmcraftApp {
             tl: Default::default(),
             meters: Default::default(),
             transcript_cache: Default::default(),
-            command_inbox: None,
             gpu: None,
             watched_render: None,
             steady_texts: Default::default(),
             applied_prefs: None,
             applied_ui_scale: None,
             workspace_restored: false,
+            unrestored_layout,
             workspaces,
         }
     }
@@ -158,9 +158,11 @@ impl FilmcraftApp {
         self.pending_relink.take()
     }
 
-    /// Whether the files reaching the intake now came from File ▸ Import's picker, taken once.
-    pub fn take_pending_import(&mut self) -> bool {
-        std::mem::take(&mut self.pending_import)
+    /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);
+    /// `None` for a dropped file.
+    pub fn take_pending_import(&mut self, key: u64) -> Option<filmcraft_project::BinId> {
+        let at = self.pending_import.iter().position(|(picked, _)| *picked == key)?;
+        Some(self.pending_import.remove(at).1)
     }
 
     /// Install the interface fonts from `source` instead of this build's and system's faces.

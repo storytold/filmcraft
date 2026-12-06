@@ -75,8 +75,9 @@ fn save_changes(app: &mut FilmcraftApp) -> Result<Value, String> {
     Ok(json!({"saved": app.ui.workspace}))
 }
 
-/// A trimmed new workspace name, or why it can't be used. `replace` lets a saved workspace's name
-/// through (New Workspace's OK replaces it); a built-in's never passes.
+/// A trimmed new workspace name, or why it can't be used. `replace` lets through the name of the saved workspace
+/// the set's save replaces (New Workspace's OK replaces it); a built-in's never passes. Nor does a name whose menu
+/// command (`window.workspace.<slug>`) is another workspace's: both rows would run the one command.
 fn new_name(app: &FilmcraftApp, name: &str, replace: bool) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
@@ -85,10 +86,21 @@ fn new_name(app: &FilmcraftApp, name: &str, replace: bool) -> Result<String, Str
     if ACTIONS.iter().any(|a| a.eq_ignore_ascii_case(&slug(name))) {
         return Err(format!("`{name}` can't be used as a workspace name"));
     }
-    if let Some(n) = dock::find(&app.workspaces, name)
-        && !(replace && !is_builtin(&n))
+    let set = &app.workspaces;
+    let taken = |n: &str| format!("a workspace named `{n}` already exists");
+    // the save's own test of the name: the built-ins are never replaced, a saved workspace in any case is
+    let replaced = match set.check_name(name) {
+        Ok((_, replaced)) => replaced.map(str::to_owned),
+        Err(_) => return Err(taken(&dock::find(set, name).unwrap_or_else(|| name.to_owned()))),
+    };
+    if let Some(id) = &replaced
+        && !replace
     {
-        return Err(format!("a workspace named `{n}` already exists"));
+        return Err(taken(set.find(id).map_or(name, |w| w.name.as_str())));
+    }
+    let key = slug(name);
+    if let Some(other) = set.builtin.iter().chain(&set.saved).find(|w| slug(&w.name) == key && Some(&w.id) != replaced.as_ref()) {
+        return Err(taken(&other.name));
     }
     Ok(name.to_string())
 }
@@ -113,11 +125,16 @@ fn rename(app: &mut FilmcraftApp, id: &str, to: &str) -> Result<Value, String> {
         return Err(format!("`{from}` is a built-in workspace and keeps its name"));
     }
     let to = new_name(app, to, false)?;
+    // a rename the file could not take is undone, so it does not reach the file with a later save
+    let before = (app.workspaces.clone(), app.ui.workspace.clone());
     app.workspaces.rename(id, &to).map_err(|e| refusal(&e))?;
     if app.ui.workspace == from {
         app.ui.workspace = to.clone();
     }
-    app.set_workspaces()?;
+    if let Err(e) = app.set_workspaces() {
+        (app.workspaces, app.ui.workspace) = before;
+        return Err(e);
+    }
     Ok(json!({"renamed": from, "to": to}))
 }
 
@@ -146,9 +163,30 @@ fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
 fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let mut value = NewWorkspace::default();
     value.name = tl!("Untitled Workspace").into();
-    let dialog = HostedNewWorkspace::new(&app.workspaces).offered(WorkspaceKeeps::NONE).value(value).automation_key("workspaces.save");
-    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
+    open_new_with(app, ctx, value);
     Ok(json!({"dialog": "saveWorkspace"}))
+}
+
+/// The key of the saved workspaces New Workspace checked its name against when it opened.
+fn offered_key() -> egui::Id {
+    egui::Id::unique("filmcraft.newWorkspace.saved")
+}
+
+/// Open New Workspace with `value` over the workspaces as they are now. The dialog says OK replaces a saved
+/// workspace of its name, and [`dialogs`] replaces only those it said so of.
+fn open_new_with(app: &FilmcraftApp, ctx: &egui::Context, value: NewWorkspace) {
+    let dialog = HostedNewWorkspace::new(&app.workspaces).offered(WorkspaceKeeps::NONE).value(value).automation_key("workspaces.save");
+    if super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).is_ok()) {
+        let saved: Vec<String> = app.workspaces.saved.iter().map(|w| w.id.clone()).collect();
+        ctx.data_mut(|d| d.insert_temp(offered_key(), saved));
+    }
+}
+
+/// Whether New Workspace's answer `name` replaces a saved workspace the dialog did not know of when it opened (saved
+/// since by a script): OK never decided to replace that one.
+fn replaces_unseen(app: &FilmcraftApp, ctx: &egui::Context, name: &str) -> bool {
+    let seen: Vec<String> = ctx.data(|d| d.get_temp(offered_key())).unwrap_or_default();
+    app.workspaces.check_name(name).ok().and_then(|(_, replaced)| replaced).is_some_and(|id| !seen.iter().any(|s| s == id))
 }
 
 /// Open Edit Workspaces on the window's dialog host.
@@ -197,8 +235,12 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
         (named, taken, closed)
     });
     if let Some(DialogResult::Ok(value)) = named {
-        // an error after OK goes to the status line: the answer is given and the dialog is closed
-        if let Err(e) = save_new(app, &value.name, value.keeps, true) {
+        if replaces_unseen(app, ctx, &value.name) {
+            // asked again over the workspaces as they are now, where the dialog says OK replaces it
+            app.ui.status = format!("a workspace named `{}` was saved meanwhile; OK again replaces it", value.name.trim());
+            open_new_with(app, ctx, value);
+        } else if let Err(e) = save_new(app, &value.name, value.keeps, true) {
+            // an error after OK goes to the status line: the answer is given and the dialog is closed
             app.ui.status = e;
         }
     }

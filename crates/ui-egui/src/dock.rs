@@ -269,7 +269,7 @@ impl WorkspacePrefs {
                 set.saved.push(NamedWorkspace::new(id, entry.name.clone(), workspace));
             }
         }
-        if let Some(id) = workspace_id(&set, &self.current) {
+        if let Some(id) = saved_name_id(&set, &self.current) {
             set.current = id;
         } else if !self.current.is_empty() {
             // a name that is no workspace stays as written, so closing does not erase it
@@ -277,7 +277,7 @@ impl WorkspacePrefs {
         }
         if let Some(last) = &self.last
             && let Some(workspace) = read_saved(last)
-            && let Some(id) = workspace_id(&set, &last.name)
+            && let Some(id) = saved_name_id(&set, &last.name)
             && id == set.current
         {
             set.edited.insert(id, workspace);
@@ -295,6 +295,16 @@ impl WorkspacePrefs {
         let last = current.and_then(|c| set.edited.get(&c.id).and_then(|w| entry(&c.name, w)));
         // the set holds the built-in Lined Script, so a saved one is changes to it
         WorkspacePrefs { saved, current: current.map_or_else(|| set.current.clone(), |c| c.name.clone()), last, lined_script_builtin: true }
+    }
+
+    /// Carries the entries of `on_disk` (the file as it is before this one replaces it) that this version cannot
+    /// read and that no entry of `self` replaces: a workspace a newer version saved stays in the file, as the live
+    /// set never held it to write back.
+    pub fn keep_unreadable(&mut self, on_disk: &WorkspacePrefs) {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let kept: Vec<SavedWorkspace> =
+            on_disk.saved.iter().filter(|entry| read_saved(entry).is_none() && !self.saved.iter().any(|own| same(&own.name, &entry.name))).cloned().collect();
+        self.saved.extend(kept);
     }
 
     pub fn load(path: &std::path::Path) -> Self {
@@ -431,6 +441,14 @@ pub fn names(set: &WorkspaceSet<PanelKind>) -> Vec<String> {
 /// The id of the workspace called `query` (its id, or its name in any case with spaces optional).
 pub fn workspace_id(set: &WorkspaceSet<PanelKind>, query: &str) -> Option<String> {
     set.builtin.iter().chain(&set.saved).find(|w| w.id == query || slug(&w.name) == slug(query)).map(|w| w.id.clone())
+}
+
+/// The id of the workspace a saved file names `name` (its `current` and `last.name`): the workspace of
+/// that very name first, then one whose name matches it in any case with spaces optional. A saved name is
+/// never an id, so a workspace named like another's id (`captions-and-graphics`) stays itself.
+fn saved_name_id(set: &WorkspaceSet<PanelKind>, name: &str) -> Option<String> {
+    let all = || set.builtin.iter().chain(&set.saved);
+    all().find(|w| w.name == name).or_else(|| all().find(|w| slug(&w.name) == slug(name))).map(|w| w.id.clone())
 }
 
 /// The name of the workspace called `query` (see [`workspace_id`]).

@@ -180,7 +180,30 @@ impl FormOwner for ProjectSettingsForm {
         if destination != self.ingest["destination"].as_str().unwrap_or_default() {
             ingest["destination"] = json!(path("ingest.destination"));
         }
+        // A refused OK changes nothing: the typed paths are checked first (the scratch disks check every path before
+        // they write one), a refused ingest puts the scratch disks back, and the general settings, all fixed choices
+        // and bounded numbers, go last.
         let result = (|| -> Result<(), String> {
+            let scratch = app.session.project.settings.scratch.clone();
+            app.session
+                .execute(
+                    "file.projectSettings.scratchDisks",
+                    json!({"captured": path("scratch.captured"), "videoPreviews": path("scratch.videoPreviews"),
+                "audioPreviews": path("scratch.audioPreviews"), "autoSave": path("scratch.autoSave")}),
+                )
+                .map_err(|e| e.to_string())?;
+            if ingest != self.ingest
+                && let Err(e) = app.session.execute("project.ingestSettings", ingest)
+            {
+                if scratch != app.session.project.settings.scratch {
+                    let back = json!({"captured": scratch.captured, "videoPreviews": scratch.video_previews,
+                        "audioPreviews": scratch.audio_previews, "autoSave": scratch.auto_save});
+                    if let Err(undo) = app.session.execute("file.projectSettings.scratchDisks", back) {
+                        return Err(format!("{e} (the scratch disks stay changed: {undo})"));
+                    }
+                }
+                return Err(e.to_string());
+            }
             app.session
                 .execute(
                     "file.projectSettings.general",
@@ -190,16 +213,6 @@ impl FormOwner for ProjectSettingsForm {
                 "actionSafe": [fields.number("actionSafe.horizontal"), fields.number("actionSafe.vertical")]}),
                 )
                 .map_err(|e| e.to_string())?;
-            app.session
-                .execute(
-                    "file.projectSettings.scratchDisks",
-                    json!({"captured": path("scratch.captured"), "videoPreviews": path("scratch.videoPreviews"),
-                "audioPreviews": path("scratch.audioPreviews"), "autoSave": path("scratch.autoSave")}),
-                )
-                .map_err(|e| e.to_string())?;
-            if ingest != self.ingest {
-                app.session.execute("project.ingestSettings", ingest).map_err(|e| e.to_string())?;
-            }
             Ok(())
         })();
         match result {

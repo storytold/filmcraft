@@ -590,6 +590,10 @@ pub struct UiState {
     /// `transcript.inspect` lists them).
     #[serde(default)]
     pub transcript_sel: Option<(usize, usize)>,
+    /// The document (`Session::document_epoch`) and sequence `transcript_sel` indexes words of: another sequence
+    /// shown drops it (`text::transcript::selection`).
+    #[serde(skip)]
+    pub transcript_sel_of: Option<(u64, Option<filmcraft_project::ItemId>)>,
     /// Effect Controls: the keyframe drag in progress, as a time offset.
     #[serde(skip)]
     pub key_drag: filmcraft_time::Tick,
@@ -684,6 +688,9 @@ pub struct GfxEdit {
     pub layer: usize,
     pub caret: usize,
     pub anchor: usize,
+    /// The caret stands at the end of the line before a soft wrap (upstream), not at the start of the next.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upstream: bool,
     /// Stable layer uid (`0` = the project layer has none).
     #[serde(default)]
     pub uid: u64,
@@ -701,6 +708,10 @@ pub struct GfxEdit {
     /// How many passes have asked for that focus.
     #[serde(skip)]
     pub focus_passes: u8,
+    /// The document (`Session::document_epoch`) the session edits: another project opened ends it, even one with the
+    /// same clip and layer ids.
+    #[serde(skip)]
+    pub epoch: Option<u64>,
 }
 
 fn shown() -> bool {
@@ -771,6 +782,7 @@ impl Default for UiState {
             script: Default::default(),
             caption_search: String::new(),
             transcript_sel: None,
+            transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
             mask_vertices: Default::default(),

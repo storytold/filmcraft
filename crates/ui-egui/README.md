@@ -231,9 +231,12 @@ Red/Rose, Orange/Mango, Cyan/Teal and Pink/Magenta resolve to the same presets. 
 (including white, black, pink, and gray) override a marker's preset. Preset color filters
 leave custom markers visible. Selecting a preset clears the override, preserving the author. The preset colors also follow Settings → Labels in both views.
 
-The opaque sRGB editor is the framework `ColorPicker` with the `SystemPanel` row, independently
-of marker models, dialogs and project commands. Callers provide a `ColorDraft` built from
-`app.color_panel` and an id prefix. Color Grading's grading wheels remain separate: they edit
+The opaque sRGB editor is the framework `ColorPicker`, independently of marker models, dialogs
+and project commands. Callers provide a `ColorDraft` built from the colour's RGB bytes
+(`ColorDraft::new(rgb)`), an id prefix, and a layout from `app.color_panel.layout()`: the
+`SystemPanel` layout (with Choose Color) when a system colour panel can open, and `Compact`
+(the editor inline) when none is available. `app.color_panel` only chooses the panel source;
+it does not hold the draft. Color Grading's grading wheels remain separate: they edit
 grading offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
 
 The same author and hex values are available to Source marker commands. Existing markers

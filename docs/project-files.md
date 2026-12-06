@@ -96,8 +96,8 @@ Which released FilmCraft reads which schema. A release refuses a project written
 that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
 by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
 open it." They do not open part of the file. Older projects open and upgrade as before. The first
-save over an older project keeps the original next to it as a backup (see below), and FilmCraft
-0.21.0 can still open that backup.
+save over an older project keeps the original next to it as a backup (see below). The backup keeps
+the original's schema, so FilmCraft 0.21.0 can open it only when that schema is v19 or earlier.
 
 ### Migrations
 
@@ -183,6 +183,26 @@ an internal UTC edit time and revision number. Imported edit times start unknown
 The first changed save upgrades the folder to layout version 2, which retains its previous
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
+
+### Recover a sequence
+
+Run `project_folder history FOLDER` to list revision numbers and digests, newest first.
+Use `project_folder restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID`
+to add the old cut alongside the current one. The result prints the new project item ID
+and revision. The copy goes into the current cut's bin, or the root if the original
+was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
+one cut never changes the other. Existing media and nested sequences keep their IDs. If a
+required source is missing or changed, its attached data changed, or the project LUT
+library differs, use `rescue` to export the historical cut as a separate project. Sources
+saved again by the editor without changes still count as unchanged.
+
+`project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes
+a standard project with the selected cut, its transitive sources and a fresh root bin.
+It follows subclips, nested sequences, multicam angles and merged sources. File-backed
+media and proxy references are rebased to the destination. The root manifest, requested
+history chain, envelope and required item payloads must still be readable. Unrelated bins
+and items can be missing. This command leaves the damaged folder available for further
+recovery. Keep a separate backup for loss of the underlying volume.
 
 ## Saving is atomic
 
@@ -332,7 +352,8 @@ write (two fsynced files).
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
-`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params.
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params on a project with
+unsaved changes; on a clean project it reverts without a prompt.
 
 ## Settings
 
@@ -354,7 +375,7 @@ opens the dialog on a page.
 | Category | Takes effect |
 |---|---|
 | General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
-| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle it), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients, View ▸ Appearance ▸ a theme) selects that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
+| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
 | Auto Save | the auto-save ring and the crash-recovery journal |
@@ -453,7 +474,7 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
 `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
-Make Offline: `makeOffline.keep|delete|ok|cancel`. In the Project panel, offline items get a
+Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
 a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot
 be read, such as "no decoder for Apple Intermediate Codec video".

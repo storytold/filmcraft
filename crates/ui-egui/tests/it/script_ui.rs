@@ -319,7 +319,30 @@ fn replace_row_text(driver: &mut Driver, row: &str, text: &str) {
     driver.frames(4);
 }
 
-/// Production's test (#5364), unchanged.
+/// An audio output whose clock moves a tenth of a second at each reading: playback time the test controls.
+struct SteppingOut {
+    played: std::sync::atomic::AtomicU64,
+    started: bool,
+}
+
+impl filmcraft_ui_egui::AudioOut for SteppingOut {
+    fn start(&mut self, _fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.played.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.started = true;
+        Ok(48_000)
+    }
+    fn stop(&mut self) {
+        self.started = false;
+    }
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+    fn played_frames(&self) -> Option<u64> {
+        self.started.then(|| self.played.fetch_add(4_800, std::sync::atomic::Ordering::SeqCst) + 4_800)
+    }
+}
+
+/// Production's test (#5364), on a stepping playback clock.
 #[test]
 fn live_candle_clicks_time_the_selected_take_without_interrupting_source() {
     let mut d = Driver::new();
@@ -329,6 +352,9 @@ fn live_candle_clicks_time_the_selected_take_without_interrupting_source() {
     let doc = d.exec("script.inspect", json!({"item":item}));
     let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
     let take = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    // Source playback runs on an output that plays a tenth of a second each time its clock is read (once a pass), so
+    // the marks are retimed by the passes between the clicks and playback stays well short of the clip's end
+    d.harness.state_mut().audio = Some(Box::new(SteppingOut { played: Default::default(), started: false }));
     d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
     d.assert_disabled_hint("script.recordMarks", "Select a candle first.");
     let candle = |index: usize| format!("script.take.{take}.line.{}", lines[index]);
@@ -643,6 +669,14 @@ fn wrapped_line_and_candle_share_height_and_find_chooses_a_take() {
     assert_eq!(result["matches"], 2);
     assert_eq!(result["chooser"], true);
     driver.frames(3);
+    // the chooser picks a take: the second, on its own row
+    driver.ok("ui.click", json!({"id": "script.findSource"}));
+    driver.frames(2);
+    driver.ok("ui.click", json!({"id": format!("script.findSource.{script}.{second_take}")}));
+    driver.frames(2);
+    assert_eq!(driver.harness.state().ui.script.selected_take, Some(second_take), "the chosen take is selected");
+    assert_eq!(driver.harness.state().ui.script.selected_lines, Some((second, second)), "on its row");
+    assert_eq!(driver.harness.state().ui.script.find_source, None, "the chooser closed");
     let _ = driver.rect("script.search");
     assert_ne!(take, second_take);
     driver.ok("ui.click", json!({"id": "script.search"}));
@@ -651,6 +685,31 @@ fn wrapped_line_and_candle_share_height_and_find_chooses_a_take() {
     let found = driver.rect(&format!("script.line.{last}"));
     assert!(found[3] >= 20.0, "search should scroll the matching logical line into view: {found:?}");
     driver.snapshot("search-light");
+}
+
+/// Find in Script with one linked take in another script saves the open row edit before that script opens.
+#[test]
+fn find_in_script_saves_the_open_row_edit_first() {
+    let mut driver = Driver::new();
+    let source = driver.harness.state_mut().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).unwrap().id.0;
+    let editing = driver.exec("script.importText", json!({"name":"Editing","text":"Draft row\nOther"}))["item"].as_u64().unwrap();
+    let linked = driver.exec("script.importText", json!({"name":"Linked","text":"Linked row"}))["item"].as_u64().unwrap();
+    let row = driver.exec("script.inspect", json!({"item":editing}))["document"]["lines"][0]["id"].as_u64().unwrap();
+    let linked_row = driver.exec("script.inspect", json!({"item":linked}))["document"]["lines"][0]["id"].as_u64().unwrap();
+    driver.exec("script.addTake", json!({"item":linked,"source":source,"startLine":linked_row,"endLine":linked_row}));
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":editing}}));
+    driver.frames(3);
+    {
+        let state = &mut driver.harness.state_mut().ui.script;
+        state.edit_line = Some(row);
+        state.edit_text = "Edited row".into();
+    }
+    let result = driver.ok("ui.menu.invoke", json!({"id": "script.findInScript", "params": {"item": source}}));
+    assert_eq!(result["matches"], 1);
+    driver.frames(2);
+    assert_eq!(driver.exec("script.inspect", json!({"item":editing}))["document"]["lines"][0]["text"], "Edited row", "the open edit was saved");
+    assert_eq!(driver.harness.state().ui.script.item, Some(linked), "the linked script is shown");
 }
 
 #[test]
@@ -863,6 +922,11 @@ fn selected_thumbnail_shuttles_independently_for_each_candle() {
     driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.ok("ui.click", json!({"id":format!("script.slate.{slate}.thumbnail")}));
+    // at the source's first frame Thumbnail Back cannot move: no edit, so no undo step
+    let undo = driver.harness.state().session.history.undo.len();
+    driver.ok("ui.key", json!({"key":"ArrowLeft","shift":true}));
+    assert_eq!(driver.harness.state().session.history.undo.len(), undo, "a step that cannot move adds no undo step");
+    assert!(driver.exec("script.inspect", json!({"item":script}))["document"]["slates"][0]["takes"][0]["thumbnail_time"].is_null());
     driver.ok("ui.key", json!({"key":"ArrowRight","shift":true}));
     let first_state = driver.exec("script.inspect", json!({"item":script}));
     let takes = first_state["document"]["slates"][0]["takes"].as_array().unwrap();
@@ -1776,6 +1840,51 @@ fn enter_in_script_text_splits_the_numbered_row_at_the_caret() {
     assert_eq!(rows[2]["text"], "Next line");
 }
 
+/// A split the script refuses (the typed row is longer than a row may be) keeps the row editor open on the draft.
+#[test]
+fn a_refused_enter_split_keeps_the_draft_in_the_editor() {
+    let mut driver = Driver::new();
+    let script = driver.exec("script.importText", json!({"name": "Rows", "text": "First\nLast"}))["item"].as_u64().expect("script");
+    let first = driver.exec("script.inspect", json!({"item": script}))["document"]["lines"][0]["id"].as_u64().expect("first line");
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
+    driver.harness.state_mut().ui.script.edit_line = Some(first);
+    let draft = "z".repeat(filmcraft_project::ScriptDocument::MAX_LINE_BYTES + 8);
+    driver.harness.state_mut().ui.script.edit_text = draft.clone();
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id": format!("script.line.{first}.edit")}));
+    driver.ok("ui.key", json!({"key": "Home"}));
+    driver.ok("ui.key", json!({"key": "ArrowRight"}));
+    driver.ok("ui.key", json!({"key": "Enter"}));
+    driver.frames(2);
+    let state = &driver.harness.state().ui.script;
+    assert_eq!(state.edit_line, Some(first), "the editor stays open");
+    assert_eq!(state.edit_text, draft, "with the draft");
+    assert_eq!(driver.exec("script.inspect", json!({"item": script}))["document"]["lines"].as_array().map_or(0, Vec::len), 2, "no split");
+}
+
+/// A click-away save the script refuses (a row past the longest a row may be) keeps the row editor open on the
+/// typed draft.
+#[test]
+fn a_refused_click_away_save_keeps_the_draft_in_the_editor() {
+    let mut driver = Driver::new();
+    let script = driver.exec("script.importText", json!({"name": "Rows", "text": "First\nLast"}))["item"].as_u64().expect("script");
+    let first = driver.exec("script.inspect", json!({"item": script}))["document"]["lines"][0]["id"].as_u64().expect("first line");
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
+    driver.double_click(&format!("script.line.{first}"));
+    assert_eq!(driver.harness.state().ui.script.edit_line, Some(first));
+    let draft = "y".repeat(filmcraft_project::ScriptDocument::MAX_LINE_BYTES + 8);
+    driver.harness.state_mut().ui.script.edit_text = draft.clone();
+    driver.frames(2);
+    driver.ok("ui.click", json!({"id": "project.search"}));
+    driver.frames(3);
+    let state = &driver.harness.state().ui.script;
+    assert_eq!(state.edit_line, Some(first), "the editor stays open");
+    assert_eq!(state.edit_text, draft, "with the draft");
+    assert_eq!(driver.exec("script.inspect", json!({"item": script}))["document"]["lines"][0]["text"], "First", "nothing was saved");
+}
+
 #[test]
 fn backspace_at_row_start_joins_text_and_drops_only_that_rows_marks() {
     let mut driver = Driver::new();
@@ -2084,10 +2193,44 @@ fn help_section_pasted_into_a_project_script_links_only_the_projects_own_clips()
         assert!(!sources.is_empty(), "the pasted section brings Help's takes: {doc}");
         let project = &d.harness.state().session.project;
         if own_clips {
+            // each pasted take keeps the very source it had when copied, not merely some clip of the project
+            let section = d.harness.state().ui.script.section_clipboard.clone().expect("the copied section");
+            let copied: Vec<Value> = section["slates"]
+                .as_array()
+                .expect("copied setups")
+                .iter()
+                .flat_map(|slate| slate["takes"].as_array().cloned().unwrap_or_default())
+                .map(|take| take["source"].clone())
+                .collect();
+            assert_eq!(sources, copied, "each pasted take keeps its own source");
             let linked = |source: &Value| source.as_u64().is_some_and(|id| project.item(filmcraft_project::ItemId(id)).is_some());
             assert!(sources.iter().all(linked), "examples that are the project's own clips keep their links: {sources:?}");
         } else {
             assert!(sources.iter().all(Value::is_null), "Help's private example clips arrive unlinked: {sources:?}");
         }
     }
+}
+
+/// `script.applyCandleColor`, which scripts and saved shortcuts name, paints the selected candle rows as a click on the
+/// candle-colour swatch does.
+#[test]
+fn apply_candle_color_runs_by_its_command() {
+    let mut driver = Driver::new();
+    let source = driver.harness.state_mut().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).unwrap().id.0;
+    let script = driver.exec("script.importText", json!({"name":"Paint","text":"First\nSecond\nThird"}))["item"].as_u64().unwrap();
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|line| line["id"].as_u64().unwrap()).collect();
+    let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(4);
+    driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{}", lines[0]),"fy":0.1}));
+    driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{}", lines[1]),"fx":0.5,"shift":true}));
+    driver.ok("ui.click", json!({"id":"script.color.apply","button":"right"}));
+    driver.ok("ui.click", json!({"id":"script.color.rose"}));
+    driver.ok("ui.menu.invoke", json!({"id":"script.applyCandleColor"}));
+    let styled = driver.exec("script.inspect", json!({"item":script}));
+    let colors = &styled["document"]["slates"][0]["takes"][0]["line_colors"];
+    assert_eq!(colors.as_array().map(Vec::len), Some(2), "{colors}");
+    assert_eq!(colors[0]["color"], "Rose");
 }

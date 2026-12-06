@@ -29,9 +29,10 @@ fn community_links_everywhere() {
     }
     // Help menu rows (the menu model): each link row says the address it opens.
     let menu = d.ok("ui.menu.list", json!({}));
-    let text = menu.to_string();
+    let rows = menu.as_array().expect("the menu rows");
     for (id, _, url) in links::ALL {
-        assert!(text.contains(id) && text.contains(url), "Help menu lists {id} with {url}");
+        let row = rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("Help menu lists {id}"));
+        assert_eq!(row["tooltip"], json!(url), "{id}'s row says its own address");
     }
     // Header: the Discord button is always there.
     assert_eq!(d.ids("header.discord"), vec!["header.discord".to_string()]);

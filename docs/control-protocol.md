@@ -15,7 +15,10 @@ filmcraft-cli mcp --bridge 127.0.0.1:9886
 The CLI / MCP bridge reads this variable automatically. The desktop also accepts an existing token
 file named by `FILMCRAFT_CONTROL_TOKEN_FILE`. Keep the token private. Without a valid supplied token
 or file the listener stays closed and no token is generated. Each connection authenticates once with
-an `auth` request or the challenge pair before sending ordinary requests. Loopback alone does not restrict clients to the
+an `auth` request or the challenge pair before sending ordinary requests. This replaces the
+protocol of earlier releases, where the first ordinary request carried a top-level `"token"`: such
+a request is now answered `authentication required` and the connection is closed, so an older
+client must send the `auth` request first (the bundled CLI / MCP bridge does). Loopback alone does not restrict clients to the
 desktop owner's OS account.
 
 Port 9886 is the documented example; the other Craft apps use their own (PhotoCraft 7878,
@@ -42,6 +45,7 @@ At most 16 connections are served at once; further ones get an error and are clo
 
 ```json
 {"id": 1, "method": "auth", "params": {"token": "<FILMCRAFT_CONTROL_TOKEN>"}}
+{"id": 1, "ok": true, "result": {"authenticated": true}}
 {"id": 2, "method": "engine.execute", "params": {"command": "sequence.addEdit", "params": {"seconds": 3}}}
 {"id": 2, "ok": true, "result": {"cuts": 2}}
 ```
@@ -54,8 +58,8 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 | `engine.commands` / `ui.menu.list` | – | command registry / menu tree |
 | `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
 | `ui.docking` | – | the panel layout (craft-ui `Layout`), the focused and maximized panel, and `hitRects`: each docking gesture source drawn last frame (`{hit, rect}`) |
-| `ui.elements` | `{prefix?}` | every on-screen interactive element: id, label, value, rect (`status.text` carries the status bar's whole message or hint, even when the bar shows it shortened); `window` (the `n` of `panel.float.<n>`) marks an element drawn in a floating panel's own OS window, whose rect is in that window's coordinates |
-| `ui.set` | `{tool, workspace, mode, theme, focused, playbackRes, timeline:{pps,scroll,fit}, program:{…}, source:{…}, panels:{scopes, timecode, reference, events, progress}, mediaBrowser:{…}, export:{…}, keyframeSelection:[…]}` | `keyframeSelection` replaces the Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`, `time` in media ticks; read back as `ui.inspect` → `ui.keyframe_selection`; a click on a lane keyframe selects just that one). `program` and `source` merge monitor view state (see [monitors.md](monitors.md)); `panels` merges into the panel settings (`ui.inspect` → `ui.panels`): Video Scopes `{shown: ["vectorscopeYuv"|"vectorscopeHls"|"histogram"|"parade"|"waveform"], waveformType, paradeType, colorSpace, brightness, scale, clamp, targets}`, Timecode `{rows: [{source, mode, display?}], showName}` (`display` is optional and is the Sequence Display when absent), Reference Monitor `{ganged, time, display: "composite"|"scopes", scopes}`, Events `{level, selected}`, Progress `{showFinished}`. `export` merges Export mode state including `preset`, `settings`, `fileName`, `location`, `range`, `customStart`, `customEnd`, `openSections`, `quickOpen`, `quickPath` and `quickPreset`. `mediaBrowser` accepts `treeWidth`, `expanded`, and `hover`. Direct UI state keys are `showHeader`, `showStatusBar`, `showMenuBar`, `status`, `graphicsNotice`, and `failedLink`. `gfxEdit` edits graphics. Capture holds include `meters`, `voiceover`, `ttsHold`, `colorPanel`, `projectName`, `prefsSetError`, `aboutCredits`, `audio`, `recoveryCandidates`, `updater`, `playback`, `sourceWaveform`, and `renderBar`. `log: {level, source, message, count?}` pushes an event 1–100000 times; `holdPerf: {fps, queued} \| null` holds performance values; `speechAvailable: bool \| null` overrides the speech check for `transcript.generate` enablement shared by the menu, control channel and Text panel. |
+| `ui.elements` | `{prefix?}` | every on-screen interactive element: id, `widgetId` (its widget ID as `ui.focus` and `ui.click` take it), label, value, rect (`status.text` carries the status bar's whole message or hint, even when the bar shows it shortened); `window` (the `n` of `panel.float.<n>`) marks an element drawn in a floating panel's own OS window, whose rect is in that window's coordinates |
+| `ui.set` | `{tool, workspace, mode, theme, focused, playbackRes, timeline:{pps,scroll,fit}, program:{…}, source:{…}, panels:{scopes, timecode, reference, events, progress}, mediaBrowser:{…}, export:{…}, keyframeSelection:[…]}` | `keyframeSelection` replaces the Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`, `time` in media ticks; read back as `ui.inspect` → `ui.keyframe_selection`; a click on a lane keyframe selects just that one). `program` and `source` merge monitor view state (see [monitors.md](monitors.md)); `panels` merges into the panel settings (`ui.inspect` → `ui.panels`): Video Scopes `{shown: ["vectorscopeYuv"\|"vectorscopeHls"\|"histogram"\|"parade"\|"waveform"], waveformType, paradeType, colorSpace, brightness, scale, clamp, targets}`, Timecode `{rows: [{source, mode, display?}], showName}` (`display` is optional and is the Sequence Display when absent), Reference Monitor `{ganged, time, display: "composite"\|"scopes", scopes}`, Events `{level, selected}`, Progress `{showFinished}`. `export` merges Export mode state including `preset`, `settings`, `fileName`, `location`, `range`, `customStart`, `customEnd`, `openSections`, `quickOpen`, `quickPath` and `quickPreset`. `mediaBrowser` accepts `treeWidth`, `expanded`, and `hover`. Direct UI state keys are `showHeader`, `showStatusBar`, `showMenuBar`, `status`, `graphicsNotice`, and `failedLink`. `gfxEdit` edits graphics. Capture holds include `meters`, `voiceover`, `ttsHold`, `colorPanel`, `projectName`, `prefsSetError`, `aboutCredits`, `audio`, `recoveryCandidates`, `updater`, `playback`, `sourceWaveform`, and `renderBar`. `log: {level, source, message, count?}` pushes an event 1–100000 times; `holdPerf: {fps, queued} \| null` holds performance values; `speechAvailable: bool \| null` overrides the speech check for `transcript.generate` enablement shared by the menu, control channel and Text panel. |
 | `ui.dialog.set` | `{dialog, field, value}` | Set a dialog field; `presetManager` accepts `query`, `favoritesOnly`, `selected`, and `saveName`. |
 | `ui.debug.job` | `{id, label?, status?, done?, total?, error?, etaSeconds?, kind?, queueItem?}` or `{id, clear: true}` | Holds a stand-in job. `kind` is `export`, `quickExport`, `queue`, `preview`, `audioPreview`, or `other` (default); unknown names return an error listing them. `queueItem` places the named queue item in Encoding; clearing returns its items to Ready. |
 | `ui.fileDrag` | `{paths, at?, phase: hover\|drop\|cancel}` | Adapts file drag phases to held hover and release. |
@@ -112,16 +116,28 @@ Element ids are stable, e.g. `timeline.clip.<id>`, `timeline.track.V1.lock`, `to
 Audio mixing: `mixer.*` commands (strips `"A1"`, `"S1"`, `"Mix"` or ids; lanes `volume`, `pan`,
 `mute`, `send.<i>.level`, `fx.<slot>.<param>`): `mixer.inspect`, `mixer.setStrip` (volume, pan, mute,
 solo, record arm, solo safe, mode Off/Read/Latch/Touch/Write, output, input map, channels),
-`mixer.setValue`, `mixer.touch` / `mixer.release` (a fader gesture; recorded during an automation pass),
+`mixer.setValue`, `mixer.touch` / `mixer.release` (a fader gesture; recorded during an automation pass;
+`release` with `cancel: true` takes the touch back, as Escape does: its samples in the pass and its live
+override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 `mixer.recordStart` / `mixer.recordStop` (playback runs them), `mixer.addSubmix`, `mixer.deleteSubmix`,
 `mixer.addInsert` / `removeInsert` / `setInsert`, `mixer.addSend` / `setSend` / `removeSend`,
-`mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`;
+`mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`
+(`setKeyframe` takes `keys: [[ticks, value]]` instead of `time` and `value` to write several keyframes in one
+step; `moveKeyframe` moves the key at `time` to `newTime` and replies `{"time"}`, where the key landed;
+both take a gesture's `merge` key and `begin`, so a drag is one undo step);
 `clipMixer.set`; `clip.audioGain {clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak`;
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,
 `clipMixer.A1.<fader|pan|mute|solo|keyframe|value>`, `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
+
+`captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts
+another in, leaving the other captions and the clip selection as they are. `graphics.template.set`,
+`graphics.setRoll` and `graphics.setResponsiveTime` take a gesture's `merge` key (or `true`) and `begin`, as
+the other value commands do. `ui.menu.invoke` of `clip.synchronize`, `clip.mergeClips` and
+`clip.createMulticam` replies `{"dialog": "synchronize"|"merge"|"multicam"}`; of `mixer.showHideTracks`,
+`{"dialog": "showHideTracks", "popover": "showHideTracks"}`.
 
 Essential Sound: `essentialSound.inspect`, `essentialSound.setType {type: dialogue|music|sfx|ambience}`,
 `essentialSound.clearType`, `essentialSound.set {key, value}` or `{values: {key: value}}` (keys such as

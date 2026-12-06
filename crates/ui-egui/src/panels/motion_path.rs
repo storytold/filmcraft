@@ -10,7 +10,9 @@
 //! The one exception is a Hold leg: the value stays at the first keyframe and jumps at the second,
 //! so nothing travels. It is drawn faint and thin with no arrow, to show where the jump goes.
 //!
-//! Display only: edit Position keyframes in Effect Controls.
+//! Display only: the keyframe squares are registered for automation
+//! (`program.motionPath.<clip>.keyframe.<media ticks>`) but cannot be dragged. Edit Position keyframes in Effect
+//! Controls.
 
 use craft::behavior::{CanvasView, kurbo::Point};
 use craft::ui::primitives::{ContentPainterCx, StrokeWidth};
@@ -36,17 +38,20 @@ const HOLD_FADE: f32 = 0.35;
 /// keeps its whole square.
 const PICTURE_MARGIN: f32 = 8.0;
 
-/// One selected clip's path, in sequence pixels.
+/// One selected clip's path, in sequence pixels: each keyframe's point, interpolation and media time.
 struct ClipPath {
-    points: Vec<(Point, Interpolation)>,
+    clip: u64,
+    points: Vec<(Point, Interpolation, i64)>,
     now: Point,
     reverse: bool,
 }
 
-/// The Position paths of the selected clips under the playhead, in document units.
+/// The Position paths of the selected clips under the playhead, in sequence pixels.
 pub(crate) struct MotionPath {
     clips: Vec<ClipPath>,
     frame: (u32, u32),
+    /// The sequence's pixel aspect: the Program canvas's document is in square units, `par` times as wide.
+    par: f64,
 }
 
 /// The paths of the selected clips under the playhead whose Motion Position has keyframes; `None`
@@ -68,13 +73,15 @@ pub(crate) fn path(app: &FilmcraftApp) -> Option<MotionPath> {
             .take(MAX_KEYFRAMES)
             .filter_map(|k| {
                 let v = k.value.as_vec2()?;
-                (v.x.is_finite() && v.y.is_finite()).then_some((Point::new(v.x, v.y), k.interp))
+                (v.x.is_finite() && v.y.is_finite()).then_some((Point::new(v.x, v.y), k.interp, k.time.0))
             })
             .collect();
         let now = motion.vec2_at("position", it.effect_time_at(ph));
-        clips.push(ClipPath { points, now: Point::new(now.x, now.y), reverse: it.reverse });
+        clips.push(ClipPath { clip: clip.0, points, now: Point::new(now.x, now.y), reverse: it.reverse });
     }
-    (!clips.is_empty()).then_some(MotionPath { clips, frame: (seq.settings.width, seq.settings.height) })
+    let par = crate::panels::monitor_view::pixel_aspect(app, crate::panels::monitor::Which::Program);
+    let par = if par.is_finite() && par > 0.0 { par } else { 1.0 };
+    (!clips.is_empty()).then_some(MotionPath { clips, frame: (seq.settings.width, seq.settings.height), par })
 }
 
 /// The dots of the leg `a`→`b` on screen, as short segments; one solid segment when the leg is too
@@ -109,27 +116,36 @@ fn travel_dir(a: Pos2, b: Pos2, reverse: bool) -> Option<Vec2> {
 }
 
 impl MotionPath {
-    /// Paints the paths through `view`, inside the picture's paint and so under the canvas
-    /// controls.
-    pub(crate) fn paint(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) {
-        let (w, h) = (f64::from(self.frame.0), f64::from(self.frame.1));
-        let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)].map(|p| view.to_screen(p));
-        if self.frame.0 == 0 || self.frame.1 == 0 || !corners.iter().all(|p| p.is_finite()) {
-            return;
-        }
-        cx.clipped(Rect::from_points(&corners).expand(PICTURE_MARGIN), |cx| self.paint_clipped(cx, view));
+    /// The screen point of sequence pixel `p`: through the pixel aspect into the canvas's square units, then `view`.
+    fn to_screen(&self, view: &CanvasView, p: Point) -> Pos2 {
+        view.to_screen(Point::new(p.x * self.par, p.y))
     }
 
-    fn paint_clipped(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) {
+    /// Paints the paths through `view`, inside the picture's paint and so under the canvas
+    /// controls. Returns each keyframe square's screen rect and automation id.
+    pub(crate) fn paint(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) -> Vec<(Rect, String)> {
+        let (w, h) = (f64::from(self.frame.0), f64::from(self.frame.1));
+        let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)].map(|p| self.to_screen(view, p));
+        if self.frame.0 == 0 || self.frame.1 == 0 || !corners.iter().all(|p| p.is_finite()) {
+            return Vec::new();
+        }
+        let mut keys = Vec::new();
+        cx.clipped(Rect::from_points(&corners).expand(PICTURE_MARGIN), |cx| keys = self.paint_clipped(cx, view));
+        keys
+    }
+
+    fn paint_clipped(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) -> Vec<(Rect, String)> {
         let style = cx.style_cx();
         let overlay = &style.tokens.color.overlay;
         let (line, fill) = (style.color(overlay.line).egui(), style.color(overlay.handle_fill).egui());
         let side = style.tokens.size.handle.sm;
+        let mut keys = Vec::new();
         let (leg, mark) = (Stroke::new(cx.stroke_width(StrokeWidth::Medium), line), Stroke::new(cx.stroke_width(StrokeWidth::Thin), line));
         for clip in &self.clips {
-            let points: Vec<_> = clip.points.iter().map(|(p, interp)| (view.to_screen(*p), *interp)).filter(|(p, _)| p.is_finite()).collect();
+            let points: Vec<_> =
+                clip.points.iter().map(|(p, interp, time)| (self.to_screen(view, *p), *interp, *time)).filter(|(p, ..)| p.is_finite()).collect();
             for pair in points.windows(2) {
-                let [(a, interp), (b, _)] = pair else { continue };
+                let [(a, interp, _), (b, ..)] = pair else { continue };
                 if *interp == Interpolation::Hold {
                     // nothing travels on a Hold leg: the value jumps at the next keyframe
                     cx.faded(HOLD_FADE, |cx| {
@@ -150,17 +166,19 @@ impl MotionPath {
                     cx.painter.line_segment([mid - n * half - across, mid + n * half], leg);
                 }
             }
-            for (p, _) in points {
+            for (p, _, time) in points {
                 let square = Rect::from_center_size(p, vec2(side, side));
                 cx.painter.rect_filled(square, 0.0, fill);
                 cx.painter.rect_stroke(square, 0.0, leg, StrokeKind::Middle);
+                keys.push((square, format!("program.motionPath.{}.keyframe.{time}", clip.clip)));
             }
-            let now = view.to_screen(clip.now);
+            let now = self.to_screen(view, clip.now);
             if now.is_finite() {
                 cx.painter.circle_filled(now, side / 2.0, line);
                 cx.painter.circle_stroke(now, side / 2.0, Stroke::new(cx.stroke_width(StrokeWidth::Thin), fill));
             }
         }
+        keys
     }
 }
 

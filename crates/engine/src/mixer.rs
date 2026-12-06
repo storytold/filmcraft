@@ -66,11 +66,21 @@ pub struct Gesture {
     /// Touch: released at.
     pub released: Option<Tick>,
     last: (Tick, f64),
+    /// The state before the current touch began, so a cancelled touch (Escape) can be taken back.
+    before_touch: Option<BeforeTouch>,
+}
+
+/// What a gesture was before its current touch: nothing (the touch created it), or its points,
+/// release and last value.
+#[derive(Clone, Debug)]
+enum BeforeTouch {
+    New,
+    Held { len: usize, released: Option<Tick>, last: (Tick, f64) },
 }
 
 impl Gesture {
     fn new(strip: TrackId, lane: &str, mode: AutomationMode, t: Tick, v: f64) -> Self {
-        Gesture { strip, lane: lane.to_string(), mode, points: vec![(t, v)], touching: true, released: None, last: (t, v) }
+        Gesture { strip, lane: lane.to_string(), mode, points: vec![(t, v)], touching: true, released: None, last: (t, v), before_touch: None }
     }
     /// A new value at `t`. Repeats of the same value extend the hold instead of adding points, so a
     /// fader held still records a flat line, not a ramp to the next move.
@@ -303,6 +313,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
     match s.mixrec.find(strip, lane) {
         Some(g) => {
             if !g.touching {
+                g.before_touch = Some(BeforeTouch::Held { len: g.points.len(), released: g.released, last: g.last });
                 if g.mode == AutomationMode::Touch {
                     // a new touch after a release: the old ramp is overwritten from here
                     g.released = None;
@@ -314,7 +325,11 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
             g.touching = true;
             g.push(t, v);
         }
-        None => s.mixrec.gestures.push(Gesture::new(strip, lane, mode, t, v)),
+        None => {
+            let mut g = Gesture::new(strip, lane, mode, t, v);
+            g.before_touch = Some(BeforeTouch::New);
+            s.mixrec.gestures.push(g);
+        }
     }
     Ok(json!({"recording": true, "value": v}))
 }
@@ -342,6 +357,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
     if s.mixrec.active() {
         if let Some(g) = s.mixrec.find(strip, lane) {
             g.touching = false;
+            g.before_touch = None;
             g.push(t, g.value());
             if g.mode == AutomationMode::Touch {
                 g.released = Some(t);
@@ -373,6 +389,37 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         }
         None => Ok(json!({"recording": false})),
     }
+}
+
+/// A control let go by Escape: the touch is taken back. Nothing is committed, the samples the
+/// touch recorded in this pass are dropped (earlier touches of the lane and other lanes stay), and
+/// the lane returns to what it played before the touch.
+pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
+    s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
+    let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane);
+    let before = index.and_then(|i| s.mixrec.gestures.get_mut(i)).and_then(|g| g.before_touch.take());
+    match (index, before) {
+        (Some(i), Some(BeforeTouch::New)) => {
+            s.mixrec.gestures.remove(i);
+            s.previews.live.clear(strip, lane);
+        }
+        (Some(i), Some(BeforeTouch::Held { len, released, last })) => {
+            if let Some(g) = s.mixrec.gestures.get_mut(i) {
+                g.points.truncate(len);
+                g.released = released;
+                g.last = last;
+                g.touching = false;
+                if g.mode == AutomationMode::Touch {
+                    s.previews.live.clear(strip, lane);
+                } else {
+                    // Write / Latch keep holding the value they held before the touch
+                    s.previews.live.hold(strip, lane, last.1);
+                }
+            }
+        }
+        _ => s.previews.live.clear(strip, lane),
+    }
+    json!({"recording": s.mixrec.active(), "cancelled": true})
 }
 
 /// End the pass at `t`: write every gesture as keyframes (one undo step).
@@ -945,26 +992,64 @@ fn remove_send(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The undo-step key a gesture sends (`merge`): edits under one key share an undo step, and
+/// `begin: true` starts a new one.
+fn merge_key(s: &mut Session, p: &Value) -> Option<String> {
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    p.get("merge").and_then(Value::as_str).filter(|k| !k.is_empty()).map(|k| format!("mixer.keyframe:{k}"))
+}
+
+/// Most keyframes one `mixer.setKeyframe` writes through `keys`.
+const MAX_SET_KEYS: usize = 1024;
+
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
     let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
-    let v = value_p(p, &lane, "mixer.setKeyframe")?;
+    // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
+    let keys: Vec<(Tick, f64)> = match p.get("keys") {
+        Some(keys) => {
+            let keys = keys
+                .as_array()
+                .filter(|a| !a.is_empty() && a.len() <= MAX_SET_KEYS)
+                .ok_or_else(|| bad("mixer.setKeyframe", format!("`keys` must hold 1 to {MAX_SET_KEYS} [time, value] pairs")))?;
+            keys.iter()
+                .map(|k| {
+                    let pair = k.as_array().filter(|a| a.len() == 2);
+                    let time = pair.and_then(|a| a.first()).and_then(Value::as_i64).filter(|t| *t >= 0);
+                    let value = pair.and_then(|a| a.get(1)).and_then(Value::as_f64).filter(|v| v.is_finite());
+                    match (time, value) {
+                        (Some(t), Some(v)) => Ok((Tick(t), clamp_lane(&lane, v))),
+                        _ => Err(bad("mixer.setKeyframe", "each of `keys` must be [time ticks >= 0, finite value]")),
+                    }
+                })
+                .collect::<Result<_>>()?
+        }
+        None => vec![(time_p(s, p, "").unwrap_or(s.playhead()), value_p(p, &lane, "mixer.setKeyframe")?)],
+    };
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
-    s.edit_sequence("Add Track Keyframe", move |q, _, _| {
+    let merge = merge_key(s, p);
+    let written = keys.clone();
+    s.edit_sequence_as("Add Track Keyframe", merge.as_deref(), move |q, _, _| {
         q.with_strip_mut(id, |tr| {
             if let Some(par) = tr.lane_mut(&lane) {
-                if par.keyframes.is_empty() {
-                    // the first keyframe keeps the current value everywhere else
-                    let cur = par.value.as_f64().unwrap_or(v);
-                    par.value = ParamValue::Float(cur);
+                for (t, v) in written {
+                    if par.keyframes.is_empty() {
+                        // the first keyframe keeps the current value everywhere else
+                        let cur = par.value.as_f64().unwrap_or(v);
+                        par.value = ParamValue::Float(cur);
+                    }
+                    set_keyframe(par, t, v, hold);
                 }
-                set_keyframe(par, t, v, hold);
             }
         })
         .ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
-    Ok(json!({"time": t.0, "value": v}))
+    match keys.as_slice() {
+        [(t, v)] => Ok(json!({"time": t.0, "value": v})),
+        _ => Ok(json!({"keys": keys.iter().map(|(t, v)| json!([t.0, v])).collect::<Vec<_>>()})),
+    }
 }
 
 fn delete_kf(s: &mut Session, p: &Value) -> Result<Value> {
@@ -986,30 +1071,31 @@ fn move_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let t = time_p(s, p, "").ok_or_else(|| bad("mixer.moveKeyframe", "need `time` (the keyframe)"))?;
     let nt = time_p(s, p, "new");
     let nv = p.get("value").map(|_| value_p(p, &lane, "mixer.moveKeyframe")).transpose()?;
-    let ok = s.edit_sequence("Move Track Keyframe", move |q, _, _| {
+    let merge = merge_key(s, p);
+    let moved = s.edit_sequence_as("Move Track Keyframe", merge.as_deref(), move |q, _, _| {
         Ok(q.with_strip_mut(id, |tr| {
-            let Some(par) = tr.lane_mut(&lane) else { return false };
-            let Ok(i) = par.keyframes.binary_search_by_key(&t, |k| k.time) else { return false };
+            let par = tr.lane_mut(&lane)?;
+            let i = par.keyframes.binary_search_by_key(&t, |k| k.time).ok()?;
             let mut k = par.keyframes.remove(i);
             if let Some(nt) = nt {
                 // keep keyframe order: clamp between the neighbours
-                let lo = i.checked_sub(1).map(|j| par.keyframes[j].time + Tick(1)).unwrap_or(Tick::ZERO);
+                let lo = i.checked_sub(1).and_then(|j| par.keyframes.get(j)).map(|n| n.time + Tick(1)).unwrap_or(Tick::ZERO);
                 let hi = par.keyframes.get(i).map(|n| n.time - Tick(1)).unwrap_or(Tick(i64::MAX));
-                k.time = nt.clamp(lo, hi);
+                k.time = nt.clamp(lo, hi.max(lo));
             }
             if let Some(v) = nv {
                 k.value = ParamValue::Float(v);
             }
+            let time = k.time;
             let j = par.keyframes.partition_point(|x| x.time < k.time);
             par.keyframes.insert(j, k);
-            true
+            Some(time)
         })
-        .unwrap_or(false))
+        .flatten())
     })?;
-    if !ok {
-        return Err(bad("mixer.moveKeyframe", "no keyframe at that time"));
-    }
-    Ok(Value::Null)
+    // the keyframe's time after the move, which a dragging caller moves on from
+    let time = moved.ok_or_else(|| bad("mixer.moveKeyframe", "no keyframe at that time"))?;
+    Ok(json!({"time": time.0}))
 }
 
 fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1306,11 +1392,14 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.release")?;
                 let lane = lane_p(s, p, id, "mixer.release")?;
+                if bool_p(p, "cancel").unwrap_or(false) {
+                    return Ok(cancel(s, id, &lane));
+                }
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
@@ -1388,11 +1477,14 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?}"#,
+            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.release")?;
                 let lane = clip_lane_p(p);
+                if bool_p(p, "cancel").unwrap_or(false) {
+                    return Ok(cancel(s, id, &lane));
+                }
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
@@ -1493,7 +1585,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Add Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"value":f64}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"value":f64,"keys":[[ticks,f64]]? (instead of time and value: several keyframes in one step),"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: set_kf,
             journal: true,
@@ -1513,7 +1605,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Move Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks,"newTime":ticks?,"value":f64?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks,"newTime":ticks?,"value":f64?,"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: move_kf,
             journal: true,

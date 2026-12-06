@@ -13,8 +13,13 @@ fn the_failure_message_lists_each_mode_how_to_choose_one_and_the_log() {
     for (mode, error) in &failures {
         assert!(message.contains(&label(*mode)) && message.contains(error));
     }
+    for (mode, error) in &failures {
+        assert!(message.contains(&format!("• {} (--graphics {}): {error}", label(*mode), mode.name())), "{message}");
+    }
+    let advice = message.split("To choose a graphics mode yourself").nth(1).unwrap_or_default();
+    let advice = advice.split('\n').next().unwrap_or_default();
     for mode in LINUX {
-        assert!(message.contains(&format!("--graphics {}", mode.name())));
+        assert!(advice.contains(&format!("--graphics {}", mode.name())), "{advice}");
     }
     assert!(message.contains(env!("CARGO_PKG_VERSION")) && message.contains(&log.display().to_string()));
     let single = failure_message_for("failure", &[], None, MACOS);

@@ -231,11 +231,173 @@ fn files_of_earlier_versions_migrate_once_and_stay() {
     assert_eq!(s.shortcuts.primary("edit.undo"), Some(norm("Cmd+Alt+Z")));
     assert!(s.execute("shortcuts.presets", json!({})).unwrap()["custom"].as_array().unwrap().contains(&json!("Mine")));
     assert!(folder.join("active.json").exists() && folder.join("Mine.json").exists(), "the old files stay in place");
+    assert!(!folder.join("profiles.json").exists(), "not written before the frontend's commands are known");
+    with_ui_commands(&mut s);
     assert!(folder.join("profiles.json").exists());
     let mut t = Shortcuts::new();
     t.set_dir(&dir);
     assert_eq!(t.primary("edit.undo"), Some(norm("Cmd+Alt+Z")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A start that stops before the frontend registers its commands writes nothing, so the next start
+/// migrates again and keeps the key of a frontend command (`playback.toggle`) the first pass could
+/// not convert yet.
+#[test]
+fn an_interrupted_migration_is_retried_from_the_old_files() {
+    let dir = temp_dir("legacy-retry");
+    let folder = dir.join("Keyboard Shortcuts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let active = json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "FilmCraft Default", "modified": true,
+        "bindings": [{"command": "playback.toggle", "keys": "Cmd+Alt+P"}, {"command": "edit.undo", "keys": "Cmd+Z"}]});
+    std::fs::write(folder.join("active.json"), serde_json::to_vec(&active).unwrap()).unwrap();
+    let mut first = Session::default();
+    first.shortcuts.set_dir(&dir);
+    drop(first);
+    assert!(!folder.join("profiles.json").exists());
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    with_ui_commands(&mut s);
+    assert_eq!(s.shortcuts.primary("playback.toggle"), Some(norm("Cmd+Alt+P")));
+    let mut t = Session::default();
+    t.shortcuts.set_dir(&dir);
+    with_ui_commands(&mut t);
+    assert_eq!(t.shortcuts.primary("playback.toggle"), Some(norm("Cmd+Alt+P")), "the written migration has it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A preset file of an earlier version without `active.json` imports as a set but is not selected:
+/// those versions used FilmCraft Default then.
+#[test]
+fn migrated_sets_without_an_active_file_keep_the_default() {
+    let dir = temp_dir("legacy-no-active");
+    let folder = dir.join("Keyboard Shortcuts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mine = json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "Mine", "bindings": [{"command": "edit.redo", "keys": "Cmd+Alt+Y"}]});
+    std::fs::write(folder.join("Mine.json"), serde_json::to_vec(&mine).unwrap()).unwrap();
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    with_ui_commands(&mut s);
+    let presets = s.execute("shortcuts.presets", json!({})).unwrap();
+    assert_eq!(presets["active"], json!(crate::shortcuts::DEFAULT_PRESET), "{presets}");
+    assert!(presets["custom"].as_array().unwrap().contains(&json!("Mine")), "{presets}");
+    assert_eq!(s.shortcuts.primary("edit.undo"), Some(norm("Cmd+Z")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `profiles.json` that exists but cannot be read is not replaced by a migration of the older files.
+#[test]
+fn an_unreadable_profile_file_is_not_migrated_over() {
+    let dir = temp_dir("legacy-unreadable");
+    let folder = dir.join("Keyboard Shortcuts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let active = json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "FilmCraft Default", "modified": true,
+        "bindings": [{"command": "edit.undo", "keys": "Cmd+Alt+Z"}]});
+    std::fs::write(folder.join("active.json"), serde_json::to_vec(&active).unwrap()).unwrap();
+    // a read that fails, and not because the file is missing
+    std::fs::create_dir_all(folder.join("profiles.json")).unwrap();
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    with_ui_commands(&mut s);
+    assert_eq!(s.shortcuts.primary("edit.undo"), Some(norm("Cmd+Z")), "the old files were not migrated");
+    assert!(folder.join("profiles.json").is_dir(), "left alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Undoing a switch between two custom sets selects the earlier set again with its keys, and saves
+/// nothing over the set switched to; redo switches again.
+#[test]
+fn undoing_a_set_switch_keeps_both_sets() {
+    let dir = temp_dir("undo-switch");
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    let set = |s: &mut Session, keys: &str| s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": keys})).unwrap();
+    set(&mut s, "Cmd+Shift+B");
+    s.execute("shortcuts.savePreset", json!({"name": "A"})).unwrap();
+    s.execute("shortcuts.savePreset", json!({"name": "B"})).unwrap();
+    set(&mut s, "Cmd+Alt+Shift+B");
+    s.execute("shortcuts.loadPreset", json!({"name": "A"})).unwrap();
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")));
+    let active = |s: &mut Session| s.execute("shortcuts.presets", json!({})).unwrap()["active"].clone();
+
+    s.execute("shortcuts.undo", json!({})).unwrap();
+    assert_eq!(active(&mut s), json!("B"));
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Alt+Shift+B")));
+    s.execute("shortcuts.redo", json!({})).unwrap();
+    assert_eq!(active(&mut s), json!("A"));
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")));
+    s.execute("shortcuts.undo", json!({})).unwrap();
+
+    // neither set took the other's keys, on disk either
+    let mut t = Session::default();
+    t.shortcuts.set_dir(&dir);
+    assert_eq!(active(&mut t), json!("B"));
+    assert_eq!(t.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Alt+Shift+B")));
+    t.execute("shortcuts.loadPreset", json!({"name": "A"})).unwrap();
+    assert_eq!(t.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While the Keyboard Shortcuts dialog previews its edits, a command from the control channel edits
+/// and saves the committed keys, not the preview: Cancel then keeps the command's change and drops
+/// the dialog's, in force and on disk.
+#[test]
+fn a_cancelled_preview_keeps_control_edits_and_saves_none_of_its_own() {
+    let dir = temp_dir("preview");
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    let (mut copy, _, _) = s.shortcuts.editing_copy();
+    let dialog_key = craft::keymap::Binding::new(Trigger::parse("Cmd+Alt+Shift+Y").unwrap());
+    copy.assign(&CommandRef::new("edit.redo"), dialog_key, craft::keymap::Policy::Steal).unwrap();
+    s.shortcuts.preview(&copy);
+    assert!(s.shortcuts.for_command("edit.redo").iter().any(|b| b.0 == norm("Cmd+Alt+Shift+Y")), "the preview is in force");
+    s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+Shift+B"})).unwrap();
+    s.shortcuts.end_preview();
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")), "the control edit stays");
+    assert!(!s.shortcuts.for_command("edit.redo").iter().any(|b| b.0 == norm("Cmd+Alt+Shift+Y")), "the preview is gone");
+    let mut t = Shortcuts::new();
+    t.set_dir(&dir);
+    assert_eq!(t.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")));
+    assert!(!t.for_command("edit.redo").iter().any(|b| b.0 == norm("Cmd+Alt+Shift+Y")), "the preview was never saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `shortcuts.savePreset` reports a set it could not write and keeps the set in use.
+#[test]
+fn a_preset_that_cannot_be_saved_is_an_error() {
+    let dir = temp_dir("save-fails");
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    // the file's place is taken by a folder: writing it fails
+    std::fs::create_dir_all(dir.join("Keyboard Shortcuts").join("profiles.json")).unwrap();
+    assert!(s.execute("shortcuts.savePreset", json!({"name": "Mine"})).is_err());
+    let presets = s.execute("shortcuts.presets", json!({})).unwrap();
+    assert_eq!(presets["active"], json!(crate::shortcuts::DEFAULT_PRESET), "{presets}");
+    assert!(!presets["custom"].as_array().unwrap().contains(&json!("Mine")), "{presets}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `shortcuts.export` answers the number of bindings it wrote (`bindings`) and the set's name.
+#[test]
+fn export_reports_its_binding_count_and_set() {
+    let dir = temp_dir("export-count");
+    let mut s = Session::default();
+    let out = dir.join("export.json");
+    let r = s.execute("shortcuts.export", json!({"path": out.to_string_lossy()})).unwrap();
+    assert!(r["bindings"].as_u64().is_some_and(|n| n > 100), "{r}");
+    assert_eq!(r["set"], json!(crate::shortcuts::DEFAULT_PRESET));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Assigning a key the keymap treats as one already bound (off macOS `Ctrl+K` is `Cmd+K`) in place
+/// of the command's other keys keeps that binding instead of removing it.
+#[test]
+fn replacing_with_an_equivalent_key_keeps_the_binding() {
+    let mut s = Session::default();
+    let p = Platform::current();
+    s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Ctrl+K", "add": false})).unwrap();
+    assert_eq!(runs(&s.shortcuts, "Ctrl+K", None, p).as_deref(), Some("sequence.addEdit"));
+    assert!(!s.shortcuts.for_command("sequence.addEdit").is_empty());
 }
 
 #[test]

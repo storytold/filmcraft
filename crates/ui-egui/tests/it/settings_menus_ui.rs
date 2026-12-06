@@ -38,22 +38,38 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
     assert!(!d.has("timeline.settings.showThumbnails"), "a click away closes it");
 }
 
+/// The track sizes the window's tokens give, as the Timeline menu reads them (`TrackSizes::of(&Env::of(ui).tokens)`):
+/// the theme the app's suite selection shows, resolved under its appearance and FilmCraft's `sizes.json`.
+fn track_sizes(d: &Driver) -> craft::timeline::ui::stack::TrackSizes {
+    let ctx = &d.harness.ctx;
+    let app = d.harness.state();
+    let system = craft::ui::runtime::env::system_appearance(ctx);
+    let root = filmcraft_ui_egui::appearance::app_root_env(app, &system);
+    let themes = craft::theme::builtins();
+    let theme = themes.iter().find(|theme| &theme.id == root.theme_id()).expect("the app shows a built-in theme");
+    // the headless window installs no app id, so no app's pins
+    let tokens = craft::ui::style::UiTokens::of_theme(theme, root.appearance(ctx), None, &root.sizes);
+    craft::timeline::ui::stack::TrackSizes::of(&tokens)
+}
+
+/// Expand All Tracks sets both kinds of track to a video track's default height, Minimize All Tracks to the least a
+/// track can be.
 #[test]
 fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
     let mut d = Driver::demo();
-    let mut heights = Vec::new();
-    for action in ["Expand All Tracks", "Minimize All Tracks"] {
+    d.frames(2);
+    let sizes = track_sizes(&d);
+    for (action, height) in [("Expand All Tracks", sizes.video), ("Minimize All Tracks", sizes.least)] {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
         d.harness.get_by_label(action).click();
         d.frames(3);
         let timeline = &d.harness.state().ui.timeline;
-        assert_eq!(timeline.video_track_h, timeline.audio_track_h, "{action} sets both kinds to one height");
-        heights.push(timeline.video_track_h);
+        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action} sets both kinds to its height");
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }
-    assert!(heights[1] < heights[0], "Minimize gives a smaller height than Expand: {heights:?}");
+    assert!(sizes.least < sizes.video, "the premise: Minimize is smaller than Expand");
 }
 
 #[test]

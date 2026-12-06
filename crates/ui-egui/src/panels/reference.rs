@@ -123,14 +123,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             RefDisplay::Scopes => {
                 let view = ScopesView { slot: "reference", key: "reference.scopes", outline: st.ganged.then_some(Tone::Accent) };
                 let scopes = show_scopes(app, ui, view, &st.scopes, sf.as_ref(), &sst);
+                // the whole scope area is the panel's picture, as in Composite, before the first signal too
+                crate::automation::access_region(ui, "reference.picture", scopes.rect, "reference scopes");
                 Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| scope_checks(ui, &st.scopes)).inner.flatten()
             }
         });
     let r = &mut app.ui.panels.reference;
     if let Some(k) = body.inner.flatten() {
         if r.scopes.contains(&k) {
-            // at least one scope stays
-            if r.scopes.len() > 1 {
+            // at least one scope stays: another kind than `k` (a restored list may hold one kind twice)
+            if r.scopes.iter().any(|x| *x != k) {
                 r.scopes.retain(|x| *x != k);
             }
         } else {

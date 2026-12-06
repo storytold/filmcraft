@@ -23,8 +23,20 @@ pub(crate) fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {
     app.holds.speech_available.unwrap_or_else(|| app.session.transcriber.is_some() || filmcraft_engine::transcript::speech_available())
 }
 
+/// The transcript selection (`app.ui.transcript_sel`), dropped once another sequence or document is shown: its word
+/// indices are the sequence's it was made in, and would pick other words of another.
+pub(crate) fn selection(app: &mut FilmcraftApp) -> Option<(usize, usize)> {
+    let now = (app.session.document_epoch, app.session.state.active_sequence);
+    if app.ui.transcript_sel_of.is_some_and(|of| of != now) {
+        app.ui.transcript_sel = None;
+    }
+    app.ui.transcript_sel_of = Some(now);
+    app.ui.transcript_sel
+}
+
 /// Shows the transcript and its editing actions.
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    let selected = selection(app);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("text-transcript"));
     if app.session.active_sequence().is_none() {
         crate::panels::empty_state(tl!("Open a sequence to see its transcript")).show(&mut child);
@@ -46,7 +58,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         crate::panels::show_feature_empty_state(notice, &mut child);
         return;
     }
-    let mut range = app.ui.transcript_sel.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
+    let mut range = selected.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
     let mut actions = Vec::new();
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {

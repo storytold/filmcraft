@@ -124,6 +124,37 @@ fn export_mode_settings_and_summary() {
     d.snapshot("export-mode");
 }
 
+thread_local! {
+    /// Whether this test thread has a hardware H.264 encoder that takes constant QP.
+    static H264_CQP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn a_control_change_that_takes_constant_qp_away_leaves_a_mode_the_export_takes() {
+    use filmcraft_engine::export::{BitrateMode, Format, H264Profile, HardwareEncoding};
+    H264_CQP.with(|on| on.set(true));
+    filmcraft_engine::export::register_cqp_probe(Format::H264, || H264_CQP.with(std::cell::Cell::get));
+    let mut d = Driver::new("cqp");
+    d.ok("ui.set", json!({"mode": "export"}));
+    for control in ["export.video.maxQuality", "export.video.hardwareEncoding", "export.video.intraOnly"] {
+        let s = &mut d.app().ui.export.settings;
+        s.format = Format::H264;
+        s.h264_profile = H264Profile::High;
+        s.h264_intra_only = false;
+        s.hardware_encoding = HardwareEncoding::Auto;
+        s.bitrate_mode = BitrateMode::Cqp;
+        d.frames(4);
+        d.click(control);
+        let mode = d.app().ui.export.settings.bitrate_mode;
+        if control == "export.video.maxQuality" {
+            assert_eq!(mode, BitrateMode::Cqp, "a change that keeps constant QP on offer keeps it");
+        } else {
+            assert_ne!(mode, BitrateMode::Cqp, "{control} takes constant QP away");
+            assert!(d.app().ui.export.settings.validate().is_ok(), "{control}: {:?}", d.app().ui.export.settings.validate());
+        }
+    }
+}
+
 #[test]
 fn a_format_shows_its_own_video_and_audio_rows() {
     let mut d = Driver::new("format-rows");
@@ -167,6 +198,10 @@ fn preset_manager_search_favourite_save_apply() {
     d.frames(3);
     d.click("export.preset.more");
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
+    // a `ui.set` of other export fields leaves the open manager working: its Save and OK below still apply
+    d.ok("ui.set", json!({"export": {"fileName": "patched"}}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.file_name, "patched");
     // favourite with the star, on the row the browser's search brings into view
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "query", "value": "ProRes 422 LT"}));
     d.frames(3);

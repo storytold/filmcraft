@@ -1,6 +1,6 @@
 //! The selected clip's compact Properties inspector.
 
-use craft::behavior::IconId;
+use craft::behavior::{EditEvent, IconId};
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
@@ -12,7 +12,7 @@ use craft::ui::sections::Section;
 use craft::ui::text::{FieldLook, NumberField, NumberFit};
 use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{effect_time_now, selected_clips, timeline_time_of};
 use crate::FilmcraftApp;
@@ -94,15 +94,50 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
             Some((_, x)) => json!([x, v]),
             None => json!(v),
         };
-        if !applied && matches!(event, craft::behavior::EditEvent::Begin { .. } | craft::behavior::EditEvent::Set { .. }) {
-            applied = command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect}));
+        let params = json!({"clip": clip.0, "effect": effect, "param": param, "value": value});
+        let merge = format!("param:{}:{effect}:{param}", clip.0);
+        if !applied && matches!(event, EditEvent::Begin { .. } | EditEvent::Set { .. }) {
+            applied = apply_with(app, event, clip, effect, params, &merge);
             if !applied {
                 return;
             }
+            continue;
         }
-        let params = json!({"clip": clip.0, "effect": effect, "param": param, "value": value});
-        if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &format!("param:{}:{effect}:{param}", clip.0)) {
+        if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
             app.ui.status = error;
+        }
+    }
+}
+
+/// Applies `effect` to the clip together with the first value of an edit (`event`, a Begin or a Set): one undo step
+/// that a cancelled gesture takes back whole, so a cancelled first scrub leaves no new effect. A scrub's later values
+/// fold into that step.
+fn apply_with(app: &mut FilmcraftApp, event: &EditEvent<Option<f64>>, clip: ClipId, effect: &str, params: Value, merge: &str) -> bool {
+    // The gesture's undo mark, taken before the effect is applied.
+    crate::value_edit::track(app, event);
+    let Value::Object(mut params) = params else { return false };
+    let scrub = matches!(event, EditEvent::Begin { .. });
+    if scrub {
+        params.insert("merge".into(), Value::from(merge));
+        params.insert("begin".into(), Value::from(true));
+    }
+    // `setParam`'s own label, so the scrub's next values fold into this step
+    let result = app.session.edit_group("Change Effect Parameter", |session| {
+        session.execute("effects.apply", json!({"clips": [clip.0], "effect": effect}))?;
+        session.execute("effects.setParam", Value::Object(params))?;
+        Ok(session.history.merge_key.clone())
+    });
+    match result {
+        Ok(key) => {
+            // the group ends a merge run; the scrub continues the one its first value began
+            if scrub {
+                app.session.history.merge_key = key;
+            }
+            true
+        }
+        Err(error) => {
+            app.ui.status = error.to_string();
+            false
         }
     }
 }

@@ -102,6 +102,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .filter(|g| q.is_empty() || g.text.to_lowercase().contains(&q) || g.name.as_deref().unwrap_or("").to_lowercase().contains(&q))
             .collect();
         let source = keyed(&filtered, |g| (g.clip, g.layer));
+        // each row finds its entry by key, not by a scan of every entry
+        let by_key: std::collections::HashMap<_, _> = filtered.iter().map(|g| ((g.clip, g.layer), *g)).collect();
         let empty = if entries.is_empty() { tl!("No text graphics in this sequence. Add text with the Type tool.") } else { tl!("No matching text.") };
         // The rows sit in a sunken well under the toolbar, as production set them apart from the panel (as the
         // Transcript tab's words do).
@@ -113,7 +115,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         ui,
                         &source,
                         &mut |key, icx| {
-                            let Some(g) = entries.iter().find(|g| (g.clip, g.layer) == *key) else { return ListRow::spacer() };
+                            let Some(g) = by_key.get(key).copied() else { return ListRow::spacer() };
                             let key_text = format!("text.graphics.{}.{}", g.clip.0, g.layer);
                             let label = g.name.as_ref().map_or_else(|| g.track.clone(), |name| format!("{} · {name}", g.track));
                             let time = format_time(g.start, rate, df, TimeDisplay::Timecode, 48_000);

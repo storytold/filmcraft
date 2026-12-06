@@ -79,7 +79,8 @@ fn create_multicam_dialog_view_and_live_switching() {
     let mut d = Driver::new(s);
     // Create Multi-Camera Source Sequence from the Project panel selection
     d.exec("project.select", json!({"items": items}));
-    d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    assert_eq!(r, json!({"dialog": "multicam"}), "the reply names the dialog as it always has");
     d.frames(3);
     assert!(!d.ids("mcam.ok").is_empty());
     for id in ["mcam.name", "mcam.method.audio", "mcam.method.timecode", "mcam.audio.switch", "mcam.cameraNames.track", "mcam.processedBin", "mcam.ok"] {
@@ -221,7 +222,8 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     d.frames(1);
     let a = d.app();
     assert!(a.playback.playing && a.session.mcrec.active(), "still recording when 4 is pressed");
-    a.playback.stop_at = Some(a.session.playhead());
+    let stop = a.session.playhead();
+    a.playback.stop_at = Some(stop);
     d.until("key answered", |_| reply.try_recv().is_ok());
     d.frames(4);
     assert!(!d.app().playback.playing, "playback stopped by itself");
@@ -230,6 +232,10 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     assert_eq!(labels.len(), 1, "one undo step per pass: {labels:?}");
     let v = d.angles(false);
     assert_eq!(v.get(..3), Some(&[0, 1, 3][..]), "camera 2, then camera 4 at the stop: {v:?}");
+    // The stop point is the end of the range played (as a postroll's end is): the late key cuts the last frame
+    // played, and the first frame past the range keeps its camera.
+    let late = d.app().session.active_sequence().unwrap().video_tracks[0].items.get(2).cloned().unwrap();
+    assert!(late.start < stop && late.end() <= stop, "camera 4 covers the last frame before the stop at {stop:?}: {:?}..{:?}", late.start, late.end());
     d.exec("edit.undo", json!({}));
     assert_eq!(d.angles(false), [0], "one undo takes the whole pass back");
 }
@@ -250,9 +256,12 @@ fn synchronize_and_merge_dialogs() {
     assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[1].items.len(), 1);
     let all: Vec<u64> = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
     d.exec("timeline.select", json!({"clips": all}));
-    d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    assert_eq!(r, json!({"dialog": "synchronize"}), "the reply names the dialog as it always has");
     d.frames(3);
     assert!(!d.ids("sync.ok").is_empty());
+    // the selection changing under the open form does not change what it synchronizes
+    d.exec("timeline.select", json!({"clips": []}));
     d.click("sync.method.in");
     d.snapshot("multicam-sync-dialog");
     d.click("sync.ok");

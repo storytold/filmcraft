@@ -140,6 +140,15 @@ impl FilmcraftApp {
     }
 }
 
+/// Where an export named `file_name` goes on a host that saves only through the browser (it picks no paths, and its
+/// save panel takes bytes, not a path to write): a file under `/exports`, which the web host offers as a download or
+/// hands to the page that embeds the app. `None` where a save panel answers a path.
+pub(crate) fn browser_export_path(ctx: &egui::Context, file_name: &str) -> Option<String> {
+    let host = craft::host::Host::try_of_ctx(ctx)?;
+    let files = host.files();
+    (!files.can_pick() && files.browser_saves()).then(|| format!("/exports/{file_name}"))
+}
+
 /// Export entries that run from the menus through the save panel: command, filter label,
 /// extension.
 pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [

@@ -259,7 +259,8 @@ fn audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only() {
     d.focus("Timeline");
     let dialog = |d: &mut Driver| !d.ok("ui.elements", json!({"prefix": "mixer.showHide.A1"})).as_array().unwrap().is_empty();
     assert!(!dialog(&mut d));
-    d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
+    assert_eq!(r["dialog"], "showHideTracks", "the reply names what opened, as it always has: {r}");
     d.frames(2);
     assert!(dialog(&mut d), "mixer.showHideTracks opens the dialog");
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::AudioTrackMixer);
@@ -408,4 +409,18 @@ fn shift_alt_click_toggles_only_the_clicked_linked_side() {
         assert!(d.app().session.state.linked_selection);
         assert_eq!(*d.app().session.project, *before, "selection does not edit the document");
     }
+}
+
+/// Select Find Box with Effects focused puts the keyboard in the Effects search field.
+#[test]
+fn select_find_box_focuses_the_effects_search() {
+    let mut d = Driver::new();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"focused": "Effects"}));
+    d.frames(3);
+    let r = d.ok("ui.menu.invoke", json!({"id": "panel.selectFindBox"}));
+    assert_eq!(r["focused"], true, "{r}");
+    d.frames(3);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "effects.search")), "the search field has the keyboard: {focus}");
 }

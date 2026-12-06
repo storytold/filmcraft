@@ -266,3 +266,41 @@ fn escape_during_an_insert_number_drag_restores_the_value_with_no_undo_step() {
     assert_eq!(value(&mut d), before);
     assert_eq!(d.undo_len(), undo);
 }
+
+/// Escape during an insert drag in a Touch automation pass takes the touch back: the pass writes
+/// no keyframes for it when it stops.
+#[test]
+fn escape_during_an_insert_drag_in_a_touch_pass_records_nothing() {
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.edit");
+    d.frames(3);
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"}));
+    d.exec("mixer.recordStart", json!({}));
+    let r = d.element("fxEditor.highpass.param.cutoff").unwrap();
+    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = from + egui::vec2(60.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)] {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    let recording = |d: &mut Driver| d.harness.state().session.mixrec.gestures.iter().any(|g| g.lane == "fx.0.cutoff");
+    assert!(recording(&mut d), "the drag records in the pass before Escape");
+    for event in
+        [egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)]
+    {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    d.frames(3);
+    assert!(!recording(&mut d), "Escape drops the touch's samples");
+    d.exec("mixer.recordStop", json!({}));
+    let session = &d.harness.state().session;
+    let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes("fx.0.cutoff");
+    assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
+}

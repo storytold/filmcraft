@@ -185,3 +185,34 @@ fn a_scrub_ends_a_take_that_records_while_stopped() {
         d.frames(1);
     }
 }
+
+/// Releasing a meter hold leaves no held level behind: the stopped Mix meter is back at silence on
+/// the next frame, not decaying from the held 0 dB.
+#[test]
+fn a_released_meter_hold_leaves_no_level_behind() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"meters": {"hold": {"Mix": [[0.0, 0.0], [0.0, 0.0]]}}}));
+    d.frames(2);
+    assert!(d.left_db() > -1.0, "the hold shows: {} dB", d.left_db());
+    d.ok("ui.set", json!({"meters": null}));
+    d.frames(1);
+    assert_eq!(d.left_db(), -90.0, "silent again once released");
+}
+
+/// The meters show one bar per channel of the current Mix, even when the levels at hand are of
+/// another width (stereo levels after a switch to 5.1).
+#[test]
+fn the_meters_follow_the_mix_width_over_cached_levels() {
+    let mut d = Driver::demo();
+    let bars = |d: &mut Driver| {
+        let host = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx);
+        let tree = host.access_tree_view(egui::ViewportId::ROOT).expect("access tree");
+        tree.keys().into_iter().filter(|&node| tree.key_of(node).is_some_and(|key| key.starts_with("audioMeters.channel."))).count()
+    };
+    d.ok("ui.set", json!({"meters": {"hold": {"Mix": [[-6.0, -3.0], [-6.0, -3.0]]}}}));
+    d.frames(2);
+    assert_eq!(bars(&mut d), 2);
+    d.exec("sequence.settings", json!({"mix": "5.1"}));
+    d.frames(2);
+    assert_eq!(bars(&mut d), 6, "a bar per channel of the 5.1 Mix");
+}

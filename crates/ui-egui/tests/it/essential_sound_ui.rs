@@ -104,5 +104,35 @@ fn a_mixed_selection_asks_for_one_type_to_edit_the_clips_together() {
     d.exec("timeline.select", json!({"clips": [dialogue, music]}));
     d.frames(3);
     assert!(d.harness.query_by_label(MIXED).is_some(), "a dialogue clip and an untyped clip are of different types");
-    assert!(d.harness.query_by_label(UNTYPED).is_none(), "and the untyped prompt gives way");
+    assert!(d.harness.query_by_label(UNTYPED).is_none(), "and the untyped prompt gives way"); // the Clip Volume and Mute footer shows for a selection holding a typed clip, whichever clip comes first
+    for clips in [[dialogue, music], [music, dialogue]] {
+        d.exec("timeline.select", json!({"clips": clips}));
+        d.frames(3);
+        assert!(d.element("essentialSound.mute").is_some(), "the footer shows for {clips:?}");
+    }
+}
+
+/// Each click of a standalone control is its own undo step: Mute on, then off, and one Undo
+/// brings back the muted state.
+#[test]
+fn each_click_of_mute_is_its_own_undo_step() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let dialogue = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [dialogue]}));
+    d.frames(3);
+    d.click("essentialSound.type.Dialogue");
+    d.frames(2);
+    let muted = |d: &mut Driver| es(d, dialogue)["settings"]["mute"].as_bool().unwrap();
+    assert!(!muted(&mut d));
+    d.click("essentialSound.mute");
+    d.frames(2);
+    assert!(muted(&mut d));
+    d.click("essentialSound.mute");
+    d.frames(2);
+    assert!(!muted(&mut d));
+    d.exec("edit.undo", json!({}));
+    assert!(muted(&mut d), "one Undo takes back only the second click");
 }

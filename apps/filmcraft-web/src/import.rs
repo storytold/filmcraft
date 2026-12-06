@@ -102,8 +102,16 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
 
 /// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
+    import_files_into(files, None).await
+}
+
+/// [`import_files`] into `bin`, else the shown Project bin.
+async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value {
     // Capture once per batch: navigation while prewarming must not redirect pending imports.
-    let bin = on_ui(|w, _| w.app.import_bin().0).await;
+    let bin = match bin {
+        Some(bin) => bin,
+        None => on_ui(|w, _| w.app.import_bin().0).await,
+    };
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut paths = Vec::new();
@@ -175,25 +183,41 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
 }
 
 /// Resolve the browser-held files in an intake batch and import or relink them. Files that File ›
-/// Import picked are all imported, projects too (into the current project); dropped projects open.
+/// Import picked (known by their handles) are all imported into the bin it asked for, projects too
+/// (into the current project); dropped projects open, and other dropped files import.
 pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::DroppedFile>) {
     let hint = app.take_pending_relink();
-    let import = app.take_pending_import();
-    let mut files: Vec<_> = files.into_iter().filter_map(|f| f.handle.and_then(|h| craft::platform::browser_files::take_file(&h))).collect();
+    let mut files: Vec<_> = files
+        .into_iter()
+        .filter_map(|f| {
+            let handle = f.handle?;
+            let picked = app.take_pending_import(handle.key);
+            craft::platform::browser_files::take_file(&handle).map(|file| (file, picked))
+        })
+        .collect();
     if let Some((command, params)) = hint
         && !files.is_empty()
     {
-        relink_file(files.remove(0), command, params);
+        relink_file(files.remove(0).0, command, params);
     }
     wasm_bindgen_futures::spawn_local(async move {
-        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| !import && crate::host::is_project(&f.name()));
-        for p in projects {
+        let (projects, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|(f, picked)| picked.is_none() && crate::host::is_project(&f.name()));
+        for (p, _) in projects {
             if let Err(e) = open_project_file(p).await {
                 crate::post(move |w, _| w.app.status(e));
             }
         }
-        if !media.is_empty() {
-            import_files(media).await;
+        // one import per bin: the dropped files into the shown bin, each pick into the bin it asked for
+        let mut bins: Vec<(Option<u64>, Vec<web_sys::File>)> = Vec::new();
+        for (file, picked) in rest {
+            let bin = picked.map(|bin| bin.0);
+            match bins.iter_mut().find(|(b, _)| *b == bin) {
+                Some((_, files)) => files.push(file),
+                None => bins.push((bin, vec![file])),
+            }
+        }
+        for (bin, media) in bins {
+            import_files_into(media, bin).await;
         }
     });
 }
@@ -206,7 +230,17 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
             params = json!({});
         }
         params["path"] = json!(path);
-        let outcome = on_ui(move |w, _| w.app.session.execute(&command, params).map_err(|e| e.to_string())).await;
+        let outcome = on_ui(move |w, ctx| {
+            // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
+            if command == "media.relink" {
+                match filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path) {
+                    Ok(()) => return Ok(Value::Null),
+                    Err(back) => params = back,
+                }
+            }
+            w.app.session.execute(&command, params).map_err(|e| e.to_string())
+        })
+        .await;
         crate::post(move |w, _| match outcome {
             Ok(v) => {
                 if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {

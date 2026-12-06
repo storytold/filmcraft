@@ -206,6 +206,10 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     assert!((o.0 as f64 / dur - 0.75).abs() < 0.05, "Out at {}", o.0 as f64 / dur);
     d.frames(2);
     assert!(d.has(&card), "the marked card remains visible");
+    // the scrub ends when the pointer leaves the card: its time no longer stands for the card
+    d.ok("ui.move", json!({"id": "project.breadcrumb", "fx": 0.5, "fy": 0.5}));
+    d.frames(5);
+    assert_eq!(d.app().ui.project_panel.hover, None, "a scrub that ended leaves no hovered time");
     // the sequence's marks are untouched
     assert!(d.app().session.active_sequence().unwrap().mark_in.is_none());
     d.snapshot("project-icon", Some("panel.Project"));
@@ -877,6 +881,36 @@ fn media_browser_drag_imports_into_the_project_panel() {
     d.frames(6);
     assert_eq!(d.app().session.project.items.len(), n0 + 1, "kept after a drop on the Timeline");
     assert_eq!(timeline_items(&mut d), clips0 + 1, "one item placed on the Timeline");
+    // dropped on a Project bin (here a bin window, as the Project panel shares the browser's group): imported into
+    // the bin it shows, and placed nowhere
+    let bin = d.exec("file.newBin", json!({"name": "Drops"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(4);
+    let n = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin window");
+    // the window opens through the Project panel's group: show the browser in it again
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.wait_for("mediaBrowser.entry.a-interview.wav");
+    let e = d.rect("mediaBrowser.entry.a-interview.wav");
+    let from = (e[0] + 40.0, e[1] + e[3] / 2.0);
+    // the window's (empty) bin, under its header
+    let window = d.rect(&format!("panel.bin.{n}"));
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": window[0] + window[2] / 2.0, "y": window[1] + window[3] * 0.6}, "steps": 20}));
+    d.frames(6);
+    let imported = d.app().session.project.items.values().find(|item| item.name == "a-interview.wav").map(|item| item.id);
+    let imported = imported.expect("a drop on a Project bin imports the file");
+    assert_eq!(d.app().session.project.root.parent_of(imported), Some(filmcraft_project::BinId(bin)), "into the bin it shows");
+    assert_eq!(timeline_items(&mut d), clips0 + 1, "nothing more placed on the Timeline");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -999,6 +1033,90 @@ fn background_activation_imports(audio_on_timeline: bool) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A bin window's own Import, from its background menu or a double-click on its background, imports into the bin the
+/// window shows, not the one the Project panel shows.
+#[test]
+fn a_bin_windows_own_import_goes_to_its_bin() {
+    use craft::host::{Files, Picked};
+    let dir = media_dir("window-import");
+    let (mut d, files) = scripted_driver(demo_session());
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    let bin = d.exec("file.newBin", json!({"name": "Window Bin"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(4);
+    let n = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin window");
+    let panel = d.rect(&format!("panel.bin.{n}"));
+    // the window's empty background, under its (empty) view
+    let at = egui::pos2(panel[0] + panel[2] / 2.0, panel[1] + panel[3] * 0.6);
+    let import = |d: &mut Driver, name: &str, requests: usize| {
+        d.wait_until("import picker", |_| files.requests().len() > requests);
+        let path = dir.join(name);
+        std::fs::copy(dir.join("a-interview.wav"), &path).unwrap();
+        let before = d.app().session.project.items.len();
+        files.answer_next(Picked::Paths(vec![path])).unwrap();
+        d.wait_until("imported item", |d| d.app().session.project.items.len() > before);
+        let item = d.app().session.project.items.values().find(|item| item.name == name).map(|item| item.id).expect("imported");
+        assert_eq!(d.app().session.project.root.parent_of(item), Some(filmcraft_project::BinId(bin)), "{name} lands in the window's bin");
+    };
+    // the background menu's Import…
+    let requests = files.requests().len();
+    d.ok("ui.click", json!({"x": at.x, "y": at.y, "button": "right"}));
+    d.frames(2);
+    d.click(&format!("projectBin.{n}.backgroundMenu.import"));
+    import(&mut d, "from-menu.wav", requests);
+    // a double-click on the background
+    let requests = files.requests().len();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            d.frames(1);
+        }
+    }
+    import(&mut d, "from-double-click.wav", requests);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Freeform View Options ▸ Show Durations off takes the durations off the Freeform cards, and only there.
+#[test]
+fn freeform_show_durations_applies_to_freeform_cards() {
+    let mut d = project_driver();
+    let (bin, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let texts = |d: &mut Driver| -> Vec<String> {
+        d.frames(4);
+        crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect()
+    };
+    let timecode = |t: &String| t.contains(':') || t.contains(';');
+    let durations = |all: &[String], other: &[String]| all.iter().filter(|t| timecode(t) && !other.contains(t)).count();
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    let shown = texts(&mut d);
+    d.exec("project.freeform.options", json!({"showDurations": false}));
+    let hidden = texts(&mut d);
+    assert!(durations(&shown, &hidden) > 0, "the cards' durations go: {shown:?} / {hidden:?}");
+    // the Icon view keeps its durations
+    d.exec("project.view.set", json!({"view": "icon"}));
+    let icon = texts(&mut d);
+    assert!(durations(&icon, &hidden) > 0, "the Icon view still shows durations: {icon:?}");
+}
+
 // ---- marquee selection (#578)
 
 /// The Footage bin open in place in `view`, with its items' rects (row by row, left to right).
@@ -1077,24 +1195,32 @@ fn zoom_commit_and_cancel() {
     let (session, path) = session_saving_prefs("zoom-cancel", true);
     let mut d = Driver::with(session);
     d.ok("ui.panel.show", json!({"panel": "Project"}));
-    footage_in(&mut d, "icon");
+    let cards = footage_in(&mut d, "icon");
+    let (card, card_before) = cards.first().copied().expect("a card");
+    let card_key = format!("project.item.{card}");
     let before = d.app().session.prefs.project_panel.view.icon_size;
     let disk_before = std::fs::read(&path).ok();
     let r = d.rect("project.iconSize");
     let from = egui::pos2(r[0] + r[2] * 0.3, r[1] + r[3] / 2.0);
     let to = egui::pos2(r[0] + r[2] * 0.9, from.y);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    for event in [
-        egui::Event::PointerMoved(from),
-        button(from, true),
-        egui::Event::PointerMoved(to),
-        egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() },
-        button(to, false),
-    ] {
-        d.harness.input_mut().events.push(event);
-        d.frames(1);
-    }
+    let send = |d: &mut Driver, events: Vec<egui::Event>| {
+        for event in events {
+            d.harness.input_mut().events.push(event);
+            d.frames(1);
+        }
+    };
+    send(&mut d, vec![egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)]);
+    d.frames(2);
+    // the held drag previews the zoom: the cards grow before anything is committed
+    let held = d.rect(&card_key);
+    assert!(held[2] > card_before[2], "the held drag previews a larger card: {card_before:?} -> {held:?}");
+    send(
+        &mut d,
+        vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)],
+    );
     d.frames(3);
+    assert_eq!(d.rect(&card_key)[2], card_before[2], "Escape restores the cards' size");
     assert_eq!(d.app().session.prefs.project_panel.view.icon_size, before, "cancel restores the zoom");
     assert_eq!(std::fs::read(&path).ok(), disk_before, "cancel does not write preferences");
     d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}}));
@@ -1501,15 +1627,21 @@ fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     d.key("Escape");
     d.exec("project.view.set", json!({"view": "list"}));
     d.exec("project.select", json!({"items": []}));
-    d.call("ui.menu.invoke", json!({"id": "window.workspace.restore"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.restoreWorkspace"}));
+    d.frames(2);
+    assert!(d.app().ui.dock.contains(&filmcraft_ui_egui::dock::PanelKind::Project), "the restored workspace has the Project panel");
     d.call("ui.menu.invoke", json!({"id": "projectPanel.up"}));
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.frames(2);
     open(&mut d);
+    // a name only the reopened project has: its card cannot be one the view kept from the first project
+    d.exec("clip.rename", json!({"item": 5, "name": "Reopened Card"}));
     d.exec("project.view.set", json!({"view": "freeform"}));
     d.frames(3);
     let shown: Vec<String> = d.ids("project").into_iter().filter(|id| !id.starts_with("project.menu") && !id.starts_with("projectPanel")).take(40).collect();
     assert!(d.has("project.item.5"), "the reopened project's cards show: {shown:?}");
+    let label = d.find_element("project.item.5").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
+    assert!(label.starts_with("Reopened Card"), "the card is the reopened project's: {label}");
 }
 
 /// #3774 review: Save Arrangement takes the bin of the canvas it was opened on; an unknown bin
@@ -1579,7 +1711,10 @@ fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
     let mut d = project_driver();
     let (footage, _) = d.footage();
     d.frames(2);
+    // a control of the Project panel has key focus
+    d.click("project.search");
     let before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
+    assert!(!before.is_null(), "the search field has key focus");
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
     d.frames(3);
     let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
@@ -1632,4 +1767,46 @@ fn new_items_land_in_the_bin_of_the_panel_they_were_made_in() {
     d.ok("ui.menu.invoke", json!({"id": "file.newBarsAndTone"}));
     let id = newest(&mut d);
     assert_eq!(parent(&mut d, id), Some(filmcraft_project::BinId(other)), "no bin: the shown one");
+}
+
+/// A bin window belongs to its project: opening another project, even one numbering a bin the same (the demo opened
+/// again), closes it rather than showing the new project's bin.
+#[test]
+fn a_bin_window_closes_when_its_project_is_replaced() {
+    let mut d = project_driver();
+    let (footage, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
+    d.frames(3);
+    let bin_panels = |d: &mut Driver| d.app().ui.dock.panels().into_iter().filter(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).count();
+    assert_eq!(bin_panels(&mut d), 1, "the premise: a bin window");
+    d.exec("file.openDemoProject", json!({}));
+    assert!(d.app().session.project.root.find_bin(filmcraft_project::BinId(footage)).is_some(), "the premise: the new project numbers a bin the same");
+    d.frames(3);
+    assert_eq!(bin_panels(&mut d), 0, "the window of the replaced project's bin closed");
+}
+
+/// Saved shortcuts to Move Selection and Extend Selection still move the Project selection through the shown items
+/// in display order.
+#[test]
+fn move_and_extend_selection_step_through_the_shown_items() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let (bin, items) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.wait_for(&format!("project.item.{}", items[0]));
+    let shown: Vec<u64> = {
+        let mut rects: Vec<(u64, f32)> = items.iter().map(|i| (*i, d.rect(&format!("project.item.{i}"))[1])).collect();
+        rects.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rects.into_iter().map(|(i, _)| i).collect()
+    };
+    assert!(shown.len() >= 3, "the premise: three items in Footage");
+    let selection = |d: &mut Driver| d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveHome"}));
+    assert_eq!(selection(&mut d), [shown[0]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveDown"}));
+    assert_eq!(selection(&mut d), [shown[1]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.extendDown"}));
+    assert_eq!(selection(&mut d), [shown[1], shown[2]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveEnd"}));
+    assert_eq!(selection(&mut d), [*shown.last().unwrap()]);
 }

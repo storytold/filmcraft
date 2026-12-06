@@ -56,7 +56,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Some(r)
         }
         "media.makeOffline" => Some(enabled(app, id).and_then(|_| {
-            let count = app.session.state.project_selection.len();
+            // The clips the dialog counts are the ones it makes offline, whatever is selected when it is accepted.
+            let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
+            let count = items.len();
             let form = HostedParamDialog::command(ctx, "makeOffline", DialogFields::new(), move |fields| {
                 ParamDialog::command(
                     "makeOffline",
@@ -80,7 +82,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 )
                 .values(Bind::bound(fields))
             });
-            super::command_forms::open(app, ctx, form, Box::new(MakeOfflineForm))
+            super::command_forms::open(app, ctx, form, Box::new(MakeOfflineForm { items }))
         })),
         "media.createProxies" => Some(enabled(app, id).and_then(|_| {
             let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
@@ -117,24 +119,29 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let Some(item) = item else { return Some(Err("select a clip in the Project panel".into())) };
             let command = id.to_string();
             let request = PickRequest::open("relink").filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS).by_reference();
-            // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal clears it here.
-            app.pending_relink = Some((command.clone(), json!({"item": item.0})));
-            let result = app.pick(request, {
-                let command = command.clone();
-                move |app, picked| match picked {
-                    Picked::Paths(paths) => {
-                        app.pending_relink = None;
-                        if let Some(path) = paths.first()
-                            && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
-                        {
-                            app.ui.status = e.to_string();
+            // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is
+            // already open) puts back the hint of the pick that is open.
+            let previous = app.pending_relink.replace((command.clone(), json!({"item": item.0})));
+            let result = app.pick_by_reference(
+                request,
+                {
+                    let command = command.clone();
+                    move |app, picked| match picked {
+                        Picked::Paths(paths) => {
+                            app.pending_relink = None;
+                            if let Some(path) = paths.first()
+                                && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
+                            {
+                                app.ui.status = e.to_string();
+                            }
                         }
+                        _ => app.pending_relink = None,
                     }
-                    _ => app.pending_relink = None,
-                }
-            });
+                },
+                |app, handles| app.relink_handles(handles),
+            );
             if result.is_err() {
-                app.pending_relink = None;
+                app.pending_relink = previous;
             }
             Some(result)
         }
@@ -192,11 +199,15 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     }
 }
 
-struct MakeOfflineForm;
+struct MakeOfflineForm {
+    /// The selection the dialog opened for.
+    items: Vec<u64>,
+}
 
 impl super::command_forms::FormOwner for MakeOfflineForm {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
-        if let Err(error) = app.session.execute("media.makeOffline", json!({"deleteFiles": result.fields.text("deleteFiles") == Some("delete")})) {
+        let params = json!({"items": self.items, "deleteFiles": result.fields.text("deleteFiles") == Some("delete")});
+        if let Err(error) = app.session.execute("media.makeOffline", params) {
             app.ui.status = error.to_string();
         }
         super::command_forms::Accepted::Close
@@ -241,7 +252,10 @@ fn pm_params(fields: &DialogFields, sequences: &[u64], dry: bool) -> Value {
 
 impl super::command_forms::FormOwner for ProjectManagerForm {
     fn edited(&mut self, _: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
-        if keys.iter().any(|k| k.starts_with("seq.") || ["mode", "excludeUnused", "handles", "preset"].contains(&k.as_str())) {
+        if keys
+            .iter()
+            .any(|k| k.starts_with("seq.") || ["mode", "excludeUnused", "handles", "preset", "includeProxies", "includePreviews"].contains(&k.as_str()))
+        {
             form.set_param_text("sizes", "—");
         }
     }
@@ -684,21 +698,37 @@ fn locate(app: &mut FilmcraftApp, params: Value, located: Located) {
         filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
     let request = PickRequest::open("relink").filter(tl!("Media"), &exts).by_reference();
     let hint = params.clone();
-    // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal clears it below.
-    app.pending_relink = Some(("media.relink".into(), hint));
-    let result = app.pick(request, move |app, picked| match picked {
-        Picked::Paths(paths) => {
-            app.pending_relink = None;
-            if let Some(path) = paths.first() {
-                *located.lock().unwrap_or_else(PoisonError::into_inner) = Some((params, path.to_string_lossy().into_owned()));
+    // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is already
+    // open) puts back the hint of the pick that is open.
+    let previous = app.pending_relink.replace(("media.relink".into(), hint));
+    let result = app.pick_by_reference(
+        request,
+        move |app, picked| match picked {
+            Picked::Paths(paths) => {
+                app.pending_relink = None;
+                if let Some(path) = paths.first() {
+                    *located.lock().unwrap_or_else(PoisonError::into_inner) = Some((params, path.to_string_lossy().into_owned()));
+                }
             }
-        }
-        _ => app.pending_relink = None,
-    });
+            _ => app.pending_relink = None,
+        },
+        // The web answers by reference: the window's file intake relinks it with the pending hint.
+        |app, handles| app.relink_handles(handles),
+    );
     if let Err(error) = result {
-        app.pending_relink = None;
+        app.pending_relink = previous;
         app.ui.status = error;
     }
+}
+
+/// A Locate… the browser answered by reference (the window's file intake took the pending hint), once the web host has
+/// made the file readable at `path`: the relink goes to the open Link Media dialog as a native pick's does, so one the
+/// engine wants reviewed asks the Script-marks question. Gives `params` back when no Link Media dialog is open.
+pub fn locate_answered(ctx: &egui::Context, params: Value, path: String) -> Result<(), Value> {
+    let Some(slot) = super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().map(|link| Arc::clone(&link.located))) else { return Err(params) };
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((params, path));
+    ctx.request_repaint();
+    Ok(())
 }
 
 /// Relinks `params["item"]` to `path`.

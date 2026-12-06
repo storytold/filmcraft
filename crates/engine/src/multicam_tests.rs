@@ -590,6 +590,29 @@ fn a_held_pass_takes_late_keys_and_ends_before_another_edit() {
     assert_eq!(s.history.undo.len(), undo_before);
 }
 
+/// The History panel undoes and redoes through `Session::undo` / `redo`, not the command: that ends a
+/// held pass first too, so its cuts are never replayed over the state chosen there, and redo keeps
+/// the pass.
+#[test]
+fn a_direct_undo_ends_a_held_pass_and_keeps_redo() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let undo_before = s.history.undo.len();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 95, "hold": true})).unwrap();
+    assert!(s.mcrec.held());
+    assert!(s.undo().is_some());
+    assert!(!s.mcrec.active(), "the undo ended the pass");
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert_eq!(s.history.undo.len(), undo_before);
+    // nothing replays the pass later: another command leaves the undone state and the redo alone
+    s.execute("multicam.recordStop", json!({})).unwrap();
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert!(s.history.can_redo(), "the pass can be redone");
+    assert!(s.redo().is_some());
+    assert!(v1(&s).contains(&(24, 1)), "the redone pass has its cut: {:?}", v1(&s));
+}
+
 #[test]
 fn mixed_recording_cuts_preserve_audio_scope() {
     let (mut s, _, _, _) = mc_session("switch");
@@ -836,7 +859,8 @@ fn camera_keys_cut_and_select() {
     assert!(bound("multicam.cutToCamera2", "Ctrl+2"));
     // ⌃9 is Premiere's macOS key; off macOS Ctrl+9 is Toggle All Audio Targets (⌘9 there), which
     // wins, so Cut to Camera 9 has no default key on Windows, Linux and FreeBSD
-    assert_eq!(bound("multicam.cutToCamera9", "Ctrl+9") && s.shortcuts.primary("timeline.toggleAllAudioTargets").is_none(), cfg!(target_os = "macos"));
+    assert_eq!(bound("multicam.cutToCamera9", "Ctrl+9"), cfg!(target_os = "macos"));
+    assert!(bound("timeline.toggleAllAudioTargets", "Cmd+9"));
     assert_eq!(s.shortcuts.for_command("multicam.cutToCamera9").is_empty(), !cfg!(target_os = "macos"));
 }
 

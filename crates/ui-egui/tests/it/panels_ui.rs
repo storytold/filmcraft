@@ -426,9 +426,20 @@ fn reference_monitor_parks_gangs_and_shows_scopes() {
     d.snapshot("panels-reference-composite", Some("reference."));
     // scopes of the reference frame
     d.ok("ui.set", json!({"panels": {"reference": {"display": "scopes"}}}));
+    d.frames(2);
+    assert!(d.has("reference.picture"), "the scope area keeps the picture's id");
     d.wait_for("reference.scopes.view.vectorscopeYuv");
     d.wait_for("reference.scopes.view.waveform");
     d.snapshot("panels-reference-scopes", Some("reference."));
+    // a restored list holding one kind twice: unchecking it still leaves a scope
+    d.ok("ui.set", json!({"panels": {"reference": {"scopes": ["waveform", "waveform"]}}}));
+    d.frames(2);
+    let area = d.expect_rect("reference.picture");
+    d.ok("ui.click", json!({"x": area[0] + area[2] / 2.0, "y": area[1] + area[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    d.click("reference.scope.waveform");
+    d.frames(2);
+    assert_eq!(d.ui_panels()["reference"]["scopes"], json!(["waveform", "waveform"]), "the only kind shown stays");
 }
 
 /// Select two different sources using the same Project-row and Timeline-clip clicks as an editor.
@@ -667,6 +678,28 @@ fn opening_presets_folder_scans_the_library() {
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with(name)), "{:?}", d.ids("effects.preset."));
 }
 
+/// A folder of presets (a `Folder ▸ Name` preset) is keyed `effects.presetFolder.Presets/<path>`, apart from the
+/// Effects folders, and opens to its presets.
+#[test]
+fn a_preset_folder_keeps_its_own_key() {
+    let data = tempfile::tempdir().unwrap();
+    let mut session = demo_session();
+    session.presets.set_dir(data.path());
+    let library = session.presets.library_dir().unwrap();
+    let mut preset = serde_json::to_value(&session.presets.all()[0]).unwrap();
+    preset["name"] = json!("Wedding ▸ Warm Glow");
+    let file = json!({"format": "filmcraft.effect-presets", "version": 1, "presets": [preset]});
+    std::fs::write(library.join("wedding.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+    let mut d = Driver::with(session);
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.frames(3);
+    d.click("effects.folder.Presets");
+    assert!(d.has("effects.presetFolder.Presets/Wedding"), "{:?}", d.ids("effects."));
+    assert!(!d.has("effects.folder.Presets/Wedding"));
+    d.click("effects.presetFolder.Presets/Wedding");
+    assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with("Warm Glow")), "{:?}", d.ids("effects.preset."));
+}
+
 /// #3669: opening a clip in the Source monitor must also focus it, so Space plays that clip.
 #[test]
 fn opening_a_clip_in_source_focuses_it_so_space_plays_it() {
@@ -707,4 +740,100 @@ fn opening_a_clip_in_source_clears_another_panels_maximize() {
     d.frames(3);
     assert_eq!(d.app().ui.keys.maximized, None, "the maximize is cleared so Source is visible");
     assert_eq!(d.app().ui.focused, PanelKind::Source);
+}
+
+/// `ui.debug.job` replaces and clears only its own stand-ins: a live job keeps its tracking and its queue item, and a
+/// stand-in moved to another queue item leaves the first one.
+#[test]
+fn debug_jobs_touch_only_their_own_stand_ins() {
+    use filmcraft_engine::export_tools::QueueStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::demo();
+    let add = |d: &mut Driver, name: &str| {
+        d.exec("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path().join(name)}))["added"][0].as_u64().unwrap()
+    };
+    let (a, b) = (add(&mut d, "a.wav"), add(&mut d, "b.wav"));
+    let status = |d: &mut Driver, id: u64| {
+        let item = d.app().session.export_queue.items.iter().find(|item| item.id == id).unwrap();
+        (item.status, item.job)
+    };
+    // a live job encoding item A
+    let live = 9_001;
+    d.app().session.jobs.push(filmcraft_engine::Job::new(live, "Export".into(), filmcraft_engine::JobKind::Queue));
+    if let Some(item) = d.app().session.export_queue.items.iter_mut().find(|item| item.id == a) {
+        (item.status, item.job) = (QueueStatus::Encoding, Some(live));
+    }
+    for params in [json!({"id": live, "clear": true}), json!({"id": live, "label": "Stand-in"})] {
+        let reply = d.call("ui.debug.job", params);
+        assert_eq!(reply["ok"], json!(false), "{reply}");
+    }
+    assert!(d.app().session.jobs.iter().any(|job| job.id == live), "the live job is still tracked");
+    assert_eq!(status(&mut d, a), (QueueStatus::Encoding, Some(live)), "its queue item still encodes");
+
+    // a stand-in moved from item B to item A's place leaves B
+    let stand_in = 9_002;
+    d.app().session.jobs.retain(|job| job.id != live);
+    if let Some(item) = d.app().session.export_queue.items.iter_mut().find(|item| item.id == a) {
+        (item.status, item.job) = (QueueStatus::Ready, None);
+    }
+    d.ok("ui.debug.job", json!({"id": stand_in, "queueItem": b}));
+    d.ok("ui.debug.job", json!({"id": stand_in, "queueItem": a}));
+    assert_eq!(status(&mut d, b), (QueueStatus::Ready, None), "the first item is no longer encoding");
+    assert_eq!(status(&mut d, a), (QueueStatus::Encoding, Some(stand_in)));
+    d.ok("ui.debug.job", json!({"id": stand_in, "clear": true}));
+    assert_eq!(status(&mut d, a), (QueueStatus::Ready, None));
+}
+
+/// A text-to-speech hold never takes the place of a real synthesis: its continuation (which creates the narration)
+/// stays attached, and clearing the hold leaves it.
+#[test]
+fn a_tts_hold_leaves_a_real_synthesis_attached() {
+    use filmcraft_ui_egui::panels::tts::Pending;
+    let mut d = Driver::demo();
+    d.app().session.jobs.push(filmcraft_engine::Job::new(4_242, "Synthesizing speech".into(), filmcraft_engine::JobKind::Other));
+    let real = Pending { cmd: "tts.create".into(), params: json!({}), play: false, job: 4_242 };
+    d.app().ui.tts.pending = Some(real);
+    let reply = d.call("ui.set", json!({"ttsHold": {"synthesizing": true}}));
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    d.ok("ui.set", json!({"ttsHold": null}));
+    assert_eq!(d.app().ui.tts.pending.as_ref().map(|p| (p.cmd.clone(), p.job)), Some(("tts.create".into(), 4_242)));
+}
+
+/// A request queued behind a layout change in the same pass reads the layout drawn after the change: a client that
+/// pipelines `ui.panel.show` and `ui.elements` finds the shown panel's widgets.
+#[test]
+fn a_request_behind_a_layout_change_reads_the_new_layout() {
+    use filmcraft_ui_egui::control::ControlRequest;
+    let mut d = Driver::demo();
+    assert!(d.ids("timecode.row.").is_empty(), "the demo layout shows no Timecode panel");
+    let (show, show_reply) = ControlRequest::new("ui.panel.show", json!({"panel": "Timecode"}));
+    let (elements, elements_reply) = ControlRequest::new("ui.elements", json!({"prefix": "timecode.row."}));
+    let (_, tx) = d.parts();
+    tx.send(show).unwrap();
+    tx.send(elements).unwrap();
+    let mut replies = (None, None);
+    for _ in 0..600 {
+        d.frames(1);
+        replies.0 = replies.0.take().or_else(|| show_reply.try_recv().ok());
+        replies.1 = replies.1.take().or_else(|| elements_reply.try_recv().ok());
+        if replies.0.is_some() && replies.1.is_some() {
+            break;
+        }
+    }
+    assert_eq!(replies.0.expect("ui.panel.show answered")["ok"], json!(true));
+    let elements = replies.1.expect("ui.elements answered");
+    assert!(!elements["result"].as_array().expect("element rows").is_empty(), "the pipelined read sees the shown panel: {elements}");
+}
+
+/// `ui.elements` reports each element's widget id, and `ui.focus` takes it: a dock tab found by its key gets focus.
+#[test]
+fn a_dock_tab_widget_id_from_ui_elements_takes_focus() {
+    let mut d = Driver::demo();
+    let tab = d.find_element("panel.tab.Program").expect("the Program panel's tab");
+    let widget = tab["widgetId"].as_str().expect("a widget id").to_owned();
+    d.ok("ui.focus", json!({"id": widget}));
+    d.frames(3);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["widgetId"], json!(widget), "{focus}");
+    assert_eq!(focus["elementIds"], json!(["panel.tab.Program"]));
 }

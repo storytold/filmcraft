@@ -6,6 +6,8 @@
 use craft::menu::{LanguageChoice, ThemeChoice};
 use serde_json::{Value, json};
 
+use filmcraft_project::ClipId;
+
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::state::{Mode, Tool};
@@ -38,7 +40,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("timeline.audioWaveforms", "Show Audio Waveforms", [], None),
     uic!("timeline.videoNames", "Show Video Names", [], None),
     uic!("timeline.audioNames", "Show Audio Names", [], None),
-    uic!("window.workspace.restore", "Restore Workspace", [], None),
+    uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
     // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
@@ -153,6 +155,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("script.recordMarks", "Record Lined Script Marks", [], None),
     uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
     uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
+    uic!("script.applyCandleColor", "Apply Candle Color", [], None),
     uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
     uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
@@ -281,6 +284,67 @@ pub fn invoke_with_paste(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     route(app, ctx, id, params, pasted)
+}
+
+/// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
+/// Copy. Select All and Paste have their own routes.
+fn text_field_chord(id: &str) -> Option<craft::keymap::Chord> {
+    use craft::keymap::{Chord, Key, Mods};
+    Some(match id {
+        "edit.undo" => Chord::new(Mods::CMD, Key::Z),
+        "edit.redo" => Chord::new(Mods { shift: true, ..Mods::CMD }, Key::Z),
+        "edit.cut" => Chord::new(Mods::CMD, Key::X),
+        "edit.copy" => Chord::new(Mods::CMD, Key::C),
+        _ => return None,
+    })
+}
+
+/// The selected clips, in selection order, each with its link before a `clip.link`.
+fn selected_links(app: &FilmcraftApp) -> Vec<(ClipId, Option<u64>)> {
+    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
+    app.session.state.selection.iter().map(|c| (*c, seq.find_item(*c).and_then(|(_, i)| i.link))).collect()
+}
+
+/// Unlink from a menu or a shortcut (#220, #1296): the clips were selected together because they
+/// were linked, so after the unlink only the first selected clip of each link stays selected,
+/// with any unlinked clip that was selected too. That is the clip that was clicked (linked
+/// selection adds its partners after it), so the break shows and a drag moves it alone. The
+/// command itself leaves the selection alone, for scripts and agents (`engine.execute`).
+fn keep_one_clip_per_broken_link(app: &mut FilmcraftApp, before: &[(ClipId, Option<u64>)]) {
+    let (mut links, mut keep) = (Vec::new(), Vec::new());
+    for (clip, link) in before {
+        if let Some(l) = link {
+            if links.contains(l) {
+                continue;
+            }
+            links.push(*l);
+        }
+        keep.push(*clip);
+    }
+    select_clips_exactly(app, &keep);
+}
+
+/// After an Unlink, make `keep` the clip selection without linked selection (a partner that shares
+/// a group would come back) and without touching the selected captions (replacing the selection
+/// would clear them): deselect the other clips and add any of `keep` not yet selected.
+fn select_clips_exactly(app: &mut FilmcraftApp, keep: &[ClipId]) {
+    let ids = |v: Vec<ClipId>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+    let selected = app.session.state.selection.clone();
+    let off = ids(selected.iter().copied().filter(|c| !keep.contains(c)).collect());
+    let on = ids(keep.iter().copied().filter(|c| !selected.contains(c)).collect());
+    let mut steps = Vec::new();
+    if !off.is_empty() {
+        steps.push(json!({"clips": off, "toggle": true, "linked": false}));
+    }
+    if !on.is_empty() {
+        steps.push(json!({"clips": on, "add": true, "linked": false}));
+    }
+    for p in steps {
+        if let Err(e) = app.session.execute("timeline.select", p) {
+            app.ui.status = e.to_string();
+            return;
+        }
+    }
 }
 
 /// Export owns the transport even if Source had focus before changing workspaces.
@@ -422,6 +486,8 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "timeline.videoNames" => Some(timeline.show_video_names),
         "timeline.audioNames" => Some(timeline.show_audio_names),
         _ if id.starts_with("view.") => crate::panels::monitor_view::checked(app, id).or(crate::panels::menu_commands::checked(app, id)),
+        // Window ▸ <panel>: checked while the panel is open
+        _ if id.starts_with("window.panel.") => id.strip_prefix("window.panel.").and_then(PanelKind::from_name).map(|p| app.ui.dock.contains(&p)),
         _ => None,
     };
     let enabled = match id {
@@ -571,11 +637,26 @@ fn route(
     if id == "script.toggleOffscreen" {
         return crate::panels::script::toggle_offscreen_selection(app);
     }
+    if id == "script.applyCandleColor" {
+        return crate::panels::script::apply_candle_color(app);
+    }
     if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) && !ctx.text_edit_focused() {
         return crate::panels::script::delete_selection(app);
     }
     if matches!(id, "script.thumbnailBack" | "script.thumbnailForward") {
         return crate::panels::script::shuttle_thumbnail(app, ctx, if id == "script.thumbnailBack" { -1 } else { 1 });
+    }
+    // Undo, Redo, Cut and Copy while a text field holds the keyboard edit the field, as its own keys do: the menu's
+    // click and an automation client's invoke reach the field, not the panel or project behind it. An explicit
+    // `engine.execute` keeps the engine's.
+    if !app.engine_call
+        && ctx.text_edit_focused()
+        && let Some(chord) = text_field_chord(id)
+    {
+        let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+        host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
+        ctx.request_repaint();
+        return Ok(Value::Null);
     }
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
         return crate::panels::script::undo_text_paste(app);
@@ -585,17 +666,10 @@ fn route(
         return crate::panels::script::execute(app, id, params);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
-        // An open row or label editor copies and pastes its own text: the menu's click and an automation client's
-        // invoke reach the field, not the panel behind it. Copy is its ⌘C. Paste is the framework's edit command,
+        // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
+        // an automation client's invoke reach the field, not the panel behind it. Paste is the framework's edit command,
         // which asks the platform for the clipboard and hands the field its content; a ⌘V press alone carries none.
         // A paste the board gives back with content (no field took it) pastes below.
-        if ctx.text_edit_focused() && id == "edit.copy" {
-            let host = craft::ui::runtime::windows::WindowHost::of(ctx);
-            let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::C);
-            host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
-            ctx.request_repaint();
-            return Ok(Value::Null);
-        }
         if ctx.text_edit_focused() && pasted.is_none() {
             use craft::ui::runtime::commands::{EditCommands, FireSource, fire};
             if !fire(ctx, EditCommands::Paste, FireSource::Menu) {
@@ -692,7 +766,7 @@ fn route(
     if let Some(choice) = LanguageChoice::from_command(&as_command) {
         return match choice {
             LanguageChoice::Automatic => {
-                let code = crate::i18n::code(crate::i18n::I18N.system_lang());
+                let code = crate::i18n::code(crate::i18n::system_lang(&app.hooks));
                 set_language(app, ctx, code, "system")
             }
             LanguageChoice::Code(code) => {
@@ -771,7 +845,7 @@ fn route(
         app.show_panel(p);
         return Ok(Value::Null);
     }
-    if id == "window.workspace.restore" {
+    if id == "window.restoreWorkspace" {
         let current = app.ui.workspace.clone();
         app.set_workspace(&current);
         return Ok(json!({"restored": current}));
@@ -954,18 +1028,35 @@ fn route(
             *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
             return Ok(json!({"on": *field}));
         }
+        // The Timeline clip menu's Link / Unlink of the selection, right-clicked on `clip`. After an Unlink only the
+        // right-clicked clip stays selected (#220), so it can be dragged away from the others: not the first clip of
+        // each link that Cmd+L keeps, which may be the other one (#1296). Grouped partners do not come back and the
+        // selected captions stay selected.
         "timeline.linkClip" => {
-            let clip = params.get("clip").cloned().ok_or("timeline.linkClip needs a `clip`")?;
-            let linked = app.session.execute("clip.link", json!({"clip": clip})).map_err(|e| e.to_string())?;
+            let clip = params.get("clip").and_then(Value::as_u64).map(ClipId).ok_or("timeline.linkClip needs a `clip`")?;
+            let before = selected_links(app);
+            let linked = app.session.execute("clip.link", json!({})).map_err(|e| e.to_string())?;
             if linked["linked"] == json!(false) {
-                app.session.execute("timeline.select", json!({"clips": [clip]})).map_err(|e| e.to_string())?;
+                if before.iter().any(|(c, _)| *c == clip) {
+                    select_clips_exactly(app, &[clip]);
+                } else {
+                    keep_one_clip_per_broken_link(app, &before);
+                }
             }
             return Ok(linked);
         }
         "markers.properties" => {
             use crate::panels::marker_properties::{Owner, open_owned};
             let marker = params.get("marker").and_then(Value::as_u64).ok_or("markers.properties needs a `marker`")?;
-            let owner = Owner::current(app, targets_source(app, &params)).ok_or("there is no marker list to open it from")?;
+            // The owner the caller names (a marker menu sends `target` with its `item` or `sequence`, as
+            // markers.edit and markers.delete take them); the focused monitor's only without one.
+            let owner = match params.get("target").and_then(Value::as_str) {
+                Some("source") => params.get("item").and_then(Value::as_u64).map(Owner::Source).or_else(|| Owner::current(app, true)),
+                Some("program") => params.get("sequence").and_then(Value::as_u64).map(Owner::Sequence).or_else(|| Owner::current(app, false)),
+                Some(_) => return Err("target must be program or source".into()),
+                None => Owner::current(app, targets_source(app, &params)),
+            };
+            let owner = owner.ok_or("there is no marker list to open it from")?;
             let found = owner.details(app).and_then(|d| d.3.into_iter().find(|m| m.id.0 == marker)).ok_or("no such marker")?;
             open_owned(app, ctx, &found, owner);
             // The label menu's Custom Color… opens the marker's dialog with its colour editor over it.
@@ -1141,7 +1232,13 @@ fn route(
         app.stop();
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
+    let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    if let (Some(before), Ok(v)) = (unlink_from, &r)
+        && v["linked"] == json!(false)
+    {
+        keep_one_clip_per_broken_link(app, &before);
+    }
     if let Err(e) = &r {
         app.ui.status = e.clone();
     }

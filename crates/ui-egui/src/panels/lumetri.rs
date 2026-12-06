@@ -492,7 +492,9 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     let (clip, idx) = target;
     let mut points = e.param(id).and_then(|p| p.value.as_curve()).unwrap_or_default().to_vec();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let curve = Curve::smooth(points.into_iter().map(|p| [(p[0] * LEVELS).round(), (p[1] * LEVELS).round()]).collect());
+    // The graph works in whole levels; each stored point keeps its own coordinates while the graph leaves it alone.
+    let shown: Vec<([f32; 2], [f32; 2])> = points.into_iter().map(|p| ([(p[0] * LEVELS).round(), (p[1] * LEVELS).round()], p)).collect();
+    let curve = Curve::smooth(shown.iter().map(|(level, _)| *level).collect());
     let domain = if id.starts_with("hue_vs_") {
         CurveDomain::Hue
     } else if hue_family {
@@ -526,7 +528,12 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     let output = graph.show(ui);
     for event in &output.edit.events {
         let value = event.value().unwrap_or(&curve);
-        let points: Vec<_> = value.points().unwrap_or_default().iter().map(|p| [p[0] / LEVELS, p[1] / LEVELS]).collect();
+        let points: Vec<_> = value
+            .points()
+            .unwrap_or_default()
+            .iter()
+            .map(|p| shown.iter().find(|(level, _)| level == p).map_or([p[0] / LEVELS, p[1] / LEVELS], |(_, stored)| *stored))
+            .collect();
         let key = format!("param:{}:{idx}:{id}", clip.0);
         if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": points}), &key) {
             app.ui.status = err;

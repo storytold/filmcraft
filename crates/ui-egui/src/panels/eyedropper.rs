@@ -12,6 +12,9 @@ use crate::frames::{FrameKey, Rgba, Target};
 use crate::state::Eyedropper;
 
 const EYEDROPPER_SCALE: f32 = 0.5;
+/// The frame server view of the sampling frame: a picture of its own, so its request and the Program monitor's frame
+/// of the same target and size don't replace each other in the queue.
+const SAMPLING_VIEW: u32 = 0x00ed_d70b;
 
 /// The armed eyedropper's state (`app.eyedropper`).
 #[derive(Default)]
@@ -19,20 +22,35 @@ pub struct EyedropperSession {
     tool: Option<EyedropperTool<'static>>,
     frame: Arc<Mutex<Option<SamplingFrame>>>,
     missing: Arc<AtomicBool>,
+    /// A click that came before its frame was ready: the point and the frame it waits for.
+    waiting: Arc<Mutex<Option<([f64; 2], FrameKey)>>>,
+    /// The effect-off project of the sampling frame asked for, kept while that frame is not ready.
+    snapshot: Option<(FrameKey, Arc<filmcraft_project::Project>)>,
+    /// The armed clip's effects when the tool was armed: a pick writes only while they are the same, so an effect
+    /// that moved into the armed slot is not the one that gets the colour.
+    effects: Option<Vec<String>>,
     pub(crate) focus: bool,
 }
 
 struct SamplingFrame {
+    key: FrameKey,
     image: Option<Arc<Rgba>>,
     width: f64,
     height: f64,
 }
 
+/// The names of the effects on `clip` in the active sequence, in order.
+fn effects_of(app: &FilmcraftApp, clip: u64) -> Option<Vec<String>> {
+    let (_, item) = app.session.active_sequence()?.find_item(filmcraft_project::ClipId(clip))?;
+    Some(item.effects.iter().map(|e| e.effect.clone()).collect())
+}
+
 /// Arm the tool for a colour parameter.
 pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
-    let mut session = EyedropperSession::default();
+    let mut session = EyedropperSession { effects: effects_of(app, target.clip), ..Default::default() };
     let frame = Arc::clone(&session.frame);
     let missing = Arc::clone(&session.missing);
+    let waiting = Arc::clone(&session.waiting);
     let mut options = EyedropperOptions::default();
     options.size = SampleSize::Avg5;
     options.show_ring = true;
@@ -47,9 +65,15 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
                 return None;
             }
             let Some(image) = frame.image.as_ref() else {
-                missing.store(true, Ordering::Relaxed);
+                // the frame is still being made: the click waits for it (`prepare` completes it)
+                if let Ok(mut waiting) = waiting.lock() {
+                    *waiting = Some(([point[0] / frame.width, point[1] / frame.height], frame.key));
+                }
                 return None;
             };
+            if let Ok(mut waiting) = waiting.lock() {
+                *waiting = None;
+            }
             let rgb = sample_rgb(image, ((point[0] / frame.width) as f32, (point[1] / frame.height) as f32))?;
             let [r, g, b, _] = eyedropper_value(rgb);
             Some(Srgba::rgb(r, g, b))
@@ -63,12 +87,32 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
     app.eyedropper = session;
 }
 
-/// Request the sampling frame while the eyedropper is armed.
+/// The sampling frame's key: the Program frame of `seq` at `frame`, at a revision of its own for the session
+/// revision and the armed effect (a hash, so no two of them share a key).
+fn sampling_key(seq: filmcraft_project::ItemId, frame: i64, revision: u64, armed: &Eyedropper) -> FrameKey {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    ("eyedropper", revision, armed.clip, armed.effect).hash(&mut hasher);
+    FrameKey { target: Target::Sequence(seq), frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision: hasher.finish(), draft: false }
+}
+
+/// Request the sampling frame while the eyedropper is armed, and complete a click that waited for it.
 pub fn prepare(app: &mut FilmcraftApp) {
     if let Ok(mut slot) = app.eyedropper.frame.lock() {
         *slot = None;
     }
-    let Some(armed) = app.ui.eyedropper.as_ref() else { return };
+    let Some(armed) = app.ui.eyedropper.clone() else { return };
+    // An armed tool whose clip's effects changed would write to whichever effect now holds the slot.
+    let effects = effects_of(app, armed.clip);
+    match &app.eyedropper.effects {
+        None => app.eyedropper.effects = effects,
+        Some(known) if Some(known) != effects.as_ref() => {
+            disarm(app);
+            app.ui.status = tl!("Eyedropper: the clip's effects changed; arm it again").to_string();
+            return;
+        }
+        Some(_) => {}
+    }
     let Some(seq) = app.session.state.active_sequence else { return };
     let Some(sequence) = app.session.active_sequence() else { return };
     let rate = sequence.settings.frame_rate;
@@ -76,22 +120,54 @@ pub fn prepare(app: &mut FilmcraftApp) {
     let width = f64::from(sequence.settings.width) * crate::panels::monitor_view::pixel_aspect(app, crate::panels::monitor::Which::Program);
     let height = f64::from(sequence.settings.height);
     let frame = rate.frame_at(app.session.playhead());
-    let revision = app.session.revision ^ 0x5eed_d70b_0000_0000 ^ armed.clip.rotate_left(17) ^ armed.effect as u64;
-    let key = FrameKey { target: Target::Sequence(seq), frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision, draft: false };
-    // the sampling project is copied once: later passes find the frame in the cache
-    if app.frames.get(&key).is_none() {
-        let mut project = (*app.session.project).clone();
-        if let Some(effect) = project
-            .sequence_mut(seq)
-            .and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip)))
-            .and_then(|(_, item)| item.effects.get_mut(armed.effect))
-        {
-            effect.enabled = false;
+    let key = sampling_key(seq, frame, app.session.revision, &armed);
+    let image = app.frames.get(&key);
+    if image.is_none() {
+        // the effect-off project is copied once per frame asked for: later passes ask again with the same copy, which
+        // the frame server takes as the same request (and queues again if it failed)
+        let project = match &app.eyedropper.snapshot {
+            Some((asked, project)) if *asked == key => Arc::clone(project),
+            _ => {
+                let mut project = (*app.session.project).clone();
+                if let Some(effect) = project
+                    .sequence_mut(seq)
+                    .and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip)))
+                    .and_then(|(_, item)| item.effects.get_mut(armed.effect))
+                {
+                    effect.enabled = false;
+                }
+                let project = Arc::new(project);
+                app.eyedropper.snapshot = Some((key, Arc::clone(&project)));
+                project
+            }
+        };
+        app.frames.request_in_view(key, rate.tick_of(frame), EYEDROPPER_SCALE, &project, SAMPLING_VIEW);
+    } else {
+        app.eyedropper.snapshot = None;
+    }
+    // A click that came before the frame: completed from the frame it waited for once that is ready, dropped when the
+    // picture moved on (another frame, an edit).
+    let waiting = app.eyedropper.waiting.lock().ok().and_then(|mut waiting| match *waiting {
+        Some((_, asked)) if asked != key => {
+            *waiting = None;
+            None
         }
-        app.frames.request(key, rate.tick_of(frame), EYEDROPPER_SCALE, &Arc::new(project), 0);
+        Some((point, _)) if image.is_some() => waiting.take().map(|_| point),
+        _ => None,
+    });
+    if let (Some([u, v]), Some(image)) = (waiting, image.as_ref()) {
+        match sample_rgb(image, (u as f32, v as f32)) {
+            Some(rgb) => {
+                app.ui.eyedropper = None;
+                apply(app, &armed, eyedropper_value(rgb));
+                app.eyedropper = EyedropperSession::default();
+                return;
+            }
+            None => app.ui.status = tl!("Eyedropper: no picture to sample").to_string(),
+        }
     }
     if let Ok(mut slot) = app.eyedropper.frame.lock() {
-        *slot = Some(SamplingFrame { image: app.frames.get(&key), width, height });
+        *slot = Some(SamplingFrame { key, image, width, height });
     }
 }
 
@@ -117,17 +193,26 @@ pub fn finish(app: &mut FilmcraftApp) {
         if let Some(armed) = app.ui.eyedropper.take() {
             let color = pick.color;
             let rgb = [color.r, color.g, color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            let mut params = json!({"clip": armed.clip, "effect": armed.effect, "param": armed.param, "value": eyedropper_value(rgb)});
-            if let Some(mask) = armed.mask {
-                params["mask"] = json!(mask);
-            }
-            if let Err(error) = app.session.execute("effects.setParam", params) {
-                app.ui.status = error.to_string();
-            }
+            apply(app, &armed, eyedropper_value(rgb));
         }
         app.eyedropper = EyedropperSession::default();
     } else if app.eyedropper.missing.swap(false, Ordering::Relaxed) {
         app.ui.status = tl!("Eyedropper: no picture to sample").to_string();
+    }
+}
+
+/// Write the picked `value` to the armed parameter, while the armed clip still has the effects it had when armed.
+fn apply(app: &mut FilmcraftApp, armed: &Eyedropper, value: [f32; 4]) {
+    if app.eyedropper.effects.as_ref().is_some_and(|known| Some(known) != effects_of(app, armed.clip).as_ref()) {
+        app.ui.status = tl!("Eyedropper: the clip's effects changed; arm it again").to_string();
+        return;
+    }
+    let mut params = json!({"clip": armed.clip, "effect": armed.effect, "param": armed.param, "value": value});
+    if let Some(mask) = armed.mask {
+        params["mask"] = json!(mask);
+    }
+    if let Err(error) = app.session.execute("effects.setParam", params) {
+        app.ui.status = error.to_string();
     }
 }
 
@@ -159,7 +244,7 @@ pub(crate) fn sample_rgb(img: &crate::frames::Rgba, uv: (f32, f32)) -> Option<[u
 
 #[cfg(test)]
 mod tests {
-    use super::{eyedropper_value, sample_rgb};
+    use super::{SAMPLING_VIEW, eyedropper_value, sample_rgb, sampling_key};
     use crate::frames::Rgba;
 
     fn flat(w: usize, h: usize, rgba: [u8; 4]) -> Rgba {
@@ -171,6 +256,31 @@ mod tests {
         let v = eyedropper_value([0x1e, 0xb4, 0x3c]);
         assert_eq!(filmcraft_color::to_hex(v), "#1eb43c");
         assert_eq!(v[3], 1.0);
+    }
+
+    #[test]
+    fn sampling_keys_differ_for_every_revision_and_effect() {
+        let armed = |effect| crate::state::Eyedropper { clip: 7, effect, param: "color".into(), mask: None };
+        let seq = filmcraft_project::ItemId(3);
+        // an XOR of the revision and the effect index made these two the same key
+        assert_ne!(sampling_key(seq, 10, 40, &armed(0)), sampling_key(seq, 10, 41, &armed(1)));
+        assert_ne!(sampling_key(seq, 10, 40, &armed(0)), sampling_key(seq, 10, 40, &armed(1)));
+        assert_eq!(sampling_key(seq, 10, 40, &armed(1)), sampling_key(seq, 10, 40, &armed(1)), "a repeated sample finds its frame");
+    }
+
+    #[test]
+    fn the_sampling_request_keeps_the_program_frame_queued() {
+        use crate::frames::{FrameKey, FrameServer, Target};
+        use filmcraft_time::Tick;
+        // a server with no workers keeps its queue
+        let s = filmcraft_engine::Session::default();
+        let frames = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let seq = filmcraft_project::ItemId(3);
+        let armed = crate::state::Eyedropper { clip: 7, effect: 2, param: "color".into(), mask: None };
+        let program = FrameKey { target: Target::Sequence(seq), frame: 10, size: 500, revision: 40, draft: false };
+        frames.request(program, Tick::ZERO, 0.5, &s.project, 0);
+        frames.request_in_view(sampling_key(seq, 10, 40, &armed), Tick::ZERO, 0.5, &s.project, SAMPLING_VIEW);
+        assert_eq!(frames.queue_len(), 2, "the sampling frame's request replaced the Program monitor's");
     }
 
     #[test]

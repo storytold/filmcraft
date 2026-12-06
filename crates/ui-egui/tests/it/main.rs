@@ -1,5 +1,6 @@
 mod audio51_ui;
 mod audio_fx_editor_ui;
+mod browser_files_ui;
 mod caption_copy_paste_ui;
 mod caption_export_ui;
 mod caption_list_follow_ui;
@@ -96,6 +97,7 @@ mod trim_monitor_frames_ui;
 mod tts_ui;
 mod ui_control_input;
 mod ui_keyboard_focus;
+mod unlink_ui;
 mod view_ui;
 mod voiceover_ui;
 mod workspaces_ui;

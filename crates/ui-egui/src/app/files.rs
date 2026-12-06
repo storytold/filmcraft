@@ -30,6 +30,18 @@ fn forward_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>) {
     }
 }
 
+/// File ▸ Import answered by reference (the browser's): the files go through the window intake into `bin` (the shown
+/// Project bin without one), as picked paths do; a picked project is imported into the current one, where a dropped
+/// project opens.
+fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<Value>) {
+    let bin = bin.as_ref().and_then(Value::as_u64).map_or_else(|| app.import_bin(), filmcraft_project::BinId);
+    if app.intake.is_some() {
+        // each picked file is known by its handle, so a drop that reaches the intake first still opens
+        app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin)));
+    }
+    forward_handles(app, handles);
+}
+
 /// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
 fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
     let paths = picked_paths(&picked);
@@ -65,6 +77,36 @@ fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str) {
 impl FilmcraftApp {
     // ---------------------------------------------------------------- files
 
+    /// Where a save goes: the host's save panel answers `request`, except in a browser, which picks no
+    /// save path (its file service saves through `Files::save`). There the file is written at once to
+    /// `dir` in the in-memory file table, under the suggested name, and the web app hands each file
+    /// written there to the browser's download or the hosting page, once.
+    fn pick_save(
+        &mut self,
+        ctx: &egui::Context,
+        request: PickRequest,
+        dir: &str,
+        then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static,
+    ) -> Result<Value, String> {
+        if !craft::host::Host::try_of_ctx(ctx).is_some_and(|host| host.files().browser_saves()) {
+            return self.pick(request, then);
+        }
+        let suggested = request.file_name.unwrap_or_default();
+        let name = std::path::Path::new(&suggested).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.trim().is_empty());
+        let path = std::path::PathBuf::from(format!("{dir}/{}", name.unwrap_or_else(|| "Untitled".into())));
+        then(self, Picked::Saved { path: path.clone(), file_type: None });
+        Ok(json!({"path": path.to_string_lossy()}))
+    }
+
+    /// A relink pick's answer by reference (the browser's): the file goes through the window intake,
+    /// which relinks it with the pending relink hint.
+    pub(crate) fn relink_handles(&mut self, handles: Vec<FileHandle>) {
+        if self.intake.is_none() {
+            self.pending_relink = None;
+        }
+        forward_handles(self, handles);
+    }
+
     /// Destination of imports started from the currently shown Project panel view.
     pub fn import_bin(&self) -> filmcraft_project::BinId {
         panels::project::import_bin(self)
@@ -81,16 +123,13 @@ impl FilmcraftApp {
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
+                let handle_bin = bin.clone();
                 // a system without the FilmCraft type can still show projects for import
                 let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).filter(tl!("All files"), &["*"]);
                 self.pick_by_reference(
                     request,
                     move |app, picked| import_picked(app, picked, bin),
-                    |app, handles| {
-                        // a picked project is imported into the current one, where a dropped project opens
-                        app.pending_import = app.intake.is_some();
-                        forward_handles(app, handles);
-                    },
+                    move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }
             // File ▸ Import with Image Sequence: choose the first numbered still
@@ -104,7 +143,7 @@ impl FilmcraftApp {
                 let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
                 let request =
                     PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
-                self.pick(request, move |app, picked| {
+                self.pick_save(ctx, request, "/projects", move |app, picked| {
                     let Some(path) = picked_paths(&picked).into_iter().next() else { return };
                     let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
                     match &r {
@@ -116,16 +155,22 @@ impl FilmcraftApp {
             }
             "file.open" => {
                 // where the system's type database lacks `.fcproj`, "All files" keeps saved projects reachable
-                let request = PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]).filter(tl!("All files"), &["*"]);
+                // By reference: a browser answers with the file's handle, which opens like a dropped project.
+                let request = PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]).filter(tl!("All files"), &["*"]).by_reference();
                 let ctx = ctx.clone();
-                self.pick(request, move |app, picked| {
-                    let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                    let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
-                        Some(asked) => asked,
-                        None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
-                    };
-                    report(app, r);
-                })
+                self.pick_by_reference(
+                    request,
+                    move |app, picked| {
+                        let Some(path) = picked_paths(&picked).into_iter().next() else { return };
+                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
+                            Some(asked) => asked,
+                            None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
+                        };
+                        report(app, r);
+                    },
+                    // a picked project opens: its handles are not in `pending_import`, so the intake opens it
+                    forward_handles,
+                )
             }
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
@@ -164,16 +209,48 @@ impl FilmcraftApp {
             .filter(crate::i18n::I18N.t(crate::i18n::lang(), filter), &[ext])
             .file_name(format!("{stem}.{ext}"))
             .suggested_extension(ext);
-        let mut p = params.as_object().cloned().unwrap_or_default();
+        let p = params.as_object().cloned().unwrap_or_default();
         let id = id.to_string();
-        self.pick(request, move |app, picked| {
+        self.pick_save(ctx, request, "/exports", move |app, picked| {
             let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-            p.insert("path".into(), json!(path));
-            let r = app.session.execute(&id, Value::Object(p)).map_err(|e| e.to_string());
-            app.ui.status = match r {
-                Ok(_) => tlf!("Exported {path}", path),
-                Err(e) => e,
-            };
+            let _ = export_to(app, &id, p, path);
         })
+    }
+}
+
+/// Runs the export command `id` with `params` to `path`; the outcome goes to the status line.
+fn export_to(app: &mut FilmcraftApp, id: &str, mut params: serde_json::Map<String, Value>, path: String) -> Result<Value, String> {
+    params.insert("path".into(), json!(path));
+    let r = app.session.execute(id, Value::Object(params)).map_err(|e| e.to_string());
+    app.ui.status = match &r {
+        Ok(_) => tlf!("Exported {path}", path),
+        Err(e) => e.clone(),
+    };
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::host::{FileHandle, Picked, Wake};
+    use craft::platform::open::FileIntake;
+    use serde_json::json;
+
+    use crate::FilmcraftApp;
+
+    /// A browser pick from a bin's New Item ▸ Import names that bin; the intake imports the handles into it, as
+    /// File ▸ Import's path picks do. A dropped file (another handle) is no pick, whichever batch comes first.
+    #[test]
+    fn browser_picked_files_keep_the_requested_bin() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let (_intake, sender) = FileIntake::new(Wake::new(|| {}));
+        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_intake(sender);
+        let bin = app.session.execute("file.newBin", json!({"name": "Picked"})).unwrap()["bin"].as_u64().unwrap();
+        assert_ne!(app.import_bin().0, bin, "the request names a bin other than the shown one");
+        let handle = FileHandle { name: "clip.mp4".into(), size: 1, key: 7 };
+        super::import_handles(&mut app, vec![handle], Some(json!(bin)));
+        assert_eq!(app.take_pending_import(8), None, "a dropped file is no pick");
+        assert_eq!(app.take_pending_import(7), Some(filmcraft_project::BinId(bin)));
+        assert_eq!(app.take_pending_import(7), None, "taken once");
     }
 }

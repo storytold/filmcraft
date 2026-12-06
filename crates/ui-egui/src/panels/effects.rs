@@ -44,6 +44,8 @@ impl Row {
     }
     fn automation_key(&self) -> String {
         match &self.kind {
+            // a folder inside Presets (`Presets/<path>`) keeps its own key; Presets itself is a top folder
+            RowKind::Folder(key, true) if key.starts_with("Presets/") => format!("effects.presetFolder.{key}"),
             RowKind::Folder(key, _) => format!("effects.folder.{key}"),
             RowKind::Effect(key) => format!("effects.item.{key}"),
             RowKind::Preset(key) => format!("effects.preset.{key}"),
@@ -291,11 +293,15 @@ const WIDE_PANEL: f32 = 640.0;
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
     Stack::new().fill().show(ui, |ui, _| {
         // Production's search spans the panel and says what it searches while it is empty.
-        TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search))
+        let mut search = TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search))
             .placeholder(tl!("Search effects"))
             .sizing(Sizing::FillWidth)
-            .automation_key("effects.search")
-            .show(ui);
+            .automation_key("effects.search");
+        // Select Find Box (Shift+F) focuses it by this key
+        if let Some(key) = crate::panels::keyboard::find_key(crate::dock::PanelKind::Effects) {
+            search = search.doc_key(key);
+        }
+        search.show(ui);
         let filter = app.ui.effects_search.trim().to_string();
         // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it, the tree a
         // fixed side pane and the grid the rest, as production's

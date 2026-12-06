@@ -29,10 +29,18 @@ impl FormOwner for AddTracks {
     }
 }
 
-struct DeleteTracks;
+/// The Delete Tracks form of `sequence`, whose tracks it lists.
+struct DeleteTracks {
+    sequence: filmcraft_engine::project::ItemId,
+}
 
 impl FormOwner for DeleteTracks {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        // The command deletes from the active sequence: with another one active, the track picked here
+        // would be that sequence's track of the same name.
+        if app.session.state.active_sequence != Some(self.sequence) {
+            return Accepted::Refused(tl!("These tracks belong to a sequence that is no longer active. Make it active again, or cancel.").into());
+        }
         let fields = &result.fields;
         let mut params = Map::new();
         for kind in ["video", "audio", "captions"] {
@@ -88,6 +96,7 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
 /// Open the Delete Tracks form for the active sequence.
 pub(crate) fn open_delete(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(sequence) = app.session.state.active_sequence else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let groups = [
         ("video", tl!("Video Tracks"), tl!("Delete Video Tracks"), "V", seq.video_tracks.len()),
@@ -112,5 +121,5 @@ pub(crate) fn open_delete(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let ready = ["video", "audio", "captions"].iter().any(|kind| fields.bool(kind).unwrap_or(false));
         ParamDialog::command("deleteTracks", tl!("Delete Tracks"), params.clone()).ok_enabled(ready).values(Bind::bound(fields))
     });
-    let _ = command_forms::open(app, ctx, form, Box::new(DeleteTracks));
+    let _ = command_forms::open(app, ctx, form, Box::new(DeleteTracks { sequence }));
 }

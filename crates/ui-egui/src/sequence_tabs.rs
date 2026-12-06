@@ -47,14 +47,15 @@ fn show_sequence(app: &mut FilmcraftApp, id: u64) -> Result<Value, String> {
     }
 }
 
-/// Moves `documents`, in display order, to sit before `before` (last when `None`). The index of each is
-/// `base + i`, `base` being where `before` stands among the tabs once every moved one is taken out, since
-/// `sequence.moveTab` removes the tab and then inserts it at the index.
+/// Moves `documents`, in display order, to sit before `before` (last when `None`). Each goes just before `before`
+/// in turn, so they keep their order after the ones moved earlier. `sequence.moveTab` removes the tab and then
+/// inserts it at the index, so the index is where `before` stands among the tabs without the moved one, in the
+/// order as it is before that move.
 fn move_tabs(app: &mut FilmcraftApp, documents: &[u64], before: Option<u64>) -> Result<Value, String> {
-    let rest: Vec<u64> = app.session.state.open_sequences.iter().map(|item| item.0).filter(|id| !documents.contains(id)).collect();
-    let base = before.and_then(|before| rest.iter().position(|id| *id == before)).unwrap_or(rest.len());
-    for (offset, id) in documents.iter().enumerate() {
-        app.session.execute("sequence.moveTab", json!({"item": id, "index": base + offset})).map_err(|error| error.to_string())?;
+    for id in documents {
+        let rest: Vec<u64> = app.session.state.open_sequences.iter().map(|item| item.0).filter(|other| other != id).collect();
+        let index = before.and_then(|before| rest.iter().position(|other| *other == before)).unwrap_or(rest.len());
+        app.session.execute("sequence.moveTab", json!({"item": id, "index": index})).map_err(|error| error.to_string())?;
     }
     Ok(Value::Null)
 }
@@ -77,5 +78,27 @@ pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTa
         if let Err(error) = result {
             app.ui.status = error;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reorder of several tabs puts them, in their order, just before the tab they were dropped on, or last.
+    #[test]
+    fn several_tabs_move_together_in_their_order() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let mut open =
+            |name: &str| app.session.execute("file.newSequence", json!({"name": name})).ok().and_then(|r| r["sequence"].as_u64()).unwrap_or_default();
+        let [a, b, c, d, e] = ["A", "B", "C", "D", "E"].map(&mut open);
+        let order = |app: &FilmcraftApp| app.session.state.open_sequences.iter().map(|item| item.0).collect::<Vec<_>>();
+        assert_eq!(order(&app), [a, b, c, d, e]);
+        move_tabs(&mut app, &[a, b], Some(e)).unwrap();
+        assert_eq!(order(&app), [c, d, a, b, e], "before E, in their order");
+        move_tabs(&mut app, &[d, a], None).unwrap();
+        assert_eq!(order(&app), [c, b, e, d, a], "last, in their order");
+        move_tabs(&mut app, &[e, a], Some(c)).unwrap();
+        assert_eq!(order(&app), [e, a, c, b, d], "first, from after the anchor");
     }
 }

@@ -135,9 +135,15 @@ impl StackDialog for PaletteManagerDialog {
         let shown = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
             if self.editing {
                 // The name's caption stands over its field, as production's.
+                let name = self.name.clone();
                 Field::new(tl!("Name")).layout(FieldLayout::Above).show(ui, |ui, _| {
                     TextField::new(tl!("Name"), Bind::bound(&mut self.name)).automation_key("palette.name").sizing(Sizing::FillWidth).show(ui);
                 });
+                // a new name alone is an edit to save, as a new colour is
+                if self.name != name {
+                    self.edited = true;
+                    self.error = None;
+                }
                 let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
                 if !picker.events.is_empty() {
                     self.edited = true;
@@ -231,7 +237,10 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Updates the list and runs each pending engine command once.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let host = super::dialogs::host(ctx);
-    let stale = host.with(|h| h.get::<PaletteManagerDialog>().filter(|d| !Arc::ptr_eq(&d.project, &app.session.project_instance)).map(StackDialog::id));
+    // `None` while the palette is closed: no rows to build
+    let Some(stale) = host.with(|h| h.get::<PaletteManagerDialog>().map(|d| (!Arc::ptr_eq(&d.project, &app.session.project_instance)).then(|| d.id()))) else {
+        return;
+    };
     if let Some(id) = stale {
         host.with(|h| h.cancel_by_id(ctx, id));
         return;

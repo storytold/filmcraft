@@ -223,6 +223,18 @@ fn find_dialog_and_search_bins() {
     assert!(d.dialog_open(), "Find stays open until Done");
     d.click("find.cancel");
     assert!(!d.dialog_open());
+    // A saved query with a third criterion, which the form does not show, keeps it when the form is accepted.
+    let three = json!([
+        {"column": "Name", "operator": "contains", "text": "o"},
+        {"column": "Name", "operator": "contains", "text": ""},
+        {"column": "Name", "operator": "beginsWith", "text": "Neon"},
+    ]);
+    d.exec("edit.find", json!({"scope": "project", "rows": three}));
+    d.menu("edit.find");
+    d.click("find.ok");
+    let rows = d.app().session.state.find.as_ref().map(|f| f.query.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    assert_eq!(rows, Some(vec!["o".to_string(), String::new(), "Neon".to_string()]), "the third criterion is kept");
+    d.click("find.cancel");
     // timeline Find from the Timeline panel
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.menu("edit.find");
@@ -259,6 +271,14 @@ fn find_dialog_and_search_bins() {
     let count = format!("{listed} items");
     let painted: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect();
     assert!(painted.contains(&count), "the search bin adds nothing to the count line, which reads {count}");
+    // its context menu deletes it as a search bin, and offers none of a bin's open modes
+    d.ok("ui.click", json!({"id": row, "button": "right"}));
+    d.frames(2);
+    assert!(d.has("project.binMenu.deleteSearchBin"), "{:?}", d.ids("project.binMenu."));
+    assert!(!d.has("project.binMenu.newTab") && !d.has("project.binMenu.clear"));
+    d.click("project.binMenu.deleteSearchBin");
+    d.frames(2);
+    assert!(d.app().session.project.search_bins.is_empty(), "Delete Search Bin removes it");
 }
 
 #[test]
@@ -279,6 +299,13 @@ fn project_settings_dialog() {
         "ui.dialog.set",
         json!({"dialog": "top", "fields": [{"field": "titleSafe.horizontal", "value": 15.0}, {"field": "titleSafe.vertical", "value": 12.0}, {"field": "renderer", "value": filmcraft_engine::project_tools::RENDERER_SOFTWARE}, {"field": "scratch.captured", "value": "/tmp/fc-captured"}]}),
     );
+    // a refused scratch path changes nothing: the dialog stays open and the general settings are as they were
+    let before = d.app().session.project.settings.title_safe;
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "scratch.captured", "value": "file://192.0.2.1/s/cap"}]}));
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open(), "a refused path keeps the dialog open");
+    assert_eq!(d.app().session.project.settings.title_safe, before, "and applies none of its settings");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "scratch.captured", "value": "/tmp/fc-captured"}]}));
     d.click("projectSettings.tab.ingest");
     assert!(d.has("projectSettings.ingest.enabled"));
     d.click("projectSettings.ok");
@@ -540,4 +567,54 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
         .min_by(|a, b| a.width().total_cmp(&b.width()))
         .unwrap_or_else(|| panic!("the title {shown} shows apart from the bar"));
     assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
+}
+
+/// Undo and Copy invoked as menu commands while a text field has the keyboard (the Project search) go to the field,
+/// whatever panel has focus: the project's last edit stays and the selected clips are not copied.
+#[test]
+fn edit_commands_reach_a_focused_text_field() {
+    let mut d = Driver::new();
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    let history = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let before = history(&mut d);
+    let clip = d.app().session.active_sequence().unwrap().all_tracks().find_map(|t| t.items.first().map(|i| i.id.0)).expect("a clip");
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.click("project.search");
+    d.ok("ui.type", json!({"text": "abc"}));
+    d.frames(2);
+    d.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Timeline;
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
+    d.frames(2);
+    assert!(d.app().session.state.clipboard.is_empty(), "Copy took the field's text, not the clip");
+    d.ok("ui.menu.invoke", json!({"id": "edit.undo", "params": {}}));
+    d.frames(2);
+    assert_eq!(history(&mut d), before, "Undo went to the field, not the project");
+}
+
+/// Window ▸ <panel> is checked while the panel is open.
+#[test]
+fn window_panel_rows_show_whether_the_panel_is_open() {
+    let mut d = Driver::new();
+    let checked = |d: &mut Driver| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == "window.panel.Project").expect("Window ▸ Project")["checked"].clone()
+    };
+    assert_eq!(checked(&mut d), json!(true));
+    d.ok("ui.panel.close", json!({"panel": "Project"}));
+    d.frames(2);
+    assert_eq!(checked(&mut d), json!(false));
+}
+
+/// The header's Export tab and Progress button stop Program and Source playback before Export, which only previews.
+#[test]
+fn the_export_tab_and_progress_button_stop_playback() {
+    for control in ["header.mode.export", "header.notifications"] {
+        let mut d = Driver::new();
+        d.app().play(1.0);
+        assert!(d.app().playback.playing, "the premise: Program plays");
+        d.click(control);
+        d.frames(2);
+        assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "{control} enters Export");
+        assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "{control} stopped playback");
+    }
 }

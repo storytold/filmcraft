@@ -215,10 +215,8 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 _ => app.corner_drag = None,
             }
             let event = event.map(|targets| targets.first().and_then(|t| t.corners.first()).map_or(0.0, |c| (c.radius * 10.0).round() / 10.0));
-            // the gesture's undo mark goes through `run`; only its Commit changes the mask
-            if let Err(err) = crate::value_edit::run(app, &event, "masks.roundCorners", Value::Object(Default::default()), &merge) {
-                app.ui.status = err;
-            }
+            // the gesture's undo mark (and its cancel) only: its Commit alone changes the mask
+            crate::value_edit::track(app, &event);
             let EditEvent::Commit { after: radius, .. } = event else { continue };
             if radius <= 0.0 {
                 continue;

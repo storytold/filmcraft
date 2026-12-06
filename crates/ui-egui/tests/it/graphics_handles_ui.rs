@@ -289,6 +289,25 @@ fn text_committed_by_an_input_method_is_typed_on_the_monitor() {
     assert_eq!(layer_texts(&mut d, clip), vec!["A".to_owned()]);
 }
 
+/// Moving to another panel while a syllable is still marked keeps it in the layer, as one undo step with the rest of
+/// the session's typing.
+#[test]
+fn marked_text_stays_when_another_panel_ends_the_edit() {
+    let mut d = Driver::new();
+    let clip = new_text_layer(&mut d, None, "A", 500.0);
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 1, "anchor": 1}}));
+    d.frames(3);
+    d.ok("ui.ime", json!({"preedit": "한"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "project.search"}));
+    d.frames(3);
+    assert!(d.harness.state().ui.gfx_edit.is_none(), "the panel change ended the edit");
+    assert_eq!(layer_texts(&mut d, clip), vec!["A한".to_owned()], "the marked syllable is kept");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), vec!["A".to_owned()], "one undo takes the session back");
+}
+
 #[test]
 fn text_in_several_scripts_is_selected_and_typed_by_characters() {
     let mut d = Driver::new();
@@ -301,6 +320,27 @@ fn text_in_several_scripts_is_selected_and_typed_by_characters() {
     d.ok("ui.type", json!({"text": "界"}));
     d.frames(2);
     assert_eq!(d.layer(clip)["text"], "界");
+}
+
+/// End on a soft-wrapped line leaves the caret at that line's end (upstream) across passes: Home then goes back to the
+/// same line's start, not to the start of the next line.
+#[test]
+fn the_caret_keeps_its_side_of_a_soft_wrap() {
+    let mut d = Driver::new();
+    let clip =
+        d.exec("graphics.newText", json!({"text": "alpha beta gamma delta epsilon zeta", "position": [300, 300], "box": [420, 600], "size": 100}))["clip"]
+            .as_u64()
+            .unwrap();
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 0, "anchor": 0}}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "End"}));
+    d.frames(2);
+    let (end, _) = caret(&d);
+    assert!(end > 0 && end < 30, "End stopped at the first line's wrap: {end}");
+    assert!(d.harness.state().ui.gfx_edit.as_ref().is_some_and(|e| e.upstream), "the caret stands at the line's end");
+    d.ok("ui.key", json!({"key": "Home"}));
+    d.frames(2);
+    assert_eq!(caret(&d), (0, 0), "Home went back to the start of the same line");
 }
 
 fn layer_texts(d: &mut Driver, clip: u64) -> Vec<String> {
@@ -400,6 +440,27 @@ fn new_project_without_a_sequence_clears_the_ime_edit() {
     assert!(d.harness.state().ui.gfx_edit.is_none(), "the replaced document has no edit target");
 }
 
+/// Reopening the project ends the text edit even when the reopened project has the same clip and layer ids: typing
+/// afterwards does not go into the reopened layer.
+#[test]
+fn reopening_the_project_with_the_same_ids_ends_the_text_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy.fcproj");
+    let mut d = Driver::new();
+    let clip = d.start_point_text();
+    d.ok("ui.type", json!({"text": "x"}));
+    d.frames(2);
+    assert!(d.harness.state().ui.gfx_edit.is_some());
+    d.exec("file.saveCopy", json!({"path": copy.to_string_lossy()}));
+    d.app().session.execute("file.open", json!({"path": copy.to_string_lossy()})).expect("the copy opens");
+    d.frames(3);
+    assert!(d.harness.state().ui.gfx_edit.is_none(), "the reopened document has no edit target");
+    let before = layer_texts(&mut d, clip);
+    d.ok("ui.type", json!({"text": "y"}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), before, "typing went nowhere into the reopened layer");
+}
+
 /// #2430: a click (no drag) in the text being edited on the monitor puts the caret there; before,
 /// only a press that moved a little did, and typing went on at the end.
 #[test]
@@ -456,6 +517,27 @@ fn text_properties_switches_between_point_and_paragraph_text() {
     d.ok("ui.click", json!({"id": "graphics.textProperties.cancel"}));
     d.frames(3);
     assert_eq!(d.layer(clip)["textType"], "point");
+}
+
+/// Ligatures alone on vertical text change only the ligatures: no type change is asked for, so none is refused.
+#[test]
+fn text_properties_ligatures_on_vertical_text_report_no_type_error() {
+    let mut d = Driver::new();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text": "縦書き", "position": [900, 300], "vertical": true, "size": 100}))["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(3);
+    d.app().ui.status.clear();
+    d.ok("ui.click", json!({"id": "graphics.textProperties"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.textProperties.ligatures"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "graphics.textProperties.ok"}));
+    d.frames(4);
+    let status = d.harness.state().ui.status.clone();
+    assert!(!status.contains("vertical"), "no type change was refused: {status}");
+    assert!(d.ok("ui.elements", json!({"prefix": "graphics.textProperties.ok"})).as_array().unwrap().is_empty(), "the dialog closed");
 }
 
 /// Width and height of a layer's box in its own pixels.
@@ -655,4 +737,19 @@ fn shift_click_selects_several_layers_and_a_drag_moves_them_together() {
     let moved = |i: usize| (after[i].0 - before[i].0, after[i].1 - before[i].1);
     assert!(moved(0).0 < -20.0 && near(moved(0), moved(2)), "{before:?} → {after:?}");
     assert_eq!(after[1], before[1]);
+}
+
+/// `ui.set {gfxEdit}` names the caret in UTF-8 bytes, as the control channel always has: after `é` (two bytes) a
+/// typed `X` goes between `é` and `A`, and `ui.inspect` reads the caret back in bytes.
+#[test]
+fn a_control_caret_is_a_byte_offset() {
+    let mut d = Driver::new();
+    let clip = new_text_layer(&mut d, None, "\u{e9}AB", 500.0);
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 2, "anchor": 2}}));
+    d.frames(3);
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["gfx_edit"]["caret"], json!(2));
+    d.ok("ui.type", json!({"text": "X"}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), vec!["\u{e9}XAB".to_owned()]);
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["gfx_edit"]["caret"], json!(3), "after X, in bytes");
 }

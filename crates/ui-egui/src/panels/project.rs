@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use craft::behavior::DropOperation;
 use craft::behavior::dock::Action;
 use craft::behavior::{ColumnKey, ColumnWidth, GesturePhase, IconId, Selection};
 use craft::browse::ui::bin::{BinEvent, BinSettings, BinState, BinView, MediaBin, OpenHow};
@@ -32,6 +33,7 @@ use craft::ui::list::{OpenSet, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
+use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
 use craft::ui::sections::FooterAction;
 use craft::ui::style::Span;
 use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
@@ -74,6 +76,8 @@ pub struct BinPanel {
     /// The bin the panel opened on; its breadcrumb and Up stop there.
     pub bin: u64,
     pub state: BinState<ProjectKey>,
+    /// The project the bin belongs to: another project (one opened over it) may number a bin of its own the same.
+    pub project: std::sync::Arc<()>,
 }
 
 /// Which Project panel a body draws: the main one, or a bin panel by its number.
@@ -122,6 +126,9 @@ pub struct ProjectPanelUi {
     /// The bin selected in the panel (rename, Clear); the items' selection is the engine's.
     pub selected_bin: Option<u64>,
     pub hover: Option<Hover>,
+    /// The Project panel's zoom while a drag of its size slider holds it: the cards show it, and the preference is
+    /// written only when the drag commits.
+    pub zoom_drag: Option<f64>,
     /// The entry whose in-place rename the shown panel starts in its next pass.
     pub rename: Option<ProjectKey>,
     /// Reveal in Project: the item the Project panel scrolls into view in its next pass.
@@ -272,7 +279,7 @@ fn main_settings(app: &FilmcraftApp) -> BinSettings {
     let prefs = &app.session.prefs.project_panel;
     let mut settings = BinSettings::default();
     settings.view = bin_view(prefs.view.mode);
-    settings.zoom = f64::from(prefs.view.icon_size) / card_side();
+    settings.zoom = app.ui.project_panel.zoom_drag.unwrap_or_else(|| f64::from(prefs.view.icon_size) / card_side());
     settings.thumbnails = if prefs.thumbnails { ThumbSize::Medium } else { ThumbSize::None };
     settings.sort = sort_of(&prefs.view.sort);
     settings.icon_sort = sort_of(&prefs.view.icon_sort);
@@ -357,6 +364,9 @@ fn dock(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action<PanelKi
 /// Open `bin` from `from` as `how` says. A tab or window already open on the same bin comes
 /// forward; otherwise a new tab opens in the Project panel after its others, or a bin window floats.
 pub(crate) fn open_bin(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64, how: OpenHow) -> Result<Value, String> {
+    if app.session.project.search_bins.iter().any(|sb| sb.id.0 == bin) {
+        return Err(tl!("A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window").into());
+    }
     if app.session.project.root.find_bin(BinId(bin)).is_none() {
         return Err(format!("no bin {bin}"));
     }
@@ -418,17 +428,19 @@ fn open_tab(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64) 
 fn new_bin_panel(app: &mut FilmcraftApp, from: Panel, bin: u64) -> u32 {
     let mut state = BinState::default();
     state.settings = settings_of(app, from);
+    let project = app.session.project_instance.clone();
     let pp = &mut app.ui.project_panel;
     let n = pp.next_bin;
     pp.next_bin += 1;
-    pp.bins.insert(n, BinPanel { bin, state });
+    pp.bins.insert(n, BinPanel { bin, state, project });
     n
 }
 
-/// Whether the bin panel `n` has no bin to show any more (its bin was deleted, or it was never
-/// opened in this session): the dock closes it.
+/// Whether the bin panel `n` has no bin to show any more (its bin was deleted, its project was replaced, or it
+/// was never opened in this session): the dock closes it.
 pub(crate) fn bin_panel_gone(app: &FilmcraftApp, n: u32) -> bool {
-    valid_bin(app, app.ui.project_panel.bins.get(&n).map(|p| p.bin)).is_none()
+    let panel = app.ui.project_panel.bins.get(&n).filter(|p| std::sync::Arc::ptr_eq(&p.project, &app.session.project_instance));
+    valid_bin(app, panel.map(|p| p.bin)).is_none()
 }
 
 /// Items of a panel in display order (Select All while a search filters).
@@ -726,9 +738,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
 /// ("Bin: name") with its close button. Returns the panel of the shown tab.
 fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> Panel {
     let project = &app.session.project;
+    let instance = &app.session.project_instance;
     let pp = &mut app.ui.project_panel;
     let bins = &pp.bins;
-    pp.tabs.retain(|n| bins.get(n).is_some_and(|p| project.root.find_bin(BinId(p.bin)).is_some()));
+    pp.tabs.retain(|n| bins.get(n).is_some_and(|p| std::sync::Arc::ptr_eq(&p.project, instance) && project.root.find_bin(BinId(p.bin)).is_some()));
     if pp.tabs.is_empty() {
         pp.active_tab = None;
         return Panel::Main;
@@ -788,7 +801,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let shown = shown_bin_of(app, panel);
     // the canvas width the Freeform cards wrap at, unscaled: the layout commands get the same one
     let width = ui.available_width() / state.settings.zoom.max(0.01) as f32;
-    let cards: Vec<FreeformCard<ProjectKey>> = pp::freeform_layout(&app.session.project, Some(shown), &prefs.freeform, width)
+    // the Freeform layout only where it shows: a large bin's layout is too slow to work out on every pass of the others
+    let laid_out =
+        if state.settings.view == BinView::Freeform { pp::freeform_layout(&app.session.project, Some(shown), &prefs.freeform, width) } else { Vec::new() };
+    let cards: Vec<FreeformCard<ProjectKey>> = laid_out
         .into_iter()
         .filter(|c| app.session.project.item(ItemId(c.item)).is_some_and(|it| pp::listed(&app.session.project, it)))
         .map(|c| {
@@ -803,7 +819,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let thumbnails = Thumbnails::<ProjectKey>::in_context(&ctx, "filmcraft.project.thumbnails", ThumbnailOptions::new());
     let (zoom_min, zoom_max) = zoom_range();
     let out = {
-        let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List };
+        let durations = state.settings.view != BinView::Freeform || prefs.freeform.show_durations;
+        let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List, durations };
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
         let (end_actions, other_actions) = footer_actions(app);
@@ -851,6 +868,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     let new_item = out.footer.get(NEW_ITEM).map(|button| button.rect);
     apply_events(app, &ctx, panel, width, out.events, new_item, &mut actions);
+    forget_stale_hover(app, &ctx);
+    // Media Browser files dropped on the bin import into the bin it shows, once the drop lands: a drag let go
+    // elsewhere imports nothing.
+    let zone = DropZone::new(ui.layer_id(), out.response.rect);
+    if let Some(paths) = zone_target::<DragPayload, _>(ui, ui.scope_id().with(("project-files-drop", prefix.as_str())), zone, &FilesTarget(out.response.rect)) {
+        let bin = shown_bin_of(app, panel).0;
+        actions.push(("mediaBrowser.import".into(), json!({"paths": paths, "bin": bin, "includeProjects": false})));
+    }
     match panel {
         // the settings are the preferences', written through the events
         Panel::Main => {
@@ -881,6 +906,43 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     run(app, &ctx, actions);
 }
 
+/// A card scrubs every pass the pointer is over its picture: a hover older than that is a scrub that ended when the
+/// pointer left, and it goes, so the thumbnail shows its poster frame again and a later Set Poster Frame does not take
+/// the old time. A context menu opened on the card keeps it while it shows (its Set Poster Frame is that time). The
+/// frames keep coming while one is held, so it goes even when nothing else moves.
+fn forget_stale_hover(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(hover) = app.ui.project_panel.hover else { return };
+    if app.ui.project_panel.menu.is_some() {
+        return;
+    }
+    if ctx.cumulative_frame_nr().saturating_sub(hover.frame) > HOVER_FRESH_FRAMES {
+        app.ui.project_panel.hover = None;
+    } else {
+        ctx.request_repaint();
+    }
+}
+
+/// How many frames a hover-scrubbed time stays current after the pass that scrubbed it.
+const HOVER_FRESH_FRAMES: u64 = 2;
+
+/// The bin as a drop target of Media Browser files.
+struct FilesTarget(egui::Rect);
+
+impl DropTarget<DragPayload> for FilesTarget {
+    type Drop = Vec<String>;
+
+    fn accept(&self, payload: &DragPayload, _at: egui::Pos2, _op: DropOperation) -> Option<Vec<String>> {
+        match payload {
+            DragPayload::Files(paths) if !paths.is_empty() => Some(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+            _ => None,
+        }
+    }
+
+    fn mark(&self, _drop: &Vec<String>) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
+
 /// Shows the context menu open in `panel`, hung from the bin's response.
 fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: &egui::Response, width: f32) {
     let Some(held) = app.ui.project_panel.menu.clone().filter(|m| m.panel == panel) else { return };
@@ -889,6 +951,9 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let bin = (shown != app.session.project.root.id).then_some(shown.0);
     let freeform = view_state(app, panel).is_some_and(|(view, ..)| view == BinView::Freeform);
     let nodes: Vec<Node> = match &held.target {
+        MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
+            crate::panels::project_views::search_bin_nodes(&prefix, *b)
+        }
         MenuTarget::Entry(ProjectKey::Bin(b)) => crate::panels::project_views::bin_nodes(&prefix, *b),
         MenuTarget::Entry(ProjectKey::Item(i)) => {
             let selected: Vec<u64> = app.session.state.project_selection.iter().map(|s| s.0).collect();
@@ -958,11 +1023,16 @@ fn apply_events(
             BinEvent::View(view) if main => actions.push(("project.view.set".into(), json!({"view": view_mode(view)}))),
             // a drag's in-flight value is its gesture's: the preference is written once, when it
             // commits, and not at all when it is cancelled
-            BinEvent::Zoom(edit) if main => {
-                if let (None | Some(GesturePhase::Commit), Some(zoom)) = (edit.phase(), edit.value()) {
+            BinEvent::Zoom(edit) if main => match (edit.phase(), edit.value()) {
+                // the held drag shows its zoom in the next passes too, which read the settings again
+                (Some(GesturePhase::Begin | GesturePhase::Update), Some(zoom)) => app.ui.project_panel.zoom_drag = Some(*zoom),
+                (Some(GesturePhase::Cancel), _) => app.ui.project_panel.zoom_drag = None,
+                (None | Some(GesturePhase::Commit), Some(zoom)) => {
+                    app.ui.project_panel.zoom_drag = None;
                     actions.push(("project.view.set".into(), json!({"iconSize": zoom * card_side()})));
                 }
-            }
+                _ => {}
+            },
             BinEvent::Column(ColumnEvent::Resized { key, width, settled: true }) if main => {
                 actions.push(("project.columns.resize".into(), json!({"column": column_name(&key), "width": width})));
             }
@@ -1023,7 +1093,13 @@ fn apply_events(
                 let parent = (shown != app.session.project.root.id).then_some(shown.0);
                 actions.push(("file.newBin".into(), json!({"parent": parent})));
             }
-            BinEvent::BackgroundActivate => actions.push(("file.import".into(), json!({}))),
+            BinEvent::BackgroundActivate => {
+                // the panel's own bin, so a floating bin window imports into the bin it shows; the root's import goes
+                // to the default
+                let shown = shown_bin_of(app, panel);
+                let params = if shown == app.session.project.root.id { json!({}) } else { json!({"bin": shown.0}) };
+                actions.push(("file.import".into(), params));
+            }
             BinEvent::BackgroundMenu(at) => app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Background, anchor: Anchor::Point(at) }),
             BinEvent::ContextMenu(request) => {
                 // A click's menu opens at the pointer, as production's; a key's at the item.
@@ -1256,14 +1332,61 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let Some(item) = params.get("item").and_then(Value::as_u64) else { return Some(Err("need `item`".into())) };
             crate::menus::invoke(app, ctx, "sequence.open", json!({"item": item})).and_then(|_| crate::menus::invoke(app, ctx, "sequence.settings", json!({})))
         }
+        "moveUp" | "moveDown" | "moveLeft" | "moveRight" | "moveHome" | "moveEnd" | "movePageUp" | "movePageDown" | "extendUp" | "extendDown"
+        | "extendLeft" | "extendRight" => move_selection(app, panel, op),
         _ => return None,
     })
+}
+
+/// Move Selection and Extend Selection (`projectPanel.move*`, `projectPanel.extend*`), which saved shortcuts may
+/// name: the selection steps through the shown panel's items in display order. In List view Up and Down step a row
+/// and Left and Right stay; in Icon and Freeform views every direction steps one card in reading order, as the bin
+/// reports no column count. A page is ten steps; Extend keeps the first selected item as the anchor.
+fn move_selection(app: &mut FilmcraftApp, panel: Panel, op: &str) -> Result<Value, String> {
+    const PAGE: isize = 10;
+    let items = visible_items(app, panel);
+    let Some(last_index) = items.len().checked_sub(1) else { return Ok(json!({"items": []})) };
+    let list = view_state(app, panel).is_none_or(|(view, ..)| view == BinView::List);
+    let across = if list { 0 } else { 1 };
+    let (step, extend): (Option<isize>, bool) = match op {
+        "moveUp" => (Some(-1), false),
+        "moveDown" => (Some(1), false),
+        "moveLeft" => (Some(-across), false),
+        "moveRight" => (Some(across), false),
+        "movePageUp" => (Some(-PAGE), false),
+        "movePageDown" => (Some(PAGE), false),
+        "extendUp" => (Some(-1), true),
+        "extendDown" => (Some(1), true),
+        "extendLeft" => (Some(-across), true),
+        "extendRight" => (Some(across), true),
+        _ => (None, false),
+    };
+    let selection = &app.session.state.project_selection;
+    let at = |id: Option<&ItemId>| id.and_then(|id| items.iter().position(|item| item == id));
+    let target = match (step, at(selection.last())) {
+        (None, _) if op == "moveHome" => 0,
+        (None, _) => last_index,
+        (Some(d), Some(i)) => i.saturating_add_signed(d).min(last_index),
+        (Some(d), None) if d < 0 => last_index,
+        (Some(_), None) => 0,
+    };
+    let chosen: Vec<ItemId> = if extend {
+        let anchor = at(selection.first()).unwrap_or(target);
+        let span = items.get(anchor.min(target)..=anchor.max(target)).unwrap_or_default();
+        // the anchor first and the moving end last
+        if target < anchor { span.iter().rev().copied().collect() } else { span.to_vec() }
+    } else {
+        items.get(target).copied().into_iter().collect()
+    };
+    let ids: Vec<u64> = chosen.iter().map(|item| item.0).collect();
+    app.session.execute("project.select", json!({"items": ids})).map_err(|e| e.to_string())?;
+    Ok(json!({"items": ids}))
 }
 
 /// I / O over a hover-scrubbed card set that item's In / Out at the hovered time; otherwise the
 /// keys keep their usual meaning (Mark In / Out).
 fn hover_mark(app: &mut FilmcraftApp, ctx: &egui::Context, is_in: bool) -> Result<Value, String> {
-    let fresh = app.ui.project_panel.hover.filter(|h| ctx.cumulative_frame_nr().saturating_sub(h.frame) <= 2);
+    let fresh = app.ui.project_panel.hover.filter(|h| ctx.cumulative_frame_nr().saturating_sub(h.frame) <= HOVER_FRESH_FRAMES);
     let Some(h) = fresh else {
         let id = if is_in { "markers.markIn" } else { "markers.markOut" };
         return app.session.execute(id, json!({})).map_err(|e| e.to_string());

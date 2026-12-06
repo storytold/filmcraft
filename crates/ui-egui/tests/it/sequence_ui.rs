@@ -341,8 +341,12 @@ fn custom_marker_color_adds_the_shown_color_without_an_edit() {
     d.click("timeline.markerMenu.label");
     d.click("timeline.markerMenu.customColor");
     assert!(!d.ids("markerColor.hex").is_empty(), "the picker opened");
+    let shown = color_dialog_value(&d);
+    let marker = |d: &mut Driver| d.app().session.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).cloned().unwrap();
+    let before = marker(&mut d);
     d.click("markerColor.add");
-    assert_eq!(d.app().session.project.custom_colors.len(), 1, "Add color adds the colour the picker opened with");
+    assert_eq!(d.app().session.project.custom_colors, vec![shown], "Add color adds the colour the picker opened with");
+    assert_eq!(marker(&mut d), before, "and does not edit the marker");
 }
 
 #[test]
@@ -624,6 +628,11 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.set_text("paletteColor.hex", "123456");
     d.click("palette.save");
     assert_eq!(d.app().session.project.custom_color_names[&filmcraft_project::HexColor::parse("123456").unwrap()], "Approved");
+    // a new name alone is saved: Save is on without a colour change
+    d.click("palette.edit.#123456");
+    d.set_text("palette.name", "Final");
+    d.click("palette.save");
+    assert_eq!(d.app().session.project.custom_color_names[&filmcraft_project::HexColor::parse("123456").unwrap()], "Final");
     d.click("palette.remove.#123456");
     assert!(d.app().session.project.custom_colors.is_empty());
     d.click("palette.close");
@@ -694,6 +703,7 @@ fn adding_a_marker_keeps_creation_immediate_without_opening_editors() {
     assert_eq!(d.app().session.active_sequence().unwrap().markers.len(), 1);
     assert!(d.app().ui.marker_properties.is_none());
     assert!(!dialog_open(&d, "labelColor"));
+    assert!(!dialog_open(&d, "markerColor"), "creation must not open the marker colour editor");
     assert_eq!(probe.opens.get(), 0, "creation must not open the native picker");
     assert!(craft::ui::runtime::frame::take_output(&d.harness.ctx).opened.is_empty(), "creation must not request an external opener");
     let marker = d.app().session.active_sequence().unwrap().markers[0].id.0;
@@ -1242,7 +1252,6 @@ fn sequence_settings_dialog_applies_in_one_undo_step() {
         }
     };
     let (x0, y0, s0) = motion(&mut d);
-    let drop_frame0 = d.app().session.active_sequence().unwrap().settings.drop_frame;
     d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
     // the window sizes itself over its first frames; click once it has settled
     d.frames(10);
@@ -1258,13 +1267,64 @@ fn sequence_settings_dialog_applies_in_one_undo_step() {
     let st = d.app().session.active_sequence().unwrap().settings.clone();
     assert_eq!((st.width, st.height, st.frame_rate), (1280, 720, filmcraft_engine::time::FrameRate::FPS_29_97));
     assert!(st.max_render_quality);
-    assert_eq!(st.drop_frame, drop_frame0, "a film display keeps the sequence's drop-frame choice");
+    assert!(st.drop_frame, "the drop-frame choice the 29.97 timebase made stays with the film display");
     assert_eq!(st.display, filmcraft_engine::time::TimeDisplay::Feet35);
     let (x1, y1, s1) = motion(&mut d);
     let k = 2.0 / 3.0;
     assert!((x1 - x0 * k).abs() < 1e-9 && (y1 - y0 * k).abs() < 1e-9 && (s1 - s0 * k).abs() < 1e-9, "{x0},{y0},{s0} -> {x1},{y1},{s1}");
     d.exec("edit.undo", json!({}));
     assert_eq!(*d.app().session.project, before, "one undo step for the whole dialog");
+    // a display-only change keeps a non-drop-frame choice
+    d.exec("sequence.settings", json!({"fps": 30_000.0 / 1001.0, "dropFrame": false}));
+    d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+    d.frames(10);
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"feet16"}));
+    d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
+    let st = d.app().session.active_sequence().unwrap().settings.clone();
+    assert_eq!((st.display, st.drop_frame), (filmcraft_engine::time::TimeDisplay::Feet16, false));
+}
+
+/// On a drop-frame sequence, Non Drop-Frame Timecode chosen before Frames is kept with Frames; Frames chosen straight
+/// from drop-frame keeps drop-frame.
+#[test]
+fn sequence_settings_keep_a_timecode_choice_made_before_frames() {
+    let mut d = Driver::demo();
+    d.exec("sequence.settings", json!({"fps": 29.97, "dropFrame": true, "videoDisplay": "timecode"}));
+    for (choices, drop_frame) in [(&["ndf", "frames"][..], false), (&["frames"][..], true)] {
+        d.exec("sequence.settings", json!({"dropFrame": true, "videoDisplay": "timecode"}));
+        d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+        d.frames(10);
+        for choice in choices {
+            d.ok("ui.dialog.set", json!({"dialog": "top", "field": "videoDisplay", "value": choice}));
+            d.frames(2);
+        }
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        d.frames(3);
+        let st = d.app().session.active_sequence().unwrap().settings.clone();
+        assert_eq!(st.display, filmcraft_engine::time::TimeDisplay::Frames, "{choices:?}");
+        assert_eq!(st.drop_frame, drop_frame, "{choices:?}");
+    }
+}
+
+/// Sequence Settings opened for one sequence does not apply to another made active while it is open: OK says so and
+/// the form stays open.
+#[test]
+fn sequence_settings_refuse_another_active_sequence() {
+    let mut d = Driver::demo();
+    let first = d.app().session.state.active_sequence.unwrap();
+    let width = d.app().session.active_sequence().unwrap().settings.width;
+    d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+    d.frames(10);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "width", "value": width / 2}));
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    assert_ne!(d.app().session.state.active_sequence, Some(first), "the new sequence is active");
+    let other_width = d.app().session.active_sequence().unwrap().settings.width;
+    d.call("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!d.ids("sequenceSettings.").is_empty(), "the form stays open");
+    assert_eq!(d.app().session.active_sequence().unwrap().settings.width, other_width, "the other sequence keeps its size");
+    assert_eq!(d.app().session.project.sequence(first).unwrap().settings.width, width);
 }
 
 /// The General tab's Sequence Name renames the sequence (its Project panel item) together with

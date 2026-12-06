@@ -329,8 +329,9 @@ fn guide_entries(app: &FilmcraftApp) -> Vec<craft::ui::patterns::form_dialogs::L
         .guides
         .templates
         .iter()
-        .enumerate()
-        .map(|(i, template)| craft::ui::patterns::form_dialogs::ListManagerEntry::new(i.to_string(), template.name.clone()))
+        // Keyed by name, which the template commands act on and the list keeps unique: a row names its template
+        // even after another command changed the list under the open dialog.
+        .map(|template| craft::ui::patterns::form_dialogs::ListManagerEntry::new(template.name.clone(), template.name.clone()))
         .collect()
 }
 
@@ -369,8 +370,7 @@ pub(crate) fn poll_guides(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     if let Some(choice) = choice {
-        let name =
-            choice.entry.as_deref().and_then(|id| id.parse::<usize>().ok()).and_then(|i| app.session.prefs.guides.templates.get(i)).map(|t| t.name.clone());
+        let name = choice.entry.filter(|name| app.session.prefs.guides.templates.iter().any(|t| t.name == *name));
         if let Some(name) = name {
             let id = match choice.action.as_str() {
                 "apply" => Some("view.guideTemplates.apply"),
