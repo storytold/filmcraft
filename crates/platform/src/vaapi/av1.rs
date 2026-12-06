@@ -17,17 +17,17 @@ const NUM_REFS: usize = 8;
 /// Parsed fields of an AV1 sequence header that VA-API needs.
 #[derive(Clone, Copy)]
 struct SeqInfo {
+    profile: u8,
+    bit_depth: u8,
     width: u32,
     height: u32,
     still_picture: bool,
+    reduced_still_picture_header: bool,
     use_128x128_superblock: bool,
     enable_order_hint: bool,
     enable_cdef: bool,
     enable_restoration: bool,
-    color_range: bool,
-    subsampling_x: u8,
-    subsampling_y: u8,
-    mono_chrome: bool,
+    film_grain_params_present: bool,
 }
 
 /// Parsed fields of an AV1 frame header that VA-API needs.
@@ -36,6 +36,11 @@ struct FrameInfo {
     frame_to_show_map_idx: u32,
     frame_type: u8, // 0=KEY, 1=INTER, 2=INTRA_ONLY, 3=SWITCH
     show_frame: bool,
+    showable_frame: bool,
+    error_resilient_mode: bool,
+    disable_cdf_update: bool,
+    allow_screen_content_tools: bool,
+    force_integer_mv: bool,
     refresh_frame_flags: u8,
 }
 
@@ -53,6 +58,7 @@ pub struct Front<A: Accel> {
     /// Coded size (luma samples) and bit depth the surfaces were made for.
     size: (u32, u32),
     bits: u32,
+    seq: Option<SeqInfo>,
     /// Reference slot -> surface index mapping (8 slots, VA_INVALID_SURFACE = empty).
     refs: [VASurfaceID; NUM_REFS],
     /// The last decoded frame's surface per slot (for show_existing_frame and DPB management).
@@ -72,45 +78,79 @@ fn unsupported(what: &str) -> CodecError {
 fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
     let h = craft_video::av1::decode::SequenceHeader::parse(data).map_err(decode_err)?;
     Ok(SeqInfo {
+        profile: h.profile,
+        bit_depth: h.color.bit_depth,
         width: h.max_frame_width,
         height: h.max_frame_height,
         still_picture: h.still_picture,
+        reduced_still_picture_header: h.reduced_still_picture_header,
         use_128x128_superblock: h.use_128x128_superblock,
         enable_order_hint: h.enable_order_hint,
         enable_cdef: h.enable_cdef,
         enable_restoration: h.enable_restoration,
-        color_range: h.color.color_range,
-        subsampling_x: h.color.subsampling_x,
-        subsampling_y: h.color.subsampling_y,
-        mono_chrome: h.color.mono_chrome,
+        film_grain_params_present: h.film_grain_params_present,
     })
 }
 
 /// Parse an AV1 frame header OBU (spec 5.9). Returns the fields VA-API needs.
-fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
+fn parse_frame_header(data: &[u8], seq: Option<&SeqInfo>) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
+    let reduced = seq.is_some_and(|s| s.reduced_still_picture_header);
+    if reduced {
+        return Ok(FrameInfo {
+            show_existing_frame: false,
+            frame_to_show_map_idx: 0,
+            frame_type: 0,
+            show_frame: true,
+            showable_frame: false,
+            error_resilient_mode: false,
+            disable_cdf_update: false,
+            allow_screen_content_tools: false,
+            force_integer_mv: false,
+            refresh_frame_flags: 0xff,
+        });
+    }
     let show_existing_frame = r.read_flag().map_err(decode_err)?;
 
     if show_existing_frame {
         // frame_to_show_map_idx (3 bits)
         let frame_to_show_map_idx = r.read_bits(3).map_err(decode_err)?;
-        return Ok(FrameInfo { show_existing_frame: true, frame_to_show_map_idx, frame_type: 0, show_frame: true, refresh_frame_flags: 0 });
+        return Ok(FrameInfo {
+            show_existing_frame: true,
+            frame_to_show_map_idx,
+            frame_type: 0,
+            show_frame: true,
+            showable_frame: false,
+            error_resilient_mode: false,
+            disable_cdf_update: false,
+            allow_screen_content_tools: false,
+            force_integer_mv: false,
+            refresh_frame_flags: 0,
+        });
     }
 
     let frame_type = r.read_bits(2).map_err(decode_err)? as u8;
     let show_frame = r.read_flag().map_err(decode_err)?;
-    let refresh_frame_flags = r.read_bits(8).map_err(decode_err)? as u8;
+    let showable_frame = if show_frame { false } else { r.read_flag().map_err(decode_err)? };
+    let frame_is_intra = frame_type == 0 || frame_type == 2;
+    let error_resilient_mode = if frame_type == 3 || (frame_is_intra && show_frame) { frame_type == 3 } else { r.read_flag().map_err(decode_err)? };
+    let disable_cdf_update = r.read_flag().map_err(decode_err)?;
+    let allow_screen_content_tools = r.read_flag().map_err(decode_err)?;
+    let force_integer_mv = if allow_screen_content_tools { r.read_flag().map_err(decode_err)? } else { false };
+    let refresh_frame_flags = if frame_type == 0 && show_frame { 0xff } else { r.read_bits(8).map_err(decode_err)? as u8 };
 
-    // ref_frame_idx: up to 7 references × (ref_frame_idx(3 bits) + sign_bias(1 bit))
-    let mut ref_frame_idx = [0u8; 8];
-    for i in 0..7 {
-        if refresh_frame_flags & (1 << i) != 0 {
-            ref_frame_idx[i] = r.read_bits(3).map_err(decode_err)? as u8;
-            let _ = r.read_flag().map_err(decode_err)?; // sign bias
-        }
-    }
-
-    Ok(FrameInfo { show_existing_frame: false, frame_to_show_map_idx: 0, frame_type, show_frame, refresh_frame_flags })
+    Ok(FrameInfo {
+        show_existing_frame: false,
+        frame_to_show_map_idx: 0,
+        frame_type,
+        show_frame,
+        showable_frame,
+        error_resilient_mode,
+        disable_cdf_update,
+        allow_screen_content_tools,
+        force_integer_mv,
+        refresh_frame_flags,
+    })
 }
 
 /// Split an AV1 sample into OBUs: returns (type, payload) pairs.
@@ -155,8 +195,17 @@ fn leb128_u64(data: &[u8]) -> Result<(u64, usize)> {
 impl<A: Accel> Front<A> {
     /// A front end for samples whose sequence header declares `profile`, `size` and `bits`,
     /// decoding into `accel`'s surfaces.
-    pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, _parameter_sets: &[Vec<u8>]) -> Result<Self> {
-        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; NUM_REFS], slot_surfaces: [None; NUM_REFS], slot_is_key: [false; NUM_REFS] })
+    pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, parameter_sets: &[Vec<u8>]) -> Result<Self> {
+        let mut seq = None;
+        for ps in parameter_sets {
+            if let Ok(obus) = split_obus(ps)
+                && let Some((_, p)) = obus.iter().find(|(t, _)| *t == 1)
+            {
+                seq = Some(parse_sequence_header(p)?);
+                break;
+            }
+        }
+        Ok(Self { accel, profile, size, bits, seq, refs: [ffi::VA_INVALID_SURFACE; NUM_REFS], slot_surfaces: [None; NUM_REFS], slot_is_key: [false; NUM_REFS] })
     }
 
     pub fn accel(&self) -> &A {
@@ -168,14 +217,21 @@ impl<A: Accel> Front<A> {
         let mut frames = Vec::new();
         let obus = split_obus(sample)?;
 
-        // Find the sequence header (OBU type 1) if present.
-        let seq_info = obus.iter().find(|(t, _)| *t == 1).and_then(|(_, p)| parse_sequence_header(p).ok());
+        // Find the sequence header (OBU type 1) if present and validate against the session.
+        if let Some((_, p)) = obus.iter().find(|(t, _)| *t == 1) {
+            let s = parse_sequence_header(p)?;
+            if s.profile != self.profile || u32::from(s.bit_depth) != self.bits || (s.width, s.height) != self.size || s.film_grain_params_present {
+                return Err(unsupported("AV1 sequence header format change"));
+            }
+            self.seq = Some(s);
+        }
+        let seq_info = self.seq;
 
-        // Find the frame header (OBU type 3 or 6: frame or tile group).
-        let frame_obus: Vec<&[u8]> = obus.iter().filter(|(t, _)| *t == 3 || *t == 6).map(|(_, p)| p.as_slice()).collect();
+        // Find the frame header (OBU type 3 or 6) and tile group OBUs (type 4 or 6).
+        let frame_obus: Vec<&[u8]> = obus.iter().filter(|(t, _)| *t == 3 || *t == 4 || *t == 6).map(|(_, p)| p.as_slice()).collect();
 
-        let frame_info = if let Some(frame_obu) = frame_obus.first() {
-            parse_frame_header(frame_obu)?
+        let frame_info = if let Some((_, header_obu)) = obus.iter().find(|(t, _)| *t == 3 || *t == 6) {
+            parse_frame_header(header_obu, seq_info.as_ref())?
         } else {
             return Err(decode_err("no frame header OBU in sample"));
         };
@@ -248,7 +304,7 @@ impl<A: Accel> Front<A> {
             tile_row: 0,
             tile_column: 0,
             tg_start: 0,
-            tg_end: u16::try_from(frame_obus.len()).map_err(|_| decode_err("too many tile groups"))?,
+            tg_end: 0,
             anchor_frame_idx: 0,
             tile_idx_in_tile_list: 0,
             va_reserved: [0; ffi::VA_PADDING_LOW],
@@ -293,43 +349,46 @@ impl<A: Accel> Front<A> {
     }
 }
 
-/// Pack AV1 sequence header fields into `seq_fields` (low bit first).
+/// Pack AV1 sequence header fields into `seq_fields` (low bit first, `va_dec_av1.h`).
 fn pack_av1_seq_fields(seq: Option<&SeqInfo>) -> u32 {
     let Some(s) = seq else { return 0 };
     ffi::pack_bits(&[
         (u32::from(s.still_picture), 1),
         (u32::from(s.use_128x128_superblock), 1),
+        (0, 1), // enable_filter_intra
+        (0, 1), // enable_intra_edge_filter
+        (0, 1), // enable_interintra_compound
+        (0, 1), // enable_masked_compound
+        (0, 1), // enable_dual_filter
         (u32::from(s.enable_order_hint), 1),
+        (0, 1), // enable_jnt_comp
         (u32::from(s.enable_cdef), 1),
-        (u32::from(s.enable_restoration), 1),
-        (u32::from(s.mono_chrome), 1),
-        (u32::from(s.color_range), 1),
-        (u32::from(s.subsampling_x), 1),
-        (u32::from(s.subsampling_y), 1),
-        (0, 1), // reserved
-        (0, 1), // film_grain_params_present
+        (0, 1), // mono_chrome
+        (0, 1), // color_range
+        (0, 1), // subsampling_x
+        (0, 1), // subsampling_y
+        (0, 2), // chroma_sample_position
+        (u32::from(s.film_grain_params_present), 1),
     ])
 }
 
-/// Pack AV1 frame header fields into `pic_fields` (low bit first).
+/// Pack AV1 frame header fields into `pic_fields` (low bit first, `va_dec_av1.h`).
 fn pack_av1_pic_fields(info: &FrameInfo) -> u32 {
     ffi::pack_bits(&[
         (u32::from(info.frame_type), 2),
         (u32::from(info.show_frame), 1),
-        (0, 1), // showable_frame
-        (0, 1), // error_resilient_mode
-        (0, 1), // disable_cdf_update
-        (0, 1), // allow_screen_content_tools
-        (0, 1), // force_integer_mv
+        (u32::from(info.showable_frame), 1),
+        (u32::from(info.error_resilient_mode), 1),
+        (u32::from(info.disable_cdf_update), 1),
+        (u32::from(info.allow_screen_content_tools), 1),
+        (u32::from(info.force_integer_mv), 1),
         (0, 1), // allow_intrabc
         (0, 1), // use_superres
         (0, 1), // allow_high_precision_mv
         (0, 1), // is_motion_mode_switchable
         (0, 1), // use_ref_frame_mvs
         (0, 1), // disable_frame_end_update_cdf
-        (0, 1), // reserved
         (0, 1), // allow_warped_motion
-        (0, 1), // reserved
     ])
 }
 
@@ -356,7 +415,7 @@ mod tests {
         // Frame header payload (without OBU wrapper): show_existing_frame=1, map_idx=3
         // Conforming AV1: show_existing_frame(1)=1 | frame_to_show_map_idx(3)=011 -> 1011_0000 = 0xB0
         let frame_data: &[u8] = &[0xB0];
-        let info = parse_frame_header(frame_data).unwrap();
+        let info = parse_frame_header(frame_data, None).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
         assert!(split_obus(&[0x1e]).is_err());
@@ -372,17 +431,17 @@ mod tests {
     #[test]
     fn av1_pack_av1_seq_fields_sets_still_picture() {
         let seq = SeqInfo {
+            profile: 0,
+            bit_depth: 8,
             width: 320,
             height: 184,
             still_picture: true,
+            reduced_still_picture_header: false,
             use_128x128_superblock: false,
             enable_order_hint: false,
             enable_cdef: false,
             enable_restoration: false,
-            color_range: false,
-            subsampling_x: 1,
-            subsampling_y: 1,
-            mono_chrome: false,
+            film_grain_params_present: false,
         };
         let fields = pack_av1_seq_fields(Some(&seq));
         // bit 0 = still_picture = 1
@@ -391,7 +450,18 @@ mod tests {
 
     #[test]
     fn av1_pack_av1_pic_fields_sets_frame_type() {
-        let info = FrameInfo { show_existing_frame: false, frame_to_show_map_idx: 0, frame_type: 0, show_frame: true, refresh_frame_flags: 0xff };
+        let info = FrameInfo {
+            show_existing_frame: false,
+            frame_to_show_map_idx: 0,
+            frame_type: 0,
+            show_frame: true,
+            showable_frame: false,
+            error_resilient_mode: false,
+            disable_cdf_update: false,
+            allow_screen_content_tools: false,
+            force_integer_mv: false,
+            refresh_frame_flags: 0xff,
+        };
         let fields = pack_av1_pic_fields(&info);
         // bits 0-1 = frame_type = 0
         assert_eq!(fields & 3, 0, "frame_type should be 0 for key frame");
