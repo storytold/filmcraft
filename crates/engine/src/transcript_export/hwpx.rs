@@ -27,7 +27,13 @@ pub(crate) fn write(script: &Script) -> Result<Vec<u8>, String> {
     );
     let mut id = 0usize;
     if !script.title.trim().is_empty() {
-        body.push_str(&paragraph(script.title.trim(), id, 1));
+        let title = script.title.trim().replace("\r\n", "\n").replace('\r', "\n");
+        for (line_index, line) in title.split('\n').enumerate() {
+            if line_index > 0 {
+                id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
+            }
+            body.push_str(&paragraph(line, id, 1));
+        }
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
         body.push_str(&paragraph("\u{00a0}", id, 0));
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
@@ -89,7 +95,17 @@ mod tests {
         let bytes = write(&script(" ", "<대사 & \"인용\">\u{0001}")).unwrap();
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("&lt;대사 &amp; &quot;인용&quot;&gt;"));
-        assert!(!s.contains("&amp; 제목"));
+        assert!(!s.contains("<hp:run charPrIDRef=\"1\">"), "a blank title must not emit a title-styled run");
+    }
+
+    #[test]
+    fn title_line_breaks_are_emitted_as_separate_paragraphs() {
+        let bytes = write(&script("First\r\nSecond\nThird", "Body")).unwrap();
+        let s = String::from_utf8_lossy(&bytes);
+        assert!(s.contains("<hp:t>First</hp:t>"), "{s}");
+        assert!(s.contains("<hp:t>Second</hp:t>"), "{s}");
+        assert!(s.contains("<hp:t>Third</hp:t>"), "{s}");
+        assert!(!s.contains("<hp:t>First\r\nSecond"), "title lines must not share one run");
     }
 
     #[test]
