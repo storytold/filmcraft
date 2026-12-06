@@ -24,7 +24,7 @@ an OPFS-capable browser. Run `node apps/filmcraft-web/tests/recovery_startup.mjs
 against the built app to exercise malformed-project recovery with an isolated browser profile.
 
 Custom eframe runners construct the wrapper with `WebApp::new(app)`, then set any audio or host
-bridge and call `set_context` from their app creator. Keep the `WebRunner` alive for as long as
+bridge and call `set_context` from their app creator to initialize the shared UI runtime. Keep the `WebRunner` alive for as long as
 the embedded app is active so its callbacks can continue to run. Custom runners do not write
 automatic browser snapshots. Imported media are not persisted until standalone startup has protected their
 names; the provided `start` entry point initializes browser recovery. For the external-consumer regression,

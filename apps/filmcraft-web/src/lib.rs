@@ -62,10 +62,10 @@ pub fn repaint() {
     });
 }
 
-/// Give a host that builds its own [`WebApp`] the egui context that [`post`] and [`repaint`] wake.
-/// [`start`] calls it; an embedding app that runs `WebApp` in its own eframe runner calls it once
-/// from its app creator, or posted actions and JS API requests wait for the next input event.
+/// Set up the shared web UI on the context that [`post`] and [`repaint`] wake.
+/// Call once from the app creator. An embedder's already installed window runtime is retained.
 pub fn set_context(ctx: egui::Context) {
+    filmcraft_ui_egui::framework::install_headless(&ctx);
     filmcraft_ui_egui::install_ime_reset_callbacks(&ctx);
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
 }
@@ -407,7 +407,6 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
             canvas,
             web_options,
             Box::new(move |cc| {
-                filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
                 set_context(cc.egui_ctx.clone());
                 let ctx = cc.egui_ctx.clone();
                 fs::set_on_data(move || ctx.request_repaint());
