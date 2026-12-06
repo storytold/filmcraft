@@ -17,13 +17,13 @@ use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogTitleAlign, PromptLook, RevertAnswerLook, SaveQuestionLook};
-use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
 use craft::ui::patterns::panels::InspectorEmptyLook;
+use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
 use craft::ui::runtime::focus::DialogFocus;
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
@@ -456,21 +456,34 @@ mod tests {
         assert!(sizes.as_ref().is_ok_and(|s| !s.is_empty()), "{sizes:?}");
     }
 
+    /// The tokens of `theme` in `mode` with FilmCraft's pins, resolved as the window resolves them.
+    fn tokens(theme: &str, mode: Mode) -> craft::theme::Tokens {
+        use craft::theme::{AppId, Appearance, Contrast, TextSize, builtins, resolve};
+        let app = AppId::parse(APP_ID).expect("FilmCraft's app id has the id form");
+        let themes = builtins();
+        let system = craft::ui::runtime::env::system_appearance(&egui::Context::default());
+        let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
+        let def = themes.iter().find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
+        let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
+        resolve(def, appearance, Some(&app)).tokens
+    }
+
+    /// Production drew a guide being dragged out of a ruler or moved in the guides' own colour, in every
+    /// look, not a dark line apart from them (row 1837).
+    #[test]
+    fn a_dragged_guide_takes_the_guide_colour_in_every_look() {
+        for (look, theme, mode) in [("Light", PRO, Mode::Light), ("Darkest", STUDIO, Mode::Dark), ("Dark", PRO, Mode::Dark)] {
+            let overlay = tokens(theme, mode).color.overlay;
+            assert_eq!(overlay.guide_drag, overlay.guide, "{look}'s dragged guide is drawn as its guides are");
+        }
+    }
+
     /// The Light look's chrome, lanes, wells and pressed fills are lighter than both dark looks', and
     /// on Light the grips and icons stay darker than the wells and pressed fills they sit on: FilmCraft's
     /// pins in the suite themes, resolved as the window resolves them.
     #[test]
     fn light_theme_has_light_chrome_and_plot_surfaces() {
-        use craft::theme::{AppId, Appearance, Contrast, TextSize, Tokens, builtins, relative_luminance, resolve};
-        let app = AppId::parse(APP_ID).expect("FilmCraft's app id has the id form");
-        let themes = builtins();
-        let system = craft::ui::runtime::env::system_appearance(&egui::Context::default());
-        let tokens = |theme: &str, mode: Mode| -> Tokens {
-            let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
-            let def = themes.iter().find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
-            let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
-            resolve(def, appearance, Some(&app)).tokens
-        };
+        use craft::theme::{Tokens, relative_luminance};
         let light = tokens(PRO, Mode::Light);
         let darks = [("Darkest", tokens(STUDIO, Mode::Dark)), ("Dark", tokens(PRO, Mode::Dark))];
         let surfaces = |t: &Tokens| {
