@@ -462,9 +462,42 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     assert_eq!(sizes_label(&mut d), placeholder, "an edit clears the estimate");
     d.click("pm.mode.collect");
     d.click("pm.calculate");
+    // The estimate counts proxies and preview files, so including them clears it too.
+    for option in ["pm.includeProxies", "pm.includePreviews"] {
+        assert_ne!(sizes_label(&mut d), placeholder);
+        d.click(option);
+        assert_eq!(sizes_label(&mut d), placeholder, "{option} clears the estimate");
+        d.click(option);
+        d.click("pm.calculate");
+    }
     d.snapshot("media-project-manager");
     d.click("pm.ok");
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().all(|dialog| dialog["key"] != "pm")));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Make Offline acts on the clips its dialog counted, not on what is selected when it is accepted.
+#[test]
+fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
+    let root = tmp_dir("make-offline");
+    let files = [root.join("A.mov"), root.join("B.mov")];
+    for file in &files {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [items[0]]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.makeOffline"}));
+    d.frames(3);
+    assert!(d.dialog_id("makeOffline").is_some(), "Make Offline is open");
+    d.exec("project.select", json!({"items": [items[1]]}));
+    d.click("makeOffline.ok");
+    let offline =
+        |d: &mut Driver, id: u64| d.app().session.project.item(filmcraft_engine::project::ItemId(id)).and_then(|i| i.as_media()).is_some_and(|m| m.offline);
+    assert!(offline(&mut d, items[0]), "the counted clip goes offline");
+    assert!(!offline(&mut d, items[1]), "the clip selected later stays online");
     let _ = std::fs::remove_dir_all(&root);
 }
 

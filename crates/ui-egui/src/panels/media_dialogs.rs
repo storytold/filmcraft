@@ -56,7 +56,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Some(r)
         }
         "media.makeOffline" => Some(enabled(app, id).and_then(|_| {
-            let count = app.session.state.project_selection.len();
+            // The clips the dialog counts are the ones it makes offline, whatever is selected when it is accepted.
+            let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
+            let count = items.len();
             let form = HostedParamDialog::command(ctx, "makeOffline", DialogFields::new(), move |fields| {
                 ParamDialog::command(
                     "makeOffline",
@@ -80,7 +82,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 )
                 .values(Bind::bound(fields))
             });
-            super::command_forms::open(app, ctx, form, Box::new(MakeOfflineForm))
+            super::command_forms::open(app, ctx, form, Box::new(MakeOfflineForm { items }))
         })),
         "media.createProxies" => Some(enabled(app, id).and_then(|_| {
             let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
@@ -194,11 +196,15 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     }
 }
 
-struct MakeOfflineForm;
+struct MakeOfflineForm {
+    /// The selection the dialog opened for.
+    items: Vec<u64>,
+}
 
 impl super::command_forms::FormOwner for MakeOfflineForm {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
-        if let Err(error) = app.session.execute("media.makeOffline", json!({"deleteFiles": result.fields.text("deleteFiles") == Some("delete")})) {
+        let params = json!({"items": self.items, "deleteFiles": result.fields.text("deleteFiles") == Some("delete")});
+        if let Err(error) = app.session.execute("media.makeOffline", params) {
             app.ui.status = error.to_string();
         }
         super::command_forms::Accepted::Close
@@ -243,7 +249,10 @@ fn pm_params(fields: &DialogFields, sequences: &[u64], dry: bool) -> Value {
 
 impl super::command_forms::FormOwner for ProjectManagerForm {
     fn edited(&mut self, _: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
-        if keys.iter().any(|k| k.starts_with("seq.") || ["mode", "excludeUnused", "handles", "preset"].contains(&k.as_str())) {
+        if keys
+            .iter()
+            .any(|k| k.starts_with("seq.") || ["mode", "excludeUnused", "handles", "preset", "includeProxies", "includePreviews"].contains(&k.as_str()))
+        {
             form.set_param_text("sizes", "—");
         }
     }
