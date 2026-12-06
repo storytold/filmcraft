@@ -979,6 +979,9 @@ fn set_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize, value: &
         app.session.execute("shortcuts.setGesture", serde_json::json!({"command": command, "gesture": value})).map(|_| ()).map_err(|e| e.to_string())
     } else {
         app.session
+            .execute("shortcuts.set", serde_json::json!({"command": command, "keys": value, "keepConflicts": true}))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     };
     if let Err(error) = result {
         app.ui.status = error;
@@ -989,6 +992,10 @@ fn set_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize, value: &
 fn reset_slider_binding(app: &mut FilmcraftApp, track: bool, slot: usize) {
     let Some((command, _)) = slider_command(track, slot) else { return };
     if let Err(error) = app
+        .session
+        .execute("shortcuts.resetCommandToDefault", serde_json::json!({"command": command}))
+        .map_err(|e| e.to_string())
+    {
         app.ui.status = error;
     }
     refresh_slider_binding(app, track, slot);
