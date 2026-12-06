@@ -9,13 +9,37 @@ pub(super) fn text_of(spec: &LayerSpec) -> Option<&filmcraft_project::graphic::T
     }
 }
 
+/// The start of the character before `i`: a whole grapheme cluster, so the caret steps over a
+/// Thai letter with its vowel and tone mark (กี่), a combining accent or an emoji sequence at once.
 fn prev_boundary(s: &str, i: usize) -> usize {
-    s[..i.min(s.len())].char_indices().next_back().map_or(0, |(b, _)| b)
+    use unicode_segmentation::UnicodeSegmentation;
+    let i = i.min(s.len());
+    s[..i].grapheme_indices(true).next_back().map_or(0, |(b, _)| b)
 }
 
+/// The end of the character (grapheme cluster) at `i`: where Right and Delete go. The clusters are
+/// those of the whole text, so a caret that Backspace left inside one (between two regional
+/// indicators of a flag) goes to the end of it.
 fn next_boundary(s: &str, i: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
     let i = i.min(s.len());
-    s[i..].chars().next().map_or(i, |c| i + c.len_utf8())
+    s.grapheme_indices(true).map(|(b, g)| b + g.len()).find(|&end| end > i).unwrap_or(i)
+}
+
+/// The start of the grapheme cluster holding `i`: where a Delete from a caret inside a cluster
+/// (a click between ก and its tone mark) starts, so the whole cluster goes.
+fn cluster_start(s: &str, i: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    if i >= s.len() {
+        return s.len();
+    }
+    s.grapheme_indices(true).take_while(|&(b, _)| b <= i).last().map_or(i, |(b, _)| b)
+}
+
+/// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
+/// tone mark goes without its letter.
+fn prev_code_point(s: &str, i: usize) -> usize {
+    s[..i.min(s.len())].char_indices().next_back().map_or(0, |(b, _)| b)
 }
 
 /// Whether an event was fully handled or must skip the per-event IME destination update, which
@@ -286,7 +310,7 @@ fn apply_key_event(
         egui::Key::Backspace => {
             let mut did = state.delete_selection();
             if !did && state.ed.caret > 0 {
-                let p = if modifiers.alt || modifiers.command { word_left(&state.text, state.ed.caret) } else { prev_boundary(&state.text, state.ed.caret) };
+                let p = if modifiers.alt || modifiers.command { word_left(&state.text, state.ed.caret) } else { prev_code_point(&state.text, state.ed.caret) };
                 let end = state.ed.caret;
                 state.text.replace_range(p..end, "");
                 state.ed.caret = p;
@@ -301,8 +325,10 @@ fn apply_key_event(
             let mut did = state.delete_selection();
             if !did && state.ed.caret < state.text.len() {
                 let n = next_boundary(&state.text, state.ed.caret);
-                let at = state.ed.caret;
+                let at = cluster_start(&state.text, state.ed.caret);
                 state.text.replace_range(at..n, "");
+                state.ed.caret = at;
+                state.ed.anchor = at;
                 did = true;
             }
             if did {
@@ -697,4 +723,37 @@ fn word_right(s: &str, i: usize) -> usize {
         it.next();
     }
     it.peek().map_or(s.len(), |(b, _)| i + b)
+}
+
+#[cfg(test)]
+mod thai_caret_tests {
+    use super::{cluster_start, next_boundary, prev_boundary, prev_code_point};
+
+    /// The caret and Delete step over a Thai letter with its vowel and tone mark; Backspace
+    /// removes only the last mark.
+    #[test]
+    fn thai_letters_with_their_marks_are_one_step() {
+        let t = "กี่ปี น้ำ";
+        assert_eq!(next_boundary(t, 0), "กี่".len());
+        assert_eq!(next_boundary(t, "กี่".len()), "กี่ปี".len());
+        assert_eq!(prev_boundary(t, "กี่ปี".len()), "กี่".len());
+        assert_eq!(prev_boundary(t, "กี่".len()), 0);
+        assert_eq!(next_boundary(t, t.len()), t.len());
+        // From inside a cluster, Delete starts at its first character.
+        assert_eq!(cluster_start(t, "ก".len()), 0);
+        assert_eq!(cluster_start(t, "กี่".len()), "กี่".len());
+        assert_eq!(cluster_start(t, t.len()), t.len());
+        assert_eq!(prev_code_point(t, t.len()), "กี่ปี น้".len(), "Backspace takes only ำ");
+        // Latin steps one letter, as before.
+        assert_eq!((next_boundary("ab", 0), prev_boundary("ab", 2)), (1, 1));
+    }
+
+    /// After Backspace takes the second flag letter the caret sits between `A` and `C`, which now
+    /// pair up: Right and Delete go to the end of the pair, as the whole text segments.
+    #[test]
+    fn next_boundary_uses_the_whole_text() {
+        let t = "\u{1F1E6}\u{1F1E8}\u{1F1E9}";
+        assert_eq!(next_boundary(t, "\u{1F1E6}".len()), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_boundary(t, 0), "\u{1F1E6}\u{1F1E8}".len());
+    }
 }
