@@ -291,6 +291,13 @@ fn project_settings_dialog() {
         "ui.dialog.set",
         json!({"dialog": "top", "fields": [{"field": "titleSafe.horizontal", "value": 15.0}, {"field": "titleSafe.vertical", "value": 12.0}, {"field": "renderer", "value": filmcraft_engine::project_tools::RENDERER_SOFTWARE}, {"field": "scratch.captured", "value": "/tmp/fc-captured"}]}),
     );
+    // a refused scratch path changes nothing: the dialog stays open and the general settings are as they were
+    let before = d.app().session.project.settings.title_safe;
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "scratch.captured", "value": "file://192.0.2.1/s/cap"}]}));
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open(), "a refused path keeps the dialog open");
+    assert_eq!(d.app().session.project.settings.title_safe, before, "and applies none of its settings");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "scratch.captured", "value": "/tmp/fc-captured"}]}));
     d.click("projectSettings.tab.ingest");
     assert!(d.has("projectSettings.ingest.enabled"));
     d.click("projectSettings.ok");
