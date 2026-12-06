@@ -167,6 +167,10 @@ fn preset_manager_search_favourite_save_apply() {
     d.frames(3);
     d.click("export.preset.more");
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
+    // a `ui.set` of other export fields leaves the open manager working: its Save and OK below still apply
+    d.ok("ui.set", json!({"export": {"fileName": "patched"}}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.file_name, "patched");
     // favourite with the star, on the row the browser's search brings into view
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "query", "value": "ProRes 422 LT"}));
     d.frames(3);
