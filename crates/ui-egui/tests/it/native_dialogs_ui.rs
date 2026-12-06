@@ -86,11 +86,12 @@ fn wav() -> PathBuf {
     path
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// An empty directory of this test's own, removed when the guard drops: tests running at the same
+/// time never share one.
+fn fresh_dir(name: &str) -> tempfile::TempDir {
+    let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs");
+    std::fs::create_dir_all(&parent).unwrap();
+    tempfile::Builder::new().prefix(name).tempdir_in(parent).unwrap()
 }
 
 fn s(p: &Path) -> String {
@@ -173,7 +174,8 @@ fn closed_settings(d: &mut Driver) {
 }
 
 fn save_as(d: &mut Driver) {
-    let path = fresh_dir("save-as").join("project.fcproj");
+    let dir = fresh_dir("save-as");
+    let path = dir.path().join("project.fcproj");
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
     d.frames(2);
     let requests = d.files.requests();
@@ -189,7 +191,8 @@ fn save_as(d: &mut Driver) {
 }
 
 fn open(d: &mut Driver) {
-    let path = fresh_dir("open").join("project.fcproj");
+    let dir = fresh_dir("open");
+    let path = dir.path().join("project.fcproj");
     d.ok("engine.execute", json!({"command": "file.saveAs", "params": {"path": s(&path)}}));
     d.ok("engine.execute", json!({"command": "file.newProject", "params": {"force": true}}));
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.open"})), json!({"dialog": "open"}));
@@ -202,7 +205,8 @@ fn open(d: &mut Driver) {
 }
 
 fn media(d: &mut Driver) {
-    let path = fresh_dir("media").join("picked.png");
+    let dir = fresh_dir("media");
+    let path = dir.path().join("picked.png");
     image::RgbaImage::from_pixel(16, 9, image::Rgba([20, 100, 200, 255])).save(&path).unwrap();
     let before = d.items();
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "graphics.newFromFile"})), json!({"dialog": "open"}));
@@ -217,7 +221,8 @@ fn media(d: &mut Driver) {
 
 #[test]
 fn quit_save_waits_for_a_save_dialog_answered_later() {
-    let path = fresh_dir("quit").join("quit.fcproj");
+    let dir = fresh_dir("quit");
+    let path = dir.path().join("quit.fcproj");
     let mut d = Driver::new();
     d.dirty();
     d.close();
@@ -244,11 +249,11 @@ fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
     for case in ["quit", "failure", "other project"] {
         let dir = fresh_dir(case);
         let path = if case == "failure" {
-            let blocker = dir.join("not-a-folder");
+            let blocker = dir.path().join("not-a-folder");
             std::fs::write(&blocker, b"").unwrap();
             blocker.join("late.fcproj")
         } else {
-            dir.join("late.fcproj")
+            dir.path().join("late.fcproj")
         };
         let mut d = Driver::new();
         d.dirty();
