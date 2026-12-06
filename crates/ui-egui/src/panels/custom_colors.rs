@@ -3,8 +3,10 @@ use crate::{
     FilmcraftApp,
     widgets::color_picker::{self, ColorEditorEvent, HostedColorEditor},
 };
-use craft::ui::contract::{Props as _, ShowContainer as _};
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use craft::ui::display::Text;
 use craft::ui::sections::{DialogRole, FooterButton};
 use filmcraft_project::HexColor;
 use serde_json::json;
@@ -82,6 +84,8 @@ pub struct AddCustomColorDialog {
     /// What the last pass of the editor reported, for the hosted-panel driver.
     event: Option<ColorEditorEvent>,
     held: HeldAnswer<HexColor>,
+    /// Why the system panel could not open: the editor shows its inline picker with this line instead.
+    panel_error: Option<String>,
 }
 
 impl AddCustomColorDialog {
@@ -104,7 +108,10 @@ impl AddCustomColorDialog {
 
 impl HostedColorEditor for AddCustomColorDialog {
     fn poll(&mut self, app: &mut FilmcraftApp, _: &mut egui::Ui) -> Option<ColorEditorEvent> {
-        self.layout = app.color_panel.layout();
+        self.layout = match self.panel_error {
+            Some(_) => craft::color_ui::ui::ColorPickerLayout::Compact,
+            None => app.color_panel.layout(),
+        };
         if let Some(event) = self.event.take() {
             return Some(event);
         }
@@ -115,6 +122,10 @@ impl HostedColorEditor for AddCustomColorDialog {
             self.held.clear_refusal();
         }
         None
+    }
+
+    fn panel_failed(&mut self, error: &str) {
+        self.panel_error = Some(error.to_owned());
     }
 }
 
@@ -160,6 +171,9 @@ impl StackDialog for AddCustomColorDialog {
             FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
         ];
         let shown = Dialog::new(tl!("Add Custom Color")).automation_key(key).buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
+            if let Some(error) = &self.panel_error {
+                Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key(format!("{key}.panelError")).show(ui);
+            }
             let picker = color_picker::show(ui, key, &mut self.color, None, self.layout);
             if !picker.events.is_empty() {
                 self.held.clear_refusal();
@@ -194,6 +208,7 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorF
         layout: app.color_panel.layout(),
         event: None,
         held: HeldAnswer::new(),
+        panel_error: None,
     };
     let key = dialog.key();
     host.with(|host| match parent {

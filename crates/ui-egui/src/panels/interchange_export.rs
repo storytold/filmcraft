@@ -25,7 +25,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
         if omf {
             rows.push(Param::new("title", tl!("OMF Title:"), ParamKind::text(title.clone())));
         } else {
-            rows.push(Param::new("mixdownVideo", tl!("Mixdown video"), ParamKind::bool(false)));
+            // Production's uncaptioned check boxes stood in the control column, under the radio groups.
+            rows.push(Param::new("mixdownVideo", tl!("Mixdown video"), ParamKind::bool(false)).check_caption(""));
         }
         let audio = if omf {
             vec![("embedded".into(), tl!("Encapsulate").into()), ("separate".into(), tl!("Separate Audio").into())]
@@ -70,9 +71,11 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
         }
         rows.push(handles);
         rows.push(
-            Param::new("renderAudioEffects", tl!("Render audio clip effects"), ParamKind::bool(false)).enabled_when_in("audio", ["embedded", "separate"]),
+            Param::new("renderAudioEffects", tl!("Render audio clip effects"), ParamKind::bool(false))
+                .check_caption("")
+                .enabled_when_in("audio", ["embedded", "separate"]),
         );
-        rows.push(Param::new("breakoutToMono", tl!("Breakout to mono"), ParamKind::bool(false)));
+        rows.push(Param::new("breakoutToMono", tl!("Breakout to mono"), ParamKind::bool(false)).check_caption(""));
         ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows)
     });
     command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title, sequence }))

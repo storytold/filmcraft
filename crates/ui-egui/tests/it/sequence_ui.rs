@@ -801,6 +801,22 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
 }
 
 #[test]
+fn a_system_panel_that_fails_to_open_leaves_the_inline_picker_and_says_why() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"colorPanel":"fail"}));
+    d.ok("ui.panel.show", json!({"panel":"Markers"}));
+    d.frames(3);
+    d.click("markers.manageColors");
+    d.click("palette.add");
+    assert!(d.ids("palette.panelError").is_empty(), "no error before the panel is asked for");
+    d.click("paletteColor.native");
+    d.frames(3);
+    assert!(!d.ids("palette.panelError").is_empty(), "the editor says the system panel is unavailable");
+    assert!(d.ids("paletteColor.native").is_empty(), "the editor falls back to its inline picker, without Choose Color");
+    assert!(!d.ids("paletteColor.hex").is_empty());
+}
+
+#[test]
 fn native_clip_and_palette_colors_keep_confirmation_and_close_the_panel() {
     let mut d = Driver::demo();
     let probe = NativeProbe::install(&mut d);

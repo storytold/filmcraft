@@ -3,6 +3,7 @@
 use std::{borrow::Cow, cell::Cell, sync::Arc};
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, FieldLayout, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -64,6 +65,8 @@ pub(crate) struct PaletteManagerDialog {
     edited: bool,
     action: Option<Action>,
     error: Option<String>,
+    /// Why the system panel could not open: the editor shows its inline picker with this line instead.
+    panel_error: Option<String>,
 }
 
 impl PaletteManagerDialog {
@@ -75,6 +78,7 @@ impl PaletteManagerDialog {
         self.event = None;
         self.edited = false;
         self.error = None;
+        self.panel_error = None;
     }
 
     /// Back to the list: the app-held panel closes.
@@ -87,7 +91,10 @@ impl PaletteManagerDialog {
 
 impl HostedColorEditor for PaletteManagerDialog {
     fn poll(&mut self, app: &mut FilmcraftApp, _: &mut egui::Ui) -> Option<ColorEditorEvent> {
-        self.layout = app.color_panel.layout();
+        self.layout = match self.panel_error {
+            Some(_) => craft::color_ui::ui::ColorPickerLayout::Compact,
+            None => app.color_panel.layout(),
+        };
         if let Some(event) = self.event.take() {
             return Some(event);
         }
@@ -99,6 +106,12 @@ impl HostedColorEditor for PaletteManagerDialog {
             self.error = None;
         }
         None
+    }
+
+    fn panel_failed(&mut self, error: &str) {
+        if self.editing {
+            self.panel_error = Some(error.to_owned());
+        }
     }
 }
 
@@ -143,6 +156,9 @@ impl StackDialog for PaletteManagerDialog {
                 if self.name != name {
                     self.edited = true;
                     self.error = None;
+                }
+                if let Some(error) = &self.panel_error {
+                    Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key("palette.panelError").show(ui);
                 }
                 let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
                 if !picker.events.is_empty() {
@@ -230,6 +246,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
         edited: false,
         action: None,
         error: None,
+        panel_error: None,
     };
     super::dialogs::host(ctx).with(|host| host.open(dialog));
 }

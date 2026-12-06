@@ -124,6 +124,10 @@ impl ColorEditorEvent {
 /// through `app`, never through the dialog host.
 pub(crate) trait HostedColorEditor {
     fn poll(&mut self, app: &mut FilmcraftApp, ui: &mut egui::Ui) -> Option<ColorEditorEvent>;
+
+    /// The system panel could not open or stopped answering with `error`: an editor that can falls back to its
+    /// inline picker and says why, as production's did.
+    fn panel_failed(&mut self, _error: &str) {}
 }
 
 /// The colour the app-held panel reported this pass for the editor [`poll_hosted`] is polling.
@@ -200,6 +204,7 @@ fn sync(app: &mut FilmcraftApp, ui: &mut egui::Ui, editor: Option<(egui::Id, &mu
             }
             Err(error) => {
                 close_panel(app);
+                editor.panel_failed(&error);
                 failed = Err(error);
             }
         }
@@ -212,7 +217,10 @@ fn sync(app: &mut FilmcraftApp, ui: &mut egui::Ui, editor: Option<(egui::Id, &mu
             close_panel(app);
             app.color_panel_slot = app.color_panel.slot();
             if let Some(panel) = app.color_panel_slot.as_mut() {
-                panel.open(bytes(color))?;
+                if let Err(error) = panel.open(bytes(color)) {
+                    editor.panel_failed(&error);
+                    return Err(error);
+                }
                 app.hosted_color_panel.owner = Some(id);
             }
         }
@@ -222,6 +230,7 @@ fn sync(app: &mut FilmcraftApp, ui: &mut egui::Ui, editor: Option<(egui::Id, &mu
                 && let Err(error) = panel.set(bytes(color))
             {
                 close_panel(app);
+                editor.panel_failed(&error);
                 failed = Err(error);
             }
         }

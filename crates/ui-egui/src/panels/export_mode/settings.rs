@@ -7,7 +7,7 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::clicked;
-use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, UncaptionedRows};
 use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
@@ -42,7 +42,17 @@ fn select_reasons(
     choices: &[(String, Option<&str>)],
     description: impl Fn(usize) -> Option<&'static str>,
 ) -> Option<usize> {
-    select_listing(ui, label, key, selected, choices, description, Listing::Capped)
+    select_listing(ui, label, key, selected, choices, description, (Listing::Capped, Width::Own))
+}
+
+/// How wide a select of the settings column is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Width {
+    /// As wide as its widest choice: production gave each of its settings lists a width of its own (Field Order,
+    /// Level, Channels), so they did not all reach the column's edge.
+    Own,
+    /// The value column's width, as production's Preset and Format.
+    Column,
 }
 
 /// How far a select's open list runs.
@@ -61,7 +71,7 @@ fn select_listing(
     selected: &str,
     choices: &[(String, Option<&str>)],
     description: impl Fn(usize) -> Option<&'static str>,
-    listing: Listing,
+    (listing, width): (Listing, Width),
 ) -> Option<usize> {
     let entries: Vec<_> = choices
         .iter()
@@ -86,6 +96,9 @@ fn select_listing(
     }
     if listing == Listing::Whole {
         select = select.lists_every_option();
+    }
+    if width == Width::Own {
+        select = select.sizing(Sizing::Content);
     }
     select.show(ui).value().copied()
 }
@@ -222,152 +235,161 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let source = PresetSource::new(inputs, PresetFns::new(preset_rows));
     let ex = &mut app.ui.export;
     Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
-    // One label column down the page, through every section, as production's settings grid had.
-    FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
-        Field::new(tl!("File Name")).show(ui, |ui, _| {
-            TextField::with_codec(tl!("File Name"), Bind::bound(&mut ex.file_name), super::NonBlank)
-                .placeholder(tl!("Sequence name"))
-                .automation_key("export.fileName")
-                .show(ui);
-        });
-        Field::new(tl!("Location")).show(ui, |ui, _| {
-            let result = PathRow::new(tl!("Location"), Bind::given(ex.location.clone()))
-                .button("…")
-                .placeholder(tl!("Folder"))
-                .pick(PickRequest::folder("exportLocation").title(tl!("Choose folder")))
-                .automation_key("export.location")
-                .show(ui);
-            if let Some(value) = result.edit.value().filter(|value| !value.trim().is_empty()) {
-                ex.location = value.clone();
-            }
-            if let Some(path) = result.picked {
-                ex.location = path;
-            }
-        });
-        Field::new(tl!("Preset")).show(ui, |ui, _| {
-            let current = (ex.preset != super::CUSTOM).then(|| PresetKey::item(PresetCopy::Listed(ex.preset.clone())));
-            let result = PresetPicker::new(tl!("Preset"), Bind::given(current), &source, Bind::bound(&mut ex.picker))
-                .placeholder(tl!("Custom"))
-                .field(PickerField::Name)
-                // Production's: the presets' names under their groups' captions, no pictures.
-                .view(PresetView::List)
-                .list_style(PresetListStyle::Names)
-                .action_rows([tl!("More presets…").into()])
-                .automation_key("export.preset")
-                .show(ui);
-            if let Some(PresetKey::Item(copy)) = result.picked {
-                chosen_preset = Some(copy.name());
-            }
-            open_manager |= result.action == Some(0);
-        });
-        unlabelled(tl!("More presets…")).show(ui, |ui, _| {
-            if clicked(&Link::new(tl!("More presets…")).automation_key("export.preset.more").show(ui)) {
-                open_manager = true;
-            }
-        });
-        Field::new(tl!("Format")).show(ui, |ui, _| {
-            // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
-            let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
-            if let Some(i) = select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, Listing::Whole) {
-                let f = Format::ALL[i];
-                if f != ex.settings.format {
-                    // Keep size, rate, effects and metadata when switching formats.
-                    let keep = ex.settings.clone();
-                    ex.settings = ExportSettings {
-                        format: f,
-                        frame_size: keep.frame_size,
-                        frame_rate: keep.frame_rate,
-                        effects: keep.effects,
-                        metadata: keep.metadata,
-                        ..Default::default()
-                    };
+    // One label column down the page, through every section, as production's settings grid had. Its check boxes and
+    // uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control column, under the
+    // controls, as production's did, apart from the app's dialogs, whose rows start under their captions.
+    let column = |overrides: &mut craft::ui::runtime::env::Overrides| {
+        overrides.values.set(UncaptionedRows::ControlColumn);
+    };
+    craft::ui::runtime::env::with_env(ui, column, |ui| {
+        FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
+            Field::new(tl!("File Name")).show(ui, |ui, _| {
+                TextField::with_codec(tl!("File Name"), Bind::bound(&mut ex.file_name), super::NonBlank)
+                    .placeholder(tl!("Sequence name"))
+                    .automation_key("export.fileName")
+                    .show(ui);
+            });
+            Field::new(tl!("Location")).show(ui, |ui, _| {
+                let result = PathRow::new(tl!("Location"), Bind::given(ex.location.clone()))
+                    .button("…")
+                    .placeholder(tl!("Folder"))
+                    .pick(PickRequest::folder("exportLocation").title(tl!("Choose folder")))
+                    .automation_key("export.location")
+                    .show(ui);
+                if let Some(value) = result.edit.value().filter(|value| !value.trim().is_empty()) {
+                    ex.location = value.clone();
                 }
-            }
-        });
-        // a preset can name a format this machine cannot encode (an H.265 preset without a hardware
-        // encoder): say so where the format is chosen, before the export fails
-        if let Some(why) = unavailable_why(ex.settings.format) {
-            Text::new(why).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.format.unavailable").show(ui);
-        }
-        let s = &mut ex.settings;
-        if s.has_video() {
-            section(ui, &mut ex.open_sections, "video", tl!("Video"), |ui| {
-                video_section(ui, s, seq_w, seq_h, seq_hdr);
-            });
-        }
-        if (s.has_audio()
-            || !s.has_video()
-            || s.format.is_mp4_video()
-            || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
-            || s.format.is_mxf())
-            && !s.is_image_sequence()
-            && s.format != Format::Gif
-        {
-            section(ui, &mut ex.open_sections, "audio", tl!("Audio"), |ui| {
-                audio_section(ui, s, seq_sr);
-            });
-        }
-        if s.format.is_h26x() {
-            section(ui, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), |ui| {
-                Field::new(tl!("Multiplexer")).show(ui, |ui, _| {
-                    let cur = if s.multiplexer == Multiplexer::Mp4 { "MP4" } else { "QuickTime" };
-                    if let Some(i) = select_enabled(ui, tl!("Multiplexer"), "export.multiplexer", cur, &opts(&["MP4", "QuickTime"]), |_| None) {
-                        s.multiplexer = if i == 0 { Multiplexer::Mp4 } else { Multiplexer::Mov };
-                    }
-                });
-            });
-        }
-        if s.has_video() {
-            section(ui, &mut ex.open_sections, "captions", tl!("Captions"), |ui| {
-                if !has_captions {
-                    Text::new(tl!("The sequence has no caption track.")).role(TypeRole::Caption).show(ui);
+                if let Some(path) = result.picked {
+                    ex.location = path;
                 }
-                Field::new(tl!("Export Options")).show(ui, |ui, _| {
-                    let modes = [tl!("None"), tl!("Burn Captions Into Video"), tl!("Create Sidecar File")];
-                    let cur = if s.burn_captions {
-                        modes[1]
-                    } else if s.caption_sidecar.is_some() {
-                        modes[2]
-                    } else {
-                        modes[0]
-                    };
-                    if let Some(i) = select_enabled(ui, tl!("Export Options"), "export.captions.mode", cur, &opts(&modes), |_| None) {
-                        s.burn_captions = i == 1;
-                        s.caption_sidecar = (i == 2).then(|| s.caption_sidecar.clone().unwrap_or_else(|| "srt".into()));
+            });
+            Field::new(tl!("Preset")).show(ui, |ui, _| {
+                let current = (ex.preset != super::CUSTOM).then(|| PresetKey::item(PresetCopy::Listed(ex.preset.clone())));
+                let result = PresetPicker::new(tl!("Preset"), Bind::given(current), &source, Bind::bound(&mut ex.picker))
+                    .placeholder(tl!("Custom"))
+                    .field(PickerField::Name)
+                    // Production's: the presets' names under their groups' captions, no pictures.
+                    .view(PresetView::List)
+                    .list_style(PresetListStyle::Names)
+                    .action_rows([tl!("More presets…").into()])
+                    .automation_key("export.preset")
+                    .show(ui);
+                if let Some(PresetKey::Item(copy)) = result.picked {
+                    chosen_preset = Some(copy.name());
+                }
+                open_manager |= result.action == Some(0);
+            });
+            unlabelled(tl!("More presets…")).show(ui, |ui, _| {
+                if clicked(&Link::new(tl!("More presets…")).automation_key("export.preset.more").show(ui)) {
+                    open_manager = true;
+                }
+            });
+            Field::new(tl!("Format")).show(ui, |ui, _| {
+                // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
+                let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
+                if let Some(i) =
+                    select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, (Listing::Whole, Width::Column))
+                {
+                    let f = Format::ALL[i];
+                    if f != ex.settings.format {
+                        // Keep size, rate, effects and metadata when switching formats.
+                        let keep = ex.settings.clone();
+                        ex.settings = ExportSettings {
+                            format: f,
+                            frame_size: keep.frame_size,
+                            frame_rate: keep.frame_rate,
+                            effects: keep.effects,
+                            metadata: keep.metadata,
+                            ..Default::default()
+                        };
                     }
+                }
+            });
+            // a preset can name a format this machine cannot encode (an H.265 preset without a hardware
+            // encoder): say so where the format is chosen, before the export fails
+            if let Some(why) = unavailable_why(ex.settings.format) {
+                Text::new(why).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.format.unavailable").show(ui);
+            }
+            let s = &mut ex.settings;
+            if s.has_video() {
+                section(ui, &mut ex.open_sections, "video", tl!("Video"), |ui| {
+                    video_section(ui, s, seq_w, seq_h, seq_hdr);
                 });
-                if let Some(kind) = s.caption_sidecar.clone() {
-                    Field::new(tl!("File Format")).show(ui, |ui, _| {
-                        let formats = [tl!("SubRip Subtitle (.srt)"), tl!("WebVTT (.vtt)")];
-                        let cur = if kind == "vtt" { formats[1] } else { formats[0] };
-                        if let Some(i) = select_enabled(ui, tl!("File Format"), "export.captions.format", cur, &opts(&formats), |_| None) {
-                            s.caption_sidecar = Some(if i == 0 { "srt" } else { "vtt" }.into());
+            }
+            if (s.has_audio()
+                || !s.has_video()
+                || s.format.is_mp4_video()
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || s.format.is_mxf())
+                && !s.is_image_sequence()
+                && s.format != Format::Gif
+            {
+                section(ui, &mut ex.open_sections, "audio", tl!("Audio"), |ui| {
+                    audio_section(ui, s, seq_sr);
+                });
+            }
+            if s.format.is_h26x() {
+                section(ui, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), |ui| {
+                    Field::new(tl!("Multiplexer")).show(ui, |ui, _| {
+                        let cur = if s.multiplexer == Multiplexer::Mp4 { "MP4" } else { "QuickTime" };
+                        if let Some(i) = select_enabled(ui, tl!("Multiplexer"), "export.multiplexer", cur, &opts(&["MP4", "QuickTime"]), |_| None) {
+                            s.multiplexer = if i == 0 { Multiplexer::Mp4 } else { Multiplexer::Mov };
                         }
                     });
-                }
-            });
-        }
-        {
-            section(ui, &mut ex.open_sections, "effects", tl!("Effects"), |ui| {
-                effects_section(ui, s);
-            });
-        }
-        if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
-            section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
-                let m = &mut s.metadata;
-                for (key, label, v) in [
-                    ("title", tl!("Title"), &mut m.title),
-                    ("creator", tl!("Creator"), &mut m.creator),
-                    ("copyright", tl!("Copyright"), &mut m.copyright),
-                    ("description", tl!("Description"), &mut m.description),
-                    ("comment", tl!("Comment"), &mut m.comment),
-                ] {
-                    Field::new(label).show(ui, |ui, _| {
-                        TextField::new(label.to_string(), Bind::bound(&mut *v)).automation_key(format!("export.metadata.{key}")).show(ui);
+                });
+            }
+            if s.has_video() {
+                section(ui, &mut ex.open_sections, "captions", tl!("Captions"), |ui| {
+                    if !has_captions {
+                        Text::new(tl!("The sequence has no caption track.")).role(TypeRole::Caption).show(ui);
+                    }
+                    Field::new(tl!("Export Options")).show(ui, |ui, _| {
+                        let modes = [tl!("None"), tl!("Burn Captions Into Video"), tl!("Create Sidecar File")];
+                        let cur = if s.burn_captions {
+                            modes[1]
+                        } else if s.caption_sidecar.is_some() {
+                            modes[2]
+                        } else {
+                            modes[0]
+                        };
+                        if let Some(i) = select_enabled(ui, tl!("Export Options"), "export.captions.mode", cur, &opts(&modes), |_| None) {
+                            s.burn_captions = i == 1;
+                            s.caption_sidecar = (i == 2).then(|| s.caption_sidecar.clone().unwrap_or_else(|| "srt".into()));
+                        }
                     });
-                }
-            });
-        }
+                    if let Some(kind) = s.caption_sidecar.clone() {
+                        Field::new(tl!("File Format")).show(ui, |ui, _| {
+                            let formats = [tl!("SubRip Subtitle (.srt)"), tl!("WebVTT (.vtt)")];
+                            let cur = if kind == "vtt" { formats[1] } else { formats[0] };
+                            if let Some(i) = select_enabled(ui, tl!("File Format"), "export.captions.format", cur, &opts(&formats), |_| None) {
+                                s.caption_sidecar = Some(if i == 0 { "srt" } else { "vtt" }.into());
+                            }
+                        });
+                    }
+                });
+            }
+            {
+                section(ui, &mut ex.open_sections, "effects", tl!("Effects"), |ui| {
+                    effects_section(ui, s);
+                });
+            }
+            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+                section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
+                    let m = &mut s.metadata;
+                    for (key, label, v) in [
+                        ("title", tl!("Title"), &mut m.title),
+                        ("creator", tl!("Creator"), &mut m.creator),
+                        ("copyright", tl!("Copyright"), &mut m.copyright),
+                        ("description", tl!("Description"), &mut m.description),
+                        ("comment", tl!("Comment"), &mut m.comment),
+                    ] {
+                        Field::new(label).show(ui, |ui, _| {
+                            TextField::new(label.to_string(), Bind::bound(&mut *v)).automation_key(format!("export.metadata.{key}")).show(ui);
+                        });
+                    }
+                });
+            }
+        })
     });
     if let Some(name) = chosen_preset {
         apply_preset(app, &name);
@@ -420,7 +442,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             if let Some(r) = s.frame_rate {
                 let cur = RATES.iter().find(|(_, x)| *x == r).map(|(l, _)| l.to_string()).unwrap_or_else(|| r.label());
                 let labels: Vec<(String, Option<&str>)> = RATES.iter().map(|(l, _)| (l.to_string(), None)).collect();
-                if let Some(i) = select_listing(ui, tl!("Frame Rate"), "export.video.fps", &cur, &labels, |_| None, Listing::Whole) {
+                if let Some(i) = select_listing(ui, tl!("Frame Rate"), "export.video.fps", &cur, &labels, |_| None, (Listing::Whole, Width::Own)) {
                     s.frame_rate = Some(RATES[i].1);
                 }
             }
