@@ -22,13 +22,33 @@ pub(in crate::panels::timeline) fn slider_cursor_release_target(acquired: Option
     acquired.unwrap_or(current)
 }
 
+/// Read this frame's physical mouse motion during a hidden-cursor drag. The OS warp back to the
+/// pin can appear as a `PointerMoved(pin)` event at the start of the next frame; ignore that warp
+/// and accumulate any real movement after it. If the platform does not report the warp, egui's
+/// per-frame pointer delta still preserves motion in both directions.
+pub(in crate::panels::timeline::scrollbars) fn hidden_drag_pointer_delta(ctx: &egui::Context, pin: Pos2) -> egui::Vec2 {
+    ctx.input(|input| {
+        let warp = input.events.iter().rposition(|event| matches!(event, egui::Event::PointerMoved(pos) if pos.distance_sq(pin) <= 0.25));
+        let Some(warp) = warp else { return input.pointer.delta() };
+        let mut previous = pin;
+        let mut delta = egui::Vec2::ZERO;
+        for event in &input.events[warp + 1..] {
+            if let egui::Event::PointerMoved(pos) = event {
+                delta += *pos - previous;
+                previous = *pos;
+            }
+        }
+        delta
+    })
+}
+
 pub(in crate::panels::timeline) fn open_pointer_key() -> egui::Id {
     egui::Id::unique("tl-zoombar-open-pointer")
 }
 
 #[cfg(test)]
 mod cursor_release_tests {
-    use super::slider_cursor_release_target;
+    use super::{hidden_drag_pointer_delta, slider_cursor_release_target};
 
     #[test]
     fn cursor_release_targets_the_viewport_that_acquired_it() {
@@ -36,6 +56,27 @@ mod cursor_release_tests {
         let current = egui::ViewportId::from_hash_of("current-window");
         assert_eq!(slider_cursor_release_target(Some(acquired), current), acquired);
         assert_eq!(slider_cursor_release_target(None, current), current);
+    }
+
+    #[test]
+    fn hidden_drag_ignores_the_cursor_warp_and_keeps_reverse_motion() {
+        let ctx = egui::Context::default();
+        let pin = egui::pos2(80.0, 60.0);
+        let forward = pin + egui::vec2(24.0, 0.0);
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::PointerMoved(pin)], ..Default::default() });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::PointerMoved(pin), egui::Event::PointerMoved(forward)], ..Default::default() });
+        assert_eq!(hidden_drag_pointer_delta(&ctx, pin), egui::vec2(24.0, 0.0));
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+
+        let back = pin - egui::vec2(24.0, 0.0);
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::PointerMoved(pin), egui::Event::PointerMoved(back)], ..Default::default() });
+        assert_eq!(hidden_drag_pointer_delta(&ctx, pin), egui::vec2(-24.0, 0.0));
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
     }
 }
 
@@ -234,7 +275,7 @@ pub(crate) fn capture_controls_for_profile(app: &mut FilmcraftApp, ctx: &egui::C
     if !idle {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    if idle || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if idle || crate::framework::escape_arrived(ctx) || crate::framework::escape_pressed(ctx) {
         set_slider_binding_for(app, profile, slot, "Unbound");
         ctx.data_mut(|d| d.insert_temp(key, None::<usize>));
         ctx.data_mut(|d| {
@@ -345,6 +386,11 @@ fn conflicting_commands_for(app: &FilmcraftApp, command: fn(usize) -> Option<(&'
             if own_command == binding.command {
                 return None;
             }
+            // These defaults intentionally reuse mouse gestures on separate slider surfaces.
+            // Only user-rebound gestures should be reported as shortcut conflicts.
+            if is_builtin_slider_gesture(&binding.command, &binding.keys) && are_separate_slider_surfaces(own_command, &binding.command) {
+                return None;
+            }
             let matches = if let Some(chord) = &chord {
                 filmcraft_engine::shortcuts::Chord::parse(&binding.keys).ok().is_some_and(|other| other.effective(platform) == chord.effective(platform))
             } else {
@@ -363,6 +409,23 @@ fn conflicting_commands_for(app: &FilmcraftApp, command: fn(usize) -> Option<(&'
         commands.dedup();
         commands
     }
+}
+
+fn is_builtin_slider_gesture(command: &str, keys: &str) -> bool {
+    let default = match command {
+        "timeline.sliderCenter" | "timeline.trackSliderMirror" => "Double Click",
+        "timeline.sliderExplode" => "Triple Click",
+        "timeline.sliderAlternate" | "timeline.trackSliderAlternate" => "Shift+Drag",
+        "timeline.trackSliderExplode" => "Shift+Double Click",
+        _ => return false,
+    };
+    normalize_slider_gesture(keys) == normalize_slider_gesture(default)
+}
+
+fn are_separate_slider_surfaces(first: &str, second: &str) -> bool {
+    let first_is_track = first.starts_with("timeline.trackSlider");
+    let second_is_track = second.starts_with("timeline.trackSlider");
+    first_is_track != second_is_track
 }
 
 // The flyout rows share their capture and popup state in one drawing pass.
@@ -520,6 +583,7 @@ pub fn hover_flyout(
                     } else {
                         bound.clone()
                     };
+                    let conflict_text = if bound.is_empty() { default } else { bound.as_str() };
                     let a_galley = ui.painter().layout_no_wrap(shown.clone(), Tokens::ui(11.5), egui::Color32::WHITE);
                     let gap = 6.0;
                     let box_w = a_galley.size().x.max(52.0) + 14.0;
@@ -535,6 +599,9 @@ pub fn hover_flyout(
                     } else {
                         other.as_str()
                     };
+                    let other_conflict_text = secondary_slot.map_or(other.as_str(), |other_slot| {
+                        if other.is_empty() { (profile.command)(other_slot).map_or("", |(_, default)| default) } else { other.as_str() }
+                    });
                     let other_w = (ui.painter().layout_no_wrap(other_text.to_owned(), Tokens::ui(11.0), Color32::WHITE).size().x + 14.0).max(36.0);
                     let group_w = n_galley.size().x + gap + box_w + if second { 12.0 + other_w } else { 0.0 };
                     let ix0 = irow.center().x - group_w / 2.0;
@@ -585,15 +652,15 @@ pub fn hover_flyout(
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, other_text, Tokens::ui(11.0), Color32::WHITE);
                     }
                     for (warn_slot, warn_text, warn_rect, warn_id) in
-                        std::iter::once((slot, shown.as_str(), ibox, format!("conflict{idx}"))).chain(second.then_some((
+                        std::iter::once((slot, conflict_text, ibox, format!("conflict{idx}"))).chain(second.then_some((
                             11,
-                            other_text,
+                            other_conflict_text,
                             Rect::from_min_size(pos2(ibox.max.x + 12.0, ibox.min.y), vec2(other_w, 20.0)),
                             "sequenceConflict".to_owned(),
                         )))
                     {
                         let conflicts = conflicting_commands_for(app, profile.command, warn_slot, warn_text);
-                        if listening != Some(warn_slot) && !conflicts.is_empty() {
+                        if !conflicts.is_empty() {
                             let center = warn_rect.right() + if second && warn_slot == slot { 6.0 } else { 8.0 };
                             let warning =
                                 Rect::from_center_size(pos2(center, warn_rect.center().y), vec2(if second && warn_slot == slot { 10.0 } else { 12.0 }, 16.0));
@@ -801,7 +868,7 @@ fn set_slider_binding_for(app: &mut FilmcraftApp, profile: SliderControlProfile,
     let result = if value.is_empty() || value == "Unbound" {
         app.session.shortcuts.clear(command, None, None).map(|_| ())
     } else if filmcraft_engine::shortcuts::Chord::parse(value).is_err() {
-        app.session.shortcuts.set_gesture(command, value)
+        app.session.execute("shortcuts.setGesture", serde_json::json!({"command": command, "gesture": value})).map(|_| ()).map_err(|error| error.to_string())
     } else {
         app.session.shortcuts.set(command, value, None, false, true).map(|_| ())
     };
@@ -813,7 +880,7 @@ fn set_slider_binding_for(app: &mut FilmcraftApp, profile: SliderControlProfile,
 
 pub fn reset_slider_binding_for(app: &mut FilmcraftApp, profile: SliderControlProfile, slot: usize) {
     let Some((command, _)) = (profile.command)(slot) else { return };
-    if let Err(error) = app.session.shortcuts.reset_command_to_default(command) {
+    if let Err(error) = app.session.execute("shortcuts.resetCommandToDefault", serde_json::json!({"command": command})).map_err(|error| error.to_string()) {
         app.ui.status = error;
     }
     refresh_slider_binding_for(app, profile, slot);
@@ -922,7 +989,15 @@ pub fn route_slider_shortcut_with_track(
     };
     let Some(text) = key_text.or(combo) else { return };
     let mut events = ctx.input(|i| i.events.clone());
-    route_slider_text_with_track(app, ctx, &mut events, &text, ctx.pointer_hover_pos(), true, track_available, route_track);
+    route_slider_text_with_track(
+        app,
+        ctx,
+        &mut events,
+        &text,
+        ctx.pointer_hover_pos(),
+        true,
+        TrackShortcutHandlers { available: track_available, route: route_track },
+    );
     ctx.input_mut(|i| i.events = events);
 }
 
@@ -941,7 +1016,7 @@ pub fn route_forwarded_slider_shortcut_with_track(
         return;
     }
     let Some(text) = chord_and_button(events, modifiers) else { return };
-    route_slider_text_with_track(app, ctx, events, &text, None, false, track_available, route_track);
+    route_slider_text_with_track(app, ctx, events, &text, None, false, TrackShortcutHandlers { available: track_available, route: route_track });
 }
 
 pub fn route_slider_text_with_track(
@@ -951,8 +1026,7 @@ pub fn route_slider_text_with_track(
     text: &str,
     pointer: Option<Pos2>,
     require_pointer: bool,
-    track_shortcuts_available: TrackShortcutAvailability,
-    route_track: TrackShortcutRouter,
+    track_shortcuts: TrackShortcutHandlers,
 ) {
     if text.ends_with("Click") || text.ends_with("Scroll") {
         return;
@@ -962,7 +1036,7 @@ pub fn route_slider_text_with_track(
     let over_zoom = !require_pointer
         || pointer.is_some_and(|p| ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("timeline-zoom-slider-rect"))).is_some_and(|r| r.contains(p)));
     let zoom_available = has_sequence && !s.zoom_bar_hidden && over_zoom;
-    let track_available = has_sequence && track_shortcuts_available(app, ctx, pointer, require_pointer);
+    let track_available = has_sequence && (track_shortcuts.available)(app, ctx, pointer, require_pointer);
     let zoom = [&s.control_center_on_playhead, &s.control_explode_slider, &s.control_alternate_drag_speed, &s.control_settings];
     let zoom_match = if zoom_available {
         zoom.iter().enumerate().find(|(i, b)| *i != 2 && !b.is_empty() && b.as_str() == text).map(|(i, _)| (zoom_trigger_key(), i))
@@ -978,7 +1052,10 @@ pub fn route_slider_text_with_track(
                 0 | 2 => zoom_available || track_available,
                 _ => zoom_available,
             };
-            owner_available && !b.is_empty() && b.as_str() == text
+            let normalized = b.replace(' ', "");
+            let default_track_rows = *i == 2 && (normalized.eq_ignore_ascii_case("Ctrl+Scroll") || normalized.eq_ignore_ascii_case("Cmd+Scroll"));
+            let default_track_height = *i == 0 && normalized.eq_ignore_ascii_case("Shift+Scroll") && app.session.prefs.timeline.mouse_scrolling == "vertical";
+            owner_available && !b.is_empty() && !default_track_rows && !default_track_height && b.as_str() == text
         })
         .map(|(i, _)| (zoom_trigger_key(), i + 4));
     // Alternate Drag Speed is a held chord, not a shortcut action. Swallow its key only while
@@ -1008,11 +1085,16 @@ pub fn route_slider_text_with_track(
         ctx.input_mut(|i| i.events = events.to_vec());
         return;
     }
-    route_track(app, ctx, events, text, pointer, require_pointer);
+    (track_shortcuts.route)(app, ctx, events, text, pointer, require_pointer);
 }
 
 pub type TrackShortcutAvailability = fn(&FilmcraftApp, &egui::Context, Option<Pos2>, bool) -> bool;
 pub type TrackShortcutRouter = fn(&FilmcraftApp, &egui::Context, &mut Vec<egui::Event>, &str, Option<Pos2>, bool);
+#[derive(Clone, Copy)]
+pub struct TrackShortcutHandlers {
+    pub available: TrackShortcutAvailability,
+    pub route: TrackShortcutRouter,
+}
 pub type TrackAlternateDragOwner = fn(&FilmcraftApp, &str) -> bool;
 
 #[cfg(test)]
@@ -1195,6 +1277,27 @@ mod slider_clipboard_shortcut_tests {
     }
 
     #[test]
+    fn middle_double_click_is_recognized_by_the_saved_gesture_path() {
+        use egui::{Event, PointerButton, RawInput, Rect, Sense, pos2, vec2};
+
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        let point = rect.center();
+        let mut captured = None;
+        for (index, pressed) in [true, false, true, false].into_iter().enumerate() {
+            let events =
+                vec![Event::PointerMoved(point), Event::PointerButton { pos: point, button: PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE }];
+            let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), time: Some(1.0 + index as f64 * 0.1), events, ..Default::default() }, |ui| {
+                let response = ui.interact(rect, egui::Id::unique("gesture-test"), Sense::click());
+                captured = super::gesture(&response, ui);
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(captured.as_deref(), Some("Middle Double Click"));
+        assert!(super::matches_gesture("Middle Double Click", "Double Click", captured.as_deref()));
+    }
+
+    #[test]
     fn modifier_only_controls_chord_is_saved_on_release_and_fires_when_pressed() {
         use egui::{Event, Key, Modifiers, RawInput};
 
@@ -1247,14 +1350,14 @@ mod slider_clipboard_shortcut_tests {
     }
 
     #[test]
-    fn click_gesture_conflicts_include_existing_defaults_and_fast_scroll() {
+    fn click_gesture_conflicts_include_same_and_other_slider_surfaces() {
         let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
         super::set_slider_binding(&mut app, false, 1, "Double Click");
         assert!(super::binding_conflicts(&app, false, 1, "Double Click"), "Explode must warn on Center's default Double Click");
 
-        super::set_slider_binding(&mut app, true, 0, "Double Click");
-        assert!(super::binding_conflicts(&app, true, 0, "Double Click"), "the changed track binding must warn on Center's Double Click");
-        assert!(super::binding_conflicts(&app, false, 0, "Double Click"), "Center must also warn on the changed track binding");
+        super::set_slider_binding(&mut app, false, 1, "Triple Click");
+        super::set_slider_binding(&mut app, true, 0, "Triple Click");
+        assert!(!super::binding_conflicts(&app, true, 0, "Triple Click"), "track Mirror's built-in gesture is scoped to its own slider surface");
 
         super::reset_slider_binding(&mut app, false, 1);
         super::set_slider_binding(&mut app, false, 5, "Triple Click");
@@ -1263,7 +1366,16 @@ mod slider_clipboard_shortcut_tests {
     }
 
     #[test]
-    fn rendered_conflict_warnings_appear_on_both_gesture_rows() {
+    fn built_in_gestures_shared_between_slider_surfaces_are_not_conflicts() {
+        let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        assert!(!super::binding_conflicts(&app, false, 0, "Double Click"), "Center on Playhead and Mirror act on separate sliders");
+        assert!(!super::binding_conflicts(&app, false, 2, "Shift + Drag"), "the zoom and track sliders have separate alternate-drag gestures");
+        assert!(!super::binding_conflicts(&app, true, 0, "Double Click"), "Mirror and Center on Playhead act on separate sliders");
+        assert!(!super::binding_conflicts(&app, true, 2, "Shift + Drag"), "the track and zoom sliders have separate alternate-drag gestures");
+    }
+
+    #[test]
+    fn rendered_conflict_warnings_appear_on_both_gesture_rows_during_capture() {
         use egui::{RawInput, Rect, pos2, vec2};
 
         let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
@@ -1275,6 +1387,12 @@ mod slider_clipboard_shortcut_tests {
         output.textures_delta.clear();
         let row = app.auto.elements.iter().find(|element| element.id == "timeline.zoomBar.settings.controls").expect("Controls row").rect;
         let pointer = pos2(row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        ctx.data_mut(|data| {
+            data.insert_temp(super::controls_listen_key(), Some(1usize));
+            data.insert_temp(super::controls_listen_track_key(), false);
+            data.insert_temp(super::controls_listen_document_epoch_key(), app.session.document_epoch);
+            data.insert_temp(egui::Id::unique("tl-controls-last-input"), 0.1f64);
+        });
         let mut output = ctx.run_ui(
             RawInput { screen_rect: Some(screen_rect), time: Some(0.1), events: vec![egui::Event::PointerMoved(pointer)], ..Default::default() },
             |ui| super::zoombar_settings_popup(&mut app, ui),
@@ -1289,6 +1407,188 @@ mod slider_clipboard_shortcut_tests {
                 app.auto.elements.iter().map(|element| element.id.as_str()).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn built_in_cross_surface_gestures_render_without_conflict_icons_in_both_menus() {
+        use egui::{RawInput, Rect, pos2, vec2};
+
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0));
+
+        app.tl.zoombar_settings_pos = Some(pos2(16.0, 16.0));
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen_rect), ..Default::default() }, |ui| super::zoombar_settings_popup(&mut app, ui));
+        output.textures_delta.clear();
+        let row = app.auto.elements.iter().find(|element| element.id == "timeline.zoomBar.settings.controls").expect("zoom Controls row").rect;
+        let pointer = pos2(row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(screen_rect), time: Some(0.1), events: vec![egui::Event::PointerMoved(pointer)], ..Default::default() },
+            |ui| super::zoombar_settings_popup(&mut app, ui),
+        );
+        output.textures_delta.clear();
+        for index in [0, 2] {
+            let warning = format!("timeline.zoomBar.settings.controlsFlyout.conflict{index}");
+            assert!(!app.auto.elements.iter().any(|element| element.id == warning), "built-in zoom gestures should not render {warning}");
+        }
+
+        app.tl.zoombar_settings_pos = None;
+        app.tl.track_slider_settings_pos = Some(pos2(16.0, 16.0));
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen_rect), time: Some(0.2), ..Default::default() }, |ui| {
+            super::super::track_sliders::track_slider_settings_popup(&mut app, ui)
+        });
+        output.textures_delta.clear();
+        let row = app.auto.elements.iter().find(|element| element.id == "timeline.trackSlider.settings.controls").expect("track Controls row").rect;
+        let pointer = pos2(row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(screen_rect), time: Some(0.3), events: vec![egui::Event::PointerMoved(pointer)], ..Default::default() },
+            |ui| super::super::track_sliders::track_slider_settings_popup(&mut app, ui),
+        );
+        output.textures_delta.clear();
+        for index in [0, 2] {
+            let warning = format!("timeline.trackSlider.settings.controlsFlyout.conflict{index}");
+            assert!(!app.auto.elements.iter().any(|element| element.id == warning), "built-in track gestures should not render {warning}");
+        }
+    }
+
+    #[test]
+    fn zoom_timeline_triple_click_marks_both_controls_rows() {
+        use egui::{Event, PointerButton, RawInput, Rect, pos2, vec2};
+
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.tl.zoombar_settings_pos = Some(pos2(16.0, 16.0));
+        let ctx = egui::Context::default();
+        let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0));
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen_rect), ..Default::default() }, |ui| super::zoombar_settings_popup(&mut app, ui));
+        output.textures_delta.clear();
+        let controls = app.auto.elements.iter().find(|element| element.id == "timeline.zoomBar.settings.controls").expect("Controls menu").rect;
+        let controls_pointer = pos2(controls[0] + controls[2] / 2.0, controls[1] + controls[3] / 2.0);
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(screen_rect), time: Some(0.1), events: vec![Event::PointerMoved(controls_pointer)], ..Default::default() },
+            |ui| super::zoombar_settings_popup(&mut app, ui),
+        );
+        output.textures_delta.clear();
+        let zoom_timeline = app
+            .auto
+            .elements
+            .iter()
+            .find(|element| element.id == "timeline.zoomBar.settings.controlsFlyout.box4")
+            .expect("Zoom Timeline control in the open Controls flyout")
+            .rect;
+        let zoom_pointer = pos2(zoom_timeline[0] + zoom_timeline[2] / 2.0, zoom_timeline[1] + zoom_timeline[3] / 2.0);
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(screen_rect), time: Some(0.15), events: vec![Event::PointerMoved(zoom_pointer)], ..Default::default() },
+            |ui| super::zoombar_settings_popup(&mut app, ui),
+        );
+        output.textures_delta.clear();
+        assert!(app.auto.elements.iter().any(|element| element.id == "timeline.zoomBar.settings.controlsFlyout.box4"));
+
+        // Open Controls, select Zoom Timeline's capture row, and send the three real pointer
+        // presses that the capture handler turns into its displayed gesture. The binding is not
+        // assigned directly, so the warning assertion exercises the capture-to-render path.
+        ctx.data_mut(|data| {
+            data.insert_temp(super::controls_listen_key(), Some(7usize));
+            data.insert_temp(super::controls_listen_track_key(), false);
+            data.insert_temp(super::controls_listen_document_epoch_key(), app.session.document_epoch);
+            data.insert_temp(egui::Id::unique("tl-controls-last-input"), 0.15f64);
+        });
+        let mut events = vec![Event::PointerMoved(zoom_pointer)];
+        for _ in 0..3 {
+            events.push(Event::PointerButton { pos: zoom_pointer, button: PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            events.push(Event::PointerButton { pos: zoom_pointer, button: PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        }
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen_rect), time: Some(0.3), events, ..Default::default() }, |ui| {
+            super::capture_controls_for_profile(&mut app, ui.ctx(), super::zoom_controls_profile());
+            super::zoombar_settings_popup(&mut app, ui);
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(app.session.shortcuts.primary("timeline.zoomScroll").as_deref(), Some("Triple Click"));
+        for index in [1, 4] {
+            let warning = format!("timeline.zoomBar.settings.controlsFlyout.conflict{index}");
+            assert!(
+                app.auto.elements.iter().any(|element| element.id == warning),
+                "Zoom Timeline's Triple Click conflict must mark both its row and Explode Slider: {warning}"
+            );
+        }
+    }
+
+    #[test]
+    fn rendered_track_conflicts_warn_on_the_default_and_changed_gesture_rows_during_capture() {
+        use egui::{RawInput, Rect, pos2, vec2};
+
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        super::set_slider_binding(&mut app, true, 1, "Double Click");
+        app.tl.track_slider_settings_pos = Some(pos2(16.0, 16.0));
+        let ctx = egui::Context::default();
+        let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0));
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen_rect), ..Default::default() }, |ui| {
+            super::super::track_sliders::track_slider_settings_popup(&mut app, ui)
+        });
+        output.textures_delta.clear();
+        let row = app.auto.elements.iter().find(|element| element.id == "timeline.trackSlider.settings.controls").expect("Controls row").rect;
+        let pointer = pos2(row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        ctx.data_mut(|data| {
+            data.insert_temp(super::controls_listen_key(), Some(1usize));
+            data.insert_temp(super::controls_listen_track_key(), true);
+            data.insert_temp(super::controls_listen_document_epoch_key(), app.session.document_epoch);
+            data.insert_temp(egui::Id::unique("tl-controls-last-input"), 0.1f64);
+        });
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(screen_rect), time: Some(0.1), events: vec![egui::Event::PointerMoved(pointer)], ..Default::default() },
+            |ui| super::super::track_sliders::track_slider_settings_popup(&mut app, ui),
+        );
+        output.textures_delta.clear();
+
+        for index in 0..=1 {
+            let warning_id = format!("timeline.trackSlider.settings.controlsFlyout.conflict{index}");
+            assert!(
+                app.auto.elements.iter().any(|element| element.id == warning_id),
+                "both sides of the intentional same-surface conflict must warn: {warning_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn controls_capture_escape_and_idle_timeout_unbind_the_active_shortcut() {
+        use egui::{Event, Key, RawInput};
+
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        super::set_slider_binding(&mut app, false, 0, "Ctrl + K");
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(super::controls_listen_key(), Some(0usize));
+            data.insert_temp(egui::Id::unique("tl-controls-last-input"), 1.0f64);
+        });
+        let escape = Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Default::default() };
+        crate::framework::note_escape(&ctx, std::slice::from_ref(&escape));
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0))), time: Some(1.1), ..Default::default() },
+            |ui| super::capture_controls_for_profile(&mut app, ui.ctx(), super::zoom_controls_profile()),
+        );
+        output.textures_delta.clear();
+        assert_eq!(app.session.shortcuts.primary("timeline.sliderCenter"), None, "Escape unbinds even when the runtime routed the key away from egui");
+
+        super::set_slider_binding(&mut app, false, 0, "Ctrl + K");
+        ctx.data_mut(|data| {
+            data.insert_temp(super::controls_listen_key(), Some(0usize));
+            data.insert_temp(egui::Id::unique("tl-controls-last-input"), 2.0f64);
+        });
+        let mut output = ctx.run_ui(RawInput { time: Some(5.1), ..Default::default() }, |ui| {
+            super::capture_controls_for_profile(&mut app, ui.ctx(), super::zoom_controls_profile())
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.session.shortcuts.primary("timeline.sliderCenter"), None, "three idle seconds unbind the active shortcut");
+    }
+
+    #[test]
+    fn shift_drag_requests_a_runtime_hidden_cursor_without_a_custom_bitmap() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| super::super::hide_slider_cursor(ui.ctx()));
+        assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::None, "the runtime hides the system pointer");
+        assert!(output.platform_output.cursor_image.is_none(), "the hidden cursor does not depend on a native custom bitmap");
+        output.textures_delta.clear();
     }
 
     #[test]
@@ -1484,11 +1784,11 @@ mod slider_clipboard_shortcut_tests {
         let before = app.session.view_epoch;
         let ctx = egui::Context::default();
         let key = egui::Id::unique("tl-zoombar-view-pending");
-        ctx.data_mut(|d| d.insert_temp(key, true));
+        ctx.data_mut(|data| data.insert_temp(key, app.session.document_epoch));
         let mut output = ctx.run_ui(Default::default(), |ui| super::flush_pending_zoombar_view_change(&mut app, ui.ctx()));
         output.textures_delta.clear();
         assert_eq!(app.session.view_epoch, before + 1);
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(key)), None);
+        assert_eq!(ctx.data(|data| data.get_temp::<u64>(key)), None);
     }
 
     #[test]
@@ -1554,14 +1854,22 @@ mod slider_clipboard_shortcut_tests {
 }
 
 pub fn gesture(response: &egui::Response, ui: &egui::Ui) -> Option<String> {
-    let name = if response.triple_clicked() {
+    let name = if response.triple_clicked_by(egui::PointerButton::Primary) {
         "Triple Click"
-    } else if response.double_clicked() {
+    } else if response.double_clicked_by(egui::PointerButton::Primary) {
         "Double Click"
-    } else if response.clicked() {
+    } else if response.clicked_by(egui::PointerButton::Primary) {
         "Left Click"
+    } else if response.triple_clicked_by(egui::PointerButton::Secondary) {
+        "Right Triple Click"
+    } else if response.double_clicked_by(egui::PointerButton::Secondary) {
+        "Right Double Click"
     } else if response.clicked_by(egui::PointerButton::Secondary) {
         "Right Click"
+    } else if response.triple_clicked_by(egui::PointerButton::Middle) {
+        "Middle Triple Click"
+    } else if response.double_clicked_by(egui::PointerButton::Middle) {
+        "Middle Double Click"
     } else if response.clicked_by(egui::PointerButton::Middle) {
         "Middle Click"
     } else {

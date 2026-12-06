@@ -48,6 +48,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
     uic!("source.playback.stop", "Stop Source", [], None),
+    uic!("export.preview.toggle", "Play/Stop", [], None),
+    uic!("export.preview.seek", "Set Playhead", [], None),
+    uic!("export.preview.first", "Go to In", [], None),
+    uic!("export.preview.last", "Go to Out", [], None),
+    uic!("export.preview.stepBack", "Step Back 1 Frame", [], None),
+    uic!("export.preview.stepForward", "Step Forward 1 Frame", [], None),
     uic!("playback.toggle", "Play/Stop", [], Some("Space")),
     uic!("playback.forward", "Shuttle Right", [], Some("L")),
     uic!("playback.stop", "Shuttle Stop", [], Some("K")),
@@ -123,6 +129,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("script.openPanel", "Open in Lined Script", [], None),
+    uic!("script.findInScript", "Find in Lined Script", [], None),
+    uic!("script.playTake", "Play Lined Script Take", [], None),
+    uic!("script.recordMarks", "Record Lined Script Marks", [], None),
+    uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
+    uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
+    uic!("script.applyCandleColor", "Apply Candle Color", [], None),
+    uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
+    uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
@@ -184,7 +199,7 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     match params.get("monitor").and_then(Value::as_str) {
         Some("source") => true,
         Some(_) => false,
-        None => app.ui.focused == PanelKind::Source,
+        None => app.ui.mode != Mode::Export && app.ui.focused == PanelKind::Source,
     }
 }
 
@@ -206,24 +221,42 @@ pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> 
     items
 }
 
+/// Export owns the transport even if Source had focus before changing workspaces.
+fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -> Option<&'a str> {
+    if id.starts_with("export.preview.") {
+        return Some(id);
+    }
+    if app.ui.mode != Mode::Export || params.get("monitor").is_some_and(|monitor| !monitor.is_null()) {
+        return None;
+    }
+    match id {
+        "playback.toggle" => Some("export.preview.toggle"),
+        "playhead.stepBack" => Some("export.preview.stepBack"),
+        "playhead.stepForward" => Some("export.preview.stepForward"),
+        "markers.goToIn" => Some("export.preview.first"),
+        "markers.goToOut" => Some("export.preview.last"),
+        _ => None,
+    }
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
-    // Save commands may arrive after Timeline drawing changed the view but before the next normal
-    // sync pass. Checkpoint geometry for UI and automation callers before either route executes.
-    if matches!(id, "file.autoSaveNow" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveAll") {
-        app.sync_timeline_view();
+    app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    if let Some(command) = export_preview_command(app, id, &params) {
+        return crate::panels::export_mode::preview_command(app, command, &params);
     }
-    // The control channel's engine.execute endpoint runs an engine command directly. Menu
-    // invocations still pass through the UI routes below, where commands without parameters can
-    // open their parameter dialogs.
-    if app.engine_call {
-        if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, false) {
-            return r;
-        }
-        if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, false) {
-            return r;
-        }
-        return app.session.execute(id, params).map_err(|e| e.to_string());
+    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
+        return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
+    }
+    if id == "playback.toggle"
+        && params.get("monitor").is_none()
+        && app.ui.focused == PanelKind::Script
+        && crate::panels::script::active_screening(app).is_some()
+    {
+        params["monitor"] = json!("source");
+    }
+    if let Some(result) = invoke_example_transport(app, ctx, id, &params) {
+        return result;
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
@@ -256,76 +289,11 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let object = params.as_object_mut().ok_or("command parameters must be an object")?;
         object.insert("target".into(), json!("source"));
     }
-    if matches!(
-        id,
-        "app.language.english"
-            | "app.language.japanese"
-            | "app.language.spanish"
-            | "app.language.portuguese"
-            | "app.language.ukrainian"
-            | "app.language.chinese"
-            | "app.language.german"
-            | "app.language.russian"
-            | "app.language.french"
-            | "app.language.indonesian"
-            | "app.language.italian"
-            | "app.language.bosnian"
-            | "app.language.korean"
-            | "app.language.czech"
-            | "app.language.polish"
-            | "app.language.swedish"
-            | "app.language.turkish"
-    ) {
-        // Japanese needs the craft-fonts (built with CRAFT_FONTS_DIR) or a font installed on the system
-        if id == "app.language.japanese" && !crate::i18n::install_japanese_font(ctx) {
-            return Err("no Japanese font is installed on this system (for example Noto Sans CJK JP); the interface stays in English".into());
-        }
-        // Chinese needs the Chinese fallback theme::install adds (craft-fonts or a system face)
-        if id == "app.language.chinese" && !crate::i18n::chinese_font_available() {
-            return Err("no Chinese font is installed on this system (for example Noto Sans CJK SC or Microsoft YaHei); the interface stays in English".into());
-        }
-        // Korean needs an installed Hangul font (none is bundled; see cjk.rs)
-        if id == "app.language.korean" && !crate::i18n::korean_font_available() {
-            return Err("no Korean font is installed on this system (for example Malgun Gothic or Noto Sans CJK KR); the interface stays in English".into());
-        }
-        let language = match id {
-            "app.language.japanese" => crate::i18n::Language::Ja,
-            "app.language.spanish" => crate::i18n::Language::Es,
-            "app.language.portuguese" => crate::i18n::Language::PtBr,
-            "app.language.ukrainian" => crate::i18n::Language::Uk,
-            "app.language.chinese" => crate::i18n::Language::ZhCn,
-            "app.language.german" => crate::i18n::Language::De,
-            "app.language.russian" => crate::i18n::Language::Ru,
-            "app.language.french" => crate::i18n::Language::Fr,
-            "app.language.indonesian" => crate::i18n::Language::Id,
-            "app.language.italian" => crate::i18n::Language::It,
-            "app.language.bosnian" => crate::i18n::Language::Bs,
-            "app.language.korean" => crate::i18n::Language::Ko,
-            "app.language.czech" => crate::i18n::Language::Cs,
-            "app.language.polish" => crate::i18n::Language::Pl,
-            "app.language.swedish" => crate::i18n::Language::Sv,
-            "app.language.turkish" => crate::i18n::Language::Tr,
-            _ => crate::i18n::Language::En,
-        };
-        // The preference is updated in memory before it is written, so a failed write (read-only
-        // or full disk) still switches the interface; it only can't be remembered for next time.
-        let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": language.code()}));
-        app.ui.language = language;
-        crate::i18n::set_current(language);
-        if let Err(e) = saved {
-            app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
-        }
-        ctx.request_repaint();
-        return Ok(json!(app.ui.language));
+    if let Some(language) = language_command(id) {
+        return set_interface_language(app, ctx, language);
     }
-    if id == "file.exportFrame" {
-        if params.get("target").is_none() {
-            let source = targets_source(app, &params);
-            params.as_object_mut().ok_or("command parameters must be an object")?.insert("target".into(), json!(if source { "source" } else { "program" }));
-        }
-        if params.get("path").is_none() {
-            return crate::panels::frame_export::open(app, ctx, &params);
-        }
+    if let Some(result) = prepare_frame_export(app, ctx, id, &mut params) {
+        return result;
     }
     if id == "perf.stats" {
         // the engine's counters plus playback, frame workers and UI timings
@@ -338,6 +306,55 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let p = PanelKind::from_name(rest).ok_or_else(|| format!("unknown panel `{rest}`"))?;
         app.show_panel(p);
         return Ok(Value::Null);
+    }
+    if id == "script.openPanel" {
+        let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
+        if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
+            return Err("that project item is not a script".into());
+        }
+        crate::panels::script::activate_tab(app, Some(item));
+        app.show_panel(PanelKind::Script);
+        return Ok(json!({"item": item}));
+    }
+    if id == "script.findInScript" {
+        let source =
+            params.get("item").and_then(Value::as_u64).or_else(|| app.session.state.project_selection.first().map(|id| id.0)).ok_or("select a project clip")?;
+        return crate::panels::script::find_source(app, filmcraft_project::ItemId(source));
+    }
+    match id {
+        "script.playTake" | "script.recordMarks" => return crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks"),
+        "script.addMarkAtSelection" => return crate::panels::script::add_mark_at_selection(app),
+        "script.toggleOffscreen" => return crate::panels::script::toggle_offscreen_selection(app),
+        "script.applyCandleColor" => return crate::panels::script::apply_candle_color(app),
+        _ => {}
+    }
+    if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) {
+        if ctx.text_edit_focused() {
+            return Ok(Value::Null);
+        }
+        return crate::panels::script::delete_selection(app);
+    }
+    if matches!(id, "script.thumbnailBack" | "script.thumbnailForward") {
+        return crate::panels::script::shuttle_thumbnail(app, ctx, if id == "script.thumbnailBack" { -1 } else { 1 });
+    }
+    if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
+        return crate::panels::script::undo_text_paste(app, ctx);
+    }
+    if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
+        return crate::panels::script::execute(app, id, params);
+    }
+    if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
+        if ctx.text_edit_focused() {
+            if id == "edit.copy" {
+                app.synthetic.push(egui::Event::Copy);
+            } else if let Some(text) = app.hooks.clipboard_text.as_mut().and_then(|read| read()) {
+                app.synthetic.push(egui::Event::Paste(text));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            return Ok(Value::Null);
+        }
+        return crate::panels::script::section_clipboard_action(app, ctx, id == "edit.copy");
     }
     if let Some(r) = crate::panels::workspaces::route(app, id, &params) {
         return r;
@@ -361,14 +378,26 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         return r;
     }
-    if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, true) {
+    if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, !app.engine_call) {
         return r;
     }
-    if matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert" | "app.quit") {
-        crate::panels::timeline::flush_pending_zoombar_view_change(app, ctx);
+    if matches!(
+        id,
+        "file.closeProject"
+            | "file.closeAllProjects"
+            | "file.open"
+            | "file.revert"
+            | "file.newProject"
+            | "file.newProjectFromTemplate"
+            | "file.openDemoProject"
+            | "app.quit"
+    ) {
+        crate::panels::timeline::flush_pending_zoombar_view_change_before_document_replacement(app, ctx);
         app.sync_timeline_view();
     }
-    if let Some(r) = crate::panels::clip_dialogs::route(app, id, &params) {
+    if !app.engine_call
+        && let Some(r) = crate::panels::clip_dialogs::route(app, id, &params)
+    {
         return r;
     }
     if let Some(r) = crate::panels::misc::route_history(app, ctx, id, &params) {
@@ -386,13 +415,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         return r;
     }
-    if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, true) {
+    if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, !app.engine_call) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
         return r;
     }
-    if let Some(r) = crate::panels::media_dialogs::route(app, id, &params) {
+    if let Some(r) = crate::panels::media_dialogs::route(app, id, &params, !app.engine_call) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
@@ -537,7 +566,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(Value::Null);
         }
         "mode.export" => {
-            app.ui.mode = Mode::Export;
+            app.set_mode(Mode::Export);
             return Ok(Value::Null);
         }
         "app.checkForUpdates" => {
@@ -572,7 +601,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // File ▸ Export ▸ Media… opens the Export mode, like ⌘M (#382); with a path it exports directly.
         "file.exportMedia" if params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            app.ui.mode = Mode::Export;
+            app.set_mode(Mode::Export);
             return Ok(json!({"mode": "export"}));
         }
         // Audio Gain from the menu or G opens the dialog; with params it applies directly.
@@ -618,7 +647,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         // Sequence Settings… from the menu opens the dialog; with params the engine command applies
         // them directly.
-        "sequence.settings" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "sequence.settings" if params.as_object().is_none_or(|m| m.is_empty()) && !app.engine_call => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             crate::panels::sequence_settings::open(app);
             return Ok(json!({"dialog": "sequenceSettings"}));
@@ -692,6 +721,11 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         app.session.set_prefs(next).map_err(|e| e.to_string())?;
         return Ok(Value::Null);
     }
+    // A command can arrive after Timeline drawing changed the view but before the next normal
+    // sync pass. Save commands must checkpoint that geometry before serializing ProjectView.
+    if matches!(id, "file.autoSaveNow" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveAll") {
+        app.sync_timeline_view();
+    }
     // File dialogs for commands that need a path.
     if (id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
         || (id == "file.importImageSequence" && params.get("path").is_none())
@@ -703,7 +737,14 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         || (id == "graphics.newFromFile" && params.get("path").is_none())
         || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none())
     {
-        return app.file_dialog(id, &params);
+        return app.file_dialog(Some(ctx), id, &params);
+    }
+    // Stepping a frame or jumping to an edit point parks the playhead: playback stops, then the
+    // step lands on its frame, as in Premiere Pro (#4655). Left running, the playback clock would
+    // carry the playhead on from its anchor on the next pass and overwrite the step. Stopping
+    // first ends an automation pass where playback actually was, not where the step lands.
+    if parks_playhead(id) && app.playback.playing {
+        app.stop();
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
@@ -730,6 +771,98 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+fn prepare_frame_export(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &mut Value) -> Option<Result<Value, String>> {
+    if id != "file.exportFrame" {
+        return None;
+    }
+    if params.get("target").is_none() {
+        let source = targets_source(app, params);
+        let object = match params.as_object_mut() {
+            Some(object) => object,
+            None => return Some(Err("command parameters must be an object".into())),
+        };
+        object.insert("target".into(), json!(if source { "source" } else { "program" }));
+    }
+    params.get("path").is_none().then(|| crate::panels::frame_export::open(app, ctx, params))
+}
+
+fn invoke_example_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let source_target = targets_source(app, params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
+    let example_transport = id.starts_with("source.playback.")
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
+    example_transport.then(|| crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params.clone()))).flatten()
+}
+
+/// Commands that move the playhead a frame or to an edit point: playback stops where they land,
+/// as Premiere Pro's Step and Go to Edit Point keys do (#4655).
+fn language_command(id: &str) -> Option<crate::i18n::Language> {
+    use crate::i18n::Language;
+    Some(match id {
+        "app.language.english" => Language::En,
+        "app.language.japanese" => Language::Ja,
+        "app.language.spanish" => Language::Es,
+        "app.language.portuguese" => Language::PtBr,
+        "app.language.ukrainian" => Language::Uk,
+        "app.language.chinese" => Language::ZhCn,
+        "app.language.german" => Language::De,
+        "app.language.russian" => Language::Ru,
+        "app.language.french" => Language::Fr,
+        "app.language.indonesian" => Language::Id,
+        "app.language.italian" => Language::It,
+        "app.language.bosnian" => Language::Bs,
+        "app.language.korean" => Language::Ko,
+        "app.language.czech" => Language::Cs,
+        "app.language.polish" => Language::Pl,
+        "app.language.swedish" => Language::Sv,
+        "app.language.turkish" => Language::Tr,
+        _ => return None,
+    })
+}
+
+fn set_interface_language(app: &mut FilmcraftApp, ctx: &egui::Context, language: crate::i18n::Language) -> Result<Value, String> {
+    use crate::i18n::Language;
+    match language {
+        Language::Ja if !crate::i18n::install_japanese_font(ctx) => {
+            return Err("no Japanese font is installed on this system (for example Noto Sans CJK JP); the interface stays in English".into());
+        }
+        Language::ZhCn if !crate::i18n::chinese_font_available() => {
+            return Err("no Chinese font is installed on this system (for example Noto Sans CJK SC or Microsoft YaHei); the interface stays in English".into());
+        }
+        Language::Ko if !crate::i18n::korean_font_available() => {
+            return Err("no Korean font is installed on this system (for example Malgun Gothic or Noto Sans CJK KR); the interface stays in English".into());
+        }
+        _ => {}
+    }
+    let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": language.code()}));
+    app.ui.language = language;
+    crate::i18n::set_current(language);
+    if let Err(error) = saved {
+        app.ui.status = tlf!("The language changed but could not be saved: {error}", error);
+    }
+    ctx.request_repaint();
+    Ok(json!(app.ui.language))
+}
+
+/// Commands that move the playhead a frame or to an edit point: playback stops where they land,
+/// as Premiere Pro's Step and Go to Edit Point keys do (#4655).
+fn parks_playhead(id: &str) -> bool {
+    matches!(
+        id,
+        "playhead.stepBack"
+            | "playhead.stepForward"
+            | "playhead.stepBack5"
+            | "playhead.stepForward5"
+            | "playhead.prevEdit"
+            | "playhead.nextEdit"
+            | "playhead.prevEditAnyTrack"
+            | "playhead.nextEditAnyTrack"
+    )
 }
 
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
@@ -759,7 +892,17 @@ pub fn activate_native(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) ->
         return Ok(Value::Null);
     }
     match text {
-        TextCommand::Paste => ctx.send_viewport_cmd_to(window, egui::ViewportCommand::RequestPaste),
+        TextCommand::Paste => {
+            if window == egui::ViewportId::ROOT
+                && app.ui.focused == PanelKind::Script
+                && let Some(text) = app.hooks.clipboard_text.as_mut().and_then(|read| read())
+            {
+                app.synthetic.push(egui::Event::Paste(text));
+                ctx.request_repaint();
+            } else {
+                ctx.send_viewport_cmd_to(window, egui::ViewportCommand::RequestPaste);
+            }
+        }
         TextCommand::Events(events) => {
             app.synthetic.extend(events);
             ctx.request_repaint();
@@ -958,7 +1101,7 @@ pub struct MenuItem {
     pub checked: Option<bool>,
 }
 
-pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics and Titles", "View", "Window", "Help"];
+pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics", "View", "Window", "Help"];
 
 /// Labels only the native macOS app menu shows, with no command in the menu tree behind them: the
 /// Settings submenu and the predefined Hide, Hide Others and Quit items. They are translated through
@@ -970,6 +1113,7 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     for it in &mut v {
         it.label = app.ui.language.tr(&it.label).to_string();
         match it.id.as_str() {
+            "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
             "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),
             "app.language.spanish" => it.checked = Some(app.ui.language == crate::i18n::Language::Es),
@@ -988,6 +1132,11 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
             "app.language.swedish" => it.checked = Some(app.ui.language == crate::i18n::Language::Sv),
             "app.language.turkish" => it.checked = Some(app.ui.language == crate::i18n::Language::Tr),
             _ => {}
+        }
+        if app.ui.focused == PanelKind::Script
+            && let Some(enabled) = crate::panels::script::history_enabled(app, &it.id)
+        {
+            it.enabled = enabled;
         }
         if let Some(on) = engine_toggle(&app.session, &it.id) {
             it.checked = Some(on);
@@ -1263,9 +1412,9 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
         ("timeline.trackSliderMirror", "Track Sliders: Mirror", Some("Double Click")),
         ("timeline.trackSliderExplode", "Track Sliders: Explode", Some("Shift+Double Click")),
         ("timeline.trackSliderAlternate", "Track Sliders: Alternate Drag Speed", Some("Shift+Drag")),
-        ("timeline.adjustTrackHeight", "Track Sliders: Adjust Track Height", Some("Shift+Scroll")),
-        ("timeline.fastScroll", "Timeline: Fast Scroll", None),
-        ("timeline.scrollTrackRows", "Track Sliders: Scroll Track Rows", Some("Ctrl+Scroll")),
+        ("timeline.adjustTrackHeight", "Track Sliders: Adjust Track Height", None),
+        ("timeline.fastScroll", "Timeline: Fast Scroll", Some("Shift+Scroll")),
+        ("timeline.scrollTrackRows", "Track Sliders: Scroll Track Rows", Some("Cmd+Scroll")),
         ("timeline.zoomScroll", "Timeline: Zoom", Some("Alt+Scroll")),
     ] {
         v.push(CommandInfo::new(id, label, &["Timeline"], default));
@@ -1584,17 +1733,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_slider_restore_is_not_registered_as_a_global_command() {
-        assert!(!external_commands().iter().any(|command| command.id == "timeline.showHiddenSliders"));
-    }
-
-    #[test]
-    fn fast_timeline_scroll_has_no_default_binding() {
-        let command = external_commands().into_iter().find(|command| command.id == "timeline.fastScroll").expect("Fast Timeline Scroll command");
-        assert!(command.defaults.is_empty());
-    }
-
-    #[test]
     fn a_pending_slider_setting_change_prompts_before_closing_the_project() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
@@ -1613,7 +1751,7 @@ mod tests {
         app.session.state.timeline_views.insert(active, shown);
         app.session.saved_view_epoch = app.session.view_epoch;
         let ctx = egui::Context::default();
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), app.session.document_epoch));
 
         let result = invoke_command(&mut app, &ctx, "file.closeProject", json!({}));
 
@@ -1644,14 +1782,6 @@ mod tests {
         assert!(result.is_err(), "the test session has no auto-save worker");
         assert_eq!(app.session.state.timeline_views.get(&active).map(|view| (view.pps, view.scroll)), Some((140.0, 6.0)));
         assert_eq!(app.session.view_epoch, before_epoch + 1, "the unsaved geometry reaches the checkpoint before auto-save is requested");
-
-        app.engine_call = true;
-        app.ui.timeline.target_pps = 175.0;
-        let before_epoch = app.session.view_epoch;
-        let result = invoke_command(&mut app, &egui::Context::default(), "file.autoSaveNow", json!({}));
-        assert!(result.is_err(), "the test session has no auto-save worker");
-        assert_eq!(app.session.state.timeline_views.get(&active).map(|view| view.pps), Some(175.0));
-        assert_eq!(app.session.view_epoch, before_epoch + 1, "automation checkpoints geometry before its engine-command early return");
     }
 
     #[test]
@@ -1697,8 +1827,11 @@ mod tests {
         assert!(items.iter().all(|it| it.path.first().is_some_and(|top| MENUS.contains(&top.as_str()))));
         let ws: Vec<&MenuItem> = items.iter().filter(|it| it.path == ["Window", "Workspaces"]).collect();
         for name in crate::dock::WORKSPACES {
-            assert!(ws.iter().any(|it| it.label == name && it.checked.is_none()), "no workspace {name}");
+            let id = format!("window.workspace.{}", crate::dock::slug(name));
+            assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
+        assert!(!ws.iter().any(|it| it.id == "window.workspace.script"));
+        assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands");

@@ -179,7 +179,11 @@ fn close_commands_and_templates() {
     assert!(s.execute("file.closeAllProjects", json!({})).is_err(), "dirty: needs force");
     s.execute("file.closeAllProjects", json!({"force": true})).unwrap();
     assert!(s.project.items.is_empty());
+    s.saved_revision = s.revision;
+    s.saved_view_epoch = s.view_epoch;
+    assert!(!s.is_dirty(), "the template guard regression starts from a saved project");
     s.view_changed();
+    assert!(!s.is_dirty(), "a Timeline-only edit does not change the content revision");
     assert!(s.has_unsaved_changes());
     assert!(s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2"})).is_err());
     assert!(s.has_unsaved_changes(), "refused template replacement keeps the current view state");

@@ -52,6 +52,7 @@ pub mod relink;
 pub mod remix;
 pub mod scene_detect;
 pub mod scopes;
+pub mod script_commands;
 pub mod sequence_extras;
 pub mod sequence_tools;
 pub mod settings;
@@ -159,12 +160,16 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
-    /// Read at most `max` bytes. The default reads the host file once, then checks its size;
-    /// hosts that can inspect size without reading should override this to refuse before allocation.
+    /// Read at most `max` bytes, refusing larger files before allocating their contents when the
+    /// host can inspect file size without reading it.
     fn read_file_bounded(&self, path: &str, max: u64) -> std::io::Result<Vec<u8>> {
+        let size = self.file_size(path)?;
+        if size > max {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
+        }
         let bytes = self.read_file(path)?;
         if bytes.len() as u64 > max {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file grew beyond the {max}-byte limit while reading")));
         }
         Ok(bytes)
     }
@@ -530,8 +535,8 @@ pub struct Session {
     pub saved_revision: u64,
     /// Bumped when only the stored Timeline view (zoom, scroll, track heights) changes. It is
     /// NOT `revision`: per-frame view changes must not invalidate revision-keyed caches, and a
-    /// clean project must stay clean. `sync_persistence` watches it so the view still reaches
-    /// the autosave journal.
+    /// clean project must stay clean. A view change reaches the recovery journal only while
+    /// project content is dirty; clean view changes wait for an explicit save.
     pub view_epoch: u64,
     /// The view counter as of the last successful save: what the project file on disk holds.
     /// The difference to `view_epoch` is unsaved view state, exactly like `saved_revision` is
@@ -766,7 +771,7 @@ impl Session {
     /// Clean shutdown: flush and stop the worker. Unsaved changes stay in the journal (offered on
     /// the next launch); otherwise the session's journal directory is removed.
     pub fn shutdown(&mut self) {
-        self.sync_persistence();
+        self.sync_persistence_at(web_time::Instant::now(), true);
         if let Some(p) = self.persistence.take() {
             p.close();
         }
@@ -779,6 +784,10 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
+        self.sync_persistence_at(web_time::Instant::now(), false);
+    }
+
+    fn sync_persistence_at(&mut self, now: web_time::Instant, force: bool) {
         // the worker check and the revision check come first: the project view is a walk over
         // every sequence and it must not repeat on every command while nothing changed (or when
         // there is no worker to send it to at all)
@@ -786,6 +795,7 @@ impl Session {
             return;
         }
         let dirty = self.is_dirty();
+        let view_changed = self.view_epoch != self.saved_view_epoch;
         let cur = autosave::Sent {
             revision: self.revision,
             saved_revision: self.saved_revision,
@@ -796,25 +806,52 @@ impl Session {
         if self.persistence.as_ref().is_some_and(|p| p.last_sent.as_ref() == Some(&cur)) {
             return;
         }
-        // the view reaches the journal whenever it is newer than what the project file holds
-        // (a clean project's zoom or scroll is unsaved state too), and the journal clears again
-        // once a save catches up -- no matter what order the two arrive in
-        let view = (dirty || self.view_epoch != self.saved_view_epoch).then(|| self.project_view());
+        // A view drag can call this once per frame. Avoid walking every sequence and sending a
+        // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
+        // while shutdown always synchronizes its final state before flushing.
+        if !force
+            && view_changed
+            && self.persistence.as_ref().is_some_and(|p| {
+                p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
+                    && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
+            })
+        {
+            return;
+        }
+        // Content changes use the normal recovery snapshot. A clean project's unsaved view is
+        // journaled separately as compact ProjectView JSON, bound to the saved file fingerprint.
+        let view = (dirty || view_changed).then(|| self.project_view());
         let Some(p) = self.persistence.as_mut() else { return };
         if let Some(view) = view {
-            p.send_dirty(autosave::Snapshot {
-                project: self.project.clone(),
-                view,
-                revision: self.revision,
-                view_epoch: self.view_epoch,
-                content_dirty: dirty,
-                path: self.path.clone(),
-                project_fingerprint: None,
-            });
+            // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
+            // not make a per-frame dirty-view handoff wait behind a worker writing the current
+            // project file under this fence.
+            let fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let fingerprint = if dirty { None } else { fence.fingerprint };
+            let foreground_write_generation = fence.foreground_write_generation;
+            if !dirty && (self.path.is_none() || fingerprint.is_none()) {
+                p.send_clean();
+            } else {
+                p.send_dirty(autosave::Snapshot {
+                    project: self.project.clone(),
+                    media: self.media.clone(),
+                    view,
+                    revision: self.revision,
+                    document_epoch: self.document_epoch,
+                    view_epoch: self.view_epoch,
+                    foreground_write_generation,
+                    content_dirty: dirty,
+                    path: self.path.clone(),
+                    project_fingerprint: fingerprint,
+                });
+            }
         } else {
             p.send_clean();
         }
         p.last_sent = Some(cur);
+        if view_changed {
+            p.last_view_sent = Some(now);
+        }
     }
 
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
@@ -828,15 +865,8 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision, view_epoch, .. }
-                    if self.path.as_deref() == Some(path.as_str())
-                        && revision <= self.revision
-                        && (revision > self.saved_revision || view_epoch > self.saved_view_epoch) =>
-                {
-                    self.saved_revision = self.saved_revision.max(revision);
-                    if view_epoch <= self.view_epoch {
-                        self.saved_view_epoch = self.saved_view_epoch.max(view_epoch);
-                    }
+                autosave::WorkerEvent::SavedProject { path, revision, document_epoch, foreground_write_generation, view_epoch, fingerprint } => {
+                    self.apply_saved_project_event(&path, revision, document_epoch, foreground_write_generation, view_epoch, fingerprint);
                 }
                 autosave::WorkerEvent::Error(m) => {
                     self.log.push(panels::Level::Error, "autosave", m.clone());
@@ -846,6 +876,37 @@ impl Session {
             }
         }
         self.sync_persistence();
+    }
+
+    fn apply_saved_project_event(
+        &mut self,
+        path: &str,
+        revision: u64,
+        document_epoch: u64,
+        foreground_write_generation: u64,
+        view_epoch: u64,
+        fingerprint: [u8; 32],
+    ) {
+        if document_epoch != self.document_epoch
+            || self.path.as_deref() != Some(path)
+            || revision > self.revision
+            || (revision <= self.saved_revision && view_epoch <= self.saved_view_epoch)
+        {
+            return;
+        }
+        let mut fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if foreground_write_generation != fence.foreground_write_generation {
+            return;
+        }
+        self.saved_revision = self.saved_revision.max(revision);
+        if view_epoch <= self.view_epoch {
+            self.saved_view_epoch = self.saved_view_epoch.max(view_epoch);
+        }
+        if fence.path.as_deref() == Some(path) && revision >= fence.revision && view_epoch >= fence.view_epoch {
+            fence.revision = revision;
+            fence.view_epoch = view_epoch;
+            fence.fingerprint = Some(fingerprint);
+        }
     }
 
     /// Replace preferences (persisting them and updating the worker).
@@ -892,7 +953,8 @@ impl Session {
 
     /// The stored Timeline view (zoom, scroll, sliders) changed. Deliberately does NOT touch
     /// `revision`: these change on every frame of a drag and must not invalidate frame, peak or
-    /// duplicate-marker caches. `sync_persistence` sees the epoch move and journals the view.
+    /// duplicate-marker caches. Dirty content snapshots include the latest view; clean view
+    /// changes remain pending for the Save/Close prompt and wait for an explicit save.
     pub fn view_changed(&mut self) {
         self.view_epoch = self.view_epoch.wrapping_add(1);
     }
@@ -906,7 +968,8 @@ impl Session {
         self.is_dirty() || self.view_epoch != self.saved_view_epoch
     }
 
-    /// Mark a project-file view setting as changed and journal its current project view.
+    /// Mark a project-file view setting as changed and synchronize its recovery state when the
+    /// project content is dirty.
     pub fn project_view_changed(&mut self) {
         self.view_changed();
         self.sync_persistence();
@@ -1055,8 +1118,11 @@ impl Session {
     /// view without any open sequence leaves the project on its first sequence: a project saved
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
-        self.state.timeline_ui = view.timeline_ui.checked();
         self.state.script_tabs = view.script_tabs.checked(&self.project);
+        self.state.timeline_ui = view.timeline_ui.checked();
+        if !self.prefs.timeline.restore_open_sequences {
+            return;
+        }
         let mut open: Vec<ItemId> = Vec::new();
         for id in view.open_sequences {
             if self.project.sequence(id).is_some() && !open.contains(&id) {
@@ -1619,6 +1685,8 @@ mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod timeline_move_tests;
@@ -1642,3 +1710,34 @@ mod source_placement_tests;
 mod frame_export_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
+
+#[cfg(test)]
+mod saved_project_event_tests {
+    use super::*;
+
+    #[test]
+    fn a_save_event_from_a_reopened_document_does_not_acknowledge_its_view() {
+        let mut session = Session {
+            path: Some("same.fcproj".into()),
+            document_epoch: 2,
+            revision: 0,
+            saved_revision: 0,
+            view_epoch: 3,
+            saved_view_epoch: 0,
+            ..Session::default()
+        };
+        *session.project_file_fence.lock().unwrap() = autosave::ProjectFileFence {
+            revision: 0,
+            view_epoch: 0,
+            foreground_write_generation: 0,
+            path: Some("same.fcproj".into()),
+            fingerprint: Some([1; 32]),
+        };
+
+        session.apply_saved_project_event("same.fcproj", 0, 1, 0, 3, [2; 32]);
+        session.apply_saved_project_event("same.fcproj", 0, 2, 1, 3, [3; 32]);
+
+        assert_eq!(session.saved_view_epoch, 0, "an earlier document's save cannot mark the reopened view as saved");
+        assert_eq!(session.project_file_fence.lock().unwrap().fingerprint, Some([1; 32]), "the old event cannot replace the new document's file identity");
+    }
+}

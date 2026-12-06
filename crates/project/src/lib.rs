@@ -413,23 +413,30 @@ impl Project {
             return;
         }
         let mut users = vec![item];
-        let mut seen = std::collections::HashSet::from([item]);
-        let mut cursor = 0;
-        while cursor < users.len() && users.len() <= self.items.len() {
-            let parent = users[cursor];
-            cursor += 1;
-            for it in self.items.values() {
-                if matches!(&it.kind, ItemKind::Subclip { parent: owner, .. } if *owner == parent) && seen.insert(it.id) {
-                    users.push(it.id);
-                }
+        let mut next = 0;
+        while let Some(parent) = users.get(next).copied() {
+            let children: Vec<ItemId> = self
+                .items
+                .values()
+                .filter_map(|it| match it.kind {
+                    ItemKind::Subclip { parent: p, .. } if p == parent && !users.contains(&it.id) => Some(it.id),
+                    _ => None,
+                })
+                .collect();
+            for child in children {
+                users.push(child);
             }
-        }
-        for user in users.iter().copied().filter(|user| *user != item) {
-            if let Some(ItemKind::Subclip { range, .. }) = self.item_mut(user).map(|it| &mut it.kind) {
-                range.start -= delta;
-            }
+            next += 1;
         }
         for it in self.items.values_mut() {
+            if let Some(script) = it.as_script_mut() {
+                script.shift_source_time(&users, delta);
+            }
+            if users.contains(&it.id)
+                && let ItemKind::Subclip { range, .. } = &mut it.kind
+            {
+                range.start -= delta;
+            }
             if let ItemKind::Sequence(seq) = &mut it.kind {
                 let seq = std::sync::Arc::make_mut(seq);
                 for t in seq.all_tracks_mut() {
@@ -447,9 +454,6 @@ impl Project {
                         }
                     }
                 }
-            }
-            if let ItemKind::Script(doc) = &mut it.kind {
-                std::sync::Arc::make_mut(doc).shift_source_time(&users, delta);
             }
         }
         if let Some(m) = self.item_mut(item).and_then(|i| i.as_media_mut()) {

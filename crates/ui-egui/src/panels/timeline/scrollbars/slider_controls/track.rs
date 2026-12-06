@@ -24,7 +24,7 @@ pub(in crate::panels::timeline::scrollbars) fn track_slider_command(slot: usize)
         0 => Some(("timeline.trackSliderMirror", "Double Click")),
         1 => Some(("timeline.trackSliderExplode", "Shift+Double Click")),
         2 => Some(("timeline.trackSliderAlternate", "Shift+Drag")),
-        4 => Some(("timeline.adjustTrackHeight", "")),
+        4 => Some(("timeline.adjustTrackHeight", "Shift+Scroll")),
         6 => Some(("timeline.scrollTrackRows", "Ctrl+Scroll")),
         _ => None,
     }

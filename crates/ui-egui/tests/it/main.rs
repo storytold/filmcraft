@@ -95,6 +95,7 @@ mod timeline_transition_size_ui;
 mod timeline_transition_snap_ui;
 mod timeline_trim_ui;
 mod timeline_work_area_ui;
+mod timeline_zoom_bar_ui;
 mod track_color_ui;
 mod track_select_drag_ui;
 mod transcript_ui;
@@ -109,5 +110,3 @@ mod unlink_ui;
 mod view_ui;
 mod voiceover_ui;
 mod workspaces_ui;
-
-mod timeline_zoom_bar_ui;
