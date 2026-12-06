@@ -560,6 +560,39 @@ fn reading_order(ui: &mut egui::Ui, text: &str, id: egui::Id) -> egui::Response 
     resp.on_hover_cursor(egui::CursorIcon::Text)
 }
 
+/// The Text panel while a transcription runs in the background: what it is doing, how far it is,
+/// and Cancel. Automation ids: `text.transcribing.progress`, `text.transcribing.cancel`.
+fn transcribing(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: u64) {
+    use std::sync::atomic::Ordering;
+    let t = app.tokens;
+    let Some(job) = app.session.jobs.iter().find(|j| j.id == id) else { return };
+    let (done, total) = (job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
+    let status = job.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let cancelling = job.progress.cancel.load(Ordering::Relaxed);
+    let f = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let c = rect.center();
+    let width = (rect.width() - 20.0).max(80.0);
+    let title = Rect::from_center_size(c - vec2(0.0, 40.0), vec2(width, 22.0));
+    ui.put(title, egui::Label::new(egui::RichText::new(tl!("Transcribing…")).font(Tokens::semibold(16.0)).color(t.text)));
+    let line = Rect::from_center_size(c - vec2(0.0, 18.0), vec2(width, 16.0));
+    let st = ui.put(line, egui::Label::new(egui::RichText::new(&status).font(Tokens::ui(12.0)).color(t.text_dim)).truncate());
+    // the status changes away from focus: screen readers announce it
+    ui.ctx().accesskit_node_builder(st.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    let bar = Rect::from_center_size(c + vec2(0.0, 6.0), vec2((rect.width() - 60.0).clamp(80.0, 320.0), 8.0));
+    let pb = ui.put(bar, egui::ProgressBar::new(f).desired_height(bar.height()).fill(t.accent));
+    crate::widgets::accessible_name(pb, tl!("Transcribing…"));
+    app.auto.add("text.transcribing.progress", bar, &format!("{f:.2}"));
+    let r = Rect::from_center_size(c + vec2(0.0, 36.0), vec2(120.0, 24.0));
+    let label = if cancelling { tl!("Stopping…") } else { tl!("Cancel") };
+    let resp = ui.add_enabled_ui(!cancelling, |ui| ui.put(r, egui::Button::new(label))).inner;
+    app.auto.add("text.transcribing.cancel", r, "Cancel");
+    if resp.clicked() {
+        run(app, ui, vec![("jobs.cancel".into(), json!({"job": id}))]);
+    }
+    // the progress moves without input: keep drawing while it runs
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+}
+
 fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     if app.session.active_sequence().is_none() {
@@ -567,6 +600,11 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     }
     let mut actions: Vec<(String, Value)> = Vec::new();
+    // a transcription running in the background: how far it is, and Cancel
+    if let Some(id) = filmcraft_engine::transcript::running_job(&app.session) {
+        transcribing(app, ui, rect, id);
+        return;
+    }
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
     if words.is_empty() {
@@ -595,8 +633,10 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if let Some(e) = app.auto.elements.last_mut() {
             e.enabled = Some(available);
         }
-        if available && resp.clicked() {
-            actions.push(("transcript.generate".into(), json!({})));
+        // without the speech model, ask to download it first (G19); the app transcribes in the
+        // background, with progress and Cancel here
+        if available && resp.clicked() && !crate::panels::speech_model::request(app, "transcript.generate", json!({"wait": false})) {
+            actions.push(("transcript.generate".into(), json!({"wait": false})));
         } else if !available {
             resp.on_hover_text(note);
         }

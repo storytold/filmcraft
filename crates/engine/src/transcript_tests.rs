@@ -179,3 +179,378 @@ fn generate_without_a_transcriber() {
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
+
+/// G19: the model Transcribe needs (Settings ▸ Speech model), disclosed with every licence its
+/// publishers state, and none once a host installed its own recogniser. Unknown models are
+/// refused, and so is a download of a model that isn't on disk in a build without downloads.
+#[test]
+fn the_selected_speech_model_and_download_refusals() {
+    let mut s = Session::default();
+    let (m, installed) = crate::transcript::selected_model(&s).expect("the default model is in the catalogue");
+    assert_eq!(m.id, filmcraft_speech::models::DEFAULT_MODEL);
+    assert!(m.size() > 0);
+    assert!(!m.licences.is_empty() && m.licences.iter().all(|l| !l.name.is_empty() && l.url.starts_with("https://")), "every licence links its terms");
+    assert!(s.execute("transcript.downloadModel", json!({"model": "no-such-model"})).is_err());
+    assert!(s.execute("transcript.removeModel", json!({"model": "no-such-model"})).is_err());
+    // (a computer that already has it gets `installed` instead, by design)
+    if !cfg!(feature = "speech-download") && !installed {
+        assert!(s.execute("transcript.downloadModel", json!({"wait": false})).is_err());
+        assert!(s.jobs.is_empty(), "no job without downloads");
+    }
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: Transcript::default(), id: "fixed".into() }));
+    assert!(crate::transcript::selected_model(&s).is_none(), "an installed recogniser needs no model");
+}
+
+/// G19 (#5555 review): a model whose files all have the right size but fail their checksums is
+/// damaged. Loading it says so and marks it, the size check before Transcribe then counts it as
+/// missing (so the download dialog comes up to replace the file), and clearing the mark (a
+/// download or a removal does) counts it again. A removal that fails before deleting anything
+/// keeps the mark. A model that is simply missing is not marked.
+#[test]
+fn a_damaged_model_is_offered_for_download_again() {
+    let m = crate::transcript::find_model("whisper-tiny").unwrap();
+    let root = std::env::temp_dir().join(format!("filmcraft-damaged-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let not_installed = || filmcraft_speech::SpeechError::NotInstalled(m.id.into());
+    std::fs::create_dir_all(&root).unwrap();
+    let missing = crate::transcript::load_error(&root, not_installed()).to_string();
+    assert!(missing.contains("not downloaded"), "{missing}");
+    assert!(!crate::transcript::damaged(m.id));
+    // every file at its size, but zeros: no checksum matches
+    let dir = filmcraft_speech::models::model_dir(&root, m);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in m.files {
+        std::fs::File::create(dir.join(f.name)).unwrap().set_len(f.size).unwrap();
+    }
+    assert!(crate::transcript::present_in(&root, m).1, "complete by size");
+    assert!(!filmcraft_speech::models::installed(&root, m), "but not by checksum");
+    let damaged = crate::transcript::load_error(&root, not_installed()).to_string();
+    assert!(damaged.contains("damaged") && damaged.contains("Transcribe again"), "{damaged}");
+    assert!(crate::transcript::damaged(m.id));
+    assert!(!crate::transcript::present_in(&root, m).1, "Transcribe offers the download");
+    // a removal that failed before deleting anything (#5555 review) leaves every file at its
+    // size: the mark stays, so the next Transcribe still offers the repair download
+    let before = crate::transcript::models_generation();
+    crate::transcript::removal_done(&root, m, false);
+    assert!(crate::transcript::damaged(m.id), "nothing was deleted: still damaged");
+    assert!(!crate::transcript::present_in(&root, m).1, "Transcribe still offers the download");
+    assert!(crate::transcript::models_generation() > before, "Settings looks again");
+    crate::transcript::set_damaged(m.id, false);
+    assert!(crate::transcript::present_in(&root, m).1, "unmarked: complete by size again");
+    crate::transcript::set_damaged(m.id, true);
+    // a partial failure: a file went, so the size check offers the download without the mark
+    std::fs::remove_file(dir.join(m.files[0].name)).unwrap();
+    crate::transcript::removal_done(&root, m, false);
+    assert!(!crate::transcript::damaged(m.id), "a file went: the mark goes");
+    // a removal that worked clears it too
+    crate::transcript::set_damaged(m.id, true);
+    assert!(filmcraft_speech::models::remove(&root, m).unwrap() > 0);
+    crate::transcript::removal_done(&root, m, true);
+    assert!(!crate::transcript::damaged(m.id), "removed: the mark goes");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G19 (#5555 review): marking a model damaged, or clearing the mark, bumps the models
+/// generation, so an open Settings page looks at the model again instead of still saying it is
+/// downloaded.
+#[test]
+fn marking_a_model_damaged_refreshes_settings() {
+    let id = crate::transcript::find_model("whisper-small").unwrap().id;
+    let before = crate::transcript::models_generation();
+    crate::transcript::set_damaged(id, true);
+    let marked = crate::transcript::models_generation();
+    assert!(marked > before, "marked: Settings looks again");
+    crate::transcript::set_damaged(id, false);
+    assert!(crate::transcript::models_generation() > marked, "cleared: Settings looks again");
+}
+
+/// G19 (#2507 review): while a download of a model is running, or still stopping after Cancel, a
+/// second download of it is refused (it would write the same `.part` files), and so is removing
+/// it. Checked before the disk is looked at, so the result never depends on this computer.
+#[test]
+fn a_model_still_downloading_is_neither_fetched_again_nor_removed() {
+    let mut s = Session::default();
+    let id = "whisper-small";
+    let guard = crate::transcript::InFlight::start(id).expect("nothing else downloads in tests");
+    assert!(crate::transcript::InFlight::start(id).is_none());
+    assert!(crate::transcript::downloading(id));
+    if cfg!(feature = "speech-download") {
+        let e = s.execute("transcript.downloadModel", json!({"model": id, "wait": false})).unwrap_err();
+        assert!(e.to_string().contains("still stopping"), "{e}");
+        assert!(s.jobs.is_empty(), "no second job");
+    }
+    let e = s.execute("transcript.removeModel", json!({"model": id})).unwrap_err();
+    assert!(e.to_string().contains("still downloading"), "{e}");
+    drop(guard);
+    assert!(!crate::transcript::downloading(id), "the mark goes with the job");
+}
+
+/// Transcribe after a download runs on the clips that were asked for: the targets are named when
+/// the request is made, so a selection or sequence change during the download changes nothing.
+#[test]
+fn a_transcription_waiting_for_a_download_keeps_its_clips() {
+    let (mut s, item, _) = session();
+    let other = s
+        .project
+        .items
+        .keys()
+        .copied()
+        .find(|i| *i != item && crate::transcript::pinned_transcription(&s, "transcript.generate", &json!({"item": i.0})).is_some());
+    s.state.project_selection = vec![item];
+    let (cmd, p) = crate::transcript::pinned_transcription(&s, "transcript.generate", &json!({"language": "en"})).unwrap();
+    assert_eq!(cmd, "transcript.generate");
+    assert_eq!(p["items"], json!([item.0]), "the selection at the time is named");
+    assert_eq!(p["language"], json!("en"), "the other parameters are kept");
+    if let Some(o) = other {
+        // run the saved command after the selection moved: only the clip named then is transcribed
+        s.state.project_selection = vec![o];
+        s.execute(&cmd, p.clone()).unwrap();
+        assert!(s.project.transcripts.contains_key(&item), "the clip named then is transcribed");
+        assert!(!s.project.transcripts.contains_key(&o), "a later selection does not move it");
+    }
+    // Transcribe Sequence… names the active sequence's audio clips, as running it now would
+    let (cmd, q) = crate::transcript::pinned_transcription(&s, "sequence.transcribe", &json!({})).unwrap();
+    assert_eq!(cmd, "transcript.generate");
+    let seq = s.active_sequence().unwrap();
+    for id in q["items"].as_array().unwrap() {
+        assert!(seq.audio_tracks.iter().flat_map(|t| &t.items).any(|c| json!(c.item.0) == *id), "{id} is a clip of the sequence");
+    }
+    assert!(crate::transcript::pinned_transcription(&s, "edit.undo", &json!({})).is_none(), "only transcriptions are pinned");
+}
+
+/// A download ending (however it ends) tells the UI to look at the disk again.
+#[test]
+fn a_download_ending_changes_the_models_generation() {
+    let before = crate::transcript::models_generation();
+    let guard = crate::transcript::InFlight::start("whisper-base").expect("nothing else downloads whisper-base in these tests");
+    drop(guard);
+    assert!(crate::transcript::models_generation() > before);
+}
+
+/// A recogniser that holds each run until the test opens it (or the job is cancelled), so a
+/// background job is still running while the test changes things.
+struct Gate {
+    open: Arc<std::sync::atomic::AtomicBool>,
+    inner: Arc<dyn filmcraft_speech::Transcriber>,
+}
+
+impl filmcraft_speech::Transcriber for Gate {
+    fn id(&self) -> String {
+        self.inner.id()
+    }
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        opts: &filmcraft_speech::Options,
+        progress: filmcraft_speech::ProgressFn,
+    ) -> Result<Transcript, filmcraft_speech::SpeechError> {
+        while !self.open.load(std::sync::atomic::Ordering::Acquire) {
+            if !progress(0.0, "Waiting") {
+                return Err(filmcraft_speech::SpeechError::Cancelled);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.inner.transcribe(audio, opts, progress)
+    }
+}
+
+/// [`session`] with its recogniser held shut; the flag opens it.
+fn gated_session() -> (Session, ItemId, Arc<std::sync::atomic::AtomicBool>) {
+    let (mut s, item, _) = session();
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.transcriber = Some(Arc::new(Gate { open: open.clone(), inner: s.transcriber.clone().unwrap() }));
+    (s, item, open)
+}
+
+/// Wait (bounded) until the job behind `prog` has finished; fails the test if it doesn't.
+fn wait_finished(prog: &filmcraft_export::Progress) {
+    for _ in 0..1000 {
+        if prog.finished.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the background job did not finish");
+}
+
+fn progress_of(s: &Session, id: u64) -> Arc<filmcraft_export::Progress> {
+    s.jobs.iter().find(|j| j.id == id).expect("the job").progress.clone()
+}
+
+/// Wait until the background job `id` has finished, then apply it as a UI frame would.
+fn finish_job(s: &mut Session, id: u64) {
+    wait_finished(&progress_of(s, id));
+    s.poll_persistence();
+}
+
+/// `"wait": false` transcribes in a background job (the app): it returns at once with the job,
+/// and the transcript is stored, as one undo step, once the job has finished.
+#[test]
+fn a_background_transcription_stores_its_transcript_when_it_finishes() {
+    let (mut s, item, open) = gated_session();
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap();
+    let id = r["job"].as_u64().expect("a job");
+    assert_eq!(crate::transcript::running_job(&s), Some(id));
+    assert!(!s.project.transcripts.contains_key(&item), "nothing stored while it runs");
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts.contains_key(&item));
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert!(crate::transcript::running_job(&s).is_none());
+    let job = s.jobs.iter().find(|j| j.id == id).unwrap();
+    assert_eq!(job.progress.done.load(std::sync::atomic::Ordering::Relaxed), job.progress.total.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+/// Headless sessions (CLI, MCP, control channel) have no UI frame: the next command stores a
+/// finished background transcription.
+#[test]
+fn a_headless_session_stores_a_background_transcription_on_its_next_command() {
+    let (mut s, item, _) = session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    wait_finished(&progress_of(&s, id));
+    s.execute("transcript.inspect", json!({})).unwrap();
+    assert!(s.project.transcripts.contains_key(&item));
+    assert!(crate::transcript::running_job(&s).is_none());
+}
+
+/// A cancelled background transcription, or one whose project was replaced meanwhile, stores
+/// nothing.
+#[test]
+fn a_cancelled_or_outdated_background_transcription_stores_nothing() {
+    let (mut s, item, _open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    s.execute("jobs.cancel", json!({"job": id})).unwrap();
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts.is_empty(), "cancelled: nothing stored");
+    assert!(crate::transcript::running_job(&s).is_none());
+
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let prog = progress_of(&s, id);
+    let transcriber = s.transcriber.clone();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.transcriber = transcriber;
+    open.store(true, std::sync::atomic::Ordering::Release);
+    // the old job really produced its transcript: only the project check keeps it out
+    wait_finished(&prog);
+    assert!(prog.error.lock().unwrap().is_none(), "the job succeeded");
+    s.poll_persistence();
+    assert!(s.project.transcripts.is_empty(), "another project: nothing stored in it");
+}
+
+/// A clip whose transcript was set while its transcription ran keeps that transcript, and when
+/// nothing is left to store there is no undo step.
+#[test]
+fn a_transcript_set_meanwhile_is_kept() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let mine = Transcript { language: "en".into(), words: vec![Word::new("Mine", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() };
+    let mine = serde_json::to_value(mine).unwrap();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": mine})).unwrap();
+    let undo = s.history.undo.len();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    let t = &s.project.transcripts[&item];
+    assert_eq!(t.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Mine"], "the set transcript is kept");
+    assert_eq!(s.history.undo.len(), undo, "no empty undo step");
+    // the job's outcome says so too, not only a toast
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("left as they are"), "{jobs}");
+}
+
+/// A file replaced at the same path and reread (`media.refreshChanged`) while its transcription
+/// runs keeps the old recording's words off the new one: its media reference didn't change.
+#[test]
+fn a_file_reread_meanwhile_keeps_the_old_words_off_it() {
+    let dir = crate::media_test_util::tmp_dir("transcribe-reread");
+    let wav = dir.join("voice.wav");
+    let write = |seconds: f32| std::fs::write(&wav, crate::voiceover::write_wav_f32(&vec![0.0; (48_000.0 * seconds) as usize], 48_000)).unwrap();
+    write(2.0);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [wav.to_string_lossy()]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    let said = Transcript { language: "en".into(), words: vec![Word::new("Old", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() };
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.transcriber = Some(Arc::new(Gate { open: open.clone(), inner: Arc::new(FixedTranscriber { transcript: said, id: "fixed".into() }) }));
+    // the first look only remembers the files
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    write(3.0);
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "the new file is read");
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    assert!(!s.project.transcripts.contains_key(&item), "the old recording's words are not stored on the new one");
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("left as they are"), "{jobs}");
+}
+
+/// A speaker renamed in another clip while this one is transcribed again doesn't count as this
+/// clip changing.
+#[test]
+fn a_speaker_renamed_elsewhere_keeps_the_result() {
+    let (mut s, item, open) = gated_session();
+    let other = s.project.items.values().find(|i| i.id != item && i.as_media().is_some_and(|m| m.info.has_audio())).expect("another audio item").id;
+    let with =
+        |name: &str| json!({"language": "en", "speakers": [{"name": name}], "words": [{"text": "Hi", "start": 0, "end": 254016000000_i64, "speaker": 0}]});
+    s.execute("transcript.set", json!({"item": item.0, "transcript": with("Ann")})).unwrap();
+    s.execute("transcript.set", json!({"item": other.0, "transcript": with("Bob")})).unwrap();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    s.execute("transcript.renameSpeaker", json!({"speaker": "Bob", "name": "Rob"})).unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts[&item].words.iter().any(|w| w.text == "Hello"), "this clip's new transcript is stored");
+    assert_eq!(s.project.transcripts[&other].speakers[0].name, "Rob", "the rename stays");
+}
+
+/// A Cancel that lands after the recogniser finished stores nothing, and the job says so instead
+/// of its "Transcribed" status.
+#[test]
+fn a_cancel_after_recognition_says_nothing_was_stored() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    let prog = progress_of(&s, id);
+    wait_finished(&prog);
+    prog.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.poll_persistence();
+    assert!(!s.project.transcripts.contains_key(&item), "nothing stored");
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("nothing was stored"), "{jobs}");
+}
+
+/// A transcription that finishes during a dynamic trim is stored once the trim is committed: the
+/// trim's live updates re-apply the project from before it and would drop it.
+#[test]
+fn a_transcription_finishing_during_a_dynamic_trim_is_kept() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": "out", "kind": "roll"})).unwrap();
+    s.execute("trim.shuttle", json!({"direction": "forward", "clock": 10.0})).unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    wait_finished(&progress_of(&s, id));
+    s.poll_persistence();
+    s.execute("trim.tick", json!({"clock": 10.5})).unwrap();
+    s.execute("trim.shuttleStop", json!({"clock": 11.0})).unwrap();
+    s.poll_persistence();
+    assert!(s.project.transcripts.contains_key(&item), "stored after the trim");
+    assert!(crate::transcript::running_job(&s).is_none());
+}
+
+/// A second transcription, in the background or not, is refused while one runs in the background
+/// (it would load a second model).
+#[test]
+fn one_background_transcription_at_a_time() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let again = s.execute("transcript.generate", json!({"items": [item.0], "wait": false}));
+    assert!(again.unwrap_err().to_string().contains("already running"));
+    // a transcription here and now (agents, the CLI, automatic transcription) waits its turn too
+    let inline = s.execute("transcript.generate", json!({"items": [item.0]}));
+    assert!(inline.unwrap_err().to_string().contains("already running"));
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    assert!(s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).is_ok(), "allowed again once it is done");
+}

@@ -108,8 +108,9 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     out
 }
 
-/// Mono 16 kHz audio of a media item (None: no audio).
-fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
+/// What to transcribe for `item`: its source and how many samples (at the speech rate) it has.
+/// None when it has no audio.
+fn item_source(s: &Session, item: ItemId) -> Option<(filmcraft_media::SharedSource, usize)> {
     let dur = match &s.project.item(item)?.kind {
         ItemKind::Media(m) => m.duration(),
         _ => return None,
@@ -118,9 +119,14 @@ fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
     if !src.info().has_audio() {
         return None;
     }
-    let sr = filmcraft_speech::SAMPLE_RATE;
-    let len = dur.to_units_floor(sr as i64).max(0) as usize;
-    let buf = src.audio(0, len, sr).ok()?;
+    let len = dur.to_units_floor(filmcraft_speech::SAMPLE_RATE as i64).max(0) as usize;
+    Some((src, len))
+}
+
+/// The mono speech-rate samples of a source (decoded here: in the job's thread when in the
+/// background).
+fn decode_audio(src: &filmcraft_media::SharedSource, len: usize) -> Option<Vec<f32>> {
+    let buf = src.audio(0, len, filmcraft_speech::SAMPLE_RATE).ok()?;
     Some(filmcraft_speech::downmix(&buf.channels))
 }
 
@@ -128,21 +134,104 @@ fn speech_err(e: SpeechError) -> EngineError {
     EngineError::Other(e.to_string())
 }
 
-/// The transcriber to use: the installed one, else the named catalogue model.
-fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
+/// A load error in words the person can act on.
+fn load_err(e: SpeechError) -> String {
+    match e {
+        SpeechError::NotInstalled(id) => {
+            format!("the speech model `{id}` is not downloaded: Transcribe in the Text panel offers to download it, or run transcript.downloadModel")
+        }
+        e => e.to_string(),
+    }
+}
+
+/// Where the recogniser comes from: a host's, installed in the session, or a catalogue model that
+/// is loaded where the work runs (the job's thread for a background transcription: loading
+/// Whisper takes a while and must not hold up the editor).
+enum TranscriberSource {
+    Installed(Arc<dyn Transcriber>),
+    Model { dir: std::path::PathBuf, id: String },
+}
+
+impl TranscriberSource {
+    fn load(self) -> std::result::Result<Arc<dyn Transcriber>, String> {
+        match self {
+            TranscriberSource::Installed(t) => Ok(t),
+            TranscriberSource::Model { dir, id } => filmcraft_speech::load(&dir, &id).map_err(|e| load_error(&dir, e)),
+        }
+    }
+}
+
+/// The recogniser to use: the installed one, else the named catalogue model, checked here (an
+/// unknown model, a build without speech-to-text or a model that isn't downloaded fails at once)
+/// but not loaded yet.
+fn transcriber(s: &Session, p: &Value) -> Result<TranscriberSource> {
     if let Some(t) = &s.transcriber {
-        return Ok(t.clone());
+        return Ok(TranscriberSource::Installed(t.clone()));
     }
     // Settings ▸ Media Analysis & Transcription ▸ Speech model
     let model = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model);
-    if filmcraft_speech::models::find(model).is_none() {
+    let Some(info) = filmcraft_speech::models::find(model) else {
         return Err(speech_err(SpeechError::UnknownModel(model.into())));
-    }
+    };
     if !filmcraft_speech::available() {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    filmcraft_speech::load(&dir, model).map_err(speech_err)
+    // by size only, following links as loading does: loading checks every file's SHA-256 in the job
+    let d = filmcraft_speech::models::model_dir(&dir, info);
+    if !info.files.iter().all(|f| std::fs::metadata(d.join(f.name)).is_ok_and(|md| md.is_file() && md.len() == f.size)) {
+        return Err(EngineError::Other(load_err(SpeechError::NotInstalled(model.into()))));
+    }
+    Ok(TranscriberSource::Model { dir, id: model.to_string() })
+}
+
+/// Catalogue models whose files all had the right size but failed their checksums when loaded:
+/// a damaged file. The size check Transcribe makes before offering the download
+/// ([`model_status`]) counts them as missing, so the dialog comes up and the download replaces
+/// the damaged file. A finished download or a removal clears the mark.
+static DAMAGED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Marks or clears model `id` as damaged. A change bumps [`models_generation`], so an open
+/// Settings page shows the model as incomplete (or complete again) at once.
+pub(crate) fn set_damaged(id: &'static str, damaged: bool) {
+    let mut list = DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = list.contains(&id) != damaged;
+    list.retain(|d| *d != id);
+    if damaged {
+        list.push(id);
+    }
+    drop(list);
+    if changed {
+        models_changed();
+    }
+}
+
+/// After `transcript.removeModel` tried to delete model `m` from `dir`: the models on disk may
+/// have changed, even after a partial failure. The damage mark goes unless every file is still
+/// there by size, as when the removal failed before deleting anything; then the next Transcribe
+/// still offers the repair download.
+pub(crate) fn removal_done(dir: &std::path::Path, m: &'static filmcraft_speech::models::ModelInfo, removed: bool) {
+    models_changed();
+    if removed || !filmcraft_speech::models::present(dir, m).1 {
+        set_damaged(m.id, false);
+    }
+}
+
+pub(crate) fn damaged(id: &str) -> bool {
+    DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Why a catalogue model in `dir` could not be loaded. Every file there by size but the model
+/// still not installed means a checksum failed: the model is marked damaged (see [`DAMAGED`]).
+pub(crate) fn load_error(dir: &std::path::Path, e: SpeechError) -> String {
+    let SpeechError::NotInstalled(id) = e else { return e.to_string() };
+    if let Some(m) = filmcraft_speech::models::find(&id).filter(|m| filmcraft_speech::models::present(dir, m).1) {
+        set_damaged(m.id, true);
+        return format!(
+            "a file of the speech model `{id}` is damaged (its checksum does not match): Transcribe again to download it again, or run transcript.downloadModel"
+        );
+    }
+    load_err(SpeechError::NotInstalled(id))
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -162,31 +251,242 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
-    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    let mut work = Vec::new();
     let mut skipped = Vec::new();
     for item in items {
-        let Some(audio) = item_audio(s, item) else {
-            skipped.push(item.0);
-            continue;
-        };
-        let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
-        tr.normalize();
-        done.push((item, tr));
+        match item_source(s, item) {
+            Some((src, len)) => {
+                let name = s.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+                let basis = basis(s, item);
+                work.push(TranscribeWork { item, name, src, len, basis });
+            }
+            None => skipped.push(item.0),
+        }
     }
-    if done.is_empty() {
+    if work.is_empty() {
         return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
     }
-    let report: Vec<Value> = done
-        .iter()
-        .map(|(i, t)| json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source}))
-        .collect();
-    s.edit("Transcribe", move |pr, _| {
-        for (i, t) in done {
-            pr.transcripts.insert(i, Arc::new(t));
-        }
-        Ok(())
+    // one at a time, here or in the background: a second would load another copy of the model next
+    // to the first
+    if running_job(s).is_some() {
+        return Err(EngineError::Other("a transcription is already running: wait for it, or cancel it in the Text panel".into()));
+    }
+    // here until done (agents, the CLI and automatic transcription, as before): no job, and a
+    // panic reaches the caller as it always did
+    if bool_p(p, "wait").unwrap_or(true) {
+        let t = t.load().map_err(EngineError::Other)?;
+        let (done, undecodable) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default()).map_err(EngineError::Other)?;
+        skipped.extend(undecodable);
+        let report: Vec<Value> = done
+            .iter()
+            .map(|(i, t)| json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source}))
+            .collect();
+        let bases = bases(&work);
+        apply_transcripts(s, done, &bases)?;
+        return Ok(json!({"items": report, "skipped": skipped}));
+    }
+    // in the background (the app): progress and Cancel; `poll` stores the result
+    let label = format!("Transcribe ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
+    let job = crate::narration::new_job(s, label);
+    job.progress.total.store(work.len() as u64 * PROGRESS_STEPS, std::sync::atomic::Ordering::Relaxed);
+    let results: PendingResults = Arc::default();
+    let (prog, res, out) = (job.progress.clone(), job.result.clone(), results.clone());
+    let id = job.id;
+    s.transcribe_jobs.push(PendingTranscribe { job: id, epoch: s.document_epoch, results, bases: bases(&work) });
+    crate::narration::spawn(s, job, false, "filmcraft-transcribe", move || {
+        let t0 = web_time::Instant::now();
+        // the model loads here, in the job: a failure ends the job with its reason
+        *lock(&prog.status) = "Loading the speech model".into();
+        let r = t.load().and_then(|t| run_transcription(&work, t.as_ref(), &opts, &prog)).map(|(done, undecodable)| {
+            let words: usize = done.iter().map(|(_, t)| t.words.len()).sum();
+            *lock(&out) = Some(done);
+            match undecodable.len() {
+                0 => format!("Transcribed {words} word(s)"),
+                n => format!("Transcribed {words} word(s); the audio of {n} clip(s) could not be read"),
+            }
+        });
+        crate::narration::finish(&prog, &res, r, t0);
     })?;
-    Ok(json!({"items": report, "skipped": skipped}))
+    Ok(json!({"job": id, "skipped": skipped}))
+}
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Progress steps per clip (the recogniser reports a fraction).
+const PROGRESS_STEPS: u64 = 1000;
+
+type PendingResults = Arc<std::sync::Mutex<Option<Vec<(ItemId, Transcript)>>>>;
+
+/// One clip's audio to transcribe.
+struct TranscribeWork {
+    item: ItemId,
+    name: String,
+    src: filmcraft_media::SharedSource,
+    len: usize,
+    basis: Basis,
+}
+
+/// What an item was when its transcription started. A result is stored only while the item still
+/// is: Replace Footage, or a transcript set meanwhile (imported, edited), keeps it out.
+#[derive(Clone)]
+struct Basis {
+    media: Option<filmcraft_project::MediaRef>,
+    /// The file reread at the same path ([`Session::media_revisions`]): new audio, same reference.
+    revision: u64,
+    transcript: Option<Arc<Transcript>>,
+}
+
+fn basis(s: &Session, item: ItemId) -> Basis {
+    let media = s.project.item(item).and_then(|i| match &i.kind {
+        ItemKind::Media(m) => Some(m.media.clone()),
+        _ => None,
+    });
+    let revision = s.media_revisions.get(&item).copied().unwrap_or(0);
+    Basis { media, revision, transcript: s.project.transcripts.get(&item).cloned() }
+}
+
+fn bases(work: &[TranscribeWork]) -> Vec<(ItemId, Basis)> {
+    work.iter().map(|w| (w.item, w.basis.clone())).collect()
+}
+
+/// Whether `item` is still what it was when its transcription started (and still exists).
+fn unchanged(s: &Session, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
+    let Some((_, then)) = bases.iter().find(|(i, _)| *i == item) else { return false };
+    let now = basis(s, item);
+    now.media.is_some()
+        && now.media == then.media
+        && now.revision == then.revision
+        && match (&now.transcript, &then.transcript) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+}
+
+/// A background transcription whose transcripts are stored when it finishes ([`poll`]).
+pub struct PendingTranscribe {
+    pub job: u64,
+    /// `Session::document_epoch` when it started: another project opened meanwhile gets nothing.
+    epoch: u64,
+    results: PendingResults,
+    bases: Vec<(ItemId, Basis)>,
+}
+
+/// Transcribe every clip of `work` in turn, reporting progress and stopping on cancel. Returns the
+/// transcripts and the items whose audio could not be read.
+fn run_transcription(
+    work: &[TranscribeWork],
+    t: &dyn Transcriber,
+    opts: &Options,
+    prog: &filmcraft_export::Progress,
+) -> std::result::Result<(Vec<(ItemId, Transcript)>, Vec<u64>), String> {
+    use std::sync::atomic::Ordering;
+    let mut done = Vec::new();
+    let mut undecodable = Vec::new();
+    for (k, w) in work.iter().enumerate() {
+        if prog.cancel.load(Ordering::Relaxed) {
+            return Err("stopped: nothing was changed".into());
+        }
+        *lock(&prog.status) = format!("Reading the audio of {}", w.name);
+        let Some(audio) = decode_audio(&w.src, w.len) else {
+            undecodable.push(w.item.0);
+            continue;
+        };
+        let base = k as u64 * PROGRESS_STEPS;
+        let mut progress = |f: f32, what: &str| {
+            let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
+            prog.done.store(base + (f64::from(f) * PROGRESS_STEPS as f64) as u64, Ordering::Relaxed);
+            *lock(&prog.status) = format!("{}: {what}", w.name);
+            !prog.cancel.load(Ordering::Relaxed)
+        };
+        let mut tr = t.transcribe(&audio, opts, &mut progress).map_err(|e| e.to_string())?;
+        tr.normalize();
+        done.push((w.item, tr));
+        prog.done.store(base + PROGRESS_STEPS, Ordering::Relaxed);
+    }
+    if done.is_empty() {
+        return Err("none of the clips has audio to transcribe".into());
+    }
+    Ok((done, undecodable))
+}
+
+/// Store transcripts as one undo step. Items deleted or changed since the transcription started
+/// are left out (their count is returned); with none left there is no undo step.
+fn apply_transcripts(s: &mut Session, done: Vec<(ItemId, Transcript)>, bases: &[(ItemId, Basis)]) -> Result<usize> {
+    let total = done.len();
+    let keep: Vec<_> = done.into_iter().filter(|(i, _)| unchanged(s, *i, bases)).collect();
+    let left_out = total - keep.len();
+    if !keep.is_empty() {
+        s.edit("Transcribe", move |pr, _| {
+            for (i, t) in keep {
+                pr.transcripts.insert(i, Arc::new(t));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(left_out)
+}
+
+/// Store the transcripts of finished background transcriptions (one undo step each) and drop
+/// finished or cancelled ones. Called once per UI frame from [`Session::poll_persistence`], and
+/// before each command in headless sessions ([`Session::execute`]).
+pub fn poll(s: &mut Session) {
+    use std::sync::atomic::Ordering;
+    // a dynamic trim re-applies the project from before it on every tick and on cancel, which
+    // would drop a transcript stored now: results wait until the trim is committed or cancelled
+    if s.trim_play.dynamic.is_some() {
+        return;
+    }
+    let mut i = 0;
+    while i < s.transcribe_jobs.len() {
+        let job = s.jobs.iter().find(|j| j.id == s.transcribe_jobs[i].job);
+        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Acquire));
+        let cancelled = job.is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
+        if !finished {
+            i += 1;
+            continue;
+        }
+        let pj = s.transcribe_jobs.remove(i);
+        let Some(done) = lock(&pj.results).take() else { continue };
+        if cancelled {
+            // the recogniser may have finished just as Cancel was pressed: its status must not
+            // read as stored
+            job_outcome(s, pj.job, "cancelled; nothing was stored");
+            continue;
+        }
+        let total = done.len();
+        if pj.epoch != s.document_epoch {
+            job_outcome(s, pj.job, "nothing was stored: another project was opened meanwhile");
+            s.error_toast("transcript.generate", "Transcribe: another project was opened meanwhile; nothing was changed");
+            continue;
+        }
+        match apply_transcripts(s, done, &pj.bases) {
+            Ok(0) => {}
+            Ok(n) => {
+                job_outcome(s, pj.job, &format!("stored for {} clip(s); {n} deleted or changed meanwhile were left as they are", total - n));
+                s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"));
+            }
+            Err(e) => {
+                job_outcome(s, pj.job, &format!("nothing was stored: {e}"));
+                s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+            }
+        }
+    }
+}
+
+/// Add what happened to a finished job's results to its outcome (`jobs.list`, Progress).
+fn job_outcome(s: &Session, job: u64, note: &str) {
+    if let Some(j) = s.jobs.iter().find(|j| j.id == job) {
+        let mut status = lock(&j.progress.status);
+        *status = format!("{status}; {note}");
+    }
+}
+
+/// Whether a transcription is running in the background (its job id).
+pub fn running_job(s: &Session) -> Option<u64> {
+    s.transcribe_jobs.first().map(|j| j.job)
 }
 
 /// Enabled audio placements, including media inside nested sequences, without recursive walks.
@@ -359,6 +659,12 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
         if item.is_some_and(|x| x != *i) {
             continue;
         }
+        let renames = |k: usize, sp: &filmcraft_project::Speaker| old_name.as_ref().is_some_and(|o| *o == sp.name) || index == Some(k);
+        // a transcript without this speaker keeps its `Arc`, so a background transcription
+        // started on it still sees it unchanged
+        if !t.speakers.iter().enumerate().any(|(k, sp)| renames(k, sp)) {
+            continue;
+        }
         let tt = Arc::make_mut(t);
         for (k, sp) in tt.speakers.iter_mut().enumerate() {
             if old_name.as_ref().is_some_and(|o| *o == sp.name) || index == Some(k) {
@@ -439,28 +745,212 @@ fn models(_: &mut Session, _: &Value) -> Result<Value> {
         "dir": dir.as_ref().map(|d| d.to_string_lossy().to_string()),
         "models": filmcraft_speech::models::catalogue().iter().map(|m| json!({
             "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
-            "license": m.license, "source": m.source, "size": m.size(),
+            "license": m.license, "licences": m.licences, "source": m.source, "size": m.size(),
             "installed": dir.as_ref().is_some_and(|d| filmcraft_speech::models::installed(d, m)),
         })).collect::<Vec<_>>(),
     }))
 }
 
+/// Catalogue models with a download job still running in this process, including one that was
+/// cancelled and is still stopping: a second download of the same model would write the same
+/// `.part` files.
+static DOWNLOADING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a download of model `id` is still running (or still stopping after Cancel).
+pub fn downloading(id: &str) -> bool {
+    DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Marks a model as downloading until dropped, so a panicking or cancelled worker frees it too.
+/// Public so UI tests can hold one; nothing else should need it.
+pub struct InFlight(&'static str);
+
+impl InFlight {
+    /// Mark `id` as downloading; None when it already is.
+    pub fn start(id: &'static str) -> Option<Self> {
+        let mut list = DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if list.contains(&id) {
+            return None;
+        }
+        list.push(id);
+        Some(InFlight(id))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id| *id != self.0);
+        models_changed();
+    }
+}
+
+/// Bumped when a download ends (done, failed or cancelled) or a model is removed.
+static MODELS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn models_changed() {
+    MODELS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes whenever the speech models on disk may have changed (a download ended, a model was
+/// removed, by any frontend or automation), so a UI can tell when to look at the disk again.
+pub fn models_generation() -> u64 {
+    MODELS_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What `transcript.removeModel` would delete for model `id`: the bytes of its files and partial
+/// downloads, and whether anything is there at all.
+pub fn model_leftovers(id: &str) -> Option<(u64, bool)> {
+    let m = filmcraft_speech::models::find(id)?;
+    Some(filmcraft_speech::models::leftovers(&models_dir()?, m))
+}
+
+/// A transcription command with its targets resolved now: `transcript.generate` with the items it
+/// would transcribe at this moment named, for `transcript.generate` and `sequence.transcribe`.
+/// Run later (after a download), it transcribes the clips asked for, whatever is selected by then.
+/// None: the command is not a transcription, or there is nothing to transcribe.
+pub fn pinned_transcription(s: &Session, command: &str, p: &Value) -> Option<(String, Value)> {
+    let params = match command {
+        "transcript.generate" => {
+            let items: Vec<u64> = targets(s, p).into_iter().map(|i| i.0).collect();
+            if items.is_empty() {
+                return None;
+            }
+            let mut q = p.clone();
+            if !q.is_object() {
+                q = json!({});
+            }
+            q.as_object_mut()?.remove("item");
+            q["items"] = json!(items);
+            q
+        }
+        "sequence.transcribe" => crate::sequence_extras::transcribe_params(s, p).ok()?,
+        _ => return None,
+    };
+    Some(("transcript.generate".into(), params))
+}
+
+/// Model `id`'s bytes on disk (files of the right size, not checksummed) and whether every file
+/// is there, for showing in Settings. None for an id outside the catalogue or without a data
+/// directory.
+pub fn model_status(id: &str) -> Option<(&'static filmcraft_speech::models::ModelInfo, u64, bool)> {
+    let m = filmcraft_speech::models::find(id)?;
+    let (bytes, complete) = present_in(&models_dir()?, m);
+    Some((m, bytes, complete))
+}
+
+/// [`filmcraft_speech::models::present`], except that a model found damaged is not complete.
+pub(crate) fn present_in(dir: &std::path::Path, m: &'static filmcraft_speech::models::ModelInfo) -> (u64, bool) {
+    let (bytes, complete) = filmcraft_speech::models::present(dir, m);
+    (bytes, complete && !damaged(m.id))
+}
+
+/// [`selected_model`] without the checksums: the chosen model, its bytes on disk and whether every
+/// file is there by size. Cheap enough for a click handler.
+pub fn selected_model_present(s: &Session) -> Option<(&'static filmcraft_speech::models::ModelInfo, u64, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    model_status(&s.prefs.media_analysis.whisper_model)
+}
+
+/// A catalogue speech model by id.
+pub fn find_model(id: &str) -> Option<&'static filmcraft_speech::models::ModelInfo> {
+    filmcraft_speech::models::find(id)
+}
+
+/// The speech model `transcript.generate` will use (Settings ▸ Media Analysis & Transcription ▸
+/// Speech model), and whether it is downloaded. None when no transcriber needs one (a host
+/// installed its own) or the setting names no catalogue model.
+pub fn selected_model(s: &Session) -> Option<(&'static filmcraft_speech::models::ModelInfo, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    let m = filmcraft_speech::models::find(&s.prefs.media_analysis.whisper_model)?;
+    let installed = models_dir().is_some_and(|d| filmcraft_speech::models::installed(&d, m));
+    Some((m, installed))
+}
+
 /// Download a catalogue model into `<data dir>/models` (feature `speech-download`). Hosts show
-/// the size, source and licence (`transcript.models`) and ask before running this.
-fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
+/// the size, source and licence (`transcript.models`) and ask before running this. With
+/// `"wait": false` it runs as a background job (progress, cancel) and returns its id; by default
+/// it finishes before returning, as it always did.
+fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.downloadModel";
     let id = str_p(p, "model").unwrap_or(filmcraft_speech::models::DEFAULT_MODEL);
     let m = filmcraft_speech::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+    // first, so a cancelled download that is still stopping is never joined by a second one
+    let Some(in_flight) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("the previous download of {} is still stopping; try again in a moment", m.name)));
+    };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    #[cfg(feature = "speech-download")]
-    {
-        filmcraft_speech::models::download(&dir, m, &mut |_, _, _| true).map_err(speech_err)?;
-        Ok(json!({"model": m.id, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}))
+    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(true);
+    // checking what is there hashes up to 1 GB: here only when the caller waits anyway (agents,
+    // the CLI) or this build can't download; the app's download checks in its job, where the
+    // download skips every file already there
+    if (wait || !cfg!(feature = "speech-download")) && filmcraft_speech::models::installed(&dir, m) {
+        set_damaged(m.id, false);
+        return Ok(json!({"model": m.id, "job": null, "installed": true, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}));
     }
-    #[cfg(not(feature = "speech-download"))]
-    {
-        let _ = (m, dir);
-        Err(EngineError::Other("model downloads are not available in this build (built without the `speech-download` feature)".into()))
+    if !cfg!(feature = "speech-download") {
+        return Err(bad(cmd, "model downloads are not available in this build (built without the `speech-download` feature)"));
     }
+    // the total is unknown (0) until the job has counted what is missing
+    let job = crate::narration::new_job(s, format!("Downloading {}", m.name));
+    let (prog, res) = (job.progress.clone(), job.result.clone());
+    let target = filmcraft_speech::models::model_dir(&dir, m).to_string_lossy().to_string();
+    let job_id = crate::narration::spawn(s, job, wait, "filmcraft-speech-download", move || {
+        let _in_flight = in_flight;
+        let t0 = web_time::Instant::now();
+        let r = fetch_model(&dir, m, &prog);
+        if r.is_ok() {
+            // every file was checked as it was written: a damaged one is replaced
+            set_damaged(m.id, false);
+        }
+        crate::narration::finish(&prog, &res, r.map(|()| format!("{} installed", m.name)), t0);
+    })?;
+    if wait {
+        // the job ran here: report its outcome as the command's
+        let failed = s.jobs.iter().find(|j| j.id == job_id).and_then(|j| j.progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(e) = failed {
+            return Err(EngineError::Other(e));
+        }
+        return Ok(json!({"model": m.id, "job": job_id, "installed": true, "dir": target}));
+    }
+    Ok(json!({"model": m.id, "job": job_id, "installed": false, "dir": target}))
+}
+
+/// Delete a downloaded catalogue model (default: the one Settings ▸ Speech model names). Refused
+/// while it is downloading. Only the catalogue's own files go.
+fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.removeModel";
+    let id = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string();
+    let m = filmcraft_speech::models::find(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
+    // reserved like a download, so none can start between this check and the removal
+    let Some(_reserved) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
+    };
+    let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
+    let r = filmcraft_speech::models::remove(&dir, m);
+    removal_done(&dir, m, r.is_ok());
+    let bytes = r.map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
+    Ok(json!({"model": m.id, "bytes": bytes}))
+}
+
+#[cfg(feature = "speech-download")]
+fn fetch_model(dir: &std::path::Path, m: &'static filmcraft_speech::models::ModelInfo, prog: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let mut progress = |done: u64, total: u64, file: &str| {
+        prog.done.store(done, Ordering::Relaxed);
+        prog.total.store(total, Ordering::Relaxed);
+        *prog.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = format!("Downloading {file}");
+        !prog.cancel.load(Ordering::Relaxed)
+    };
+    filmcraft_speech::models::download(dir, m, &mut progress).map_err(|e| e.to_string())
+}
+
+#[cfg(not(feature = "speech-download"))]
+fn fetch_model(_: &std::path::Path, _: &'static filmcraft_speech::models::ModelInfo, _: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    Err("model downloads are not available in this build (built without the `speech-download` feature)".into())
 }
 
 pub fn commands() -> Vec<CommandSpec> {
@@ -469,7 +959,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"wait":bool=true}"#,
             can_transcribe,
             generate,
             true,
@@ -487,7 +977,8 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
-        spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?}"#, can_download, download_model, true),
+        spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?,"wait":bool=true}"#, can_download, download_model, false),
+        spec("transcript.removeModel", "Remove Speech Model", &[], r#"{"model":"whisper-base"?}"#, always, remove_model, false),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),

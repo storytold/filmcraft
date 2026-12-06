@@ -42,6 +42,9 @@ pub struct SettingsDraft {
     /// `mediaCache.info` when the Media Cache page was shown.
     #[serde(default)]
     pub cache_info: Value,
+    /// The chosen speech model's state on disk when the Media Analysis page was shown (G19).
+    #[serde(default)]
+    pub speech_model_info: Value,
     /// Audio devices reported by the platform (Audio Hardware page).
     #[serde(default)]
     pub devices: Option<AudioDevices>,
@@ -747,7 +750,7 @@ fn note(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.add(egui::Label::new(RichText::new(crate::i18n::t(text)).size(11.5).color(t.text_dim)).wrap());
 }
 
-fn mb(bytes: u64) -> String {
+pub(crate) fn mb(bytes: u64) -> String {
     if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64) }
 }
 
@@ -812,6 +815,7 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
                 ),
             );
         }
+        "speechModelInfo" => speech_model_info(app, ui, d),
         "agents" => agents_page(app, ui, d),
         "appearanceModes" => appearance_modes(app, ui, d),
         "labelPresets" => label_presets(app, ui, d),
@@ -964,6 +968,64 @@ fn rows(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, list: &[Row]
         }
         ui.add_space(2.0);
     }
+}
+
+/// The chosen speech model on this computer, with a way to remove it (G19).
+fn speech_model_info(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) {
+    let t = app.tokens;
+    let id = choice_text(get(&d.values, "mediaAnalysis.whisperModel"));
+    let busy = filmcraft_engine::transcript::downloading(&id);
+    let generation = filmcraft_engine::transcript::models_generation();
+    // look again when the choice changes, a download of it starts, or the models on disk changed
+    // (a download ended or a model was removed, here or by automation)
+    if d.speech_model_info["model"].as_str() != Some(id.as_str())
+        || d.speech_model_info["busy"].as_bool() != Some(busy)
+        || d.speech_model_info["generation"].as_u64() != Some(generation)
+    {
+        d.speech_model_info = match (filmcraft_engine::transcript::model_status(&id), filmcraft_engine::transcript::model_leftovers(&id)) {
+            (Some((m, _, complete)), Some((bytes, any))) => {
+                json!({"model": id, "name": m.name, "bytes": bytes, "any": any, "complete": complete, "busy": busy, "generation": generation})
+            }
+            _ => json!({"model": id, "busy": busy, "generation": generation}),
+        };
+    }
+    let Some(name) = d.speech_model_info["name"].as_str().map(str::to_string) else { return };
+    // everything Remove would delete, partial downloads included
+    let bytes = d.speech_model_info["bytes"].as_u64().unwrap_or(0);
+    let any = d.speech_model_info["any"].as_bool() == Some(true);
+    let text = match (any, d.speech_model_info["complete"].as_bool() == Some(true)) {
+        (false, _) => tlf!("{model} is not downloaded. Transcribe asks before downloading it.", model = name),
+        (true, true) => tlf!("{model} is downloaded ({size}).", model = name, size = mb(bytes)),
+        (true, false) => tlf!("Part of {model} is downloaded ({size}).", model = name, size = mb(bytes)),
+    };
+    note(ui, &t, &text);
+    if !any {
+        return;
+    }
+    // two steps: the files take a new download to get back
+    let confirming = d.speech_model_info["confirm"].as_bool() == Some(true);
+    ui.horizontal(|ui| {
+        field_label(ui, tl!("Downloaded speech model"));
+        let label = if confirming { tlf!("Remove {model}, {size}", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
+        let b = ui.add_enabled(!busy, egui::Button::new(label.as_str()));
+        app.auto.add("settings.mediaAnalysis.removeSpeechModel", b.rect, &label);
+        if b.clicked() && !confirming {
+            d.speech_model_info["confirm"] = json!(true);
+        } else if b.clicked() {
+            d.message = match app.session.execute("transcript.removeModel", json!({"model": id})) {
+                Ok(v) => tlf!("Removed {model}, {size}.", model = name, size = mb(v["bytes"].as_u64().unwrap_or(0))),
+                Err(e) => e.to_string(),
+            };
+            d.speech_model_info = Value::Null;
+        }
+        if confirming {
+            let c = ui.button(tl!("Keep"));
+            app.auto.add("settings.mediaAnalysis.keepSpeechModel", c.rect, "Keep");
+            if c.clicked() {
+                d.speech_model_info["confirm"] = json!(false);
+            }
+        }
+    });
 }
 
 /// Draw the dialog; returns whether it stays open.
