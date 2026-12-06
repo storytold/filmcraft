@@ -387,7 +387,11 @@ fn keyboard_shortcuts_dialog_assigns_live_and_cancel_restores() {
         let items = d.ok("ui.menu.list", json!({}));
         items.as_array().unwrap().iter().find(|i| i["id"] == id).map(|i| i["shortcut"].clone()).unwrap_or(Value::Null)
     };
-    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+K"));
+    d.ok("ui.set", json!({"focused": "Project"}));
+    assert_eq!(menu_shortcut(&mut d, "file.newBin"), json!("Cmd+B"));
+    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), Value::Null);
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+B"));
     assert_eq!(menu_shortcut(&mut d, "app.keyboardShortcuts"), json!("Cmd+Alt+K"));
     // Edit ▸ Keyboard Shortcuts… by its shortcut
     d.ok("ui.key", json!({"key": "Cmd+Alt+K"}));
@@ -411,7 +415,7 @@ fn keyboard_shortcuts_dialog_assigns_live_and_cancel_restores() {
     // reassigning a used key takes it from the other command (and says so)
     d.ok("ui.click", json!({"id": "shortcuts.cell.sequence.addEdit"}));
     d.frames(1);
-    d.ok("ui.key", json!({"key": "Cmd+Shift+K"}));
+    d.ok("ui.key", json!({"key": "Cmd+Shift+B"}));
     d.frames(2);
     assert_eq!(menu_shortcut(&mut d, "sequence.addEditAllTracks"), Value::Null);
     let msg = d.element_ids("shortcuts.message");
@@ -419,17 +423,17 @@ fn keyboard_shortcuts_dialog_assigns_live_and_cancel_restores() {
     // Undo / Redo inside the dialog
     d.ok("ui.click", json!({"id": "shortcuts.undo"}));
     d.frames(1);
-    assert_eq!(menu_shortcut(&mut d, "sequence.addEditAllTracks"), json!("Cmd+Shift+K"));
+    assert_eq!(menu_shortcut(&mut d, "sequence.addEditAllTracks"), json!("Cmd+Shift+B"));
     assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+Shift+J"));
     d.ok("ui.click", json!({"id": "shortcuts.redo"}));
     d.frames(1);
-    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+Shift+K"));
+    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+Shift+B"));
     // Cancel restores everything
     d.ok("ui.click", json!({"id": "shortcuts.cancel"}));
     d.frames(2);
     assert!(d.inspect()["dialog"].is_null());
-    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+K"));
-    assert_eq!(menu_shortcut(&mut d, "sequence.addEditAllTracks"), json!("Cmd+Shift+K"));
+    assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+B"));
+    assert_eq!(menu_shortcut(&mut d, "sequence.addEditAllTracks"), json!("Cmd+Shift+B"));
 
     // Assign + OK, then the new key really runs the command
     d.ok("ui.menu.invoke", json!({"id": "app.keyboardShortcuts"}));
@@ -449,12 +453,12 @@ fn keyboard_shortcuts_dialog_assigns_live_and_cancel_restores() {
     d.ok("ui.key", json!({"key": "Cmd+Shift+J"}));
     d.frames(2);
     assert_eq!(track_clips(&d.sequence(), 0).len(), n0 + 1, "Cmd+Shift+J adds an edit");
-    d.ok("ui.key", json!({"key": "Cmd+K"}));
+    d.ok("ui.key", json!({"key": "Cmd+B"}));
     d.frames(2);
     d.exec("playhead.set", json!({"seconds": 3.0}));
-    d.ok("ui.key", json!({"key": "Cmd+K"}));
+    d.ok("ui.key", json!({"key": "Cmd+B"}));
     d.frames(2);
-    assert_eq!(track_clips(&d.sequence(), 0).len(), n0 + 2, "the original Cmd+K was kept (added, not replaced)");
+    assert_eq!(track_clips(&d.sequence(), 0).len(), n0 + 2, "the original Cmd+B was kept (added, not replaced)");
 
     // Panel-specific: Left in the History panel is Undo; in the Timeline it steps back
     d.ok("ui.set", json!({"focused": "History"}));
@@ -515,10 +519,10 @@ fn recording_a_shortcut_skips_the_modifier_key_presses() {
     d.frames(2);
     d.ok("ui.click", json!({"id": "shortcuts.ok"}));
     d.frames(2);
-    // added next to Cmd+K (`shortcuts.get` lists every chord of the command)
+    // added next to Cmd+B (`shortcuts.get` lists every chord of the command)
     let got = d.ok("engine.execute", json!({"command": "shortcuts.get", "params": {"command": "sequence.addEdit"}})).to_string();
     assert!(got.contains("Alt+Shift+J"), "{got}");
-    assert!(got.contains("Cmd+K"), "{got}");
+    assert!(got.contains("Cmd+B"), "{got}");
 }
 
 #[test]

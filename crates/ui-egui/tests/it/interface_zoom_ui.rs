@@ -21,7 +21,7 @@ impl Driver {
     }
 }
 
-/// #2253: with the Timeline focused, Ctrl+= and Ctrl+- are its track-height keys, but Ctrl+Plus
+/// #2253: with the Timeline focused, Ctrl+= and Ctrl+- adjust timeline zoom, but Ctrl+Plus
 /// (the `+` key, or Shift+=) fell through to egui and scaled the whole interface, which the taken
 /// Ctrl+- and Ctrl+0 could not undo. `+` now goes where `=` goes, and View ▸ Reset Interface Zoom
 /// gives the configured scale back.
@@ -32,10 +32,10 @@ fn ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset() {
     d.click(&format!("timeline.clip.{clip}"));
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
     let zoom = d.harness.ctx.zoom_factor();
-    let height = d.app().ui.timeline.video_track_h;
+    let timeline_zoom = d.app().ui.timeline.target_pps;
     d.press(egui::Key::Plus, egui::Modifiers::COMMAND);
     assert_eq!(d.harness.ctx.zoom_factor(), zoom, "the interface keeps its scale");
-    assert!(d.app().ui.timeline.video_track_h > height, "Ctrl+Plus makes the video tracks taller, as Ctrl+= does");
+    assert!(d.app().ui.timeline.target_pps > timeline_zoom, "Ctrl+Plus zooms the timeline in, as Ctrl+= does");
 
     // however it got scaled, View ▸ Reset Interface Zoom brings it back
     d.harness.ctx.set_zoom_factor(1.75);

@@ -76,7 +76,7 @@ fn native_j_cannot_start_reverse_playback_during_control_only_editing() {
     let mut d = Driver::new(true);
     d.ok("engine.execute", json!({"command":"playhead.set","params":{"seconds":1}}), true);
     let before = d.ok("engine.execute", json!({"command":"sequence.inspect","params":{}}), true);
-    let (request, reply) = ControlRequest::new("ui.key", json!({"key":"K","command":true}));
+    let (request, reply) = ControlRequest::new("ui.key", json!({"key":"B","command":true}));
     d.tx.send(request).unwrap();
     d.frames(1, true); // queue the requested command; the native key arrives in its input frame
     native_key(&mut d.h, Key::J);

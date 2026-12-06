@@ -8,6 +8,22 @@
 
 pub type Entry = (&'static str, &'static str, &'static str);
 
+/// Timeline editing keys from the observed desktop shortcut profile. Project retains its
+/// panel-specific New Bin shortcut. Timeline zoom takes precedence over track height there.
+pub const DEFAULT_EDITING: &[Entry] = &[
+    ("sequence.addEdit", "Cmd+B", ""),
+    ("sequence.addEditAllTracks", "Cmd+Shift+B", ""),
+    ("tool.selection", "A", ""),
+    ("tool.razor", "B", ""),
+    ("tool.trackSelectBackward", "[", ""),
+    ("tool.trackSelectForward", "]", ""),
+    ("sequence.snap", "N", ""),
+    ("view.zoomIn", "=", ""),
+    ("view.zoomIn", "Cmd+=", "Timeline"),
+    ("view.zoomOut", "-", ""),
+    ("view.zoomOut", "Cmd+-", "Timeline"),
+];
+
 /// FilmCraft additions to the per-command defaults: panel-specific shortcuts.
 pub const FILMCRAFT_PANEL: &[Entry] = &[
     ("project.delete", "Backspace", "Project"),

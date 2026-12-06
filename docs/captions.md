@@ -72,7 +72,7 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
 captions and a one-frame minimum. Sync-locked caption tracks follow insert and extract edits on
-the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
+the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘B)
 also splits captions.
 
 ## Timeline and Text panel

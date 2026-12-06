@@ -1116,7 +1116,16 @@ pub const NATIVE_APP_MENU: [&str; 4] = ["Settings", "Hide Botanical", "Hide Othe
 
 pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     let mut v = menu_items_for(&app.session);
+    // A native menu key equivalent runs before egui sees the key. Reflect the focused
+    // panel's bindings here too (e.g. Cmd+B is Split in Timeline and New Bin in Project).
+    let panel = app.ui.focused.context_name();
+    let scoped: Vec<_> = app.session.shortcuts.bindings.iter().filter(|b| b.panel.as_deref() == Some(panel)).collect();
     for it in &mut v {
+        if let Some(binding) = scoped.iter().find(|b| b.command == it.id) {
+            it.shortcut = Some(binding.keys.clone());
+        } else if scoped.iter().any(|b| it.shortcut.as_deref() == Some(b.keys.as_str())) {
+            it.shortcut = None;
+        }
         it.label = app.ui.language.tr(&it.label).to_string();
         match it.id.as_str() {
             "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,

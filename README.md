@@ -25,7 +25,7 @@ Botanical is a Rust video editor forked from FilmCraft. It brings a multitrack t
 
 ## What you can do
 
-- **Cut and trim.** Organize footage in bins and assemble it on a multitrack timeline with source and program monitors, three-point editing, and ripple, roll, slip, and slide tools.
+- **Cut and trim.** Organize footage in bins and assemble it on a multitrack timeline with source and program monitors, three-point editing, and ripple, roll, slip, and slide tools. Split at the playhead with `⌘B` or split across all tracks with `⇧⌘B`.
 - **Grade and animate.** Adjust color with curves, wheels, and video scopes. Keyframe motion and effects on individual clips.
 - **Mix audio.** Set clip gain, mix tracks and submixes, apply audio effects, and monitor loudness and true peak.
 - **Add titles and captions.** Build graphics with text and shapes, edit caption tracks, and import or export SRT and WebVTT.
