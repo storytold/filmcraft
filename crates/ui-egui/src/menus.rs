@@ -716,7 +716,7 @@ fn route(
     if let Some(choice) = LanguageChoice::from_command(&as_command) {
         return match choice {
             LanguageChoice::Automatic => {
-                let code = crate::i18n::code(crate::i18n::I18N.system_lang());
+                let code = crate::i18n::code(crate::i18n::system_lang(&app.hooks));
                 set_language(app, ctx, code, "system")
             }
             LanguageChoice::Code(code) => {
