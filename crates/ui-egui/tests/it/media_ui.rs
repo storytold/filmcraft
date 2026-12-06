@@ -377,8 +377,8 @@ fn a_browser_locate_asks_the_script_marks_question() {
     let params = json!({"item": item, "force": true, "relinkOthers": false});
     assert!(filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, replacement.clone()).is_ok());
     d.frames(4);
-    let confirm = d.ids("linkMedia.scriptMarks.").into_iter().find(|id| id.ends_with(".confirm")).expect("the Script-marks question");
-    d.click(&confirm);
+    let question = d.dialog_id("linkMedia.scriptMarks").expect("the Script-marks question");
+    d.ok("ui.dialog.confirm", json!({"dialog": question, "choice": "proceed"}));
     d.frames(4);
     let media = d.app().session.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).map(|m| m.media.clone());
     assert_eq!(media, Some(MediaRef::File { path: replacement }), "the confirmed relink goes through");

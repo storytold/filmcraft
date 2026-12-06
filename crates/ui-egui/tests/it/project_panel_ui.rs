@@ -1633,17 +1633,15 @@ fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     d.call("ui.menu.invoke", json!({"id": "projectPanel.up"}));
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.frames(2);
-    let first_project: Vec<u64> = d.app().session.project.items.keys().map(|i| i.0).collect();
     open(&mut d);
-    // an item only the reopened project has: its card cannot be one the view kept from the first project
-    d.exec("file.newBarsAndTone", json!({}));
-    let fresh = d.app().session.project.items.keys().map(|i| i.0).max().unwrap();
-    assert!(!first_project.contains(&fresh));
+    // a name only the reopened project has: its card cannot be one the view kept from the first project
+    d.exec("clip.rename", json!({"item": 5, "name": "Reopened Card"}));
     d.exec("project.view.set", json!({"view": "freeform"}));
     d.frames(3);
     let shown: Vec<String> = d.ids("project").into_iter().filter(|id| !id.starts_with("project.menu") && !id.starts_with("projectPanel")).take(40).collect();
     assert!(d.has("project.item.5"), "the reopened project's cards show: {shown:?}");
-    assert!(d.has(&format!("project.item.{fresh}")), "the reopened project's own new card shows: {shown:?}");
+    let label = d.find_element("project.item.5").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
+    assert!(label.starts_with("Reopened Card"), "the card is the reopened project's: {label}");
 }
 
 /// #3774 review: Save Arrangement takes the bin of the canvas it was opened on; an unknown bin
