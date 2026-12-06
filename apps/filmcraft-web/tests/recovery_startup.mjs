@@ -111,7 +111,8 @@ async function testCustomRunner() {
     new Uint8Array([82,73,70,70,38,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,128,187,0,0,0,119,1,0,2,0,16,0,100,97,116,97,2,0,0,0,0,0])
   ],"take.wav",{type:"audio/wav"})])`);
   assert.deepEqual(imported.errors, []);
-  assert.deepEqual(imported.paths, ["/session-files/take.wav"]);
+  assert.equal(imported.paths.length, 1);
+  assert.match(imported.paths[0], /^\/session-files\/[^/]+\/take\.wav$/);
   await sleep(6500);
   const persisted = await js(`(async () => {
     const root = await navigator.storage.getDirectory();
@@ -205,31 +206,39 @@ try {
     await until(async () => await js("!!window.filmcraftLoad?.readyMs"));
     assert.equal(await js("window.filmcraftLoad.fatal ?? null"), null);
 
-    // A crash after the first dirty-meta write can leave no snapshot to preserve.
-    await js(`(async () => {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery", {create:true});
-      try { await dir.removeEntry("snapshot.fcproj"); } catch (error) {
-        if (error.name !== "NotFoundError") throw error;
-      }
-      const file = await dir.getFileHandle("meta.json", {create:true});
-      const writer = await file.createWritable();
-      await writer.write(JSON.stringify({dirty:true,name:"Interrupted first snapshot",revision:7,time:1}));
-      await writer.close();
-    })()`);
-    const orphanOrigin = await js("performance.timeOrigin");
-    await send("Page.reload", { ignoreCache: true });
-    await until(async () => await js(`performance.timeOrigin !== ${orphanOrigin} && !!window.filmcraftLoad?.readyMs`));
-    await sleep(800);
-    assert.equal(await js("window.filmcraftLoad.fatal ?? null"), null);
-    await js("window.filmcraft.inspect()");
-    assert.deepEqual(await js("window.filmcraft.request(\'ui.elements\',{prefix:\'recovery.\'})"), []);
-    await js("window.filmcraft.execute(\'file.newSequence\',{name:\'Autosave after missing snapshot\'})");
-    await until(async () => await js(`(async () => {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
-      try { return (await (await dir.getFileHandle("snapshot.fcproj")).getFile()).size > 0; }
-      catch (error) { if (error.name === "NotFoundError") return false; throw error; }
-    })()`), 15000, "metadata-only startup must resume autosave");
-    console.log("metadata-only startup resumes autosave: PASS");
+    // Interrupted first writes can leave either no file or an empty file handle.
+    for (const shape of ["missing", "empty"]) {
+      await js(`(async () => {
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery", {create:true});
+        if (${JSON.stringify(shape)} === "empty") {
+          const snapshot = await dir.getFileHandle("snapshot.fcproj", {create:true});
+          const empty = await snapshot.createWritable();
+          await empty.close();
+        } else {
+          try { await dir.removeEntry("snapshot.fcproj"); } catch (error) {
+            if (error.name !== "NotFoundError") throw error;
+          }
+        }
+        const file = await dir.getFileHandle("meta.json", {create:true});
+        const writer = await file.createWritable();
+        await writer.write(JSON.stringify({dirty:true,name:"Interrupted first snapshot",revision:7,time:1}));
+        await writer.close();
+      })()`);
+      const orphanOrigin = await js("performance.timeOrigin");
+      await send("Page.reload", { ignoreCache: true });
+      await until(async () => await js(`performance.timeOrigin !== ${orphanOrigin} && !!window.filmcraftLoad?.readyMs`));
+      await sleep(800);
+      assert.equal(await js("window.filmcraftLoad.fatal ?? null"), null);
+      await js("window.filmcraft.inspect()");
+      assert.deepEqual(await js("window.filmcraft.request(\'ui.elements\',{prefix:\'recovery.\'})"), []);
+      await js(`window.filmcraft.execute("file.newSequence",{name:"Autosave after ${shape} snapshot"})`);
+      await until(async () => await js(`(async () => {
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
+        try { return (await (await dir.getFileHandle("snapshot.fcproj")).getFile()).size > 0; }
+        catch (error) { if (error.name === "NotFoundError") return false; throw error; }
+      })()`), 15000, `startup with an ${shape} snapshot must resume autosave`);
+    }
+    console.log("interrupted first snapshots resume autosave: PASS");
     const opfsText = (name) => `(async () => {\n      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");\n      return (await (await dir.getFileHandle(${JSON.stringify(name)})).getFile()).text();\n    })()`;
     const validSnapshot = await js(`(async () => {
       const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
@@ -297,11 +306,18 @@ try {
     assert.equal(await js("window.filmcraft.info().restoredMedia"), 0);
     assert.deepEqual(await js("window.filmcraft.request('ui.elements',{prefix:'recovery.'})"), []);
     await js("window.filmcraft.execute('file.newSequence',{name:'Host-owned unsaved edit'})");
-    const hostImport = await js(`window.filmcraft.importFiles([new File([
+    const importHostPickedFile = `window.filmcraft.importFiles([new File([
       new Uint8Array([82,73,70,70,38,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,128,187,0,0,0,119,1,0,2,0,16,0,100,97,116,97,2,0,0,0,0,0])
-    ],"host-import.wav",{type:"audio/wav"})])`);
+    ],"host-import.wav",{type:"audio/wav"})])`;
+    const hostImport = await js(importHostPickedFile);
     assert.deepEqual(hostImport.errors, []);
-    assert.deepEqual(hostImport.paths, ["/session-files/host-import.wav"]);
+    assert.equal(hostImport.paths.length, 1);
+    assert.match(hostImport.paths[0], /^\/session-files\/[^/]+\/host-import\.wav$/);
+    await js(`document.querySelector("canvas").dispatchEvent(new CustomEvent("filmcraft:open", {detail: {
+      name: "host-supplied.wav",
+      bytes: new Uint8Array([82,73,70,70,38,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,128,187,0,0,0,119,1,0,2,0,16,0,100,97,116,97,2,0,0,0,0,0]),
+    }}))`);
+    await until(async () => await js("window.filmcraft.files().some(file => file.path === '/files/host-supplied.wav')"));
     await sleep(6500);
     assert.equal(await js(`(async () => {
       try {
@@ -319,6 +335,13 @@ try {
         return (await (await dir.getFileHandle(${JSON.stringify(name)})).getFile()).text();
       })()`), expected, 'host mode must leave browser recovery untouched');
     }
+    const hostOrigin = await js("performance.timeOrigin");
+    await send("Page.reload", { ignoreCache: true });
+    await until(async () => await js(`performance.timeOrigin !== ${hostOrigin} && !!window.testHostReady && !!window.filmcraftLoad?.readyMs`));
+    const reloadedHostImport = await js(importHostPickedFile);
+    assert.deepEqual(reloadedHostImport.errors, []);
+    assert.match(reloadedHostImport.paths[0], /^\/session-files\/[^/]+\/host-import\.wav$/);
+    assert.notEqual(reloadedHostImport.paths[0], hostImport.paths[0], "a later session must not reuse a saved session-only media key");
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: hostSetup.identifier });
     console.log("host mode bypasses recovery and preserves its snapshot during edits: PASS");
 
@@ -601,7 +624,7 @@ try {
           "unverified import names must be disjoint from retained media paths");
         assert.deepEqual(await js(`(async () => Array.from(await window.filmcraft.readFile(${JSON.stringify(manualImport.paths[0])})))()`), waveBytes);
         const browser = await js("window.filmcraft.execute('mediaBrowser.list',{})");
-        assert.equal(browser.dir, "/session-files");
+        assert.equal(browser.dir, manualImport.paths[0].slice(0, manualImport.paths[0].lastIndexOf("/")));
         assert.ok(browser.entries.some((entry) => entry.path === manualImport.paths[0]));
         await sleep(6500);
         assert.equal(await js(opfsText("snapshot.fcproj")), "legacy-recovery-test");

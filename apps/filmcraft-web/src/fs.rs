@@ -2,7 +2,7 @@
 //!
 //! - Media the user opens (`<input type=file>`, drag-and-drop, File System Access pickers, files
 //!   kept in OPFS) are registered as `File`/`Blob` entries under a virtual path. Verified durable
-//!   names use `/files/<name>`; imports without name protection use `/session-files/<name>`.
+//!   names use `/files/<name>`; imports without name protection use `/session-files/<session>/<name>`.
 //!   They are never copied whole: [`BlobReader`] serves the demuxers' range reads from a cache of
 //!   1 MiB chunks (LRU, [`CACHE_BUDGET`]), fetched asynchronously with `Blob.slice().arrayBuffer()`.
 //!   A read whose chunks are not cached yet starts the fetch (plus read-ahead) and fails with
@@ -57,6 +57,12 @@ struct Fs {
 
 thread_local! {
     static FS: RefCell<Fs> = RefCell::new(Fs::default());
+    static SESSION_MEDIA_DIRECTORY: String = format!(
+        "/session-files/{:016x}-{:016x}-{:016x}",
+        js_sys::Date::now().to_bits(),
+        js_sys::Math::random().to_bits(),
+        js_sys::Math::random().to_bits(),
+    );
     static DOWNLOADS: RefCell<crate::download_pacing::Pacer> = RefCell::new(crate::download_pacing::Pacer::default());
 }
 
@@ -85,16 +91,21 @@ pub fn reserve_blob_name(name: &str) {
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
-    register_blob_in(import_directory(), name, blob)
+    register_blob_in(&import_directory(), name, blob)
 }
 
-/// Restored durable files always keep their recorded paths, independently of import readiness.
+fn import_directory() -> String {
+    if crate::recovery::media_names_ready() { "/files".into() } else { SESSION_MEDIA_DIRECTORY.with(Clone::clone) }
+}
+
+/// Restored durable files keep the paths referenced by recovery projects.
 pub(crate) fn register_recovery_blob(name: &str, blob: web_sys::Blob) -> String {
     register_blob_in("/files", name, blob)
 }
 
-fn import_directory() -> &'static str {
-    if crate::recovery::media_names_ready() { "/files" } else { "/session-files" }
+/// The embedder owns these files and can supply them again for existing hosted projects.
+pub(crate) fn register_host_blob(name: &str, blob: web_sys::Blob) -> String {
+    register_blob_in("/files", name, blob)
 }
 
 fn register_blob_in(directory: &str, name: &str, blob: web_sys::Blob) -> String {
@@ -374,6 +385,18 @@ impl Services for WebServices {
         filmcraft_media::reader::read_range(&*r, 0, r.len() as usize)
     }
 
+    fn read_file_bounded(&self, path: &str, max: u64) -> io::Result<Vec<u8>> {
+        let r = Self::entry_reader(path)?;
+        let len = r.len();
+        if len > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {len} bytes is over the {max} byte limit")));
+        }
+        if len > WHOLE_FILE_MAX {
+            return Err(io::Error::other(format!("{path}: too large to read whole in the browser")));
+        }
+        filmcraft_media::reader::read_range(&*r, 0, len as usize)
+    }
+
     /// Store an engine write in memory; permitted `/opfs/` paths also schedule persistence, and other paths invoke the host/download hook.
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
         if !crate::recovery_policy::engine_opfs_write_allowed(path) {
@@ -466,7 +489,7 @@ impl Services for WebServices {
     }
 
     fn home_dir(&self) -> Option<String> {
-        Some(import_directory().into())
+        Some(import_directory())
     }
 }
 

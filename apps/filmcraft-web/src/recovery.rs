@@ -136,7 +136,7 @@ pub async fn load_snapshot() -> Result<Option<(String, Vec<u8>)>, String> {
         .await
         .map_err(|error| format!("reading recovery snapshot: {error:?}"))?
         .ok_or("dirty recovery snapshot is missing")?;
-    Ok(Some((name, bytes)))
+    Ok((!bytes.is_empty()).then_some((name, bytes)))
 }
 
 /// Hold a skipped dirty snapshot for download without loading its contents into wasm memory.
@@ -144,12 +144,15 @@ pub async fn load_snapshot_blob() -> Result<Option<(String, web_sys::Blob)>, Str
     let Some(name) = dirty_snapshot_name().await? else { return Ok(None) };
     let file =
         opfs::file_result(SNAPSHOT).await.map_err(|error| format!("opening recovery snapshot: {error:?}"))?.ok_or("dirty recovery snapshot is missing")?;
-    Ok(Some((name, file.into())))
+    Ok((file.size() > 0.0).then(|| (name, file.into())))
 }
 
 /// Offer the existing snapshot for download even if its metadata could not be read.
 pub async fn load_raw_snapshot_blob() -> Result<Option<web_sys::Blob>, String> {
-    opfs::file_result(SNAPSHOT).await.map(|file| file.map(Into::into)).map_err(|error| format!("opening recovery snapshot: {error:?}"))
+    opfs::file_result(SNAPSHOT)
+        .await
+        .map(|file| file.filter(|file| file.size() > 0.0).map(Into::into))
+        .map_err(|error| format!("opening recovery snapshot: {error:?}"))
 }
 
 /// Keep a copy of an imported file in OPFS (background).
