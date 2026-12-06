@@ -461,7 +461,7 @@ impl FormOwner for MenuForm {
                 // operator and case (kept from an earlier project Find) do not apply.
                 json!({"scope": "timeline", "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}], "in": fields.text("in").unwrap_or("all")})
             } else {
-                let rows: Vec<_> = (0..2)
+                let mut rows: Vec<_> = (0..2)
                     .map(|n| {
                         json!({
                             "column": fields.text(&format!("row.{n}.column")).unwrap_or("Name"),
@@ -470,6 +470,8 @@ impl FormOwner for MenuForm {
                         })
                     })
                     .collect();
+                // The form shows two criteria; a saved query's further ones go back unchanged.
+                rows.extend(self.carried["rows"].as_array().into_iter().flatten().skip(2).cloned());
                 json!({"scope": "project", "rows": rows, "matchAll": fields.text("match") != Some("any"), "caseSensitive": fields.bool("caseSensitive").unwrap_or(false), "in": fields.text("in").unwrap_or("all")})
             };
         }

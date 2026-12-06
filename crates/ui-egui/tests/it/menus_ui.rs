@@ -223,6 +223,18 @@ fn find_dialog_and_search_bins() {
     assert!(d.dialog_open(), "Find stays open until Done");
     d.click("find.cancel");
     assert!(!d.dialog_open());
+    // A saved query with a third criterion, which the form does not show, keeps it when the form is accepted.
+    let three = json!([
+        {"column": "Name", "operator": "contains", "text": "o"},
+        {"column": "Name", "operator": "contains", "text": ""},
+        {"column": "Name", "operator": "beginsWith", "text": "Neon"},
+    ]);
+    d.exec("edit.find", json!({"scope": "project", "rows": three}));
+    d.menu("edit.find");
+    d.click("find.ok");
+    let rows = d.app().session.state.find.as_ref().map(|f| f.query.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    assert_eq!(rows, Some(vec!["o".to_string(), String::new(), "Neon".to_string()]), "the third criterion is kept");
+    d.click("find.cancel");
     // timeline Find from the Timeline panel
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.menu("edit.find");
