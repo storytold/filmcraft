@@ -76,7 +76,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
                 .enabled_when_in("audio", ["embedded", "separate"]),
         );
         rows.push(Param::new("breakoutToMono", tl!("Breakout to mono"), ParamKind::bool(false)).check_caption(""));
-        ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows)
+        // Production's rows stood 30 px apart.
+        ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows).row_gap(craft::ui::contract::Gap::Stack)
     });
     command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title, sequence }))
 }

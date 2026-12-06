@@ -68,7 +68,9 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             Param::new("import", tl!("Import into project"), ParamKind::bool(false)).not_remembered(),
         ];
         let ready = !fields.text("name").unwrap_or(&name).trim().is_empty() && !fields.text("path").unwrap_or(&folder).trim().is_empty();
+        // Production's rows stood about 34 px apart.
         ParamDialog::new("exportFrame", tl!("Export Frame"), rows)
+            .row_gap(craft::ui::contract::Gap::Item)
             .remember(SaveKey::named("filmcraft.exportFrame"))
             .remember_for(Lifetime::Run)
             .ok_enabled(ready)
