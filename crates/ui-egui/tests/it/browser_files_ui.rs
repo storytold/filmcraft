@@ -7,7 +7,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
 use crate::support::{Drive, builder, driver, start};
-use craft::host::{FileHandle, Picked, ScriptedFiles, Wake};
+use craft::host::{FileHandle, ScriptedFiles, Wake};
 use craft::platform::open::{FileIntake, Intake};
 use craft::window::system::NoWindows;
 use filmcraft_engine::{Services, Session};
