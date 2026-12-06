@@ -173,7 +173,7 @@ mod tests {
     use super::*;
 
     fn frame(codec: FrameCodec, profile: u8, bits: u32, subsampling: (u8, u8)) -> StreamInfo {
-        StreamInfo::Frame(FrameStreamInfo::for_tests(codec, profile, bits, subsampling, (1920, 1080)))
+        StreamInfo::Frame(filmcraft_codecs::hw::FrameStreamInfo::for_tests(codec, profile, bits, subsampling, (1920, 1080)))
     }
 
     #[test]
