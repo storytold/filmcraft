@@ -1,6 +1,6 @@
 //! The desktop app's command line (`filmcraft --help`).
 
-use craft::automation::args::{ControlOptions, EnvNames, Source};
+use craft::automation::args::{ControlOptions, EnvNames, OptionsError, Source};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -115,11 +115,28 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
 
 /// Resolve control settings from the environment and validate isolated input.
 pub fn resolve_control(launch: &mut Launch) -> Result<(), String> {
-    resolve_control_with(launch, |flags| ControlOptions::resolve(flags, &EnvNames::for_app("FILMCRAFT")).map_err(|e| e.to_string()))
+    let names = EnvNames::for_app("FILMCRAFT");
+    resolve_control_with(launch, &names.token, |flags| ControlOptions::resolve(flags, &names))
 }
 
-fn resolve_control_with(launch: &mut Launch, resolve: impl FnOnce(ControlOptions) -> Result<ControlOptions, String>) -> Result<(), String> {
-    launch.control = resolve(launch.control.clone())?;
+/// `resolve` with an inherited token variable (`token_var`) that is not Unicode taken as a token
+/// that can't be used: a launch without a control port never needed it and starts as usual, and a
+/// requested listener stays off with the token reason (`DisabledWhy::Token`), which an input-only
+/// launch then refuses before anything else.
+fn resolve_control_with(launch: &mut Launch, token_var: &str, resolve: impl Fn(ControlOptions) -> Result<ControlOptions, OptionsError>) -> Result<(), String> {
+    launch.control = match resolve(launch.control.clone()) {
+        Err(OptionsError::NotUnicode { shown }) if shown == token_var => {
+            let mut flags = launch.control.clone();
+            flags.token = Some(String::new());
+            flags.sources.token = Some(Source::Env);
+            let mut resolved = resolve(flags).map_err(|e| e.to_string())?;
+            if resolved.port.is_none() {
+                (resolved.token, resolved.sources.token) = (None, None);
+            }
+            resolved
+        }
+        other => other.map_err(|e| e.to_string())?,
+    };
     if launch.control_input_only && launch.control.port.is_none() {
         return Err("--control-input-only requires --control or FILMCRAFT_CONTROL_PORT".into());
     }
@@ -281,13 +298,39 @@ mod tests {
     fn isolated_input_is_explicit_and_requires_a_control_server() {
         assert!(!launch(&["--control", "9886"]).control_input_only);
         let mut missing = launch(&["--control-input-only"]);
-        assert!(resolve_control_with(&mut missing, Ok).is_err());
+        assert!(resolve_control_with(&mut missing, TOKEN, Ok).is_err());
         let mut given = launch(&["--control-input-only", "--control", "9886"]);
-        assert!(resolve_control_with(&mut given, Ok).is_ok());
+        assert!(resolve_control_with(&mut given, TOKEN, Ok).is_ok());
         let mut isolated = launch(&["--control-input-only"]);
         let source = ControlOptions { port: Some(9886), ..ControlOptions::default() };
-        assert!(resolve_control_with(&mut isolated, |flags| Ok(ControlOptions::merged(flags, source))).is_ok());
+        assert!(resolve_control_with(&mut isolated, TOKEN, |flags| Ok(ControlOptions::merged(flags, source.clone()))).is_ok());
         assert_eq!(parse_args(&["--control-input-only", "--help"]), Ok(Cli::Help));
         assert!(USAGE.contains("--control-input-only"));
+    }
+
+    const TOKEN: &str = "FILMCRAFT_CONTROL_TOKEN";
+
+    /// The environment as `ControlOptions::resolve` reads it with a token variable that is not
+    /// Unicode: an error while the token is looked up there (no token flag), the flags otherwise.
+    fn non_unicode_token(flags: ControlOptions) -> Result<ControlOptions, OptionsError> {
+        if flags.token.is_none() { Err(OptionsError::NotUnicode { shown: TOKEN.into() }) } else { Ok(flags) }
+    }
+
+    /// An inherited token variable that is not Unicode stops no launch: without a port it is never
+    /// needed, and with one the listener has no usable token and stays off with that reason.
+    #[test]
+    fn a_token_variable_that_is_not_unicode_disables_only_the_listener() {
+        let mut plain = launch(&[]);
+        assert!(resolve_control_with(&mut plain, TOKEN, non_unicode_token).is_ok());
+        assert_eq!((plain.control.port, plain.control.token), (None, None));
+        let mut served = launch(&["--control", "9886"]);
+        assert!(resolve_control_with(&mut served, TOKEN, non_unicode_token).is_ok());
+        assert_eq!(served.control.port, Some(9886));
+        assert!(served.control.given_server_token().is_err(), "no usable token: the server is disabled");
+        let mut isolated = launch(&["--control-input-only", "--control", "9886"]);
+        assert!(resolve_control_with(&mut isolated, TOKEN, non_unicode_token).is_ok(), "refused later, when the server can't start");
+        // another variable that is not Unicode is still a usage error
+        let port = |_: ControlOptions| -> Result<ControlOptions, OptionsError> { Err(OptionsError::NotUnicode { shown: "FILMCRAFT_CONTROL_PORT".into() }) };
+        assert!(resolve_control_with(&mut launch(&[]), TOKEN, port).is_err());
     }
 }
