@@ -1,4 +1,4 @@
- //! Workspace automation: `cargo xtask <layers|wasm|ci>`.
+//! Workspace automation: `cargo xtask <layers|wasm|ci>`.
 //!
 //! - `layers`: enforces the dependency layering of `docs/architecture.md` §1 (downward-only edges,
 //!   listed same-layer edges, L0 codec crates depend on `bitstream` only, no UI/OS crates below L5).

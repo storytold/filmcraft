@@ -133,6 +133,12 @@ pub enum Icon {
     Clock,
     /// Colour parameters: pick a colour from the Program monitor (a pipette).
     Eyedropper,
+    /// Projects toolbar: toggle the left sidebar pane.
+    Sidebar,
+    /// Projects toolbar: create a new folder.
+    FolderPlus,
+    /// Projects toolbar: sort lines with a downward arrow.
+    SortOrder,
 }
 
 pub struct Pen16<'a> {
@@ -762,6 +768,23 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(9.5, 7.5), (3.5, 12.5)]);
             pen.line(&[(3.5, 12.5), (2.5, 13.5)]);
         }
+        Sidebar => {
+            pen.rect(2.0, 2.5, 14.0, 13.5);
+            pen.line(&[(6.0, 2.5), (6.0, 13.5)]);
+        }
+        FolderPlus => {
+            pen.line(&[(1.5, 13.0), (1.5, 4.0), (6.0, 4.0), (7.5, 5.5), (14.5, 5.5), (14.5, 8.0)]);
+            pen.line(&[(1.5, 13.0), (8.0, 13.0)]);
+            pen.line(&[(11.5, 9.0), (11.5, 14.0)]);
+            pen.line(&[(9.0, 11.5), (14.0, 11.5)]);
+        }
+        SortOrder => {
+            pen.line(&[(2.0, 4.0), (8.5, 4.0)]);
+            pen.line(&[(2.0, 8.0), (7.0, 8.0)]);
+            pen.line(&[(2.0, 12.0), (5.5, 12.0)]);
+            pen.line(&[(11.5, 3.5), (11.5, 12.5)]);
+            pen.line(&[(9.0, 10.0), (11.5, 12.5), (14.0, 10.0)]);
+        }
     }
 }
 
@@ -895,6 +918,9 @@ mod tests {
         Network,
         Clock,
         Eyedropper,
+        Sidebar,
+        FolderPlus,
+        SortOrder,
     ];
 
     /// Paint `icon` at `ppp` device pixels per point into a rect of `size` points whose corner is

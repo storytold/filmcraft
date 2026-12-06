@@ -1,12 +1,12 @@
 set default-list
 
-dev_command := 'cargo run --locked -p botanical -- --demo --data-dir "$HOME/Library/Application Support/Botanical Dev"'
+dev_command := 'cargo run --locked -p botanical -- --data-dir "$HOME/Library/Application Support/Botanical Dev"'
 
-# Open the desktop demo with separate development settings and autosaves.
+# Open the desktop app with separate development settings and autosaves.
 dev:
     {{ dev_command }}
 
-# Rebuild and restart the desktop demo when source files change.
+# Rebuild and restart the desktop app when source files change.
 watch:
     watchexec --restart --shell=none -w apps -w crates -w Cargo.toml -w Cargo.lock -- {{ dev_command }}
 

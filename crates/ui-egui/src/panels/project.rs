@@ -430,10 +430,39 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
         crumb.push_str(" / ");
         crumb.push_str(&b);
     }
+    let import_label = tl!("Import");
+    let import_w = 74.0;
+    let import_rect = Rect::from_min_size(pos2(head.max.x - import_w, head.center().y - 11.0), vec2(import_w, 22.0));
+    let import_resp = ui
+        .interact(import_rect, egui::Id::unique((&pre, "import-btn")), Sense::click())
+        .on_hover_text(tl!("Import media files"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    import_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, import_label));
+    app.auto.add_response(&format!("{pre}.import"), &import_resp, import_label);
+    let import_fill = if import_resp.hovered() { t.hover } else { t.control_surface };
+    let import_border = if import_resp.has_focus() {
+        Stroke::new(1.5, t.focus)
+    } else if import_resp.hovered() {
+        Stroke::new(1.0, t.accent)
+    } else {
+        Stroke::new(1.0, t.separator)
+    };
+    ui.painter().rect(import_rect, 4.0, import_fill, import_border, egui::StrokeKind::Inside);
+    let plus_c = pos2(import_rect.min.x + 13.0, import_rect.center().y);
+    ui.painter().circle_filled(plus_c, 6.5, t.accent);
+    let plus_ink = Stroke::new(1.4, crate::theme::accent_ink(t.accent));
+    ui.painter().line_segment([pos2(plus_c.x - 3.2, plus_c.y), pos2(plus_c.x + 3.2, plus_c.y)], plus_ink);
+    ui.painter().line_segment([pos2(plus_c.x, plus_c.y - 3.2), pos2(plus_c.x, plus_c.y + 3.2)], plus_ink);
+    ui.painter().text(pos2(plus_c.x + 11.0, import_rect.center().y), Align2::LEFT_CENTER, import_label, Tokens::semibold(11.5), t.text);
+    if import_resp.clicked() || (import_resp.has_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))) {
+        actions.push(("file.import".into(), json!({"bin": v.bin.0})));
+    }
+
     let fs = font(app);
-    let cr = ui.painter().with_clip_rect(head);
+    let crumb_clip = Rect::from_min_max(head.min, pos2((import_rect.min.x - 6.0).max(head.min.x), head.max.y));
+    let cr = ui.painter().with_clip_rect(crumb_clip);
     cr.text(pos2(up.max.x + 8.0, head.center().y), Align2::LEFT_CENTER, &crumb, Tokens::ui(fs - 0.5), t.text_dim);
-    app.auto.add(&format!("{pre}.breadcrumb"), head, &crumb);
+    app.auto.add(&format!("{pre}.breadcrumb"), crumb_clip, &crumb);
 
     // search row: field, Find, item count
     let row = Rect::from_min_size(pos2(rect.min.x + 8.0, head.max.y + 2.0), vec2(rect.width() - 16.0, 24.0));
@@ -476,6 +505,9 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
         ViewMode::Icon => crate::panels::project_views::icon_view(app, &mut cui, content, v, &filter, actions),
         ViewMode::Freeform => crate::panels::project_views::freeform_view(app, &mut cui, content, v, &filter, actions),
     }
+    if filter.is_empty() && bin_is_empty(app, v.bin) {
+        empty_import_card(app, &mut cui, content, v, actions);
+    }
     // a revealed item the view did not draw (hidden from the panel) is not scrolled to later
     if v.inst == Inst::Main {
         app.ui.project_panel.reveal = None;
@@ -516,6 +548,63 @@ pub fn parent_bin(root: &filmcraft_project::Bin, id: BinId) -> Option<BinId> {
         }
     }
     None
+}
+
+fn bin_is_empty(app: &FilmcraftApp, bin: BinId) -> bool {
+    let Some(b) = app.session.project.root.find_bin(bin) else { return true };
+    b.children.iter().all(|entry| match entry {
+        filmcraft_project::BinEntry::Bin(_) => false,
+        filmcraft_project::BinEntry::Item(id) => {
+            !app.session.project.item(*id).is_some_and(|it| filmcraft_engine::project_panel::listed(&app.session.project, it))
+        }
+    })
+}
+
+fn empty_import_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, content: Rect, v: &View, actions: &mut Actions) {
+    let t = app.tokens;
+    // Leave room for the List-view header strip if List mode is active so the card looks neat inside the well.
+    let top_inset = if v.mode == ViewMode::List { 32.0 } else { 12.0 };
+    let card = Rect::from_min_max(pos2(content.min.x + 10.0, content.min.y + top_inset), pos2(content.max.x - 10.0, content.max.y - 10.0));
+    if card.width() < 80.0 || card.height() < 64.0 {
+        return;
+    }
+    let resp = ui.interact(card, egui::Id::unique((&v.prefix, "empty-import")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = tl!("Import");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    app.auto.add_response(&format!("{}.importEmpty", v.prefix), &resp, label);
+
+    let border = if resp.hovered() {
+        Stroke::new(1.5, t.accent)
+    } else if resp.has_focus() {
+        Stroke::new(1.5, t.focus)
+    } else {
+        Stroke::new(1.0, t.separator)
+    };
+    let painter = ui.painter();
+    painter.rect(card, 8.0, t.control_surface, border, egui::StrokeKind::Inside);
+
+    let title_galley = painter.layout_no_wrap(label.to_owned(), Tokens::semibold(14.0), t.text);
+    let badge_r = 9.0;
+    let gap = 7.0;
+    let row_w = badge_r * 2.0 + gap + title_galley.size().x;
+    let cy = card.center().y - 14.0;
+    let badge_c = pos2(card.center().x - row_w / 2.0 + badge_r, cy);
+    let badge_fill = if resp.hovered() { t.accent_hover } else { t.accent };
+    painter.circle_filled(badge_c, badge_r, badge_fill);
+    let plus_ink = Stroke::new(1.8, crate::theme::accent_ink(badge_fill));
+    painter.line_segment([pos2(badge_c.x - 4.2, badge_c.y), pos2(badge_c.x + 4.2, badge_c.y)], plus_ink);
+    painter.line_segment([pos2(badge_c.x, badge_c.y - 4.2), pos2(badge_c.x, badge_c.y + 4.2)], plus_ink);
+    painter.galley(pos2(badge_c.x + badge_r + gap, cy - title_galley.size().y / 2.0), title_galley, t.text);
+
+    let subtitle = tl!("Drag and drop videos, photos, and audio files here");
+    let mut job = egui::text::LayoutJob::simple(subtitle.to_owned(), Tokens::ui(12.0), t.text_dim, (card.width() - 32.0).max(40.0));
+    job.halign = egui::Align::Center;
+    let sub_galley = painter.layout_job(job);
+    painter.galley(pos2(card.center().x, cy + 16.0), sub_galley, t.text_dim);
+
+    if (resp.clicked() && !resp.double_clicked()) || (resp.has_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))) {
+        actions.push(("file.import".into(), json!({"bin": v.bin.0})));
+    }
 }
 
 fn count_items(app: &FilmcraftApp, bin: BinId) -> usize {

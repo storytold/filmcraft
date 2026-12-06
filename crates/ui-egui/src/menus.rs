@@ -157,6 +157,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("mode.import", "Import", [], None),
     uic!("mode.projects", "Projects", [], None),
     uic!("app.projects.chooseFolder", "Choose Projects Folder…", [], None),
+    uic!("app.projects.import", "Import Project…", [], None),
+    uic!("app.projects.export", "Export Project…", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
     uic!("help.discord", "Join the ArtCraft Discord…", ["Help"], None),
@@ -633,6 +635,19 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return crate::panels::projects::choose_folder(app);
         }
+        "app.projects.import" => {
+            if !app.session.project_library.enabled() {
+                return Err(tl!("The Projects library is unavailable in this session.").into());
+            }
+            return crate::panels::projects::import_project_dialog(app);
+        }
+        "app.projects.export" => {
+            if !app.session.project_library.enabled() {
+                return Err(tl!("The Projects library is unavailable in this session.").into());
+            }
+            let path = params.get("path").and_then(Value::as_str).map(str::to_string);
+            return crate::panels::projects::export_project_dialog(app, path);
+        }
         "mode.edit" => {
             app.ui.mode = Mode::Edit;
             return Ok(Value::Null);
@@ -817,7 +832,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         if matches!(id, "file.closeProject" | "file.closeAllProjects") {
             app.enter_projects(false);
         }
-        if id == "projects.setFolder" && app.ui.mode == Mode::Projects {
+        if matches!(id, "projects.setFolder" | "projects.newFolder" | "projects.import" | "projects.rename") && app.ui.mode == Mode::Projects {
             crate::panels::projects::refresh(app);
         }
         let path = save_path.or_else(|| app.session.path.clone());

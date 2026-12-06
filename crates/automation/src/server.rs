@@ -301,7 +301,7 @@ impl FilmcraftMcp {
 }
 
 fn projects_command(id: &str) -> bool {
-    id.starts_with("projects.") || matches!(id, "mode.projects" | "app.projects.chooseFolder")
+    id.starts_with("projects.") || id == "mode.projects" || id.starts_with("app.projects.")
 }
 
 #[tool_router]

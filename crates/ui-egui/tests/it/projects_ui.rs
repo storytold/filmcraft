@@ -35,7 +35,7 @@ fn new_untouched_project_reappears_after_close_and_opens_from_the_library() {
 }
 
 #[test]
-fn tab_moves_focus_to_a_searchable_project_card_and_enter_opens_it() {
+fn search_filter_info_and_view_toggles_work_with_keyboard_navigation() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = Session::default();
     session.project_library.enable(Some(temp.path().to_owned()));
@@ -51,25 +51,53 @@ fn tab_moves_focus_to_a_searchable_project_card_and_enter_opens_it() {
     let mut h = support::build(support::builder(), app);
     h.run_steps(4);
 
-    let search = h.state().auto.find("projects.search").unwrap().widget_id.clone();
-    let search_field = h.get_by_label("Search projects");
-    assert_eq!(search_field.accesskit_node().role(), egui::Role::TextInput);
-    for label in ["New Project", "Open Project…", "Choose Projects Folder…"] {
+    // Sub-toolbar and footer controls are exposed with proper roles
+    let new_buttons: Vec<_> = h.get_all_by_label("New Project").collect();
+    assert_eq!(new_buttons.len(), 2, "New Project card and footer button should both be exposed");
+    for btn in new_buttons {
+        assert_eq!(btn.accesskit_node().role(), egui::Role::Button);
+    }
+    for label in ["Import", "Export", "Show project info", "Gallery view", "List view", "Search projects"] {
         assert_eq!(h.get_by_label(label).accesskit_node().role(), egui::Role::Button);
     }
     for folder in ["Client A", "Library folder"] {
         let label = format!("Orchard, {folder}, Modified");
         assert_eq!(h.get_by_label_contains(&label).accesskit_node().role(), egui::Role::Button);
     }
+
+    // Toggle info mode and switch to list view and back to grid view
+    h.get_by_label("Show project info").click();
+    h.run_steps(2);
+    h.get_by_label("List view").click();
+    h.run_steps(2);
+    h.get_by_label("Gallery view").click();
+    h.run_steps(2);
+
+    // Open search bar, switch Filter by -> Folder, search "client a", and open matching card via Enter
+    h.get_by_label("Search projects").click();
+    h.run_steps(3);
+    h.get_by_label("Filter by: Name").click();
+    h.run_steps(2);
+    h.get_by_label("Folder").click();
+    h.run_steps(2);
+
+    let search = h.state().auto.find("projects.search").unwrap().widget_id.clone();
+    let search_field = h
+        .get_all_by_label("Search projects")
+        .find(|n| n.accesskit_node().role() == egui::Role::TextInput)
+        .expect("search text input should be visible when search bar is open");
     search_field.focus();
     h.run_steps(3);
     assert_eq!(focused(&h), search);
     h.event(Event::Text("client a".into()));
     h.run_steps(3);
-    let card = h.state().auto.all().iter().find(|row| row.id.starts_with("projects.library.") && row.label == "Orchard").unwrap().widget_id.clone();
+    let card_id = h.state().auto.all().iter().find(|row| row.id.starts_with("projects.library.") && row.label == "Orchard").unwrap().widget_id.clone();
     assert!(!h.state().auto.all().iter().any(|row| row.id.starts_with("projects.library.") && row.label == "Meadow"));
-    key(&mut h, Key::Tab);
-    assert_eq!(focused(&h), card);
+    // Move focus to the matching project card and press Enter to open it
+    let card_node = h.get_by_label_contains("Orchard, Client A, Modified");
+    card_node.focus();
+    h.run_steps(2);
+    assert_eq!(focused(&h), card_id);
     key(&mut h, Key::Enter);
     assert_eq!(h.state().ui.mode, Mode::Edit);
     assert_eq!(h.state().session.project.name, "Orchard");

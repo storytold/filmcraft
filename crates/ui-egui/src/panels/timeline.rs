@@ -830,7 +830,7 @@ fn mix_volume(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, r: Rect
     }
 }
 
-/// Shown when no sequence is open: offers the demo project and accepts project or OS-file drops to create a sequence.
+/// Shown when no sequence is open: offers Add Clips and accepts project or OS-file drops to create a sequence.
 fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     ui.painter().text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, tl!("Drop media here to create sequence."), Tokens::ui(13.0), t.text_dim);
@@ -838,14 +838,19 @@ fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let hint = tl!("Double-click a sequence in the Project panel to open it here.");
         ui.painter().text(rect.center() + vec2(0.0, 50.0), Align2::CENTER_CENTER, hint, Tokens::ui(12.0), t.text_dim);
     }
-    let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(170.0, 26.0));
-    let resp = ui.interact(b, egui::Id::unique("tl-open-demo"), Sense::click());
-    app.auto.add("timeline.openDemo", b, "Open Demo Project");
+    let label = tl!("Add Clips");
+    let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(140.0, 26.0));
+    let resp = ui.interact(b, egui::Id::unique("tl-add-clips"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    app.auto.add_response("timeline.addClips", &resp, label);
     let fill = if resp.hovered() { t.accent_hover } else { t.accent };
     ui.painter().rect_filled(b, 13.0, fill);
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, tl!("Open Demo Project"), Tokens::semibold(12.0), crate::theme::accent_ink(fill));
-    if resp.clicked() {
-        let _ = app.session.execute("file.openDemoProject", json!({}));
+    if resp.has_focus() {
+        ui.painter().rect_stroke(b.expand(2.0), 15.0, Stroke::new(1.5, t.focus), egui::StrokeKind::Outside);
+    }
+    ui.painter().text(b.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), crate::theme::accent_ink(fill));
+    if resp.clicked() || (resp.has_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))) {
+        let _ = crate::menus::invoke(app, ui.ctx(), "file.import", json!({}));
     }
     // accept drops from the project panel
     if let Some(item) = crate::panels::dragged_project_item(ui)

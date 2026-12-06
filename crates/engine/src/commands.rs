@@ -2038,11 +2038,29 @@ fn build() -> Vec<CommandSpec> {
         cmd!("projects.setFolder", "Change Projects Folder", [], None, r#"{"path":str?}"#, library_available, |s, p| {
             crate::project_library::set_folder(s, str_p(p, "path"))
         }),
-        cmd!("projects.new", "New Project", [], None, r#"{"name":str?,"force":bool?}"#, library_available, |s, p| {
+        cmd!("projects.new", "New Project", [], None, r#"{"name":str?,"folder":str?,"force":bool?}"#, library_available, |s, p| {
             if s.is_dirty() && bool_p(p, "force") != Some(true) {
                 return Err(EngineError::Other("The current project has unsaved changes. Save it before creating another project.".into()));
             }
-            crate::project_library::create(s, str_p(p, "name").unwrap_or("Untitled Project"))
+            crate::project_library::create(s, str_p(p, "name"), str_p(p, "folder"))
+        }),
+        cmd!("projects.newFolder", "New Projects Folder", [], None, r#"{"name":str,"parent":str?}"#, library_available, |s, p| {
+            let name = str_p(p, "name").ok_or_else(|| bad("projects.newFolder", "need `name`"))?;
+            crate::project_library::create_folder(s, name, str_p(p, "parent"))
+        }),
+        cmd!("projects.import", "Import Project", [], None, r#"{"path":str,"folder":str?}"#, library_available, |s, p| {
+            let path = str_p(p, "path").ok_or_else(|| bad("projects.import", "need `path`"))?;
+            crate::project_library::import_project(s, path, str_p(p, "folder"))
+        }),
+        cmd!("projects.export", "Export Project", [], None, r#"{"path":str,"destination":str}"#, library_available, |s, p| {
+            let path = str_p(p, "path").ok_or_else(|| bad("projects.export", "need `path`"))?.to_string();
+            let dest = str_p(p, "destination").ok_or_else(|| bad("projects.export", "need `destination`"))?.to_string();
+            crate::project_library::export_project(s, &path, &dest)
+        }),
+        cmd!("projects.rename", "Rename Project", [], None, r#"{"path":str?,"name":str}"#, always, |s, p| {
+            let name = str_p(p, "name").ok_or_else(|| bad("projects.rename", "need `name`"))?.to_string();
+            let path = str_p(p, "path").map(str::to_string);
+            crate::project_library::rename_project(s, path.as_deref(), &name)
         }),
         cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
@@ -5480,6 +5498,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.path = Some(path.to_string());
         if s.project_library.enabled() {
             s.project_library.track(path, Some(crate::project_library::fingerprint(&bytes)), managed);
+            crate::project_library::capture_thumbnail(s, path);
         }
         s.previews_follow_path();
         s.note_recent_project();
