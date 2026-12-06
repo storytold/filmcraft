@@ -1,4 +1,4 @@
-//! VideoToolbox (macOS) hardware H.264 / HEVC decoding.
+//! VideoToolbox (macOS) hardware H.264 / HEVC / AV1 / VP9 decoding.
 //!
 //! The only module of the workspace with `unsafe` code besides the other FFI modules of this crate
 //! (docs/adr/0001-platform-ffi.md). Rules: every `unsafe` block has a `// SAFETY:` comment; no
@@ -6,8 +6,9 @@
 //! failure is a `Result` the caller ([`crate::hybrid::HybridDecoder`]) answers by switching to the
 //! software decoder.
 //!
-//! A session is created from the parameter sets of the sample entry (`avcC` / `hvcC`) with
-//! hardware decoding required, so streams the hardware cannot take are declined up front. Samples
+//! A session is created from the parameter sets or configuration box of the sample entry
+//! (`avcC` / `hvcC` / `vpcC` / `av1C`) with hardware decoding required, so streams the hardware
+//! cannot take are declined up front. Samples
 //! are fed as `CMSampleBuffer`s with asynchronous decompression (a couple in flight); the output
 //! callback (on a VideoToolbox thread) copies each decoded
 //! `CVPixelBuffer` (NV12 / P010-style biplanar) into planar [`PixelData::Yuv8`] /
@@ -20,13 +21,14 @@ use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_codecs::hw::{NalCodec, NalStreamInfo};
+use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 use filmcraft_frame::{Chroma, PixelData, VideoFrame, pool};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags, CMVideoFormatDescriptionCreateFromH264ParameterSets,
-    CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
+    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags, CMVideoFormatDescriptionCreate,
+    CMVideoFormatDescriptionCreateFromH264ParameterSets, CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
+    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, kCMVideoCodecType_VP9,
 };
 use objc2_core_video::{
     CVImageBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
@@ -258,7 +260,15 @@ fn copy_out(pb: &CVImageBuffer, l: &Layout) -> std::result::Result<VideoFrame, S
 }
 
 /// The layout for a stream, or why VideoToolbox is not used for it.
-fn layout(info: &NalStreamInfo) -> std::result::Result<Layout, String> {
+fn layout(info: &StreamInfo) -> std::result::Result<Layout, String> {
+    match info {
+        StreamInfo::Nal(info) => layout_nal(info),
+        StreamInfo::Frame(info) => layout_frame(info),
+    }
+}
+
+/// The layout for an H.264 / HEVC stream.
+fn layout_nal(info: &NalStreamInfo) -> std::result::Result<Layout, String> {
     if info.interlaced {
         return Err("field-coded H.264".into());
     }
@@ -285,8 +295,34 @@ fn layout(info: &NalStreamInfo) -> std::result::Result<Layout, String> {
     Ok(Layout { pixel_format, coded: info.coded, crop: info.crop, chroma, bits: info.bit_depth_luma, color: info.color, par: info.par })
 }
 
+/// The layout for a VP9 / AV1 stream: 4:2:0 only, 8-bit (NV12) or 10-bit (P010).
+fn layout_frame(info: &FrameStreamInfo) -> std::result::Result<Layout, String> {
+    let (w, h) = info.size;
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return Err(format!("picture size {w}x{h}"));
+    }
+    if info.mono || info.subsampling != (1, 1) {
+        return Err(format!("chroma subsampling {:?}{}", info.subsampling, if info.mono { " (monochrome)" } else { "" }));
+    }
+    let ten = info.bit_depth == 10;
+    if !ten && info.bit_depth != 8 {
+        return Err(format!("{} bits", info.bit_depth));
+    }
+    let full = info.color.as_ref().is_some_and(|c| c.range == filmcraft_color::Range::Full);
+    let pixel_format = match (ten, full) {
+        (false, false) => NV12_VIDEO,
+        (false, true) => NV12_FULL,
+        (true, false) => P010_VIDEO,
+        (true, true) => P010_FULL,
+    };
+    let color = info.color.unwrap_or_else(|| {
+        if info.codec == FrameCodec::Vp9 && w <= 720 && h <= 576 { filmcraft_color::ColorInfo::REC601_525 } else { filmcraft_color::ColorInfo::REC709 }
+    });
+    Ok(Layout { pixel_format, coded: (w, h), crop: (0, 0, w, h), chroma: Chroma::C420, bits: info.bit_depth, color, par: (1, 1) })
+}
+
 impl Session {
-    fn new(info: &NalStreamInfo, layout: Layout) -> std::result::Result<Session, String> {
+    fn new(info: &StreamInfo, layout: Layout) -> std::result::Result<Session, String> {
         let format = format_description(info)?;
         // SAFETY: reading an immutable framework constant.
         let key: &CFString = unsafe { kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder };
@@ -342,8 +378,16 @@ impl Session {
 /// copying out the previous one).
 const MAX_IN_FLIGHT: usize = 2;
 
-/// A `CMVideoFormatDescription` from the record's parameter sets.
-fn format_description(info: &NalStreamInfo) -> std::result::Result<CFRetained<CMFormatDescription>, String> {
+/// A `CMVideoFormatDescription` from the record's parameter sets or configuration box.
+fn format_description(info: &StreamInfo) -> std::result::Result<CFRetained<CMFormatDescription>, String> {
+    match info {
+        StreamInfo::Nal(info) => format_description_nal(info),
+        StreamInfo::Frame(info) => format_description_frame(info),
+    }
+}
+
+/// A `CMVideoFormatDescription` from an `avcC` / `hvcC` parameter set record.
+fn format_description_nal(info: &NalStreamInfo) -> std::result::Result<CFRetained<CMFormatDescription>, String> {
     let mut ptrs: Vec<NonNull<u8>> = Vec::with_capacity(info.parameter_sets.len());
     let mut sizes: Vec<usize> = Vec::with_capacity(info.parameter_sets.len());
     for p in &info.parameter_sets {
@@ -365,6 +409,64 @@ fn format_description(info: &NalStreamInfo) -> std::result::Result<CFRetained<CM
     let fd = NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("bad parameter sets for VideoToolbox ({status})"))?;
     // SAFETY: a "Create" function returns the description retained (+1); `CFRetained` takes it over.
     Ok(unsafe { CFRetained::from_raw(fd) })
+}
+
+/// A `CMVideoFormatDescription` from a VP9 / AV1 configuration box (`vpcC` / `av1C`).
+fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRetained<CMFormatDescription>, String> {
+    let (w, h) = info.size;
+    if w == 0 || h == 0 {
+        return Err("empty picture size".into());
+    }
+    match info.codec {
+        FrameCodec::Vp9 => {
+            let full_range = u8::from(info.color.is_some_and(|c| c.range == filmcraft_color::Range::Full));
+            let vpcc: [u8; 12] = [
+                1,
+                0,
+                0,
+                0, // version=1, flags=0
+                info.profile,
+                10, // level 1.0
+                ((info.bit_depth as u8) << 4) | (1 << 1) | full_range,
+                2,
+                2,
+                2, // unspecified primaries, transfer, matrix (from bitstream)
+                0,
+                0, // codecInitializationDataSize = 0
+            ];
+            let atom = CFString::from_str("vpcC");
+            let data = CFData::from_bytes(&vpcc);
+            let atoms = CFDictionary::<CFString, CFType>::from_slices(&[&atom], &[data.as_ref()]);
+            // SAFETY: immutable framework constant.
+            let key = unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
+            let extensions = CFDictionary::<CFString, CFType>::from_slices(&[key], &[atoms.as_ref()]);
+            let mut out: *const CMFormatDescription = std::ptr::null();
+            // SAFETY: dimensions are nonzero; CoreMedia copies the extensions dictionary.
+            let status = unsafe {
+                CMVideoFormatDescriptionCreate(None, kCMVideoCodecType_VP9, w as i32, h as i32, Some(extensions.as_opaque()), NonNull::from(&mut out))
+            };
+            let fd = NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("bad VP9 format description ({status})"))?;
+            // SAFETY: a "Create" function returns the description retained (+1); `CFRetained` takes it over.
+            Ok(unsafe { CFRetained::from_raw(fd) })
+        }
+        FrameCodec::Av1 => {
+            let config = info.av1_config_record.as_deref().ok_or("missing AV1 configuration record")?;
+            let atom = CFString::from_str("av1C");
+            let data = CFData::from_bytes(config);
+            let atoms = CFDictionary::<CFString, CFType>::from_slices(&[&atom], &[data.as_ref()]);
+            // SAFETY: immutable framework constant.
+            let key = unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
+            let extensions = CFDictionary::<CFString, CFType>::from_slices(&[key], &[atoms.as_ref()]);
+            let mut out: *const CMFormatDescription = std::ptr::null();
+            // SAFETY: the extensions and output pointer remain valid for the duration of the call.
+            let status = unsafe {
+                CMVideoFormatDescriptionCreate(None, u32::from_be_bytes(*b"av01"), w as i32, h as i32, Some(extensions.as_opaque()), NonNull::from(&mut out))
+            };
+            let fd = NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("bad AV1 format description ({status})"))?;
+            // SAFETY: a "Create" function returns the description retained (+1); `CFRetained` takes it over.
+            Ok(unsafe { CFRetained::from_raw(fd) })
+        }
+    }
 }
 
 /// A ready `CMSampleBuffer` holding a copy of `sample`.
@@ -423,9 +525,24 @@ pub fn hardware_available(codec: NalCodec) -> bool {
     unsafe { objc2_video_toolbox::VTIsHardwareDecodeSupported(t) }
 }
 
-/// The VideoToolbox decoder for one `avcC` / `hvcC` stream.
+/// Whether VideoToolbox reports a hardware decoder for a VP9 / AV1 stream at all.
+pub fn hardware_available_frame(codec: FrameCodec) -> bool {
+    let t = match codec {
+        FrameCodec::Vp9 => {
+            let fourcc = u32::from_be_bytes(*b"vp09");
+            // SAFETY: registers the supplemental VP9 hardware decoder on macOS 11+ if available.
+            unsafe { objc2_video_toolbox::VTRegisterSupplementalVideoDecoderIfAvailable(fourcc) };
+            fourcc
+        }
+        FrameCodec::Av1 => u32::from_be_bytes(*b"av01"),
+    };
+    // SAFETY: a pure query with no pointer arguments.
+    unsafe { objc2_video_toolbox::VTIsHardwareDecodeSupported(t) }
+}
+
+/// The VideoToolbox decoder for one `avcC` / `hvcC` / `vpcC` / `av1C` stream.
 pub struct VtDecoder {
-    info: NalStreamInfo,
+    info: StreamInfo,
     layout: Layout,
     /// `None` after a reset until the next sample (a fresh session per decoding run).
     session: Option<Session>,
@@ -446,17 +563,29 @@ pub struct VtDecoder {
 impl VtDecoder {
     /// A decoder for the stream, or why VideoToolbox does not take it (unsupported format, no
     /// hardware decoder, session creation failed).
-    pub fn new(info: NalStreamInfo) -> std::result::Result<Self, String> {
-        validate_reorder_depth(info.reorder)?;
+    pub fn new(info: StreamInfo) -> std::result::Result<Self, String> {
+        if let StreamInfo::Nal(info) = &info {
+            validate_reorder_depth(info.reorder)?;
+        }
         let layout = layout(&info)?;
-        if !hardware_available(info.codec) {
+        let hw_ok = match &info {
+            StreamInfo::Nal(info) => hardware_available(info.codec),
+            StreamInfo::Frame(info) => hardware_available_frame(info.codec),
+        };
+        if !hw_ok {
             return Err("no hardware decoder".into());
         }
         // Create the session now so unsupported streams are declined up front.
         let session = Session::new(&info, layout.clone())?;
-        let name = match info.codec {
-            NalCodec::H264 => "VideoToolbox H.264",
-            NalCodec::Hevc => "VideoToolbox HEVC",
+        let name = match &info {
+            StreamInfo::Nal(info) => match info.codec {
+                NalCodec::H264 => "VideoToolbox H.264",
+                NalCodec::Hevc => "VideoToolbox HEVC",
+            },
+            StreamInfo::Frame(info) => match info.codec {
+                FrameCodec::Vp9 => "VideoToolbox VP9",
+                FrameCodec::Av1 => "VideoToolbox AV1",
+            },
         };
         Ok(Self {
             info,
@@ -486,7 +615,7 @@ impl VtDecoder {
     fn bump(&mut self) -> Vec<DecodedFrame> {
         let mut out = Vec::new();
         // A picture still decoding counts towards the depth and may come before the waiting ones.
-        while self.pending.len() + self.in_flight.len() > self.info.reorder {
+        while self.pending.len() + self.in_flight.len() > self.reorder_depth() {
             let first = self.pending.first().map(|f| f.pts);
             match (first, self.in_flight.iter().min()) {
                 (Some(p), Some(&q)) if q < p => break,
@@ -495,6 +624,15 @@ impl VtDecoder {
             }
         }
         out
+    }
+
+    /// Reorder depth for the stream: H.264 / HEVC from the SPS, VP9 / AV1 from the config (zero
+    /// means no extra reordering beyond what VideoToolbox does internally).
+    fn reorder_depth(&self) -> usize {
+        match &self.info {
+            StreamInfo::Nal(info) => info.reorder,
+            StreamInfo::Frame(_) => 8,
+        }
     }
 
     /// Move the callback's pictures into the reorder buffer.
@@ -521,8 +659,10 @@ impl VideoDecoder for VtDecoder {
         if self.fail_after.is_some_and(|n| self.fed > n) {
             return Err(CodecError::Decode("VideoToolbox session failed (test hook)".into()));
         }
-        if self.info.codec == NalCodec::Hevc {
-            let types = self.info.nal_types(sample);
+        if let StreamInfo::Nal(info) = &self.info
+            && info.codec == NalCodec::Hevc
+        {
+            let types = info.nal_types(sample);
             let irap = types.iter().any(|t| (16..=23).contains(t));
             if irap {
                 // CRA / BLA starting a run: its RASL pictures reference pictures we never decoded.

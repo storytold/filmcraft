@@ -42,6 +42,8 @@ pub struct FrameStreamInfo {
     pub size: (u32, u32),
     /// AV1: the `av1C` configuration OBUs (the sequence header the decoder is primed with).
     pub config_obus: Vec<u8>,
+    /// Serialized AV1 configuration record, including its four-byte header.
+    pub av1_config_record: Option<Vec<u8>>,
     /// AV1: the sequence header's payload; VP9: none.
     sequence_header: Option<Vec<u8>>,
     /// Colour of the stream when it is known before the first picture (AV1: from the sequence
@@ -156,6 +158,7 @@ impl FrameStreamInfo {
                     mono: false,
                     size,
                     config_obus: Vec::new(),
+                    av1_config_record: None,
                     sequence_header: None,
                     color: None,
                     transfer: Transfer::from_code(c.transfer_characteristics),
@@ -185,6 +188,7 @@ impl FrameStreamInfo {
             mono: cc.mono_chrome,
             size,
             config_obus: c.config_obus.clone(),
+            av1_config_record: Some(c.to_bytes()),
             sequence_header: Some(seq.to_vec()),
             color: Some(av1_color(size.0, size.1, cc.matrix_coefficients, cc.transfer_characteristics, cc.color_primaries, cc.color_range)),
             transfer: None,
@@ -208,6 +212,7 @@ impl FrameStreamInfo {
             mono: false,
             size,
             config_obus: Vec::new(),
+            av1_config_record: None,
             sequence_header: None,
             color: None,
             transfer: None,
