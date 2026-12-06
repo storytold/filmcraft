@@ -102,6 +102,7 @@ pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
         (FrameCodec::Av1, 0, 8) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         (FrameCodec::Av1, 0, 10) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         (FrameCodec::Av1, p, b) => return Err(format!("AV1 profile {p} at {b} bits")),
+        (FrameCodec::Vp8, _, _) => return Err("VP8 is not taken".into()),
     };
     Ok(Plan { format, profile, size: info.size })
 }
@@ -167,6 +168,7 @@ impl Stream {
                     format,
                     attrs: Vec::new(),
                 },
+                FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP90, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
             },
         }
     }
