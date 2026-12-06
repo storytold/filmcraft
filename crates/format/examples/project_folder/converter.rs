@@ -1,6 +1,6 @@
 //! Developer-only project-folder conversion. See docs/project-files.md.
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
+use filmcraft_format::{MAX_PROJECT_FILE_BYTES, atomic_write_new};
 use filmcraft_media::reader::read_regular_file_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,7 +84,7 @@ fn assemble(folder: &Path, manifest: &Manifest, destination: &Path) -> io::Resul
     if manifest.bins.len().saturating_add(manifest.items.len()) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
     }
-    let mut budget = MAX_PROJECT_BYTES;
+    let mut budget = MAX_PROJECT_FILE_BYTES;
     let envelope = load_payload(folder, &manifest.envelope, &mut budget).map_err(|e| invalid(format!("project metadata: {e}")))?;
     let bins = load_group(folder, "bin", &manifest.bins, &mut budget)?;
     let items = load_group(folder, "item", &manifest.items, &mut budget)?;
@@ -111,7 +111,7 @@ fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, 
 
 pub(super) fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> {
     let mut records = {
-        let bytes = read_regular_file_bounded(source, MAX_PROJECT_BYTES)?;
+        let bytes = read_regular_file_bounded(source, MAX_PROJECT_FILE_BYTES)?;
         filmcraft_format::decode(&bytes).map_err(invalid)?;
         ProjectRecords::split(&bytes).map_err(invalid)?
     };
