@@ -39,7 +39,9 @@ and no token.
    default; Allow Agent Control stays on), then select **OK** to save it. The open app then serves
    its agent link (below) at once, without a restart, and the page says the port agents can connect
    on. With the suite's `AI-MCP` flag the ArtCraft Launcher's switch lets agents in instead
-   (below). A Nightly FilmCraft can't take agents in its window; use `mcp --headless` with it. Control Port picks the port;
+   (below). A Nightly FilmCraft can't take agents in its window; use `mcp --headless` with it. A
+   FilmCraft started with `--control` serves only that channel and publishes no connection file, so
+   plain `mcp` can't find it: start FilmCraft without `--control`, or use the bridge (below). Control Port picks the port;
    0 is any free one, published for `mcp` to find.
 2. Register the command with your MCP client, for example:
 
