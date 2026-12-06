@@ -69,7 +69,7 @@ fn scratch(name: &str) -> String {
 fn write_add_click_to_edit_and_save_in_place() {
     let dir = scratch("flow");
     let mut d = Driver::demo(&dir);
-    d.exec("window.panel.TextToSpeech", json!({}));
+    d.menu_command("window.panel.TextToSpeech", json!({}));
     d.frames(3);
     // the panel opens beside Properties, leaving the Program monitor visible
     assert!(!d.ids("program.").is_empty(), "Program monitor still shown");
@@ -136,7 +136,7 @@ fn write_add_click_to_edit_and_save_in_place() {
 fn settings_controls_and_hear_this_voice() {
     let dir = scratch("controls");
     let mut d = Driver::demo(&dir);
-    d.exec("window.panel.TextToSpeech", json!({}));
+    d.menu_command("window.panel.TextToSpeech", json!({}));
     d.frames(3);
     // Save is disabled with an empty script
     d.click("tts.save");

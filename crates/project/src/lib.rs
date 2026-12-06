@@ -80,7 +80,7 @@ pub use source::resolve_auto_points;
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
-pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView};
+pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView, TimelineUiSettings, normalize_hex_color};
 id_type!(ItemId);
 id_type!(BinId);
 id_type!(TrackId);
@@ -113,7 +113,7 @@ pub struct Project {
     /// Schema v11.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_bins: Vec<SearchBin>,
-    /// Source graphics (Graphics ▸ Upgrade to Source Graphic): shared layers by
+    /// Source graphics (Graphics and Titles ▸ Upgrade to Source Graphic): shared layers by
     /// project item. Schema v12.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub source_graphics: BTreeMap<ItemId, SourceGraphic>,
@@ -412,14 +412,13 @@ impl Project {
         if delta == Tick::ZERO {
             return;
         }
-        // Resolve each subclip's complete (bounded) parent chain. A direct-parent test misses
-        // subclips of subclips and leaves their source references in the old media frame space.
-        let users: Vec<ItemId> = self.items.keys().copied().filter(|id| self.resolve_media(*id).is_some_and(|(root, _, _)| root == item)).collect();
+        let mut users = vec![item];
         for it in self.items.values_mut() {
-            if let ItemKind::Subclip { range, .. } = &mut it.kind
-                && users.contains(&it.id)
+            if let ItemKind::Subclip { parent, range, .. } = &mut it.kind
+                && *parent == item
             {
                 range.start -= delta;
+                users.push(it.id);
             }
         }
         for it in self.items.values_mut() {
@@ -441,9 +440,6 @@ impl Project {
                     }
                 }
             }
-            if let ItemKind::Script(doc) = &mut it.kind {
-                std::sync::Arc::make_mut(doc).shift_source_time(&users, delta);
-            }
         }
         if let Some(m) = self.item_mut(item).and_then(|i| i.as_media_mut()) {
             m.mark_in = m.mark_in.map(|t| t - delta);
@@ -455,9 +451,6 @@ impl Project {
     /// Build a track item for `item` placed at `start` covering `source` range (media time).
     pub fn make_track_item(&mut self, item: ItemId, kind: TrackKind, start: Tick, source: TimeRange, seq_rate: FrameRate) -> Option<TrackItem> {
         let it = self.items.get(&item)?;
-        if matches!(it.kind, ItemKind::Script(_)) {
-            return None;
-        }
         let name = it.name.clone();
         let label = it.label;
         let mut effects = match kind {

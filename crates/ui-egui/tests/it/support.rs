@@ -396,6 +396,11 @@ pub trait Drive {
         self.menu_settle(id, 3)
     }
 
+    /// Invoke a menu command with explicit parameters.
+    fn menu_command(&mut self, id: &str, params: Value) -> Value {
+        self.ok("ui.menu.invoke", json!({"id": id, "params": params}))
+    }
+
     /// The `[x, y, w, h]` rect of the element with exactly this id, as `f32`.
     fn element(&mut self, id: &str) -> Option<[f32; 4]> {
         self.element_rect(id).map(f32x4)

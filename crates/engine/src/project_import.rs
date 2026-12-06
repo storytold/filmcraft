@@ -11,7 +11,7 @@ pub(crate) fn is_project_file(path: &str) -> bool {
 }
 
 pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_format::Loaded> {
-    let bytes = services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let bytes = services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
