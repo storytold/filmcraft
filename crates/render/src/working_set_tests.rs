@@ -268,3 +268,32 @@ fn an_adjustment_layer_motion_leaves_uncovered_counts_its_region() {
     // frame-sized image it is transformed from (larger than the f32 coverage read from it)
     assert_eq!(at(50.0), canvas + 3 * canvas + canvas + canvas);
 }
+
+#[test]
+fn a_subclip_frame_blend_is_estimated_at_its_parent_media_rate() {
+    // a 24 fps file on a sequence at the default 23.976: `ProjectItem::frame_rate` gives a subclip
+    // the default too, but the renderer blends at the parent's 24 fps (`media_interpolation`)
+    let rate = FrameRate::default();
+    assert_ne!(rate, FrameRate::FPS_24);
+    let at = |mode: filmcraft_project::TimeInterpolation| {
+        let (mut p, first) = project((3840, 2160), 50.0);
+        let media = p.sequence(first).unwrap().video_tracks[0].items[0].item;
+        let Some(ItemKind::Media(m)) = p.item_mut(media).map(|i| &mut i.kind) else { panic!("media item") };
+        m.info.video.as_mut().unwrap().frame_rate = FrameRate::FPS_24;
+        let span = TimeRange::new(Tick::ZERO, Tick(5 * TICKS_PER_SECOND));
+        let sub = p.add_item("sub", Label::Iris, ItemKind::Subclip { parent: media, range: span, restrict_trims: false }, None);
+        let settings = SequenceSettings { width: 1080, height: 1920, frame_rate: rate, ..Default::default() };
+        let s = p.new_sequence("s24", settings, 1, 0, None);
+        let mut ti = p.make_track_item(sub, TrackKind::Video, Tick::ZERO, span, rate).unwrap();
+        ti.effect_mut("motion").unwrap().param_mut("scale").unwrap().value = ParamValue::Float(50.0);
+        ti.time_interpolation = mode;
+        p.sequence_mut(s).unwrap().video_tracks[0].items.push(ti);
+        // frame 12 at 23.976 is source frame 12.012 at 24 fps: between two source frames
+        frame_working_set(&p, s, rate.tick_of(12), RenderOptions::default())
+    };
+    use filmcraft_project::TimeInterpolation as Ti;
+    let (canvas, decoded, layer) = (img(1080, 1920), 3840 * 2160 * 8, img(1920, 1080));
+    assert_eq!(at(Ti::FrameSampling), canvas + decoded + layer + canvas);
+    // both decoded pictures and both converted ones, as the renderer holds them
+    assert_eq!(at(Ti::FrameBlending), canvas + 2 * decoded + 2 * layer + canvas);
+}

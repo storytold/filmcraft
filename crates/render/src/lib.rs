@@ -808,10 +808,16 @@ pub fn interpolation_blend(item: &TrackItem, t: Tick, src_rate: filmcraft_time::
 /// [`interpolation_blend`] for a clip showing `src`. A still image has one picture (it reports
 /// 29.97 fps whatever the sequence), so it never needs an in-between frame.
 pub(crate) fn media_interpolation(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
-    if src.info().kind == filmcraft_media::MediaKind::Still {
+    info_interpolation(item, t, src.info(), seq_rate)
+}
+
+/// [`media_interpolation`] from the media's description alone, for estimates made without opening
+/// it (`working_set`): the rate and kind of the file a clip resolves to, a subclip's parent's.
+pub(crate) fn info_interpolation(item: &TrackItem, t: Tick, info: &filmcraft_media::MediaInfo, seq_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
+    if info.kind == filmcraft_media::MediaKind::Still {
         return None;
     }
-    interpolation_blend(item, t, src.info().frame_rate(), seq_rate)
+    interpolation_blend(item, t, info.frame_rate(), seq_rate)
 }
 
 /// The fraction of its source size a layer placed by `motion` is rendered at, on an output at
