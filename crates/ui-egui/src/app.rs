@@ -52,7 +52,7 @@ impl FilmcraftApp {
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
-            pending_import: false,
+            pending_import: Vec::new(),
             offer_recovery,
             control: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -156,9 +156,11 @@ impl FilmcraftApp {
         self.pending_relink.take()
     }
 
-    /// Whether the files reaching the intake now came from File ▸ Import's picker, taken once.
-    pub fn take_pending_import(&mut self) -> bool {
-        std::mem::take(&mut self.pending_import)
+    /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);
+    /// `None` for a dropped file.
+    pub fn take_pending_import(&mut self, key: u64) -> Option<filmcraft_project::BinId> {
+        let at = self.pending_import.iter().position(|(picked, _)| *picked == key)?;
+        Some(self.pending_import.remove(at).1)
     }
 
     /// Install the interface fonts from `source` instead of this build's and system's faces.
