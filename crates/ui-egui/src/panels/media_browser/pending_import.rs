@@ -61,9 +61,9 @@ mod tests {
         (dir, path)
     }
 
-    fn import(session: &mut Session, path: &std::path::Path) -> PendingImport {
+    fn import(session: &mut Session, paths: &[&std::path::Path]) -> PendingImport {
         let before = session.undo_mark();
-        let result = session.execute("mediaBrowser.import", json!({"paths": [path]})).unwrap();
+        let result = session.execute("mediaBrowser.import", json!({"paths": paths, "includeProjects": false, "singleUndo": true})).unwrap();
         let items: Vec<_> = result["items"].as_array().unwrap().iter().map(|id| id.as_u64().unwrap()).collect();
         assert!(!items.is_empty(), "the drag really imported media");
         assert_ne!(session.undo_mark(), before);
@@ -74,7 +74,7 @@ mod tests {
     fn stale_pending_import_cannot_undo_a_replacement_document_edit() {
         let (dir, path) = wave("replacement");
         let mut session = Session::default();
-        let pending = import(&mut session, &path);
+        let pending = import(&mut session, &[&path]);
         let imported: Vec<_> = session.project.items.keys().copied().collect();
         let mut replacement = Session::default();
         replacement.project = session.project.clone();
@@ -101,7 +101,7 @@ mod tests {
         let (dir, path) = wave("full-history");
         let mut session = Session::default();
         session.history.limit = 1;
-        let pending = import(&mut session, &path);
+        let pending = import(&mut session, &[&path]);
         session.execute("file.newBin", json!({"name": "Keep this edit"})).unwrap();
         assert_eq!(session.history.undo.len(), 1);
         let before = session.project.clone();
@@ -118,8 +118,11 @@ mod tests {
         session.execute("file.newBin", json!({"name": "earlier work"})).unwrap();
         let before = session.project.clone();
         let history = session.history.undo.len();
-        let pending = import(&mut session, &path);
-        assert!(session.project.items.len() > before.items.len());
+        let second = dir.join("second.wav");
+        std::fs::copy(&path, &second).unwrap();
+        let pending = import(&mut session, &[&path, &second]);
+        assert_eq!(session.project.items.len(), before.items.len() + 2);
+        assert_eq!(session.history.undo.len(), history + 1);
         assert!(pending.finish(&mut session, false));
         assert_eq!(session.project, before, "the canceled import is removed but earlier work stays");
         assert_eq!(session.history.undo.len(), history);

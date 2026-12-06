@@ -477,12 +477,8 @@ fn start_file_drag(app: &mut FilmcraftApp, ui: &egui::Ui, e: &Entry) {
     let before = app.session.undo_mark();
     let mut items: Vec<u64> = Vec::new();
     if !fresh.is_empty() {
-        let args = json!({"paths": fresh, "bin": app.import_bin().0, "includeProjects": false});
-        let Ok(r) = app.session.edit_group("Import", |session| session.execute("mediaBrowser.import", args)) else {
-            app.session.sync_persistence();
-            app.session.previews.live.publish_project(app.session.project.clone());
-            return;
-        };
+        let args = json!({"paths": fresh, "bin": app.import_bin().0, "includeProjects": false, "singleUndo": true});
+        let Ok(r) = app.session.execute("mediaBrowser.import", args) else { return };
         items = r["items"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
     }
     let all = file_drag_items(&known, &items);
