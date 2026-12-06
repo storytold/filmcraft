@@ -371,7 +371,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
             None => mask::apply_effect(&mut adj, e, &cx),
         }
     }
-    let (op, bl) = opacity_blend(item, mt);
+    let (op, bl) = opacity_blend_at(item, t, mt);
     // Adjustment layer opacity (and opacity masks, in sequence pixels) weigh adjusted against original.
     let mut weight = Image::filled(w, h, [op; 4]);
     mask::apply_opacity_masks(&mut weight, item, mt, opts.scale);
@@ -433,6 +433,11 @@ pub fn caption_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<film
 fn with_opacity(mut img: Image, op: f32) -> Image {
     img.scale_alpha(op);
     img
+}
+
+pub(crate) fn opacity_blend_at(item: &TrackItem, t: Tick, mt: Tick) -> (f32, Blend) {
+    let (op, bl) = opacity_blend(item, mt);
+    ((op * item.fade_factor_at(t) as f32).clamp(0.0, 1.0), bl)
 }
 
 pub(crate) fn opacity_blend(item: &TrackItem, mt: Tick) -> (f32, Blend) {
@@ -570,7 +575,7 @@ pub(crate) fn item_layer_ex(
         let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
         let mut canvas = Image::new(w, h);
         graphic_clip::render_graphic(item, mt, src_size, &m, &mut canvas);
-        let (op, bl) = opacity_blend(item, mt);
+        let (op, bl) = opacity_blend_at(item, t, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
     // plain media: nothing but the frame itself reaches the output
@@ -587,7 +592,7 @@ pub(crate) fn item_layer_ex(
         if (lw, lh) == (w, h) && identity_placement(&m) && media_interpolation(item, t, &src, seq.settings.frame_rate).is_none() {
             let cs = colorman::source_space(project, item.item, &frame);
             if !colorman::needs_management(&seq.settings.color, cs, &frame) {
-                let (op, bl) = opacity_blend(item, mt);
+                let (op, bl) = opacity_blend_at(item, t, mt);
                 return Some(plain_layer(&frame, n, op, bl));
             }
         }
@@ -628,7 +633,7 @@ pub(crate) fn item_layer_ex(
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
     let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
-    let (op, bl) = opacity_blend(item, mt);
+    let (op, bl) = opacity_blend_at(item, t, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }
 

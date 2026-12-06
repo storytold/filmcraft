@@ -308,6 +308,8 @@ pub(super) fn draw_clip(
         let tr = pos2(body.max.x, body.min.y);
         clip_p.add(egui::Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], Color32::from_white_alpha(220), Stroke::NONE));
     }
+    // quick clip-corner fades (opacity on video tiles, volume on audio tiles)
+    draw_clip_fades(app, ctx, &clip_p, body, it, t);
     // 1 pt black separator at the clip's left edge
     p.line_segment([pos2(body.min.x + 0.5, body.min.y), pos2(body.min.x + 0.5, body.max.y)], Stroke::new(1.0, Color32::BLACK));
     if selected {
@@ -316,6 +318,121 @@ pub(super) fn draw_clip(
     }
 }
 
+/// Draw quick clip-corner fade ramps and draggable corner handle boxes on `body` (amber-gold glow
+/// & highlighted ramp curve while keeping the standard Select arrow cursor).
+fn draw_clip_fades(app: &mut FilmcraftApp, ctx: &egui::Context, clip_p: &egui::Painter, body: Rect, it: &TrackItem, _t: &Tokens) {
+    if it.duration <= Tick::ZERO || body.width() <= 1.0 {
+        return;
+    }
+    let mut fades = it.fades;
+    let dragging_edge = match app.tl.drag {
+        Some(super::Drag::Fade { clip, edge, duration, .. }) if clip == it.id => {
+            fades.set_edge(edge == filmcraft_edit::Edge::In, duration, it.duration, None);
+            Some(edge)
+        }
+        _ => None,
+    };
+    let hover = ctx.input(|i| i.pointer.hover_pos());
+    let hovered_clip = hover.is_some_and(|hp| body.contains(hp));
+    let in_rect = crate::panels::timeline_hit::fade_handle_rect(body, fades.fade_in, fades.fade_out, it.duration, filmcraft_edit::Edge::In);
+    let out_rect = crate::panels::timeline_hit::fade_handle_rect(body, fades.fade_in, fades.fade_out, it.duration, filmcraft_edit::Edge::Out);
+    let active_in = dragging_edge == Some(filmcraft_edit::Edge::In)
+        || (dragging_edge.is_none() && in_rect.is_some_and(|hr| hover.is_some_and(|hp| hr.expand2(vec2(1.5, 0.5)).contains(hp))));
+    let active_out = dragging_edge == Some(filmcraft_edit::Edge::Out)
+        || (dragging_edge.is_none() && out_rect.is_some_and(|hr| hover.is_some_and(|hp| hr.expand2(vec2(1.5, 0.5)).contains(hp))));
+
+    let dur_f = it.duration.0 as f64;
+    const STEPS: usize = 16;
+    let shade = Color32::from_black_alpha(125);
+    let line_idle = Color32::from_rgba_unmultiplied(242, 242, 242, 225);
+    let amber = Color32::from_rgb(251, 191, 36);
+    let amber_glow = Color32::from_rgba_unmultiplied(251, 191, 36, 115);
+
+    if fades.fade_in > Tick::ZERO {
+        let fw = ((fades.fade_in.0 as f64 / dur_f) as f32 * body.width()).clamp(0.0, body.width());
+        if fw >= 1.0 {
+            let mut pts = Vec::with_capacity(STEPS + 1);
+            for i in 0..=STEPS {
+                let u = i as f64 / STEPS as f64;
+                let y = body.max.y - body.height() * fades.in_curve.eval(u) as f32;
+                pts.push(pos2(body.min.x + fw * u as f32, y));
+            }
+            let anchor = pos2(body.min.x, body.min.y);
+            let mut mesh = egui::epaint::Mesh::default();
+            mesh.colored_vertex(anchor, shade);
+            for &pt in &pts {
+                mesh.colored_vertex(pt, shade);
+            }
+            for i in 0..STEPS as u32 {
+                mesh.add_triangle(0, i + 1, i + 2);
+            }
+            clip_p.add(egui::Shape::mesh(mesh));
+            clip_p.add(egui::Shape::line(pts, Stroke::new(if active_in { 2.2 } else { 1.5 }, if active_in { amber } else { line_idle })));
+        }
+    }
+
+    if fades.fade_out > Tick::ZERO {
+        let fw = ((fades.fade_out.0 as f64 / dur_f) as f32 * body.width()).clamp(0.0, body.width());
+        if fw >= 1.0 {
+            let x_start = body.max.x - fw;
+            let mut pts = Vec::with_capacity(STEPS + 1);
+            for i in 0..=STEPS {
+                let u = i as f64 / STEPS as f64;
+                let y = body.max.y - body.height() * fades.out_curve.eval(1.0 - u) as f32;
+                pts.push(pos2(x_start + fw * u as f32, y));
+            }
+            let anchor = pos2(body.max.x, body.min.y);
+            let mut mesh = egui::epaint::Mesh::default();
+            mesh.colored_vertex(anchor, shade);
+            for &pt in &pts {
+                mesh.colored_vertex(pt, shade);
+            }
+            for i in 0..STEPS as u32 {
+                mesh.add_triangle(0, i + 1, i + 2);
+            }
+            clip_p.add(egui::Shape::mesh(mesh));
+            clip_p.add(egui::Shape::line(pts, Stroke::new(if active_out { 2.2 } else { 1.5 }, if active_out { amber } else { line_idle })));
+        }
+    }
+
+    let clip_rect = clip_p.clip_rect();
+    for (edge, hr_opt, has_fade, active_this, id_suffix, label) in [
+        (filmcraft_edit::Edge::In, in_rect, fades.fade_in > Tick::ZERO, active_in, "fadeIn", "Fade In"),
+        (filmcraft_edit::Edge::Out, out_rect, fades.fade_out > Tick::ZERO, active_out, "fadeOut", "Fade Out"),
+    ] {
+        let Some(hr) = hr_opt else { continue };
+        let shown = hr.intersect(clip_rect);
+        if shown.is_positive() {
+            app.auto.add(&format!("timeline.clip.{}.{id_suffix}", it.id.0), shown, label);
+        }
+        let alpha = if active_this || has_fade || hovered_clip {
+            1.0
+        } else if body.width() >= 40.0 {
+            0.55
+        } else {
+            0.0
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        let draw_r = if active_this { hr.expand(0.75) } else { hr };
+        if active_this {
+            clip_p.rect_filled(draw_r.expand(2.0), 2.5, amber_glow);
+        }
+        let outer_col = Color32::from_rgb(18, 18, 20).gamma_multiply(alpha);
+        let fill_col = if active_this { amber } else { Color32::from_rgb(218, 218, 218).gamma_multiply(alpha) };
+        let tri_col = if active_this { Color32::from_rgb(41, 33, 8) } else { Color32::from_rgb(100, 100, 100).gamma_multiply(alpha) };
+        clip_p.rect_filled(draw_r, 1.5, fill_col);
+        let inner = draw_r.shrink(1.5);
+        let tri = if edge == filmcraft_edit::Edge::In {
+            vec![pos2(inner.min.x, inner.max.y), pos2(inner.max.x, inner.min.y), pos2(inner.max.x, inner.max.y)]
+        } else {
+            vec![pos2(inner.min.x, inner.min.y), pos2(inner.min.x, inner.max.y), pos2(inner.max.x, inner.max.y)]
+        };
+        clip_p.add(egui::Shape::convex_polygon(tri, tri_col, Stroke::NONE));
+        clip_p.rect_stroke(draw_r, 1.5, Stroke::new(1.0, outer_col), StrokeKind::Inside);
+    }
+}
 /// 45° hatching over `r` (transitions, and the empty end of a nested sequence clip).
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
     let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
