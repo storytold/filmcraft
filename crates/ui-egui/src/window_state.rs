@@ -393,6 +393,16 @@ mod tests {
     }
 
     #[test]
+    fn logical_position_falls_back_when_diagonal_display_is_disconnected() {
+        let state = WindowState { width: 1000.0, height: 700.0, x: Some(2200.0), y: Some(1300.0), scale_factor: 1.0 };
+        let primary = DisplayBounds { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)), scale_factor: 1.0, primary: true };
+        let diagonal = DisplayBounds { rect: egui::Rect::from_min_size(primary.rect.max, egui::vec2(1280.0, 960.0)), scale_factor: 1.0, primary: false };
+
+        assert_eq!(state.position_for_logical_displays(&[primary, diagonal]), Some([2200.0, 1300.0]));
+        assert_eq!(state.position_for_logical_displays(&[primary]), Some([primary.rect.min.x, primary.rect.min.y]));
+    }
+
+    #[test]
     fn position_on_attached_secondary_display_is_preserved() {
         let state = WindowState { width: 1440.0, height: 900.0, x: Some(2400.0), y: Some(80.0), scale_factor: 1.0 };
         let displays = [
@@ -438,6 +448,17 @@ mod tests {
             [DisplayBounds { rect: egui::Rect::from_min_size(egui::pos2(-1920.0, 0.0), egui::vec2(1920.0, 1080.0)), scale_factor: 1.0, primary: true }];
 
         assert_eq!(state.physical_position(Some(&displays)), Some([-1920, 0]));
+    }
+
+    #[test]
+    fn windows_position_falls_back_when_diagonal_high_dpi_display_is_disconnected() {
+        // The saved points map to the diagonal display's pixels at the saved 2× scale.
+        let state = WindowState { width: 1000.0, height: 700.0, x: Some(1100.0), y: Some(650.0), scale_factor: 2.0 };
+        let primary = DisplayBounds { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)), scale_factor: 1.0, primary: true };
+        let diagonal = DisplayBounds { rect: egui::Rect::from_min_size(primary.rect.max, egui::vec2(2560.0, 1920.0)), scale_factor: 2.0, primary: false };
+
+        assert_eq!(state.physical_position(Some(&[primary, diagonal])), Some([2200, 1300]));
+        assert_eq!(state.physical_position(Some(&[primary])), Some([primary.rect.min.x as i32, primary.rect.min.y as i32]));
     }
 
     #[test]
