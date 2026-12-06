@@ -3,7 +3,6 @@
 
 use filmcraft_audio_dsp::{AudioEffect, effects::PitchShifter, resample::StreamResampler};
 use filmcraft_engine::Session;
-use filmcraft_project::ItemId;
 
 type Mixer = Box<dyn FnMut(i64, &mut [f32], usize) + Send>;
 const BLOCK: usize = 1024;
@@ -11,15 +10,18 @@ const MAX_CHANNELS: usize = 64;
 // Two shifters have at most 16384 frames of latency; leave room for priming and interpolation.
 const FRAME_MARGIN: i128 = 65_536;
 
-pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f64) -> Option<(u32, Mixer)> {
+pub(crate) fn mix<M>(session: &Session, device_rate: u32, speed: f64, make_mix: impl FnOnce(u32) -> M) -> Option<(u32, Mixer)>
+where
+    M: FnMut(i64, &mut [f32], usize) + Send + 'static,
+{
     let rate = super::shuttle_mix_rate(device_rate, speed)?;
     if !session.prefs.audio.maintain_pitch_shuttling || rate == device_rate {
-        return Some((rate, Box::new(super::playback_mix(session, seq_id, rate))));
+        return Some((rate, Box::new(make_mix(rate))));
     }
     // Slow playback needs headroom for the upward pitch correction before rate conversion.
     let internal_rate = if rate > device_rate { device_rate.checked_mul(2)? } else { device_rate };
     let semitones = (12.0 * (f64::from(rate) / f64::from(device_rate)).log2()) as f32;
-    Some((rate, Box::new(corrected(super::playback_mix(session, seq_id, internal_rate), internal_rate, rate, semitones))))
+    Some((rate, Box::new(corrected(make_mix(internal_rate), internal_rate, rate, semitones))))
 }
 
 fn corrected(mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, from: u32, to: u32, semitones: f32) -> impl FnMut(i64, &mut [f32], usize) + Send {

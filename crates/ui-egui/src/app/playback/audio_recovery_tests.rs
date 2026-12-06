@@ -33,6 +33,68 @@ impl AudioOut for Device {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn voiceover_gates_prefilled_program_audio_at_the_device() {
+    type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
+    struct Output(std::sync::mpsc::Sender<Fill>);
+    impl AudioOut for Output {
+        fn start(&mut self, fill: Fill) -> Result<u32, String> {
+            self.0.send(fill).unwrap();
+            Ok(self.sample_rate())
+        }
+        fn stop(&mut self) {}
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn played_frames(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.prefs.audio.mute_sequence_playback_during_recording = true;
+    let mut app = FilmcraftApp::new(session);
+    let (tx, callbacks) = std::sync::mpsc::channel();
+    app.audio = Some(Box::new(Output(tx)));
+    app.session.set_playhead(Tick::ZERO);
+    app.play(1.0);
+    for cues in [false, true] {
+        app.session.execute("audio.voiceover.settings", json!({"countdownSoundCues":cues})).unwrap();
+        // start_audio primes the first 1024 frames synchronously.
+        app.start_audio(0.0);
+        let mut fill = callbacks.try_recv().unwrap();
+        let mut buf = [0.0; 256];
+        fill(&mut buf, 2);
+        let program = buf;
+        assert!(program.iter().any(|x| x.abs() > 0.001));
+
+        app.session.execute("audio.voiceover.start", json!({"track":"A1","time":0,"preroll":0})).unwrap();
+        fill(&mut buf, 2);
+        if cues {
+            let tone = filmcraft_engine::voiceover::cue_tone(48_000);
+            for (frame, cue) in buf.as_chunks::<2>().0.iter().zip(&tone[128..]) {
+                assert_eq!(frame, &[*cue, *cue]);
+            }
+        } else {
+            assert!(buf.iter().all(|x| *x == 0.0), "queued Program audio leaked after capture started");
+        }
+        app.session.execute("audio.voiceover.stop", json!({"discard":true})).unwrap();
+        fill(&mut buf, 2);
+        assert!(buf.iter().any(|x| x.abs() > 0.001), "Program resumes on the same stream");
+        drop(fill);
+
+        // Prime during capture too, so the stop assertion covers blocks mixed while muted.
+        app.session.execute("audio.voiceover.start", json!({"track":"A1","time":0,"preroll":0})).unwrap();
+        app.start_audio(0.0);
+        let mut fill = callbacks.try_recv().unwrap();
+        app.session.execute("audio.voiceover.stop", json!({"discard":true})).unwrap();
+        fill(&mut buf, 2);
+        assert_eq!(buf, program, "the first callback after stop must play queued Program audio");
+    }
+}
+
 #[test]
 fn forward_shuttle_playback_keeps_audio_enabled() {
     assert_eq!(shuttle_mix_rate(48_000, 1.0), Some(48_000));
