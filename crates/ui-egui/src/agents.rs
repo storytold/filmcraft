@@ -1,8 +1,9 @@
-//! Agents in the open window. While the ArtCraft Launcher's switch (Settings › AI agents) lets agents
-//! use FilmCraft, the app serves its control channel on loopback for them, with a token kept in its
+//! Agents in the open window. While agents may use FilmCraft, the app serves its control channel on loopback for them, with a token kept in its
 //! data folder, and publishes where in `agent-connection.json` beside it; `filmcraft-cli mcp` reads
-//! that file on every tool call. When the switch turns off, the server stops and the file goes,
-//! without a restart. The link, the switch and the Agents page are the framework's
+//! that file on every tool call. Who lets agents in: without the suite's `AI-MCP` flag FilmCraft's
+//! own Settings ▸ AI Integrations (`connectAgents`, off by default); with the flag only the ArtCraft
+//! Launcher's switch (Settings › AI agents). When that turns off, the server stops and the file goes, without a
+//! restart. The link, the switch and the Agents page are the framework's
 //! (`craft_automation::agents`, `craft_automation::ui::agents`); FilmCraft runs the requests through
 //! its own control methods ([`crate::control::handle`]).
 //!
@@ -11,8 +12,9 @@
 
 use std::sync::mpsc::Receiver;
 
-use craft_automation::agents::{AgentLink, AgentLinkStatus, AgentSettings, AgentSwitch};
+use craft_automation::agents::{AgentLink, AgentLinkStatus, AgentSwitch};
 use craft_ui::runtime::windows::WindowHost;
+use filmcraft_engine::autosave::Integrations;
 
 use crate::ControlRequest;
 
@@ -47,24 +49,31 @@ impl Agents {
         status
     }
 
+    /// Whether this window can take agents at all: it runs the agent link, or `--control` serves
+    /// one. A Nightly launch has neither, so turning agents on would connect nothing.
+    pub fn can_take_agents(&self) -> bool {
+        self.link.is_some() || self.launch_flags.is_some()
+    }
+
     /// The suite's `AI-MCP` flag: the Agents page points to the launcher's switch.
     pub fn mcp_flag(&self) -> bool {
         self.switch.as_ref().is_some_and(AgentSwitch::mcp_flag)
     }
 
-    /// Whether the launcher's switch lets agents use FilmCraft now.
-    pub fn allowed(&self) -> bool {
-        // FilmCraft had no consent of its own before the switch.
-        self.switch.as_ref().is_some_and(|switch| switch.allows(false))
+    /// Whether agents may use FilmCraft now, with `settings` as Settings ▸ AI Integrations: with the
+    /// `AI-MCP` flag the launcher's switch, without it FilmCraft's own consent (`connectAgents`).
+    pub fn allowed(&self, settings: &Integrations) -> bool {
+        let own = settings.connect_agents;
+        self.switch.as_ref().map_or(own, |switch| switch.allows(own))
     }
 
-    /// Once per frame: brings the link in line with the switch and Settings ▸ AI Integrations (start,
+    /// Once per frame: brings the link in line with who lets agents in and Settings ▸ AI Integrations (start,
     /// move, stop, or nothing while neither changed), then hands over the requests its server
     /// received, as the app's own control requests. A request whose client already gave up is dropped.
-    pub(crate) fn sync(&mut self, settings: &AgentSettings, ctx: &egui::Context) -> Vec<ControlRequest> {
-        let allowed = self.allowed();
+    pub(crate) fn sync(&mut self, settings: &Integrations, ctx: &egui::Context) -> Vec<ControlRequest> {
+        let allowed = self.allowed(settings);
         let Some(link) = self.link.as_mut() else { return Vec::new() };
-        let update = link.sync(allowed.then_some(settings), &WindowHost::of(ctx));
+        let update = link.sync(allowed.then_some(&settings.agents), &WindowHost::of(ctx));
         if update.stopped {
             self.requests = None;
         }
@@ -91,7 +100,7 @@ mod tests {
     fn the_link_follows_the_switch_and_hands_requests_to_the_app() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let settings = AgentSettings::default();
+        let settings = Integrations::default();
         let mut agents = Agents::new(AgentLink::new(Some(dir.path().to_path_buf()), "FilmCraft test"), AgentSwitch::fixed(true, true));
         assert!(agents.sync(&settings, &ctx).is_empty());
         let port = agents.status().port.expect("listening while the switch allows");
@@ -119,14 +128,27 @@ mod tests {
         assert!(read_connection(dir.path()).unwrap().is_none(), "and its connection file is gone");
     }
 
-    /// Without the suite's `AI-MCP` flag FilmCraft takes no agents this way: it had no consent of
-    /// its own before the launcher's switch.
+    /// Without the suite's `AI-MCP` flag the launcher's switch means nothing: FilmCraft's own
+    /// Settings ▸ AI Integrations (`connectAgents`) lets agents in and keeps them out again, without
+    /// a restart; nothing listens by default.
     #[test]
-    fn without_the_flag_nothing_listens() {
+    fn without_the_flag_the_apps_own_setting_lets_agents_in() {
         let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
         let mut agents = Agents::new(AgentLink::new(Some(dir.path().to_path_buf()), "FilmCraft test"), AgentSwitch::fixed(false, true));
-        agents.sync(&AgentSettings::default(), &egui::Context::default());
-        assert_eq!(agents.status().port, None);
+        let mut settings = Integrations::default();
+        agents.sync(&settings, &ctx);
+        assert_eq!(agents.status().port, None, "nothing listens by default, whatever the launcher says");
+        assert!(read_connection(dir.path()).unwrap().is_none());
+
+        settings.connect_agents = true;
+        agents.sync(&settings, &ctx);
+        let port = agents.status().port.expect("listening once agents are on in FilmCraft");
+        assert!(read_connection(dir.path()).unwrap().is_some_and(|c| c.port == port), "and plain `mcp` can find the window");
+
+        settings.connect_agents = false;
+        agents.sync(&settings, &ctx);
+        assert_eq!(agents.status().port, None, "off again stops it");
         assert!(read_connection(dir.path()).unwrap().is_none());
     }
 }

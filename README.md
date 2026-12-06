@@ -261,7 +261,7 @@ New to editing in FilmCraft? Follow [Getting started: video fades and audio volu
 cargo run --release -p filmcraft                           # the desktop app, with a demo project
 cargo run --release -p filmcraft -- --control 9886         # plus the JSON-lines control server
 cargo run --release -p filmcraft-cli -- commands           # list every engine command
-cargo run --release -p filmcraft-cli -- mcp                # MCP server (headless)
+cargo run --release -p filmcraft-cli -- mcp --headless     # MCP server without a window
 ```
 
 Japanese text in the interface and in titles comes from [craft-fonts](https://github.com/storytold/craft-fonts), an optional build input (release builds always include it; without it FilmCraft uses its own and the system's fonts):
@@ -271,7 +271,7 @@ git clone https://github.com/storytold/craft-fonts ../craft-fonts
 CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p filmcraft
 ```
 
-The control protocol is documented in [docs/control-protocol.md](docs/control-protocol.md). Stuck, or want to show what you made? Ask in [Discord](https://discord.gg/artcraft).
+To connect an agent, install the CLI with `cargo install --path apps/filmcraft-cli --locked` from the checkout's root and register `filmcraft-cli mcp` with your MCP client by its absolute path: plain `mcp` drives the open window once agents are on in FilmCraft (Settings › AI Integrations › Let AI agents use this window), `mcp --headless` works without one (and is not confined to folders yet). Setup for both: [docs/agents.md](docs/agents.md#setting-up-an-mcp-client). The control protocol is documented in [docs/control-protocol.md](docs/control-protocol.md). Stuck, or want to show what you made? Ask in [Discord](https://discord.gg/artcraft).
 
 ## Documentation
 
