@@ -259,7 +259,8 @@ fn audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only() {
     d.focus("Timeline");
     let dialog = |d: &mut Driver| !d.ok("ui.elements", json!({"prefix": "mixer.showHide.A1"})).as_array().unwrap().is_empty();
     assert!(!dialog(&mut d));
-    d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
+    assert_eq!(r["dialog"], "showHideTracks", "the reply names what opened, as it always has: {r}");
     d.frames(2);
     assert!(dialog(&mut d), "mixer.showHideTracks opens the dialog");
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::AudioTrackMixer);
