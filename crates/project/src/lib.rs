@@ -413,15 +413,30 @@ impl Project {
             return;
         }
         let mut users = vec![item];
-        for it in self.items.values_mut() {
-            if let ItemKind::Subclip { parent, range, .. } = &mut it.kind
-                && *parent == item
-            {
-                range.start -= delta;
-                users.push(it.id);
+        let mut next = 0;
+        while let Some(parent) = users.get(next).copied() {
+            let children: Vec<ItemId> = self
+                .items
+                .values()
+                .filter_map(|it| match it.kind {
+                    ItemKind::Subclip { parent: p, .. } if p == parent && !users.contains(&it.id) => Some(it.id),
+                    _ => None,
+                })
+                .collect();
+            for child in children {
+                users.push(child);
             }
+            next += 1;
         }
         for it in self.items.values_mut() {
+            if let Some(script) = it.as_script_mut() {
+                script.shift_source_time(&users, delta);
+            }
+            if users.contains(&it.id)
+                && let ItemKind::Subclip { range, .. } = &mut it.kind
+            {
+                range.start -= delta;
+            }
             if let ItemKind::Sequence(seq) = &mut it.kind {
                 let seq = std::sync::Arc::make_mut(seq);
                 for t in seq.all_tracks_mut() {
