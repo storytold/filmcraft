@@ -171,7 +171,6 @@
 	Go to Previous Caption Segment	Ke Segmen Takarir Sebelumnya
 	Go to Previous Marker	Ke Penanda Sebelumnya
 	Go to Split	Ke Split
-	Graphics and Titles	Grafis dan Judul
 	Graphics…	Grafis…
 	Green	Hijau
 	Group	Grupkan
@@ -615,6 +614,11 @@
 	(gap)	(celah)
 	Out: {name}	Keluar: {name}
 	In: {name}	Masuk: {name}
+	Previous: {name}	Sebelumnya: {name}
+	Next: {name}	Berikutnya: {name}
+	Slip: {offset} frame	Slip: {offset} bingkai
+	Slip: {offset} frames	Slip: {offset} bingkai
+	at the media limit	di batas media
 	Play Around Edit (Space loops, Shift+K once)	Putar di Sekitar Edit (Space berulang, Shift+K sekali)
 	Trim Backward Many	Pangkas Mundur Banyak
 	Trim Backward	Pangkas Mundur
@@ -3581,6 +3585,23 @@
 	Use Effect Shutter Angle	Gunakan Sudut Rana Efek
 	Settings	Preferensi
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Keseimbangan Putih
+	White balance:	Keseimbangan putih:
+	As Shot	Sesuai Pengambilan
+	Temperature:	Suhu:
+	Tint:	Rona:
+	As shot: {temperature} K, tint {tint}	Sesuai pengambilan: {temperature} K, rona {tint}
+	Exposure:	Eksposur:
+	 stops	 stop
+	Highlights: clipped (highlight recovery is not available yet)	Sorotan: terpotong (pemulihan sorotan belum tersedia)
+	Decode Quality	Kualitas Dekode
+	Demosaic:	Demosaik:
+	High (gradient-corrected)	Tinggi (dikoreksi gradien)
+	Fast (bilinear)	Cepat (bilinear)
+	Output color space: scene-linear Rec. 709	Ruang warna output: Rec. 709 linear adegan
+	Reset to As Shot	Atur Ulang ke Sesuai Pengambilan
+
 	Appearance Settings…	Pengaturan Tampilan…
 	Add to favorites	Tambahkan ke favorit
 	Remove from favorites	Hapus dari favorit
@@ -3590,6 +3611,7 @@
 	Open a sequence to search its graphics	Buka sekuens untuk mencari di grafisnya
 	No text graphics in this sequence. Add text with the Type tool.	Tidak ada grafis teks di sekuens ini. Tambahkan teks dengan alat Teks.
 	No matching text.	Tidak ada teks yang cocok.
+	Set Playhead	Atur kepala putar
 	Enter a positive duration within the supported speed range.	Masukkan durasi positif dalam rentang kecepatan yang didukung.
 	Show Video Names	Tampilkan Nama Video
 	Show Audio Names	Tampilkan Nama Audio
@@ -3679,9 +3701,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10-bit 4:2:0) pada ukuran sekuens, kualitas konstan CRF 16, AAC 320 kbps; master 10-bit
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10-bit 4:2:0, setiap bingkai adalah bingkai kunci), CRF 12, AAC 320 kbps; intermediate yang mudah disunting
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (kuantisasi konstan)
+	Quantizer (QP)	Kuantiser (QP)
+	Multipass	Multipass
+	Spatial AQ	AQ Spasial
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Aktifkan kontrol bitrate dua lintasan / multilintasan perangkat keras
+	Enable spatial adaptive quantization	Aktifkan kuantisasi adaptif spasial
+	Enable lookahead frame analysis	Aktifkan analisis frame lookahead
 	List Color Grading Presets	Daftar Preset Gradasi Warna
 	Apply Color Grading Preset	Terapkan Preset Gradasi Warna
 	Color Grading Preset Thumbnails	Gambar Mini Preset Gradasi Warna
 	Toggle Color Grading Section	Aktifkan/Nonaktifkan Bagian Gradasi Warna
 	Color Grading Section	Bagian Gradasi Warna
 	Read Video Scopes	Baca Skop Video
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, target 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 pass, target 35 Mbps, AAC 320 kbps

@@ -168,7 +168,6 @@
 	Go to Previous Caption Segment	Ir para o segmento de legenda anterior
 	Go to Previous Marker	Ir para o marcador anterior
 	Go to Split	Ir para a divisão
-	Graphics and Titles	Gráficos e títulos
 	Graphics…	Gráficos…
 	Green	Verde
 	Group	Agrupar
@@ -612,6 +611,11 @@
 	(gap)	(lacuna)
 	Out: {name}	Saída: {name}
 	In: {name}	Entrada: {name}
+	Previous: {name}	Anterior: {name}
+	Next: {name}	Próximo: {name}
+	Slip: {offset} frame	Deslizar conteúdo: {offset} quadro
+	Slip: {offset} frames	Deslizar conteúdo: {offset} quadros
+	at the media limit	no limite da mídia
 	Play Around Edit (Space loops, Shift+K once)	Reproduzir ao redor da edição (Espaço em loop, Shift+K uma vez)
 	Trim Backward Many	Aparar muitos para trás
 	Trim Backward	Aparar para trás
@@ -3575,6 +3579,23 @@
 	Edit Narration	Editar narração
 	Project Notes	Notas do projeto
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Balanço de branco
+	White balance:	Balanço de branco:
+	As Shot	Como capturado
+	Temperature:	Temperatura:
+	Tint:	Tonalidade:
+	As shot: {temperature} K, tint {tint}	Como capturado: {temperature} K, tonalidade {tint}
+	Exposure:	Exposição:
+	 stops	 stops
+	Highlights: clipped (highlight recovery is not available yet)	Realces: cortados (a recuperação de realces ainda não está disponível)
+	Decode Quality	Qualidade de decodificação
+	Demosaic:	Demosaico:
+	High (gradient-corrected)	Alta (corrigida por gradiente)
+	Fast (bilinear)	Rápida (bilinear)
+	Output color space: scene-linear Rec. 709	Espaço de cor de saída: Rec. 709 linear da cena
+	Reset to As Shot	Redefinir para Como capturado
+
 	Appearance Settings…	Configurações de aparência…
 
 	Add to favorites	Adicionar aos favoritos
@@ -3593,6 +3614,7 @@
 	Open a sequence to search its graphics	Abra uma sequência para pesquisar nos gráficos dela
 	No text graphics in this sequence. Add text with the Type tool.	Esta sequência não tem gráficos com texto. Adicione texto com a ferramenta Texto.
 	No matching text.	Nenhum texto corresponde.
+	Set Playhead	Definir cursor de reprodução
 	Enter a positive duration within the supported speed range.	Insira uma duração positiva dentro do intervalo de velocidade compatível.
 	Show Video Names	Mostrar nomes de vídeo
 	Show Audio Names	Mostrar nomes de áudio
@@ -3682,9 +3704,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bits 4:2:0) com o tamanho da sequência, qualidade constante CRF 16, AAC 320 kbps; um master de 10 bits
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bits 4:2:0, todo quadro é um quadro-chave), CRF 12, AAC 320 kbps; um intermediário fácil de editar
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (quantizador constante)
+	Quantizer (QP)	Quantizador (QP)
+	Multipass	Passadas múltiplas
+	Spatial AQ	AQ espacial
+	Lookahead	Pré-análise
+	Enable hardware two-pass / multipass rate control	Ativar controle de taxa de duas passagens / multipassagem por hardware
+	Enable spatial adaptive quantization	Ativar quantização adaptativa espacial
+	Enable lookahead frame analysis	Ativar análise de quadros por pré-análise
 	List Color Grading Presets	Listar predefinições de gradação de cor
 	Apply Color Grading Preset	Aplicar predefinição de gradação de cor
 	Color Grading Preset Thumbnails	Miniaturas de predefinições de gradação de cor
 	Toggle Color Grading Section	Alternar seção de gradação de cor
 	Color Grading Section	Seção de gradação de cor
 	Read Video Scopes	Ler escopos de vídeo
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passo, destino 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passo, destino 35 Mbps, AAC 320 kbps

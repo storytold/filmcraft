@@ -2877,7 +2877,7 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
         }
     }
     if matches!(app.tl.drag, Some(Drag::ZoomBar { .. }))
-        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && crate::framework::escape_pressed(ui.ctx())
         && let Some(Drag::ZoomBar { start, start_pps, .. }) = app.tl.drag.take()
     {
         let v = &mut app.ui.timeline;
