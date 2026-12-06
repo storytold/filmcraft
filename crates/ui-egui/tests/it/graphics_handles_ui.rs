@@ -2049,3 +2049,90 @@ fn shift_click_selects_several_layers_and_a_drag_moves_them_together() {
     assert!(moved(0).0 < -20.0 && near(moved(0), moved(2)), "{before:?} → {after:?}");
     assert_eq!(after[1], before[1]);
 }
+
+/// Double-clicking a text layer row in the Properties panel selects it and enters Program monitor
+/// text editing with all text selected, seeking inside the graphic first when the playhead is
+/// outside the clip, so typing replaces the layer's text.
+#[test]
+fn double_clicking_text_layer_in_properties_starts_editing() {
+    let mut d = Driver::new();
+    let (clip, _) = d.point_text();
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(4);
+    let r = d.rect("graphics.layers.0");
+    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.4, "y": r[1] + r[3] / 2.0, "count": 2}));
+    d.frames(4);
+    let edit = d.harness.state().ui.gfx_edit.as_ref().map(|e| (e.clip, e.layer, e.anchor, e.caret));
+    assert_eq!(edit, Some((clip, 0, 0, "Title".len())), "double-clicking a text layer in Properties selects all text for editing");
+    d.ok("ui.type", json!({"text": "Updated"}));
+    d.frames(3);
+    assert_eq!(layer_texts(&mut d, clip), vec!["Updated".to_string()]);
+
+    // Move the playhead outside the selected title clip and start playback; double-clicking in
+    // Properties should stop playback and seek inside the clip so advance_playback does not pull
+    // the playhead back out and end the edit.
+    let range = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.range();
+    let outside = range.end() + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND);
+    d.exec("playhead.set", json!({"time": outside.0}));
+    d.ok("ui.playback", json!({"action": "play"}));
+    d.frames(4);
+    assert!(d.harness.state().playback.playing);
+    assert!(!range.contains(d.harness.state().session.playhead()));
+    assert!(d.harness.state().ui.gfx_edit.is_none(), "moving playhead off the clip ends the previous edit");
+
+    let r = d.rect("graphics.layers.0");
+    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.4, "y": r[1] + r[3] / 2.0, "count": 2}));
+    d.frames(6);
+    assert!(!d.harness.state().playback.playing, "double-clicking stops playback before seeking");
+    assert!(range.contains(d.harness.state().session.playhead()), "double-clicking seeks the playhead inside the selected graphic");
+    let edit = d.harness.state().ui.gfx_edit.as_ref().map(|e| (e.clip, e.layer, e.anchor, e.caret));
+    assert_eq!(edit, Some((clip, 0, 0, "Updated".len())));
+    d.ok("ui.type", json!({"text": "Seeked"}));
+    d.frames(3);
+    assert_eq!(layer_texts(&mut d, clip), vec!["Seeked".to_string()]);
+}
+
+/// Double-clicking a text layer in Properties reveals the Program monitor if it was closed or
+/// hidden behind a maximized docked Properties panel so editing can proceed immediately.
+#[test]
+fn double_clicking_text_layer_in_properties_reveals_closed_program_panel() {
+    use filmcraft_ui_egui::dock::{LayoutExt, PanelKind};
+
+    let mut d = Driver::new();
+    let (clip, _) = d.point_text();
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.ok("ui.panel.close", json!({"panel": "Program"}));
+    d.frames(4);
+    assert!(!d.harness.state().ui.dock.contains(&PanelKind::Program));
+    let r = d.rect("graphics.layers.0");
+    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.4, "y": r[1] + r[3] / 2.0, "count": 2}));
+    d.frames(4);
+    assert!(d.harness.state().ui.dock.contains(&PanelKind::Program));
+    let edit = d.harness.state().ui.gfx_edit.as_ref().map(|e| (e.clip, e.layer, e.anchor, e.caret));
+    assert_eq!(edit, Some((clip, 0, 0, "Title".len())));
+    d.ok("ui.type", json!({"text": "Revealed"}));
+    d.frames(3);
+    assert_eq!(layer_texts(&mut d, clip), vec!["Revealed".to_string()]);
+
+    // End editing, focus and maximize the docked Properties panel, then double-click the text layer
+    // again: the workspace should restore so the Program monitor can accept typing.
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(d.harness.state().ui.gfx_edit.is_none());
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(2);
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.frames(4);
+    assert_eq!(d.harness.state().ui.keys.maximized, Some(PanelKind::Properties));
+
+    let r = d.rect("graphics.layers.0");
+    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.4, "y": r[1] + r[3] / 2.0, "count": 2}));
+    d.frames(4);
+    assert_eq!(d.harness.state().ui.keys.maximized, None, "double-clicking restores the workspace from a maximized Properties panel");
+    assert!(d.harness.state().ui.dock.is_visible(PanelKind::Program));
+    let edit = d.harness.state().ui.gfx_edit.as_ref().map(|e| (e.clip, e.layer, e.anchor, e.caret));
+    assert_eq!(edit, Some((clip, 0, 0, "Revealed".len())));
+    d.ok("ui.type", json!({"text": "Restored"}));
+    d.frames(3);
+    assert_eq!(layer_texts(&mut d, clip), vec!["Restored".to_string()]);
+}
