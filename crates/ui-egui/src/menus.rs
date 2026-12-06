@@ -754,7 +754,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         || (id == "graphics.newFromFile" && params.get("path").is_none())
         || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none())
     {
-        return app.file_dialog(Some(ctx), id, &params);
+        return app.file_dialog(id, &params);
     }
     // Stepping a frame or jumping to an edit point parks the playhead: playback stops, then the
     // step lands on its frame, as in Premiere Pro (#4655). Left running, the playback clock would

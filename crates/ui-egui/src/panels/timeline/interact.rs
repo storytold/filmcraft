@@ -1065,7 +1065,7 @@ fn move_drag_destination(
         .filter(|_| clips.iter().all(|clip| seq.find_item(*clip).is_some_and(|(id, _)| seq.track(id).is_some_and(|track| !track.locked))))
         .and_then(|start| {
             let (video_height, audio_height) = (app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h);
-            new_track_at(seq, layout, pointer_y, video_height, audio_height).filter(|(kind, _)| *kind == start.kind)
+            new_track_at(seq, layout, pos2(layout.content.center().x, pointer_y), video_height, audio_height, Some(start.kind)).filter(|(kind, _)| *kind == start.kind)
         });
     (track_delta, new_track)
 }
@@ -1228,7 +1228,7 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             .map(|s| s.range.duration)
             .unwrap_or_else(|| app.session.project.item(item).map(|i| i.duration()).filter(|d| d.0 > 0 && !is_still).unwrap_or(still));
         // #483: in the empty space above the top video track or below the last audio track, a new track
-        let new_track = if row.is_some() { None } else { new_track_at(seq, layout, p.y, app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h) }.filter(
+        let new_track = if row.is_some() { None } else { new_track_at(seq, layout, p, app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h, None) }.filter(
             |(kind, _)| {
                 let carries = app.session.project.item(item).is_some_and(|i| if *kind == TrackKind::Video { i.has_video() } else { i.has_audio() });
                 carries && source.is_none_or(|s| if *kind == TrackKind::Video { s.video } else { s.audio })
