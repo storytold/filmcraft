@@ -8,13 +8,18 @@
 //! Changing any other parameter of the effect clears `stabilize` and stops the running analysis
 //! ([`cancel`]), so the button has to be pressed again — as in Premiere. `effects.stopStabilize`
 //! stops the job and clears the flag in one step.
+//!
+//! The invariant behind all of it: an effect's `stabilize` flag is on only while an analysis runs
+//! for it or while it holds an analysis the renderer can use. Whatever invalidates the analysis
+//! clears the flag and the analysis together and stops a running job; a job that ends without
+//! storing an analysis clears the flag it set ([`poll`]).
 
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_project::effect::StabilizerAnalysis;
-use filmcraft_project::{ClipId, ItemId, ParamValue, TrackItem, TrackMethod};
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ParamValue, Sequence, TrackItem, TrackMethod};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, clip_p, has_seq};
@@ -84,20 +89,90 @@ fn check(s: &Session, clip: ClipId, idx: usize) -> Result<TrackItem> {
     Ok(it.clone())
 }
 
-/// Whether an analysis is running for the clip's effect (the Stabilize button shows Stop).
-pub fn running(s: &Session, clip: ClipId, effect: usize) -> bool {
-    let Some(pj) = s.stabilizer_jobs.iter().find(|j| j.clip == clip && j.effect == effect) else { return false };
+/// Whether `e` is a Warp Stabilizer with its `stabilize` flag on.
+fn flag_on(e: &EffectInstance) -> bool {
+    e.effect == "warp_stabilizer" && matches!(e.params.get("stabilize").map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
+/// Where the effect of the pending analysis `pj` is on its clip now. Effects before it may have
+/// been added or removed since the button was pressed, so its remembered index can be stale: the
+/// effect there if it is a Warp Stabilizer with the flag on, else the one such effect on the clip
+/// that no other pending analysis sits at. `None` when the effect is gone or no longer stabilizing.
+fn resolve(s: &Session, pj: &PendingStabilizer) -> Option<usize> {
+    let (_, it) = s.project.sequence(pj.seq)?.find_item(pj.clip)?;
+    if it.effects.get(pj.effect).is_some_and(flag_on) {
+        return Some(pj.effect);
+    }
+    let taken = |i: usize| s.stabilizer_jobs.iter().any(|o| o.job != pj.job && o.clip == pj.clip && o.seq == pj.seq && o.effect == i);
+    let mut free = it.effects.iter().enumerate().filter(|(i, e)| flag_on(e) && !taken(*i)).map(|(i, _)| i);
+    let first = free.next()?;
+    free.next().is_none().then_some(first)
+}
+
+fn unfinished(s: &Session, pj: &PendingStabilizer) -> bool {
     s.jobs.iter().find(|j| j.id == pj.job).is_some_and(|j| !j.progress.finished.load(Ordering::Relaxed))
 }
 
-/// Stop the analysis of the clip's effect (if any): the worker gives up at its next frame check.
-pub fn cancel(s: &mut Session, clip: ClipId, effect: usize) {
-    if let Some(pj) = s.stabilizer_jobs.iter().find(|j| j.clip == clip && j.effect == effect)
-        && let Some(j) = s.jobs.iter().find(|j| j.id == pj.job)
-    {
+/// Whether an analysis is running for the clip's effect (the Stabilize button shows Stop).
+pub fn running(s: &Session, clip: ClipId, effect: usize) -> bool {
+    s.stabilizer_jobs.iter().any(|j| j.clip == clip && resolve(s, j) == Some(effect) && unfinished(s, j))
+}
+
+fn stop_pending(s: &Session, pj: &PendingStabilizer) {
+    if let Some(j) = s.jobs.iter().find(|j| j.id == pj.job) {
         j.progress.cancel.store(true, Ordering::Relaxed);
-        pj.stop.store(true, Ordering::Relaxed);
     }
+    pj.stop.store(true, Ordering::Relaxed);
+}
+
+/// Stop the analysis of the clip's effect (if any): the worker gives up at its next frame check.
+/// A job whose effect already lost its flag (the caller cleared it first) is found by its last
+/// known index.
+pub fn cancel(s: &mut Session, clip: ClipId, effect: usize) {
+    for pj in s.stabilizer_jobs.iter().filter(|j| j.clip == clip) {
+        match resolve(s, pj) {
+            Some(i) if i == effect => stop_pending(s, pj),
+            None if pj.effect == effect => stop_pending(s, pj),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the effect at `idx` of `it` (a clip of `seq`) holds an analysis the renderer can use.
+pub(crate) fn analysis_ready(seq: &Sequence, it: &TrackItem, idx: usize) -> bool {
+    let Some(e) = it.effects.get(idx) else { return false };
+    let (method, detailed) = method_of_effect(e);
+    e.analysis.as_ref().is_some_and(|a| {
+        filmcraft_render::vfx::analysis_usable(
+            a,
+            filmcraft_render::vfx::clip_key(it),
+            method,
+            detailed,
+            seq.settings.frame_rate.as_f64(),
+            it.duration.seconds(),
+        )
+    })
+}
+
+/// Whether the effect says it is stabilizing but holds nothing the renderer can use and no analysis
+/// is running: the clip was trimmed, slipped or re-timed (or the sequence changed) since the
+/// analysis, and the Stabilize button has to be pressed again. Effect Controls shows it.
+pub fn needs_analysis(s: &Session, clip: ClipId, effect: usize) -> bool {
+    let Some((q, it)) = s.active_sequence().and_then(|q| q.find_item(clip).map(|(_, it)| (q, it))) else { return false };
+    it.effects.get(effect).is_some_and(flag_on) && !running(s, clip, effect) && !analysis_ready(q, it, effect)
+}
+
+/// Flag off, keyframes cleared and the analysis dropped, for a Warp Stabilizer (other effects are
+/// left as they are): what anything that invalidates the analysis does.
+pub(crate) fn clear_analysis(e: &mut EffectInstance) {
+    if e.effect != "warp_stabilizer" {
+        return;
+    }
+    if let Some(p) = e.param_mut("stabilize") {
+        p.value = ParamValue::Bool(false);
+        p.keyframes.clear();
+    }
+    e.analysis = None;
 }
 
 /// One undo step for pressing Stabilize and the analysis finishing: the flag edit and the saved
@@ -123,8 +198,7 @@ fn set_flag(s: &mut Session, clip: ClipId, effect: usize, on: bool) -> Result<()
     })
 }
 
-fn method_of(it: &TrackItem, idx: usize) -> (TrackMethod, bool) {
-    let Some(e) = it.effects.get(idx) else { return (TrackMethod::PositionScaleRotation, false) };
+pub(crate) fn method_of_effect(e: &EffectInstance) -> (TrackMethod, bool) {
     let method = match e.params.get("method").map(|p| &p.value) {
         Some(ParamValue::Choice(0)) => TrackMethod::Position,
         _ => TrackMethod::PositionScaleRotation,
@@ -133,17 +207,15 @@ fn method_of(it: &TrackItem, idx: usize) -> (TrackMethod, bool) {
     (method, detailed)
 }
 
+pub(crate) fn method_of(it: &TrackItem, idx: usize) -> (TrackMethod, bool) {
+    it.effects.get(idx).map_or((TrackMethod::PositionScaleRotation, false), method_of_effect)
+}
+
 fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = clip_p(p, "clip").ok_or_else(|| bad("effects.stabilize", "need `clip`"))?;
     let idx = effect_index(s, clip, p)?;
     let it = check(s, clip, idx)?;
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    if running(s, clip, idx) {
-        return Err(bad("effects.stabilize", "this clip is already being stabilized"));
-    }
-    // the flag is on while the analysis runs and stays on afterwards, so the renderer uses the
-    // cached path; touching another parameter clears it (and stops the job)
-    set_flag(s, clip, idx, true)?;
     let (method, detailed) = method_of(&it, idx);
     let project = s.project.clone();
     let provider = s.media.provider(project.clone(), s.services.clone());
@@ -154,8 +226,20 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     if filmcraft_render::source_size(&project, item.item).is_none() {
         return Err(bad("effects.stabilize", "the clip has no picture to analyse"));
     }
+    if running(s, clip, idx) {
+        return Err(bad("effects.stabilize", "this clip is already being stabilized"));
+    }
+    // a job whose effect stopped stabilizing is on its way out: it must not store into this press
+    for pj in s.stabilizer_jobs.iter().filter(|j| j.clip == clip && resolve(s, j).is_none()) {
+        stop_pending(s, pj);
+    }
+    // every check that can refuse the press is above: a refused press leaves no flag and no undo
+    // entry. The flag is on while the analysis runs and stays on afterwards, so the renderer uses
+    // the stored path; touching another parameter clears it (and stops the job)
+    set_flag(s, clip, idx, true)?;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let frames = (item.duration.seconds() * seq.settings.frame_rate.as_f64()).round().max(1.0) as u64;
+    // the same cap as the analysis itself
+    let frames = ((item.duration.seconds() * seq.settings.frame_rate.as_f64()).round().max(1.0) as u64).clamp(1, 20_000);
     let job = crate::Job { id, label: format!("Stabilizing {}", item.name), progress: Default::default(), result: Default::default() };
     job.progress.total.store(frames, Ordering::Relaxed);
     let (prog, res) = (job.progress.clone(), job.result.clone());
@@ -212,8 +296,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
         poll(s);
         let failed = s.jobs.iter().find(|j| j.id == id).and_then(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).clone());
         if let Some(Err(e)) = failed {
-            // the analysis failed: leave the effect as it was before the button (flag off)
-            set_flag(s, clip, idx, false)?;
+            // `poll` has already cleared the flag the press set
             return Err(EngineError::Other(e));
         }
     } else if let Err(e) = std::thread::Builder::new().name("filmcraft-stabilizer".into()).spawn(run) {
@@ -242,19 +325,27 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Remove finished analyses from the pending list (the job itself stays in `jobs` for the Events
 /// panel / progress UI), save a successful analysis into the effect's project data and report a
-/// failure that was not a user stop.
+/// failure that was not a user stop. A job that ends without an analysis in the effect (failed,
+/// stopped, its thread died) clears the flag its press set, so the flag never stays on without an
+/// analysis; the clearing joins the press's undo step. An analysis that is still running for an
+/// effect that is gone or stopped stabilizing is cancelled.
 pub fn poll(s: &mut Session) {
     let mut i = 0;
     while i < s.stabilizer_jobs.len() {
-        let (job_id, seq, clip, effect) = {
+        let (job_id, seq, clip) = {
             let pj = &s.stabilizer_jobs[i];
-            (pj.job, pj.seq, pj.clip, pj.effect)
+            (pj.job, pj.seq, pj.clip)
         };
         let Some(job) = s.jobs.iter().find(|j| j.id == job_id) else {
             s.stabilizer_jobs.remove(i);
             continue;
         };
+        let resolved = resolve(s, &s.stabilizer_jobs[i]);
         if !job.progress.finished.load(Ordering::Relaxed) {
+            match resolved {
+                Some(at) => s.stabilizer_jobs[i].effect = at,
+                None => stop_pending(s, &s.stabilizer_jobs[i]),
+            }
             i += 1;
             continue;
         }
@@ -263,12 +354,22 @@ pub fn poll(s: &mut Session) {
         let failed = job.result.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.is_err());
         let analysis = s.stabilizer_jobs[i].analysis.lock().unwrap_or_else(|e| e.into_inner()).take();
         s.stabilizer_jobs.remove(i);
+        let mut stored = false;
         if !stopped
             && !failed
             && error.is_none()
-            && let Some(a) = analysis
+            && let (Some(a), Some(at)) = (analysis, resolved)
         {
-            store_analysis(s, seq, clip, effect, a);
+            stored = store_analysis(s, seq, clip, at, a);
+        }
+        if !stored && let Some(at) = resolved {
+            // the press set the flag for this job: unless another job runs for the effect or it
+            // still holds a usable analysis (a stopped re-press keeps the previous good result)
+            let others = s.stabilizer_jobs.iter().any(|o| o.clip == clip && resolve(s, o) == Some(at) && unfinished(s, o));
+            let usable = s.project.sequence(seq).and_then(|q| q.find_item(clip).map(|(_, it)| analysis_ready(q, it, at))).unwrap_or(false);
+            if !others && !usable {
+                clear_flag(s, seq, clip, at);
+            }
         }
         if s.state.active_sequence != Some(seq) {
             continue;
@@ -280,37 +381,144 @@ pub fn poll(s: &mut Session) {
     }
 }
 
-/// Save a finished analysis into the effect, unless the clip changed while it ran (its key no
-/// longer matches) or the effect is gone or no longer stabilizing.
-fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, a: StabilizerAnalysis) {
-    let Some(current) = s.project.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.clone()) else { return };
-    if filmcraft_render::vfx::clip_key(&current) != a.clip {
-        return;
-    }
-    let Some(e) = current.effects.get(effect) else { return };
-    if e.effect != "warp_stabilizer" || !matches!(e.params.get("stabilize").map(|p| &p.value), Some(ParamValue::Bool(true))) {
-        return;
-    }
+/// Run `f` on the effect at `effect` of `clip` in sequence `seq`. It folds into the press's undo
+/// step while that is the last edit; after any other edit it changes the current project only:
+/// a background job finishing must not add an undo step of its own or empty the redo stack.
+/// Returns whether the effect was found. `f` returns whether it changed anything.
+fn background_edit(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, f: impl Fn(&mut EffectInstance) -> bool) -> bool {
+    let target = |p: &mut filmcraft_project::Project| -> Option<bool> {
+        let (_, it) = p.sequence_mut(seq)?.find_item_mut(clip)?;
+        let e = it.effects.get_mut(effect).filter(|e| e.effect == "warp_stabilizer")?;
+        Some(f(e))
+    };
     let key = merge_key(clip, effect);
-    if let Err(err) = s.edit_merged("Stabilize Clip", &key, |p, _| {
-        let Some(q) = p.sequence_mut(seq) else { return Ok(()) };
-        let Some((_, it)) = q.find_item_mut(clip) else { return Ok(()) };
-        if let Some(e) = it.effects.get_mut(effect)
-            && e.effect == "warp_stabilizer"
-        {
-            e.analysis = Some(a);
+    if s.history.merge_key.as_deref() == Some(key.as_str()) && s.history.undo.last().is_some_and(|u| u.0 == "Stabilize Clip") {
+        let mut found = false;
+        if let Err(err) = s.edit_merged("Stabilize Clip", &key, |p, _| {
+            found = target(p).is_some();
+            Ok(())
+        }) {
+            s.error_toast("effects.stabilize", format!("Warp Stabilizer: could not save the analysis: {err}"));
+            return false;
         }
-        Ok(())
-    }) {
-        s.error_toast("effects.stabilize", format!("Warp Stabilizer: could not save the analysis: {err}"));
+        return found;
+    }
+    let mut p = (*s.project).clone();
+    let Some(changed) = target(&mut p) else { return false };
+    if changed {
+        s.project = Arc::new(p);
+        s.bump();
+    }
+    true
+}
+
+/// Run `f` on the effect at `effect` of `clip` in the history snapshots (undo and redo) of the
+/// sequence where `needs` says it should change, so undoing or redoing past the press keeps the
+/// state the current project has.
+fn patch_history(
+    s: &mut Session,
+    seq: ItemId,
+    clip: ClipId,
+    effect: usize,
+    needs: impl Fn(&TrackItem, &EffectInstance) -> bool,
+    f: impl Fn(&mut EffectInstance),
+) {
+    let patch = |snap: &mut Arc<filmcraft_project::Project>| {
+        let wanted = snap.sequence(seq).and_then(|q| q.find_item(clip)).is_some_and(|(_, it)| it.effects.get(effect).is_some_and(|e| needs(it, e)));
+        if wanted
+            && let Some(q) = Arc::make_mut(snap).sequence_mut(seq)
+            && let Some((_, it)) = q.find_item_mut(clip)
+            && let Some(e) = it.effects.get_mut(effect)
+        {
+            f(e);
+        }
+    };
+    for (_, snap, _) in s.history.undo.iter_mut().chain(s.history.redo.iter_mut()) {
+        patch(snap);
     }
 }
 
-/// `jobs.cancel` also stops an analysis (the parameter flag is left as it is; the next analysis
-/// replaces the cache anyway). Kept here so the command and the button share one path.
-pub fn cancel_job(s: &mut Session, id: u64) {
-    if let Some(pj) = s.stabilizer_jobs.iter().find(|j| j.job == id) {
-        let (clip, effect) = (pj.clip, pj.effect);
-        cancel(s, clip, effect);
+/// Clear the flag (and analysis) of the effect a job set it on, see [`poll`]. Like a stored
+/// analysis, it also reaches the history snapshots that show the effect stabilizing without an
+/// analysis, so no undo or redo brings the flag back on with nothing behind it.
+fn clear_flag(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize) {
+    let cleared = background_edit(s, seq, clip, effect, |e| {
+        if !flag_on(e) {
+            return false;
+        }
+        clear_analysis(e);
+        true
+    });
+    if cleared {
+        patch_history(s, seq, clip, effect, |_, e| flag_on(e) && e.analysis.is_none(), clear_analysis);
     }
 }
+
+/// Save a finished analysis into the effect, unless the clip changed while it ran (its key no
+/// longer matches) or the effect is no longer stabilizing. Returns whether it was saved.
+///
+/// The press and the analysis are one undo step while nothing else was edited in between. After
+/// another edit the analysis is applied to the current project without a history entry (so redo
+/// stays) and also to the history snapshots of the sequence where that clip's effect is stabilizing
+/// without an analysis, so undoing and redoing the press keeps a consistent state.
+fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, a: StabilizerAnalysis) -> bool {
+    let Some(current) = s.project.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.clone()) else { return false };
+    if filmcraft_render::vfx::clip_key(&current) != a.clip {
+        return false;
+    }
+    // the effect the job resolved to must still be the one that was analysed (not another
+    // Warp Stabilizer of the clip with other settings)
+    let Some(target) = current.effects.get(effect).filter(|e| flag_on(e)) else { return false };
+    if method_of_effect(target) != (a.method, a.detailed) {
+        return false;
+    }
+    let put = |e: &mut EffectInstance| {
+        e.analysis = Some(a.clone());
+        true
+    };
+    if !background_edit(s, seq, clip, effect, put) {
+        return false;
+    }
+    let key = a.clip;
+    patch_history(
+        s,
+        seq,
+        clip,
+        effect,
+        |it, e| flag_on(e) && e.analysis.is_none() && filmcraft_render::vfx::clip_key(it) == key,
+        |e| e.analysis = Some(a.clone()),
+    );
+    true
+}
+
+/// `jobs.cancel` also stops an analysis; [`poll`] then clears the flag its press set (unless the
+/// effect still holds a usable analysis). Kept here so the command and the button share one path.
+pub fn cancel_job(s: &mut Session, id: u64) {
+    if let Some(pj) = s.stabilizer_jobs.iter().find(|j| j.job == id) {
+        stop_pending(s, pj);
+    }
+}
+
+/// A pending analysis the tests drive by hand (no worker thread): `finished` jobs carry `result`
+/// and `analysis` as a worker would have left them.
+#[cfg(test)]
+pub(crate) fn pending_for_test(
+    s: &mut Session,
+    clip: ClipId,
+    effect: usize,
+    finished: bool,
+    analysis: Option<StabilizerAnalysis>,
+    result: Option<std::result::Result<filmcraft_export::Report, String>>,
+) -> u64 {
+    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let job = crate::Job { id, label: "Stabilizing".into(), progress: Default::default(), result: Default::default() };
+    job.progress.finished.store(finished, Ordering::Relaxed);
+    *job.result.lock().unwrap_or_else(|e| e.into_inner()) = result;
+    s.jobs.push(job);
+    let seq = s.state.active_sequence.expect("a sequence");
+    s.stabilizer_jobs.push(PendingStabilizer { job: id, clip, effect, seq, stop: Arc::new(AtomicBool::new(false)), analysis: Arc::new(Mutex::new(analysis)) });
+    id
+}
+
+#[cfg(test)]
+mod tests;

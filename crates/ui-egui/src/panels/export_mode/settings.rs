@@ -322,16 +322,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                 if let Some(i) = combo_why(ui, &mut reg, "export.format", ex.settings.format.label(), &labels, ui.available_width() - 4.0) {
                     let f = Format::ALL[i];
                     if f != ex.settings.format {
-                        // a format switch starts from that format's defaults (keeping size / rate / range)
-                        let keep = ex.settings.clone();
-                        ex.settings = ExportSettings {
-                            format: f,
-                            frame_size: keep.frame_size,
-                            frame_rate: keep.frame_rate,
-                            effects: keep.effects,
-                            metadata: keep.metadata,
-                            ..Default::default()
-                        };
+                        switch_format(&mut ex.settings, f);
                     }
                 }
             });
@@ -366,7 +357,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                         Format::Av1 => vec![("MP4", Multiplexer::Mp4), ("Matroska (MKV)", Multiplexer::Mkv)],
                         _ => vec![("QuickTime", Multiplexer::Mov), ("Matroska (MKV)", Multiplexer::Mkv)],
                     };
-                    let cur = choices.iter().find(|(_, m)| *m == s.multiplexer).map_or("", |(label, _)| *label);
+                    let cur = choices.iter().find(|(_, m)| *m == s.effective_multiplexer()).map_or("", |(label, _)| *label);
                     let labels = opts(&choices.iter().map(|(label, _)| *label).collect::<Vec<_>>());
                     if let Some(i) = combo(ui, &mut reg, "export.multiplexer", cur, &labels, 160.0)
                         && let Some((_, mux)) = choices.get(i)
@@ -760,7 +751,7 @@ fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
         // MP4 takes AAC or FLAC; QuickTime and Matroska any of the three
         let labels = vec![
             ("AAC".to_string(), !audio_only),
-            (tl!("Uncompressed (PCM)").to_string(), !s.format.is_mp4_with(s.multiplexer)),
+            (tl!("Uncompressed (PCM)").to_string(), !s.format.is_mp4_with(s.effective_multiplexer())),
             (tl!("FLAC (lossless)").to_string(), true),
         ];
         if fixed {
@@ -914,4 +905,34 @@ fn effects_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: 
         }
     }
     browse
+}
+
+/// A format switch starts from that format's defaults (keeping size / rate / effects / metadata),
+/// so a Multiplexer chosen for the old format (Matroska) is not carried to one that has none.
+pub(crate) fn switch_format(settings: &mut ExportSettings, f: Format) {
+    let keep = std::mem::take(settings);
+    *settings = ExportSettings {
+        format: f,
+        frame_size: keep.frame_size,
+        frame_rate: keep.frame_rate,
+        effects: keep.effects,
+        metadata: keep.metadata,
+        ..Default::default()
+    };
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn switching_from_matroska_to_wav_leaves_no_matroska_behind() {
+        let mut s = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mkv, ..Default::default() };
+        assert!(s.validate().is_ok());
+        switch_format(&mut s, Format::Wav);
+        assert!(s.validate().is_ok());
+        assert_ne!(s.multiplexer, Multiplexer::Mkv);
+        let summary = s.summary(64, 36, filmcraft_time::FrameRate::FPS_24, 48_000, filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND));
+        assert!(!summary.format.contains("Matroska"), "{}", summary.format);
+    }
 }

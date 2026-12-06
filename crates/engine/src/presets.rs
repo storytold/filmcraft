@@ -686,6 +686,8 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
     let mut effects: Vec<EffectInstance> = idx.iter().filter_map(|i| it.effects.get(*i).cloned()).collect();
     for e in &mut effects {
         e.essential = false;
+        // a preset file never carries a clip-specific analysis
+        crate::stabilizer::clear_analysis(e);
         for p in params_mut(e) {
             match mode {
                 None => {
@@ -745,6 +747,8 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
     let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
     let mut out = p.effects.clone();
     for e in &mut out {
+        // an analysis belongs to the clip it was taken from (a preset file may carry one)
+        crate::stabilizer::clear_analysis(e);
         // Point params scale only when they are positions (the def kind says so)
         let point_ids: Vec<String> = e
             .def()
@@ -1017,8 +1021,6 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         let enabled = slot.enabled;
         *slot = replacement;
         slot.enabled = enabled;
-        // the preset brings its own parameters, so a stored analysis belongs to the old ones
-        slot.analysis = None;
         if !effects.is_empty() {
             put_effects(it, effects);
         }

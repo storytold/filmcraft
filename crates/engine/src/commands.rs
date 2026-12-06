@@ -3899,8 +3899,35 @@ fn build() -> Vec<CommandSpec> {
                     _ => None,
                 };
                 let stops_stabilizer = pid != "stabilize" && p.get("mask").is_none_or(Value::is_null);
+                // switching the flag off stops a running analysis (the stored one stays, so on again
+                // works while it is usable); on needs an analysis to show, so the next check can refuse it
+                let stabilize_off = pid == "stabilize" && p.get("mask").is_none_or(Value::is_null) && val.as_bool() == Some(false);
+                let stabilize_on = pid == "stabilize" && p.get("mask").is_none_or(Value::is_null) && val.as_bool() == Some(true);
+                if stabilize_off && let Some(idx) = effect_at {
+                    crate::stabilizer::cancel(s, c, idx);
+                }
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                    let fps = q.settings.frame_rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                    let ready = |it: &filmcraft_project::TrackItem, idx: usize| {
+                        let e = &it.effects[idx];
+                        let (method, detailed) = crate::stabilizer::method_of_effect(e);
+                        e.analysis.as_ref().is_some_and(|a| {
+                            filmcraft_render::vfx::analysis_usable(a, filmcraft_render::vfx::clip_key(it), method, detailed, fps, it.duration.seconds())
+                        })
+                    };
+                    if stabilize_on {
+                        let at_idx = match &eff {
+                            Value::Number(n) => n.as_u64().map(|n| n as usize),
+                            Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
+                            _ => None,
+                        };
+                        if let Some(i) = at_idx.filter(|i| it.effects.get(*i).is_some_and(|e| e.effect == "warp_stabilizer"))
+                            && !ready(it, i)
+                        {
+                            return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
+                        }
+                    }
                     let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
@@ -4394,9 +4421,10 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
             }
         }
     }
-    // resetting the Stabilize parameter (or the whole effect) drops the stored analysis with it
-    if e.effect == "warp_stabilizer" && only.is_none_or(|o| o == "stabilize") {
-        e.analysis = None;
+    // any reset of Warp Stabilizer changes what was analysed: the flag goes off and the analysis
+    // goes with it, so the button has to be pressed again
+    if any {
+        crate::stabilizer::clear_analysis(e);
     }
     any
 }
@@ -5524,6 +5552,8 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    // analyses of the project that was open must not outlive it
+    filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref());

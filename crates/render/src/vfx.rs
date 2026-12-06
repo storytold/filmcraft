@@ -37,7 +37,7 @@ use crate::effects::FxCtx;
 use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
-pub use temporal::{StabilizerPath, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
+pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
 pub(crate) use text::film_time_format;
 
 /// What an effect may know about the clip beyond its own pixels.
@@ -191,13 +191,13 @@ impl FxEnv for ItemEnv<'_> {
     }
 }
 
-/// FNV-1a identity of a clip instance and the source range an analysis covers (media item,
-/// timeline start and duration, source in-point, speed and reverse). The in-memory analysis cache
-/// and a project-stored analysis use the same key, so both invalidate together when the clip moves
-/// or its source range changes.
+/// FNV-1a identity of the source range an analysis covers: the media item, source in-point,
+/// duration, speed and reverse: everything the clip's source frames depend on. The timeline start
+/// is left out, so moving or rippling a clip keeps its analysis; trimming, slipping or changing
+/// speed invalidates it. The project-stored analysis uses the same key.
 pub fn clip_key(item: &TrackItem) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for v in [item.item.0, item.start.0 as u64, item.duration.0 as u64, item.source_in.0 as u64, item.speed.to_bits(), item.reverse as u64] {
+    for v in [item.item.0, item.duration.0 as u64, item.source_in.0 as u64, item.speed.to_bits(), item.reverse as u64] {
         h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
     }
     h

@@ -528,7 +528,9 @@ impl ExportSettings {
         Ok(())
     }
 
-    /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio.
+    /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio. A
+    /// Matroska request on any other format is refused (not turned into another container); MP3
+    /// has no Matroska mapping here. Both are found before any file is created.
     fn validate_multiplexer(&self) -> Result<()> {
         if self.multiplexer != Multiplexer::Mkv {
             return Ok(());
@@ -538,6 +540,9 @@ impl ExportSettings {
                 "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
                 self.format.label()
             )));
+        }
+        if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
+            return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
         }
         Ok(())
     }

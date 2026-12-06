@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::frames::Rgba;
+use crate::panels::keyboard::ChooseError;
 use crate::panels::monitor::Which;
 use crate::state::{CenterGridPattern, DisplayMode, Guide, GuideDialog, MonitorView, PlaybackRes, Tool};
 use crate::theme::Tokens;
@@ -1103,7 +1104,8 @@ pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(d) = app.ui.monitor_fullscreen.clone() else { return };
     let mut elems: Elems = Vec::new();
     let mut close = crate::widgets::escape_closes(ctx);
-    let mut chosen = None;
+    let danger = app.tokens.danger;
+    let mut chosen: Option<crate::state::MonitorChoice> = None;
     egui::Window::new(tl!("Full Screen on Monitor"))
         .id(egui::Id::unique("Full Screen on Monitor"))
         .collapsible(false)
@@ -1112,6 +1114,10 @@ pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         .default_pos(crate::widgets::dialog_center(ctx))
         .show(ctx, |ui| {
             ui.label(tl!("Choose the display for the full screen preview."));
+            if let Some(message) = &d.message {
+                let r = ui.label(egui::RichText::new(message).color(danger));
+                push(&mut elems, "monitorFullScreen.message", &r, message);
+            }
             for display in &d.displays {
                 let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
                 let label = if display.primary {
@@ -1122,7 +1128,7 @@ pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let r = ui.selectable_label(false, &label);
                 push(&mut elems, &format!("monitorFullScreen.display.{}", display.index), &r, &label);
                 if r.clicked() {
-                    chosen = Some(display.index);
+                    chosen = Some(display.clone());
                 }
             }
             ui.horizontal(|ui| {
@@ -1137,15 +1143,20 @@ pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     for (id, r, l) in elems {
         app.auto.add(&id, r, &l);
     }
-    if let Some(display) = chosen
-        && let Err(e) = crate::panels::keyboard::choose_monitor_fullscreen(app, ctx, d.source, display)
-    {
-        app.ui.status = e;
+    if let Some(display) = chosen {
+        match crate::panels::keyboard::choose_monitor_fullscreen(app, ctx, d.source, &display) {
+            Ok(_) => app.ui.monitor_fullscreen = None,
+            Err(ChooseError::Changed(displays)) => {
+                // stays open with the displays as they are now
+                let message = tl!("The connected displays changed. Choose again.").to_string();
+                app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source: d.source, displays, message: Some(message) });
+            }
+            Err(ChooseError::Failed(e)) => {
+                app.ui.status = e;
+                app.ui.monitor_fullscreen = None;
+            }
+        }
     } else if close {
-        app.ui.monitor_fullscreen = None;
-        return;
-    }
-    if chosen.is_some() {
         app.ui.monitor_fullscreen = None;
     }
 }

@@ -434,8 +434,11 @@ pub struct MonitorChoice {
 pub struct MonitorFullScreenDialog {
     /// The Source Monitor (else the Program Monitor).
     pub source: bool,
-    /// The displays connected when the command was pressed.
+    /// The displays connected when the command was pressed (refreshed when they changed).
     pub displays: Vec<MonitorChoice>,
+    /// What the chooser tells the user, e.g. that the displays changed and a pick has to be redone.
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// Window ▸ Workspaces dialogs: Save as New Workspace… and Edit Workspaces….

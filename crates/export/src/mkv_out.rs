@@ -30,6 +30,9 @@ pub struct MkvMux {
     rate: FrameRate,
     frame_duration_ns: u64,
     packets: i64,
+    /// The encoder's start offset (B-frame delay) in video timescale units: the first picture
+    /// shown is this late on the encoder's clock, and the file's first timestamp is 0.
+    video_delay: i64,
     audio: Option<AudioTrack>,
 }
 
@@ -105,6 +108,7 @@ fn audio_track_spec(settings: &ExportSettings, sr: u32, channels: u32, encoded: 
                     // Matroska stores the `fLaC` stream marker and the STREAMINFO metadata block.
                     let mut p = b"fLaC".to_vec();
                     p.extend_from_slice(&cfg.metadata_blocks);
+                    unknown_streaminfo_totals(&mut p);
                     ("A_FLAC", p, Some(u64::from(cfg.bits_per_sample.max(1))))
                 }
                 (_, _) => {
@@ -121,9 +125,32 @@ fn audio_track_spec(settings: &ExportSettings, sr: u32, channels: u32, encoded: 
             Ok((a, AudioTrack::Encoded { sr, written: 0 }))
         }
         AudioCodec::Auto => Err(ExportError::Unsupported("Matroska: the audio codec must be resolved before writing".into())),
-        // `audio_codec()` resolves an MP3 request to PCM in this container, so no encoder produces
-        // it here; refused rather than written as something a player would misread.
+        // `validate()` refuses MP3 in Matroska before any file is made; this stays a refusal rather
+        // than writing something a player would misread.
         AudioCodec::Mp3 => Err(ExportError::Unsupported("Matroska: MP3 audio is not written as Matroska".into())),
+    }
+}
+
+/// Blank the STREAMINFO fields only the finished stream knows. The track header is written before
+/// the first sample and cannot be rewritten at the end (the MP4 path does that with
+/// `final_sample_entry`), so it must hold values that are valid as they stand: the frame sizes
+/// and total sample count of the encoder's first STREAMINFO are 0 (unknown), but its MD5 is the
+/// digest of no samples, which a decoder that checks it would report as a mismatch. An all-zero MD5
+/// means "not computed". `p` is `fLaC` + the STREAMINFO block (4-byte header + 34-byte body).
+fn unknown_streaminfo_totals(p: &mut [u8]) {
+    const BODY: usize = 4 + 4;
+    // body: 2+2 block sizes, 3+3 frame sizes, 20 bits rate, 3 channels, 5 bits depth, 36 bits samples, 16 MD5
+    if let Some(sizes) = p.get_mut(BODY + 4..BODY + 10) {
+        sizes.fill(0);
+    }
+    if let Some(b) = p.get_mut(BODY + 13) {
+        *b &= 0xF0;
+    }
+    if let Some(total) = p.get_mut(BODY + 14..BODY + 18) {
+        total.fill(0);
+    }
+    if let Some(md5) = p.get_mut(BODY + 18..BODY + 34) {
+        md5.fill(0);
     }
 }
 
@@ -136,6 +163,8 @@ impl MkvMux {
     /// Create the file and its tracks. `entry` is the video encoder's sample entry (the source of
     /// the codec configuration records); `audio` is the mixed track's `(sample rate, channels)` and
     /// `encoded` its encoder's configuration when the audio is AAC or FLAC (PCM otherwise).
+    /// `video_delay` is the video encoder's `media_start` (0 without B-frames), taken off every
+    /// video timestamp so the first picture and the audio both start at 0.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         settings: &ExportSettings,
@@ -146,11 +175,11 @@ impl MkvMux {
         entry: &SampleEntry,
         audio: Option<(u32, u32)>,
         encoded: Option<EncodedAudio<'_>>,
+        video_delay: i64,
     ) -> Result<Self> {
         if rate.num <= 0 || rate.den <= 0 {
             return Err(ExportError::Unsupported("Matroska: the output frame rate must be positive".into()));
         }
-        let out = Out::create(settings)?;
         let frame_duration_ns = ns(i128::from(rate.den), i128::from(rate.num))?;
         let frame_duration_ns = u64::try_from(frame_duration_ns).map_err(|_| ExportError::Unsupported("Matroska: the frame duration is negative".into()))?;
         let (codec_id, private) = video_codec(settings, entry)?;
@@ -176,13 +205,18 @@ impl MkvMux {
             ..MuxOptions::default()
         };
         opts.lacing = LacingMode::None;
+        // every refusal is above: a refused export must not truncate the file already at the path
+        let out = Out::create(settings)?;
         let w = MkvWriter::new(out, tracks, opts).map_err(io)?;
-        Ok(MkvMux { w, vt: 0, at, rate, frame_duration_ns, packets: 0, audio: audio_track })
+        Ok(MkvMux { w, vt: 0, at, rate, frame_duration_ns, packets: 0, video_delay, audio: audio_track })
     }
 
     pub fn write_video(&mut self, packets: Vec<EncodedPacket>) -> Result<()> {
         for p in packets {
-            let ticks = i128::from(self.packets).saturating_mul(i128::from(self.rate.den)).saturating_add(i128::from(p.composition_offset));
+            let ticks = i128::from(self.packets)
+                .saturating_mul(i128::from(self.rate.den))
+                .saturating_add(i128::from(p.composition_offset))
+                .saturating_sub(i128::from(self.video_delay));
             let pts = ns(ticks, i128::from(self.rate.num))?;
             let duration = if p.duration == 0 {
                 Some(self.frame_duration_ns)
@@ -280,3 +314,24 @@ const _: fn() = || {
     fn assert_seek<T: Write + Seek>() {}
     assert_seek::<Out>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refused Matroska export must leave the file already at the path alone: every refusal is
+    /// found before the output is created (and truncated).
+    #[test]
+    fn a_refused_export_does_not_truncate_the_existing_file() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-mkv-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keep.mkv").to_string_lossy().into_owned();
+        std::fs::write(&path, b"precious").unwrap();
+        let settings = ExportSettings { format: Format::H264, path: path.clone(), ..Default::default() };
+        // an encoder entry that is not H.264: the video track cannot be described
+        let wrong_entry = SampleEntry::flac(&[0; 34]);
+        assert!(MkvMux::new(&settings, "x", 64, 36, FrameRate::FPS_24, &wrong_entry, None, None, 0).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"precious", "the file at the path was not touched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

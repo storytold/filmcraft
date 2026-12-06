@@ -311,7 +311,7 @@ impl Exporter {
         for w in &warnings {
             log::warn!("{w}");
         }
-        let brand = if settings.format.is_mp4_with(settings.multiplexer) { Brand::Mp4 } else { Brand::Mov };
+        let brand = if settings.format.is_mp4_with(settings.effective_multiplexer()) { Brand::Mp4 } else { Brand::Mov };
         let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
@@ -464,7 +464,7 @@ impl Exporter {
 
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
-        if self.settings.multiplexer == crate::Multiplexer::Mkv {
+        if self.settings.effective_multiplexer() == crate::Multiplexer::Mkv {
             let name = self.project.item(self.seq).map(|i| i.name.clone()).unwrap_or_default();
             let audio_entry = self.aenc.as_ref().map(|a| a.sample_entry());
             let encoded = match (self.aenc.as_deref(), audio_entry.as_ref()) {
@@ -480,6 +480,7 @@ impl Exporter {
                 &self.venc.sample_entry(),
                 self.audio.as_ref().map(|a| (a.sr, a.channels as u32)),
                 encoded,
+                self.venc.media_start().unwrap_or(0),
             )?);
             return Ok(());
         }

@@ -791,15 +791,7 @@ pub(crate) fn param_row(
     // Warp Stabilizer: its first parameter is a button, not a value — Stabilize analyses the clip
     // in the background; while it runs the button reads Stop and stops it.
     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
-        let running = filmcraft_engine::stabilizer::running(&app.session, clip, idx);
-        let label = if running { tl!("Stop") } else { tl!("Stabilize") };
-        fit_to_row(&mut vui);
-        let btn = vui.add_sized([120.0, ROW_H - 6.0], egui::Button::new(label));
-        app.auto.add(&format!("effectControls.{}.stabilize", e.effect), btn.rect, label);
-        if btn.clicked() {
-            let cmd = if running { "effects.stopStabilize" } else { "effects.stabilize" };
-            actions.push((cmd.into(), json!({"clip": clip.0, "effect": idx})));
-        }
+        stabilize_button(app, &mut vui, e, clip, idx, t, actions);
         return;
     }
     let set = param_value_widget(app, &mut vui, e, pd, &value, clip, idx, mask, pkey, id, t, actions);
@@ -852,6 +844,24 @@ pub(crate) fn param_row(
                 keyframe_menu(app, ui, KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time }, k.interp, actions);
             });
         }
+    }
+}
+
+/// Warp Stabilizer's Stabilize row: the button (Stop while the analysis runs) and, when the flag is
+/// on but the analysis no longer fits the clip, a note that it has to be pressed again.
+fn stabilize_button(app: &mut FilmcraftApp, vui: &mut egui::Ui, e: &EffectInstance, clip: ClipId, idx: usize, t: Tokens, actions: &mut Vec<(String, Value)>) {
+    let running = filmcraft_engine::stabilizer::running(&app.session, clip, idx);
+    let label = if running { tl!("Stop") } else { tl!("Stabilize") };
+    fit_to_row(vui);
+    let btn = vui.add_sized([120.0, ROW_H - 6.0], egui::Button::new(label));
+    app.auto.add(&format!("effectControls.{}.stabilize", e.effect), btn.rect, label);
+    if btn.clicked() {
+        let cmd = if running { "effects.stopStabilize" } else { "effects.stabilize" };
+        actions.push((cmd.into(), json!({"clip": clip.0, "effect": idx})));
+    }
+    // stabilizing is on but the analysis no longer fits the clip (trimmed, slipped, re-timed)
+    if filmcraft_engine::stabilizer::needs_analysis(&app.session, clip, idx) {
+        vui.label(egui::RichText::new(tl!("Needs analysis")).color(t.text_dim).size(11.0));
     }
 }
 

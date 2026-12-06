@@ -2054,6 +2054,31 @@ fn own_importer_reads_32_bit_flac_at_full_scale() {
     }
 }
 
+/// What the project's own Matroska reader finds in `bytes`: the segment duration in seconds, the
+/// first timestamp (ns) of the video and of the audio track, and the audio track's CodecPrivate.
+fn mkv_facts(bytes: &[u8]) -> (f64, i64, i64, Vec<u8>) {
+    let mut d = craft_media::matroska::Demuxer::from_slice(bytes).unwrap();
+    let duration = d.duration_ns().map_or(0.0, |n| n as f64 / 1e9);
+    let kinds: Vec<_> = d.tracks().iter().map(|t| (t.kind, t.codec_private.clone())).collect();
+    let (mut v, mut a) = (None, None);
+    while let Some(p) = d.next_packet().unwrap() {
+        let slot = if kinds[p.track].0 == craft_media::matroska::TrackKind::Video { &mut v } else { &mut a };
+        // blocks of a track come in decoding order: the earliest presentation time is not always the first
+        *slot = Some(slot.map_or(p.pts_ns, |old: i64| old.min(p.pts_ns)));
+    }
+    let private = kinds.iter().find(|k| k.0 == craft_media::matroska::TrackKind::Audio).map(|k| k.1.clone()).unwrap_or_default();
+    (duration, v.unwrap_or(i64::MIN), a.unwrap_or(i64::MIN), private)
+}
+
+/// A one-second export must hold one second of audio: the reader pads what it is asked for, so ask
+/// for more and check that what follows the second is silence, and that the tone fills the second.
+fn assert_one_second_of_audio(src: &dyn filmcraft_media::MediaSource, label: &str, tolerance: usize) {
+    let a = src.audio(0, 96_000, 48_000).unwrap();
+    let c = &a.channels[0];
+    assert!(c[..48_000 - tolerance].iter().filter(|v| v.abs() > 0.05).count() > 20_000, "{label}: the tone fills the first second");
+    assert!(c[48_000 + tolerance..].iter().all(|v| v.abs() < 1e-3), "{label}: nothing but silence after the first second");
+}
+
 /// Matroska export with uncompressed PCM audio, read back by FilmCraft's own demuxer and by
 /// ffprobe. MKV has no DNxHR/APV.
 #[test]
@@ -2072,10 +2097,11 @@ fn matroska_export_muxes_pcm_audio() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3], "an EBML header");
     // the project's own reader finds both tracks and exactly one second of samples
+    let (duration, video_start, audio_start, _) = mkv_facts(&bytes);
+    assert!((duration - 1.0).abs() < 0.05, "one second long, got {duration}");
+    assert_eq!((video_start, audio_start), (0, 0), "both tracks start at 0");
     let src = filmcraft_codecs::open_bytes("out.mkv", bytes.into()).unwrap();
-    let a = src.audio(0, 48_000, 48_000).unwrap();
-    assert!(a.channels.iter().all(|c| c.len() == 48_000), "48 kHz of PCM");
-    assert!(a.channels[0].iter().any(|v| v.abs() > 0.1), "the tone is there");
+    assert_one_second_of_audio(&*src, "pcm", 64);
     if let Some(j) = ffprobe_json(&["-show_format", "-show_streams"], &path) {
         let streams = j["streams"].as_array().unwrap();
         let v = streams.iter().find(|s| s["codec_type"] == "video").unwrap();
@@ -2083,6 +2109,8 @@ fn matroska_export_muxes_pcm_audio() {
         assert_eq!((v["codec_name"].as_str(), v["width"].as_u64(), v["height"].as_u64()), (Some("h264"), Some(320), Some(180)));
         assert_eq!((au["codec_name"].as_str(), au["sample_rate"].as_str(), au["channels"].as_u64()), (Some("pcm_s16le"), Some("48000"), Some(2)));
         assert_eq!(j["format"]["format_name"].as_str(), Some("matroska,webm"));
+        let d: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
+        assert!((d - 1.0).abs() < 0.05, "ffprobe: one second long, got {d}");
     }
 }
 
@@ -2103,22 +2131,33 @@ fn matroska_audio_selects_aac_flac_and_pcm() {
         export(&p, seq, &s, &m, &Progress::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3], "{label}: an EBML header");
+        let (duration, video_start, audio_start, private) = mkv_facts(&bytes);
+        assert!((duration - 1.0).abs() < 0.1, "{label}: one second long, got {duration}");
+        assert_eq!(video_start, 0, "{label}: the first picture is at 0");
+        assert!(audio_start.abs() < 50_000_000, "{label}: the audio starts with the picture, not {audio_start} ns after it");
+        if codec == AudioCodec::Flac {
+            // the track header is written before the first sample: its STREAMINFO must be valid as it
+            // stands (no frame sizes, no sample count and no MD5 of an empty stream)
+            let body = &private[8..42];
+            assert!(body[4..10].iter().all(|b| *b == 0) && body[18..34].iter().all(|b| *b == 0), "{label}: STREAMINFO says unknown, {body:?}");
+        }
         let src = filmcraft_codecs::open_bytes("out.mkv", bytes.into()).unwrap();
-        let a = src.audio(0, 48_000, 48_000).unwrap();
-        assert_eq!(a.channels.len(), 2, "{label}");
-        assert!(a.channels[0].len() >= 46_000 && a.channels[0].len() <= 51_000, "{label}: one second of samples, got {}", a.channels[0].len());
-        assert!(a.channels[0].iter().any(|v| v.abs() > 0.05), "{label}: the tone is there");
-        if let Some(j) = ffprobe_json(&["-show_streams"], &path) {
+        assert_eq!(src.audio(0, 100, 48_000).unwrap().channels.len(), 2, "{label}");
+        assert_one_second_of_audio(&*src, label, 4_096);
+        if let Some(j) = ffprobe_json(&["-show_streams", "-show_format"], &path) {
             let au = j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == "audio").unwrap();
             assert_eq!(au["codec_name"].as_str(), Some(want), "{label}");
+            let d: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
+            assert!((d - 1.0).abs() < 0.05, "{label}: ffprobe says {d} s");
         }
     }
 }
 
 /// What Matroska cannot carry is refused before any frame is rendered; every audio codec it can
-/// carry is accepted.
+/// carry is accepted. MP3 has no Matroska mapping: it is refused by `validate`, before any file is
+/// created, not when the muxer is opened.
 #[test]
-fn matroska_rejects_unsupported_video_and_accepts_compatible_audio() {
+fn matroska_rejects_unsupported_video_and_audio_and_accepts_compatible_audio() {
     let mkv = |format, audio| ExportSettings { format, multiplexer: Multiplexer::Mkv, audio, ..Default::default() };
     let e = mkv(Format::DnxHr, AudioSettings::default()).validate().unwrap_err().to_string();
     assert!(e.contains("Matroska") && e.contains("DNxHR"), "{e}");
@@ -2129,6 +2168,48 @@ fn matroska_rejects_unsupported_video_and_accepts_compatible_audio() {
     assert!(mkv(Format::H264, AudioSettings { codec: AudioCodec::Flac, ..Default::default() }).validate().is_ok());
     assert!(mkv(Format::ProRes, AudioSettings { codec: AudioCodec::Pcm, ..Default::default() }).validate().is_ok());
     assert!(mkv(Format::Mjpeg, AudioSettings { codec: AudioCodec::Pcm, ..Default::default() }).validate().is_ok());
+    let e = mkv(Format::H264, AudioSettings { codec: AudioCodec::Mp3, ..Default::default() }).validate().unwrap_err().to_string();
+    assert!(e.contains("MP3") && e.contains("Matroska") && e.contains("AAC, FLAC or PCM"), "{e}");
+    // without audio there is nothing to refuse
+    let mut silent = mkv(Format::H264, AudioSettings { codec: AudioCodec::Mp3, ..Default::default() });
+    silent.include_audio = false;
+    assert!(silent.validate().is_ok());
+    // and the refusal comes before a file is made, so an existing file survives it
+    let dir = Scratch::new("mkv-mp3");
+    let path = dir.path("keep.mkv");
+    std::fs::write(&path, b"precious").unwrap();
+    let (p, seq, m) = matte([0.2, 0.4, 0.8, 1.0], 64, 36, Some(-6.0));
+    let mut s = mkv(Format::H264, AudioSettings { codec: AudioCodec::Mp3, ..Default::default() });
+    s.path = path.clone();
+    assert!(export(&p, seq, &s, &m, &Progress::default()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"precious");
+}
+
+/// A Multiplexer left over from another format must not steer an export it is hidden for: Matroska
+/// on WAV used to resolve Auto audio to AAC and name the file `.mkv`-like in the summary.
+#[test]
+fn a_leftover_multiplexer_does_not_steer_other_formats() {
+    let with = |format, multiplexer| ExportSettings { format, multiplexer, ..Default::default() };
+    for format in [Format::Wav, Format::Flac, Format::Mp3, Format::DnxHr, Format::Apv, Format::MxfOp1a, Format::PngSequence, Format::Gif] {
+        let s = with(format, Multiplexer::Mkv);
+        let plain = with(format, Multiplexer::Mov);
+        assert_ne!(s.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
+        assert_eq!(s.audio_codec(), plain.audio_codec(), "{format:?}: the audio codec");
+        assert_eq!(s.extension(), plain.extension(), "{format:?}: the extension");
+        let sum = |x: &ExportSettings| x.summary(64, 36, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND)).format;
+        assert!(!sum(&s).contains("Matroska"), "{format:?}: {}", sum(&s));
+        // the derived values ignore it; an explicit Matroska request on such a format is still refused
+        assert!(s.validate().is_err(), "{format:?}: explicit Matroska is refused");
+    }
+    // the formats that do write Matroska keep it
+    for format in [Format::H264, Format::Hevc, Format::Av1, Format::ProRes, Format::Mjpeg] {
+        assert_eq!(with(format, Multiplexer::Mkv).effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
+    }
+    // a choice the format does not offer reads as the one it does: what the combo shows
+    assert_eq!(with(Format::ProRes, Multiplexer::Mp4).effective_multiplexer(), Multiplexer::Mov);
+    assert_eq!(with(Format::Mjpeg, Multiplexer::Mp4).effective_multiplexer(), Multiplexer::Mov);
+    assert_eq!(with(Format::Av1, Multiplexer::Mov).effective_multiplexer(), Multiplexer::Mp4);
+    assert_eq!(with(Format::H264, Multiplexer::Mov).effective_multiplexer(), Multiplexer::Mov);
 }
 
 #[test]

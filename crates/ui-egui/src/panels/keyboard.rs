@@ -276,45 +276,67 @@ fn toggle_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, params
     if params.get("enabled").and_then(Value::as_bool) == Some(false) {
         return leave_monitor_fullscreen(app, ctx, which);
     }
+    let listed = connected_displays().map_err(|e| format!("could not list the connected displays: {e}"));
     if let Some(index) = params.get("display").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()) {
+        // an index past the connected displays is refused; with no list at all (web build) it is taken as given
+        let displays = listed?;
+        if !displays.is_empty() && index >= displays.len() {
+            return Err(format!("display {index} is not connected"));
+        }
         return show_monitor_fullscreen(app, ctx, which, index);
     }
-    let displays = connected_displays();
+    let displays = listed?;
     if displays.is_empty() {
-        // No display list (web build, or the OS refused): full screen the window's own monitor.
+        // No display list (the web build): full screen the window's own monitor.
         return show_monitor_fullscreen(app, ctx, which, 0);
     }
     let source = which == crate::panels::monitor::Which::Source;
-    app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source, displays: displays.clone() });
+    app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source, displays: displays.clone(), message: None });
     Ok(json!({"dialog": "monitorFullScreen", "monitor": crate::panels::monitor_view::prefix(which), "displays": displays}))
 }
 
+thread_local! {
+    /// The displays the tests say are connected (see [`set_displays_for_test`]).
+    static TEST_DISPLAYS: std::cell::RefCell<Option<Result<Vec<crate::state::MonitorChoice>, String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Make [`connected_displays`] answer `displays` on this thread (`None`: ask the system again), so
+/// a test does not depend on the monitors of the machine it runs on.
+#[doc(hidden)]
+pub fn set_displays_for_test(displays: Option<Result<Vec<crate::state::MonitorChoice>, String>>) {
+    TEST_DISPLAYS.with(|d| *d.borrow_mut() = displays);
+}
+
 /// The connected displays, in the operating system's order. Empty when the platform cannot tell
-/// (the web build) or listing fails.
+/// (the web build); an error when the system refused to list them.
+fn connected_displays() -> Result<Vec<crate::state::MonitorChoice>, String> {
+    if let Some(forced) = TEST_DISPLAYS.with(|d| d.borrow().clone()) {
+        return forced;
+    }
+    system_displays()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn connected_displays() -> Vec<crate::state::MonitorChoice> {
-    display_info::DisplayInfo::all()
-        .map(|displays| {
-            displays
-                .into_iter()
-                .enumerate()
-                .map(|(index, d)| crate::state::MonitorChoice {
-                    index,
-                    name: if d.name.is_empty() { d.friendly_name } else { d.name },
-                    width: d.width,
-                    height: d.height,
-                    x: d.x,
-                    y: d.y,
-                    primary: d.is_primary,
-                })
-                .collect()
+fn system_displays() -> Result<Vec<crate::state::MonitorChoice>, String> {
+    let displays = display_info::DisplayInfo::all().map_err(|e| e.to_string())?;
+    Ok(displays
+        .into_iter()
+        .enumerate()
+        .map(|(index, d)| crate::state::MonitorChoice {
+            index,
+            name: if d.name.is_empty() { d.friendly_name } else { d.name },
+            width: d.width,
+            height: d.height,
+            x: d.x,
+            y: d.y,
+            primary: d.is_primary,
         })
-        .unwrap_or_default()
+        .collect())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn connected_displays() -> Vec<crate::state::MonitorChoice> {
-    Vec::new()
+fn system_displays() -> Result<Vec<crate::state::MonitorChoice>, String> {
+    Ok(Vec::new())
 }
 
 /// Float the monitor and full screen its window on `display`'s index.
@@ -346,7 +368,15 @@ fn show_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: c
             .unwrap_or_else(|| egui::Rect::from_center_size(bounds.center(), bounds.size() * 0.5));
         app.apply_dock(Action::float(panel, rect))?;
     }
-    if !app.ui.dock.floating.iter().any(|window| window.contains(&panel)) {
+    // A monitor floating in a window with other panels would put the whole window full screen: take
+    // it out into a window of its own first.
+    let alone = |app: &FilmcraftApp| app.ui.dock.floating.iter().any(|window| window.contains(&panel) && window.panels().count() == 1);
+    if !alone(app)
+        && let Some(rect) = app.ui.dock.floating.iter().find(|window| window.contains(&panel)).map(|window| window.rect)
+    {
+        app.apply_dock(Action::float(panel, rect))?;
+    }
+    if !alone(app) {
         return Err("the monitor could not be floated into its own window".into());
     }
     // The dock area opens the floating window's native window on its next pass: keep asking
@@ -356,10 +386,30 @@ fn show_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: c
     Ok(json!({"monitor": crate::panels::monitor_view::prefix(which), "fullScreen": true, "floating": true, "display": display}))
 }
 
-/// The display chooser picked a monitor: continue the request it was opened for.
-pub(crate) fn choose_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, source: bool, display: usize) -> Result<Value, String> {
+/// Why the display chooser's pick did not start a full screen.
+pub(crate) enum ChooseError {
+    /// The connected displays are not the ones the chooser listed: the displays now.
+    Changed(Vec<crate::state::MonitorChoice>),
+    /// The request failed (or the displays could not be listed): the message.
+    Failed(String),
+}
+
+/// The display chooser picked a monitor: continue the request it was opened for. The list may be
+/// out of date (a display unplugged or rearranged while the chooser was open), so the pick is found
+/// again by what it is (name, place and size) and the full screen goes to its current index.
+pub(crate) fn choose_monitor_fullscreen(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    source: bool,
+    choice: &crate::state::MonitorChoice,
+) -> Result<Value, ChooseError> {
     let which = if source { crate::panels::monitor::Which::Source } else { crate::panels::monitor::Which::Program };
-    show_monitor_fullscreen(app, ctx, which, display)
+    let displays = connected_displays().map_err(|e| ChooseError::Failed(format!("could not list the connected displays: {e}")))?;
+    let same = |d: &&crate::state::MonitorChoice| (&d.name, d.x, d.y, d.width, d.height) == (&choice.name, choice.x, choice.y, choice.width, choice.height);
+    match displays.iter().find(same) {
+        Some(current) => show_monitor_fullscreen(app, ctx, which, current.index).map_err(ChooseError::Failed),
+        None => Err(ChooseError::Changed(displays)),
+    }
 }
 
 /// Take a monitor out of full screen, leaving its window where it is.
