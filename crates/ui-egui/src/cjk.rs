@@ -33,6 +33,10 @@ const KOREAN_PREFERRED: &[&str] = &["Malgun Gothic", "Apple SD Gothic Neo", "Not
 const THAI_SAMPLE: &str = "ภาพถ่ายภาษาไทย";
 const THAI_PREFERRED: &[&str] = &["Noto Sans Thai", "Thonburi", "Leelawadee UI", "Leelawadee", "Tahoma", "Sarabun", "Noto Sans Thai UI"];
 
+const DEVA_SAMPLE: &str = "नमस्तेहिन्दी";
+const DEVA_PREFERRED: &[&str] = &["Nirmala UI", "Noto Sans Devanagari", "Kohinoor Devanagari", "Mangal"];
+const DEVA_FACE: &str = "system-devanagari";
+
 fn system_font() -> Option<Arc<FontData>> {
     static FONT: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
     FONT.get_or_init(|| find_system_font(SAMPLE, PREFERRED)).clone()
@@ -57,6 +61,11 @@ pub(crate) fn thai_craft_fonts() -> impl Iterator<Item = &'static filmcraft_text
 fn thai_font() -> Option<Arc<FontData>> {
     static FONT: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
     FONT.get_or_init(|| find_system_font(THAI_SAMPLE, THAI_PREFERRED)).clone()
+}
+
+fn devanagari_font() -> Option<Arc<FontData>> {
+    static FONT: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    FONT.get_or_init(|| find_system_font(DEVA_SAMPLE, DEVA_PREFERRED)).clone()
 }
 
 /// Whether [`install`] has a Thai face to add: a craft-fonts one, or an installed system face.
@@ -104,6 +113,29 @@ pub(crate) fn install(fonts: &mut FontDefinitions) {
         }
     }
     install_thai(fonts);
+    install_devanagari(fonts);
+}
+
+fn install_devanagari(fonts: &mut FontDefinitions) {
+    let mut names = Vec::new();
+    for f in filmcraft_text::fonts::CRAFT_FONTS.iter().filter(|f| f.scripts.contains(&"Deva")) {
+        let name = format!("craft:{} {}", f.family, f.style);
+        fonts.font_data.insert(name.clone(), Arc::new(FontData::from_static(f.bytes)));
+        names.push(name);
+    }
+    if names.is_empty()
+        && let Some(font) = devanagari_font()
+    {
+        fonts.font_data.insert(DEVA_FACE.into(), font);
+        names.push(DEVA_FACE.into());
+    }
+    for stack in fonts.families.values_mut() {
+        for name in &names {
+            if !stack.contains(name) {
+                stack.push(name.clone());
+            }
+        }
+    }
 }
 
 /// Thai letters are in no other UI font, so the faces go last; craft-fonts first, else one
