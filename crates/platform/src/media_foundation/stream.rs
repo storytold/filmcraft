@@ -6,9 +6,11 @@
 use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
-    D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
+    D3D11_DECODER_PROFILE_VP8_VLD, D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
 };
-use windows::Win32::Media::MediaFoundation::{MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90};
+use windows::Win32::Media::MediaFoundation::{
+    MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP80, MFVideoFormat_VP90,
+};
 use windows::core::GUID;
 
 use super::gpu::SurfaceFormat;
@@ -96,6 +98,8 @@ pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
         return Err(format!("chroma subsampling {:?}{}", info.subsampling, if info.mono { " (monochrome)" } else { "" }));
     }
     let (format, profile) = match (info.codec, info.profile, info.bit_depth) {
+        (FrameCodec::Vp8, 0, 8) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_VP8_VLD),
+        (FrameCodec::Vp8, p, b) => return Err(format!("VP8 profile {p} at {b} bits")),
         (FrameCodec::Vp9, 0, 8) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0),
         (FrameCodec::Vp9, 2, 10) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2),
         (FrameCodec::Vp9, p, b) => return Err(format!("VP9 profile {p} at {b} bits")),
@@ -126,6 +130,7 @@ impl Stream {
         match self {
             Self::Nal(i) if i.codec == NalCodec::H264 => "Media Foundation H.264",
             Self::Nal(_) => "Media Foundation HEVC",
+            Self::Frame(i) if i.codec == FrameCodec::Vp8 => "Media Foundation VP8",
             Self::Frame(i) if i.codec == FrameCodec::Vp9 => "Media Foundation VP9",
             Self::Frame(_) => "Media Foundation AV1",
         }
@@ -151,6 +156,14 @@ impl Stream {
                 }
             }
             Self::Frame(info) => match info.codec {
+                FrameCodec::Vp8 => Spec {
+                    subtype: MFVideoFormat_VP80,
+                    label: "VP8",
+                    missing: " (the Web Media Extensions are not installed)",
+                    size: info.size,
+                    format,
+                    attrs: Vec::new(),
+                },
                 FrameCodec::Vp9 => Spec {
                     subtype: MFVideoFormat_VP90,
                     label: "VP9",
@@ -340,5 +353,25 @@ mod tests {
             i.size = size;
             assert!(plan_frame(&i).is_err(), "{size:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod vp8_tests {
+    use super::*;
+
+    #[test]
+    fn takes_vp8_8bit_420_and_declines_other_vp8() {
+        let ok = FrameStreamInfo::for_tests(FrameCodec::Vp8, 0, 8, (1, 1), (1920, 1080));
+        let plan = plan_frame(&ok).unwrap();
+        assert_eq!((plan.format, plan.profile), (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_VP8_VLD));
+
+        for (p, bits, ss) in [(0, 10, (1, 1)), (1, 8, (1, 1)), (0, 8, (1, 0))] {
+            let bad = FrameStreamInfo::for_tests(FrameCodec::Vp8, p, bits, ss, (1920, 1080));
+            assert!(plan_frame(&bad).is_err());
+        }
+        let mut mono = ok;
+        mono.mono = true;
+        assert!(plan_frame(&mono).is_err());
     }
 }
