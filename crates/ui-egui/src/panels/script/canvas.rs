@@ -77,6 +77,8 @@ struct SetupRows {
     caption: String,
     shown: usize,
     takes: Vec<TakeRows>,
+    /// The picture its thumbnail shows (`picture_of` its shown take), found in the same pass over its takes.
+    picture: Option<(ItemId, Tick)>,
 }
 
 /// The setups of `doc` in document order, each take's rows as indexes; a take whose lines are not in the script is
@@ -113,7 +115,14 @@ fn setup_rows(app: &FilmcraftApp, doc: &ScriptDocument, indices: &HashMap<u64, u
         }
         let Some(first_row) = takes.iter().map(|take| take.first.min(take.last)).min() else { continue };
         let anchor = slate.thumbnail_line.and_then(|line| indices.get(&line.0).copied()).unwrap_or(first_row);
-        setups.push(SetupRows { id: slate.id.0, anchor, x: slate.thumbnail_x, caption, shown, takes });
+        // the take `shown_take` gives, without a second search of the setups
+        let picture = slate
+            .takes
+            .iter()
+            .find(|take| app.ui.script.selected_take == Some(take.id.0))
+            .or_else(|| slate.takes.first())
+            .and_then(|take| picture_of(app, doc, take));
+        setups.push(SetupRows { id: slate.id.0, anchor, x: slate.thumbnail_x, caption, shown, takes, picture });
     }
     setups
 }
@@ -180,15 +189,15 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
         })
         .collect();
     // Thumbnails are fetched before the show, which holds the panel's state; the component paints what was fetched.
-    // Which setups are in view is known only from the
-    // show's geometry, so every setup's texture is asked for; `app.thumbnail` returns a cached texture after the first.
+    // Which setups are in view is known only from the show's geometry: the component paints only the thumbnails in
+    // view, so the setups it painted last pass are the ones whose textures are asked for (`app.thumbnail` returns a
+    // cached texture after the first). A setup that comes into view gets its picture a pass later.
     let width = thumbnail_width(&app.ui.script).round() as u32;
+    let in_view = std::mem::take(&mut app.ui.script.thumbnails_in_view);
     let wanted: Vec<(u64, ItemId, Tick)> = setup_data
         .iter()
-        .filter_map(|setup| {
-            let (item, time) = picture_of(app, doc, shown_take(app, doc, setup.id)?)?;
-            Some((setup.id, item, time))
-        })
+        .filter(|setup| in_view.contains(&setup.id))
+        .filter_map(|setup| setup.picture.map(|(item, time)| (setup.id, item, time)))
         .collect();
     // An example clip of Help draws from Help's private project.
     let textures: HashMap<u64, (egui::TextureId, egui::Vec2)> = wanted
@@ -201,7 +210,11 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
             Some((setup, picture?))
         })
         .collect();
+    let painted = std::cell::Cell::new(Vec::new());
     let paint = |setup: u64, cx: &ContentPainterCx<'_>, rect: Rect| {
+        let mut seen = painted.take();
+        seen.push(setup);
+        painted.set(seen);
         if let Some((texture, size)) = textures.get(&setup) {
             cx.picture(*texture, crate::panels::monitor::fit(rect, size.x, size.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
         }
@@ -252,6 +265,14 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
         .pictures(&paint)
         .automation_key("script")
         .show(ui);
+    let mut painted = painted.take();
+    painted.sort_unstable();
+    painted.dedup();
+    // a thumbnail in view whose texture was not asked for this pass asks on the next
+    if painted.iter().any(|setup| !in_view.contains(setup)) {
+        ui.ctx().request_repaint();
+    }
+    app.ui.script.thumbnails_in_view = painted;
     // The focus request went to the field in the pass that showed it; a row out of view shows none yet.
     if out.editor.is_some() {
         app.ui.script.focus_editor = false;
@@ -309,10 +330,9 @@ fn finish_editor(
         state.text_paste_revision = None;
     }
     match &response.line_break {
+        // the editor stays open until the split is made: a refused split keeps the draft
         Some(LineBreak::Split { at, .. }) => {
             actions.push(Action::SplitLine { line, text: state.edit_text.clone(), at: *at });
-            state.edit_line = None;
-            state.edit_caret_byte = None;
         }
         Some(LineBreak::JoinPrevious) if row > 0 => {
             actions.push(Action::MergeWithPrevious { line, text: state.edit_text.clone() });
@@ -324,12 +344,14 @@ fn finish_editor(
             state.edit_line = None;
             state.edit_caret_byte = None;
         }
+        // a changed text closes the editor once it is saved; a refused save keeps the draft open
         _ if response.text_lost_focus => {
             if doc.lines.get(row).is_some_and(|stored| stored.id.0 == line && stored.text != state.edit_text) {
-                actions.push(Action::Command("script.editLine", json!({"item": state.item, "line": line, "text": state.edit_text})));
+                actions.push(Action::CommitLine { line, text: state.edit_text.clone() });
+            } else {
+                state.edit_line = None;
+                state.edit_caret_byte = None;
             }
-            state.edit_line = None;
-            state.edit_caret_byte = None;
         }
         _ => {}
     }

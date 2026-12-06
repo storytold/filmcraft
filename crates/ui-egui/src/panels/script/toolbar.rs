@@ -398,7 +398,11 @@ fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Script
         let name = tlf!("Choose linked take ({count})", count = matches.len());
         let picked =
             Select::new(name.clone(), Bind::given(usize::MAX), &entries).placeholder(name).automation_key("script.findSource").show(ui).value().copied();
-        if let Some(entry) = picked.and_then(|at| matches.get(at)) {
+        // the open row or label edit is saved before the chosen take's script opens; one that cannot be saved keeps
+        // the editor on this script
+        if let Some(entry) = picked.and_then(|at| matches.get(at))
+            && super::finish_script_fields(app)
+        {
             select_source_match(&mut app.ui.script, entry);
             app.ui.script.find_source = None;
         }
