@@ -96,8 +96,8 @@ Which released FilmCraft reads which schema. A release refuses a project written
 that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
 by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
 open it." They do not open part of the file. Older projects open and upgrade as before. The first
-save over an older project keeps the original next to it as a backup (see below), and FilmCraft
-0.21.0 can still open that backup.
+save over an older project keeps the original next to it as a backup (see below). The backup keeps
+the original's schema, so FilmCraft 0.21.0 can open it only when that schema is v19 or earlier.
 
 ### Migrations
 
@@ -332,7 +332,8 @@ write (two fsynced files).
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
-`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params.
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params on a project with
+unsaved changes; on a clean project it reverts without a prompt.
 
 ## Settings
 
@@ -354,7 +355,7 @@ opens the dialog on a page.
 | Category | Takes effect |
 |---|---|
 | General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
-| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle it), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients, View ▸ Appearance ▸ a theme) selects that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
+| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
 | Auto Save | the auto-save ring and the crash-recovery journal |

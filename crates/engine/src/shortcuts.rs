@@ -3,7 +3,7 @@
 //!
 //! The model is `craft::keymap`: a [`Keymap`] over the command catalog, the user's changes as
 //! [`Overrides`], the saved sets as [`Profiles`] (one file, `Keyboard Shortcuts/profiles.json`), and
-//! one [`EditSession`] for undo and redo. A binding is a trigger in a scope: application-wide or for
+//! undo and redo as steps that keep the overrides with the set they belong to. A binding is a trigger in a scope: application-wide or for
 //! one panel (panel shortcuts apply while that panel has focus and override application ones).
 //!
 //! Built-in sets: **FilmCraft Default** (each command's default plus the Premiere-default audit,
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use craft::keymap::{
-    Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, EditSession, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
+    Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -395,10 +395,24 @@ fn write_text(path: &Path, text: &str) -> std::result::Result<(), String> {
 }
 
 /// The active key bindings, the saved sets and their editing history.
+/// One step of `shortcuts.undo` / `redo`: the overrides and the set they belong to, so undoing a
+/// switch between sets selects the earlier set again instead of storing its keys in the later one.
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    overrides: Overrides,
+    active: String,
+}
+
+/// Undo steps kept; older ones are dropped.
+const MAX_UNDO: usize = 500;
+
 pub struct Shortcuts {
+    /// The keymap in force: the committed one, or the Keyboard Shortcuts dialog's copy while it
+    /// previews its edits ([`Self::preview`]; the committed one then waits in `before_preview`).
     keymap: Keymap,
     profiles: Profiles,
-    session: EditSession,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// Bumped on every change (frontends rebuild key maps and menus).
     revision: u64,
     external: Vec<CommandInfo>,
@@ -412,7 +426,8 @@ pub struct Shortcuts {
     /// The sets were migrated from earlier files before the frontend's commands were registered, so
     /// the first registration migrates again with the full catalog.
     legacy_pending: bool,
-    /// The keymap in force before the Keyboard Shortcuts dialog put its edited copy in force ([`Self::preview`]).
+    /// The committed keymap while the Keyboard Shortcuts dialog's edited copy is in force
+    /// ([`Self::preview`]). Commands edit and save this one, so Cancel keeps their changes.
     before_preview: Option<Keymap>,
 }
 
@@ -425,11 +440,11 @@ impl Default for Shortcuts {
 impl Shortcuts {
     pub fn new() -> Self {
         let keymap = Keymap::new(Vec::new(), scopes(), Platform::current());
-        let session = EditSession::begin(&keymap);
         let mut s = Shortcuts {
             keymap,
             profiles: Profiles::default(),
-            session,
+            undo: Vec::new(),
+            redo: Vec::new(),
             revision: 0,
             external: Vec::new(),
             fixed: Overrides::new(),
@@ -469,25 +484,70 @@ impl Shortcuts {
     /// The keymap, the profiles and the built-in sets, for the shortcuts dialog to edit; it calls
     /// [`Self::notify_changed`] when it changes them.
     pub fn edit(&mut self) -> (&mut Keymap, &mut Profiles, &craft::keymap::Builtins<'static>) {
-        (&mut self.keymap, &mut self.profiles, &self.builtins)
+        let keymap = match &mut self.before_preview {
+            Some(committed) => committed,
+            None => &mut self.keymap,
+        };
+        (keymap, &mut self.profiles, &self.builtins)
+    }
+
+    /// The committed keymap: the one in force, or the one a preview set aside.
+    fn committed(&self) -> &Keymap {
+        self.before_preview.as_ref().unwrap_or(&self.keymap)
+    }
+
+    fn committed_mut(&mut self) -> &mut Keymap {
+        match &mut self.before_preview {
+            Some(committed) => committed,
+            None => &mut self.keymap,
+        }
+    }
+
+    /// The committed overrides and the set in use, as an undo step records them.
+    fn step(&self) -> Step {
+        Step { overrides: self.committed().overrides().clone(), active: self.profiles.active_name(&self.builtins).to_string() }
+    }
+
+    fn push_undo(&mut self, before: Step) {
+        self.undo.push(before);
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+    }
+
+    fn forget_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// Runs one edit of the committed keymap; a change becomes an undo step and clears redo.
+    fn edit_keys<R>(&mut self, f: impl FnOnce(&mut Keymap) -> R) -> R {
+        let before = self.step();
+        let out = f(self.committed_mut());
+        if *self.committed().overrides() != before.overrides {
+            self.push_undo(before);
+            self.redo.clear();
+        }
+        out
     }
 
     /// Copies of the keymap, the sets and the built-in sets, for the Keyboard Shortcuts dialog to edit on its own while
     /// it is open: [`Self::preview`] puts its keymap in force as it changes, OK hands its edits to [`Self::accept`] and
     /// Cancel calls [`Self::end_preview`].
     pub fn editing_copy(&self) -> (Keymap, Profiles, Vec<(&'static str, Overrides)>) {
-        (self.keymap.clone(), self.profiles.clone(), self.builtins.clone())
+        (self.committed().clone(), self.profiles.clone(), self.builtins.clone())
     }
 
     /// Put `keymap`, the dialog's edited copy, in force without saving it, so menus and the command list show its
-    /// keys at once. The keymap from before the first preview comes back with [`Self::end_preview`].
+    /// keys at once. The committed keymap is set aside, and commands meanwhile (`shortcuts.set` over the control
+    /// channel) edit and save it, never the preview; it comes back with [`Self::end_preview`].
     pub fn preview(&mut self, keymap: &Keymap) {
         let shown = std::mem::replace(&mut self.keymap, keymap.clone());
         self.before_preview.get_or_insert(shown);
         self.refresh();
     }
 
-    /// Put the keymap from before the first [`Self::preview`] back in force (the dialog was cancelled).
+    /// Put the committed keymap back in force (the dialog was cancelled), with what commands changed meanwhile.
     pub fn end_preview(&mut self) {
         if let Some(keymap) = self.before_preview.take() {
             self.keymap = keymap;
@@ -528,7 +588,7 @@ impl Shortcuts {
     /// Tell the shortcut model that its keymap or sets changed: keeps the keymap's overrides in the
     /// active set (an edited built-in set is kept as a copy), saves the sets and bumps the revision.
     pub fn notify_changed(&mut self) {
-        let overrides = self.keymap.overrides().clone();
+        let overrides = self.committed().overrides().clone();
         if overrides != *self.profiles.active_overrides(&self.builtins) {
             let copy = format!("{} (Edited)", self.profiles.active_name(&self.builtins));
             if let Err(e) = self.profiles.store(overrides, &self.builtins, &copy) {
@@ -556,7 +616,7 @@ impl Shortcuts {
         self.profiles.reconcile(&self.builtins);
         let active = self.profiles.active_overrides(&self.builtins).clone();
         self.keymap = Keymap::new(catalog, scopes(), platform).with_overrides(active);
-        self.session = EditSession::begin(&self.keymap);
+        self.forget_history();
         self.refresh();
     }
 
@@ -565,13 +625,30 @@ impl Shortcuts {
         Keymap::new(self.catalog_for(platform), scopes(), platform).with_overrides(self.keymap.overrides().clone())
     }
 
-    /// Make the keymap follow the active set; one undoable step when it differs.
-    fn follow_profile(&mut self) {
+    /// Make the keymap follow the active set and save the sets; one undoable step back to `before`
+    /// (taken before the set changed) when the keys or the set in use differ.
+    fn follow_profile(&mut self, before: Step) {
         let overrides = self.profiles.active_overrides(&self.builtins).clone();
-        if overrides != *self.keymap.overrides() {
-            self.session.edit(&mut self.keymap, |k| k.set_overrides(overrides));
+        self.committed_mut().set_overrides(overrides);
+        if self.step() != before {
+            self.push_undo(before);
+            self.redo.clear();
         }
         self.persist();
+        self.refresh();
+    }
+
+    /// Take `profiles` as the sets, the keymap following the active one, with no undo history. Unless
+    /// `save`, nothing is written: the sets are not final yet.
+    fn adopt(&mut self, profiles: Profiles, save: bool) {
+        self.profiles = profiles;
+        self.profiles.reconcile(&self.builtins);
+        let overrides = self.profiles.active_overrides(&self.builtins).clone();
+        self.committed_mut().set_overrides(overrides);
+        self.forget_history();
+        if save {
+            self.persist();
+        }
         self.refresh();
     }
 
@@ -606,10 +683,8 @@ impl Shortcuts {
             && let Some(dir) = self.dir.clone()
             && let Some(p) = self.load_legacy(&dir)
         {
-            self.profiles = p;
-            self.profiles.reconcile(&self.builtins);
-            self.follow_profile();
-            self.session = EditSession::begin(&self.keymap);
+            // converted against the whole catalog now: this is the migration `profiles.json` keeps
+            self.adopt(p, true);
         }
     }
 
@@ -691,38 +766,38 @@ impl Shortcuts {
         self.dir.as_ref().map(|d| d.join(DIR_NAME).join(PROFILES_FILE))
     }
 
+    /// Write the sets to `profiles.json` (nothing without a data directory).
+    fn write_profiles(&self) -> std::result::Result<(), String> {
+        let Some(path) = self.profiles_path() else { return Ok(()) };
+        let text = serde_json::to_string_pretty(&self.profiles).map_err(|e| e.to_string())?;
+        write_text(&path, &text)
+    }
+
     fn persist(&self) {
-        let Some(path) = self.profiles_path() else { return };
-        let text = serde_json::to_string_pretty(&self.profiles).unwrap_or_default();
-        if let Err(e) = write_text(&path, &text) {
+        if let Err(e) = self.write_profiles() {
             log::warn!("saving keyboard shortcuts: {e}");
         }
     }
 
-    /// Use the per-user data directory: loads the saved sets (or migrates the files of earlier
-    /// versions, which stay in place).
+    /// Use the per-user data directory: loads the saved sets, or, when there is no `profiles.json`,
+    /// migrates the files of earlier versions (which stay in place). A `profiles.json` that cannot be
+    /// read is left alone. The migration is written once the frontend's commands are registered
+    /// ([`Self::register_external`]), so an interrupted start migrates again from the old files.
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
         let Some(path) = self.profiles_path() else { return };
         match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
-                Ok(p) => {
-                    self.profiles = p;
-                    self.profiles.reconcile(&self.builtins);
-                    self.follow_profile();
-                    self.session = EditSession::begin(&self.keymap);
-                }
+                Ok(p) => self.adopt(p, true),
                 Err(e) => log::warn!("{}: {e}", path.display()),
             },
-            Err(_) => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(p) = self.load_legacy(data_dir) {
-                    self.profiles = p;
-                    self.profiles.reconcile(&self.builtins);
                     self.legacy_pending = true;
-                    self.follow_profile();
-                    self.session = EditSession::begin(&self.keymap);
+                    self.adopt(p, false);
                 }
             }
+            Err(e) => log::warn!("{}: {e}", path.display()),
         }
     }
 
@@ -758,6 +833,8 @@ impl Shortcuts {
             }
             let _ = profiles.save_as(name, self.legacy_overrides(f), &self.builtins);
         }
+        // importing a set selects it; without an active file the earlier versions used the default
+        let _ = profiles.select(DEFAULT_PRESET, &self.builtins);
         if let Some(a) = active {
             let name = a.name.trim().to_string();
             if !a.modified && profiles.get(&name, &self.builtins).is_some() {
@@ -815,12 +892,14 @@ impl Shortcuts {
 
     /// Make the saved set `name` the active one.
     pub fn load_preset(&mut self, name: &str) -> std::result::Result<(), String> {
+        let before = self.step();
         self.profiles.select(name, &self.builtins).map_err(|e| e.to_string())?;
-        self.follow_profile();
+        self.follow_profile(before);
         Ok(())
     }
 
     /// Save the bindings in force as the set `name` (replacing a custom set of that name) and make it active.
+    /// When the sets cannot be written, nothing changes and the error is returned.
     pub fn save_preset(&mut self, name: &str) -> std::result::Result<PathBuf, String> {
         let name = name.trim();
         if name.is_empty() {
@@ -830,9 +909,18 @@ impl Shortcuts {
             return Err(format!("`{name}` is a built-in preset; choose another name"));
         }
         let path = self.profiles_path().ok_or("no data directory for custom presets")?;
-        let saved = self.put_set(name, self.keymap.overrides().clone())?;
-        self.profiles.select(&saved, &self.builtins).map_err(|e| e.to_string())?;
-        self.follow_profile();
+        let before = self.step();
+        let kept = self.profiles.clone();
+        let overrides = self.committed().overrides().clone();
+        let saved = self
+            .put_set(name, overrides)
+            .and_then(|saved| self.profiles.select(&saved, &self.builtins).map_err(|e| e.to_string()))
+            .and_then(|()| self.write_profiles().map_err(|e| format!("saving keyboard shortcuts: {e}")));
+        if let Err(e) = saved {
+            self.profiles = kept;
+            return Err(e);
+        }
+        self.follow_profile(before);
         Ok(path)
     }
 
@@ -845,8 +933,9 @@ impl Shortcuts {
     }
 
     pub fn delete_preset(&mut self, name: &str) -> std::result::Result<(), String> {
+        let before = self.step();
         self.profiles.delete(name, &self.builtins).map_err(|e| e.to_string())?;
-        self.follow_profile();
+        self.follow_profile(before);
         Ok(())
     }
 
@@ -862,7 +951,8 @@ impl Shortcuts {
     }
 
     fn import_as(&mut self, text: &str, activate: bool) -> std::result::Result<String, String> {
-        let previous = self.profiles.active_name(&self.builtins).to_string();
+        let before = self.step();
+        let previous = before.active.clone();
         let name = match serde_json::from_str::<PresetFile>(text) {
             Ok(f) if f.format == FILE_FORMAT => {
                 let overrides = self.legacy_overrides(&f);
@@ -871,7 +961,7 @@ impl Shortcuts {
             _ => self.profiles.import(text, &self.builtins).map_err(|e| e.to_string())?,
         };
         self.profiles.select(if activate { &name } else { &previous }, &self.builtins).map_err(|e| e.to_string())?;
-        self.follow_profile();
+        self.follow_profile(before);
         Ok(name)
     }
 
@@ -905,13 +995,17 @@ impl Shortcuts {
         let family = family(command);
         let home = Scope::app();
         let ctx = scope.clone().unwrap_or_else(Scope::app);
-        let taken = self.session.edit(&mut self.keymap, |k| -> std::result::Result<Vec<craft::keymap::Holder>, String> {
+        let taken = self.edit_keys(|k| -> std::result::Result<Vec<craft::keymap::Holder>, String> {
             let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
             let assigned = k.assign(&cmd, bound.clone(), policy).map_err(|e| format!("{e:?}"))?;
             if !add {
+                // the key as the keymap compares it: off macOS `Cmd+K` and `Ctrl+K` are one key, which
+                // `assign` kept rather than add twice
+                let platform = k.platform();
+                let new_key = bound.trigger.effective(platform);
                 for c in &family {
                     for b in k.bindings(c) {
-                        let is_new = *c == cmd && b.trigger == bound.trigger;
+                        let is_new = *c == cmd && b.trigger.effective(platform) == new_key;
                         if b.scope_or(&home) == &ctx && !is_new {
                             k.remove(c, &b);
                         }
@@ -941,7 +1035,7 @@ impl Shortcuts {
         // the application scope; for this pair that means every scope, which is what frees the chord (#773).
         let twins = shortcut_twins(command);
         let home = Scope::app();
-        let removed = self.session.edit(&mut self.keymap, |k| {
+        let removed = self.edit_keys(|k| {
             let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
             let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger == *t);
             let mut n = 0usize;
@@ -967,27 +1061,45 @@ impl Shortcuts {
     }
 
     pub fn undo(&mut self) -> bool {
-        let done = self.session.undo(&mut self.keymap);
-        if done {
-            self.notify_changed();
-        }
-        done
+        let Some(step) = self.undo.pop() else { return false };
+        let now = self.step();
+        self.redo.push(now);
+        self.restore(step);
+        true
     }
 
     pub fn redo(&mut self) -> bool {
-        let done = self.session.redo(&mut self.keymap);
-        if done {
-            self.notify_changed();
+        let Some(step) = self.redo.pop() else { return false };
+        let now = self.step();
+        self.push_undo(now);
+        self.restore(step);
+        true
+    }
+
+    /// Select the step's set again and put its keys in force. The keys are stored in that set, so a
+    /// step from before a switch never lands in the set switched to; a set deleted since comes back.
+    fn restore(&mut self, step: Step) {
+        if self.profiles.select(&step.active, &self.builtins).is_err()
+            && let Err(e) = self.profiles.save_as(&step.active, step.overrides.clone(), &self.builtins)
+        {
+            log::warn!("restoring the keyboard shortcut set `{}`: {e}", step.active);
         }
-        done
+        self.committed_mut().set_overrides(step.overrides);
+        self.notify_changed();
     }
 
     pub fn can_undo(&self) -> bool {
-        self.session.can_undo()
+        !self.undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.session.can_redo()
+        !self.redo.is_empty()
+    }
+
+    /// How many bindings the committed keymap holds, over every command and scope.
+    fn binding_count(&self) -> usize {
+        let km = self.committed();
+        km.catalog().iter().map(|def| km.bindings(&def.command).len()).sum()
     }
 
     // ---------------------------------------------------------------- queries
@@ -1206,7 +1318,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("shortcuts.export", "need `path`"))?;
             let text = s.shortcuts.export_text().map_err(err("shortcuts.export"))?;
             write_text(Path::new(path), &text).map_err(err("shortcuts.export"))?;
-            Ok(json!({"path": path, "set": s.shortcuts.profiles.active_name(&s.shortcuts.builtins)}))
+            Ok(json!({"path": path, "bindings": s.shortcuts.binding_count(), "set": s.shortcuts.profiles.active_name(&s.shortcuts.builtins)}))
         }),
         sc!("shortcuts.import", "Import Keyboard Shortcuts", r#"{"path":str,"activate":bool=true}"#, true, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("shortcuts.import", "need `path`"))?;

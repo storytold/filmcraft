@@ -133,7 +133,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                             app.ui.status = e.to_string();
                         }
                     }
-                    Picked::Handles(_) => {}
+                    // The web answers by reference: the window's file intake relinks it with the pending hint.
+                    Picked::Handles(handles) => app.relink_handles(handles),
                     _ => app.pending_relink = None,
                 }
             });
@@ -705,8 +706,8 @@ fn locate(app: &mut FilmcraftApp, params: Value, located: Located) {
                 *located.lock().unwrap_or_else(PoisonError::into_inner) = Some((params, path.to_string_lossy().into_owned()));
             }
         }
-        // The web answers by reference: the window's file intake routes it with the pending hint.
-        Picked::Handles(_) => {}
+        // The web answers by reference: the window's file intake relinks it with the pending hint.
+        Picked::Handles(handles) => app.relink_handles(handles),
         _ => app.pending_relink = None,
     });
     if let Err(error) = result {

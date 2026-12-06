@@ -889,6 +889,9 @@ const AGENTS: &str = "integrations";
 fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     let mut changes = Map::new();
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+    // The saved theme selection is the theme store's, kept current while the dialog is open: the
+    // draft's copy is the one from when it opened.
+    changes.retain(|key, _| !settings::is_last_suite_key(key));
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {
@@ -1070,6 +1073,21 @@ mod tests {
         assert_eq!(app.session.prefs.integrations.read_root, "/agents/in");
         assert_eq!(app.session.prefs.integrations.when_app_closed.name(), "headless");
         assert_eq!(changes.keys().collect::<Vec<_>>(), ["autoSave.maxVersions"]);
+    }
+
+    /// OK keeps the theme selection the store accepted while the dialog was open: the draft's older
+    /// copy of `appearance.lastSuite` is neither written back nor a reason for the save to fail.
+    #[test]
+    fn ok_keeps_a_theme_selection_accepted_while_the_dialog_was_open() {
+        let mut app = app();
+        open(&mut app, "autoSave").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        let accepted = json!({"suite": {"mode": "light"}});
+        app.session.prefs.appearance.last_suite = accepted.clone();
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        save(&mut app, &mut d).unwrap();
+        assert_eq!(app.session.prefs.auto_save.max_versions, 7);
+        assert_eq!(app.session.prefs.appearance.last_suite, accepted);
     }
 
     /// #457: on a desktop that reports 150%, UI Scale 100% makes a point one physical pixel. It is

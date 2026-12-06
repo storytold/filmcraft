@@ -189,6 +189,18 @@ fn vertical_underline_runs_down_the_column() {
     assert_eq!(rich.underline_runs, vec![1]);
 }
 
+/// A vertical cell reports the direction of its own letter: an Arabic letter is a right-to-left run,
+/// a Latin one left to right, an empty line one empty left-to-right run.
+#[test]
+fn vertical_cells_keep_their_bidi_direction() {
+    let v = layout("a\u{627}\n", &st(60.0), &ParagraphStyle { vertical: true, ..Default::default() });
+    let runs: Vec<_> = v.lines.iter().map(|l| l.runs.clone()).collect();
+    assert_eq!(runs.first(), Some(&vec![(0..1, false)]), "{runs:?}");
+    assert_eq!(runs.get(1), Some(&vec![(1..3, true)]), "{runs:?}");
+    let empty = v.lines.last().map(|l| (l.range.clone(), l.runs.clone()));
+    assert_eq!(empty, Some((4..4, vec![(4..4, false)])), "{runs:?}");
+}
+
 #[test]
 fn strikethrough_crosses_the_glyphs() {
     let s = TextStyle { strikethrough: true, ..st(60.0) };

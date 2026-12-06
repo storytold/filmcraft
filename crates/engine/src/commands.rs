@@ -274,6 +274,10 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
     if key == "integrations" || key.starts_with("integrations.") {
         return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
     }
+    // The saved suite theme selection is the theme store's own copy, which only the interface writes.
+    if crate::settings::is_last_suite_key(key) {
+        return Err(bad(cmd, "the saved theme selection (`appearance.lastSuite`) is written only by the interface; choose a theme with View ▸ Appearance"));
+    }
     Ok(())
 }
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
@@ -327,12 +331,13 @@ fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
 pub(crate) fn bool_p(p: &Value, k: &str) -> Option<bool> {
     p.get(k).and_then(Value::as_bool)
 }
-/// Whether a command's edits fold into the previous undo step: `merge` is `true` or a gesture's
-/// key (the command builds its own key from what it edits).
-pub(crate) fn merge_p(p: &Value) -> bool {
+/// The undo merge key of a command's edits: `derived` (what the command edits) when `merge` is
+/// `true`, and `derived` with the gesture's own key when `merge` is a non-empty key, so the updates
+/// of one gesture share an undo step and the next gesture starts its own; `None` without `merge`.
+pub(crate) fn merge_key_p(p: &Value, derived: impl FnOnce() -> String) -> Option<String> {
     match p.get("merge") {
-        Some(Value::String(key)) => !key.is_empty(),
-        other => other.and_then(Value::as_bool).unwrap_or(false),
+        Some(Value::String(key)) if !key.is_empty() => Some(format!("{}#{key}", derived())),
+        other => other.and_then(Value::as_bool).unwrap_or(false).then(derived),
     }
 }
 pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
@@ -4408,7 +4413,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         _ => "Keyframe Interpolation",
     };
     // a keyframe dragged on the timeline is one undo step, like a dragged value
-    let merge = merge_p(p).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
+    let merge = merge_key_p(p, || format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
@@ -5225,7 +5230,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
-    let merge = merge_p(p).then(|| format!("setTransition:{id}"));
+    let merge = merge_key_p(p, || format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
             edit::transitions::set_span(q, tid, st, d, frame, frame)?;
