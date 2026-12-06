@@ -21,11 +21,16 @@ impl FilmcraftApp {
         ctx.request_repaint();
     }
 
-    /// The document a screenshot belongs to: the engine's generation of the session's project,
-    /// which changes whenever another project replaces it (also on a switch away and back), at
-    /// its revision.
-    fn control_document(&self) -> DocumentId {
-        DocumentId::new(self.session.document_epoch, self.session.revision)
+    /// The document a screenshot belongs to. The framework compares only the generation, so the
+    /// generation names the project (the engine's generation of it, which changes whenever another
+    /// project replaces it, also on a switch away and back), the active sequence and the revision: a
+    /// sequence switch or an edit between admission and capture fails the screenshot rather than
+    /// return pixels of another sequence or of a later edit. Passes on the same sequence keep it.
+    pub(crate) fn control_document(&self) -> DocumentId {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (self.session.document_epoch, self.session.state.active_sequence.map(|id| id.0), self.session.revision).hash(&mut hasher);
+        DocumentId::new(hasher.finish(), self.session.revision)
     }
 
     /// The logic pass's control step: run every queued request through the method table and
@@ -124,4 +129,29 @@ fn write_png(path: &str, bytes: &[u8]) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn write_png(_path: &str, _bytes: &[u8]) -> Result<(), String> {
     Err("the web build has no file system: leave out `path` to get the PNG in the reply".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::FilmcraftApp;
+
+    /// A screenshot's document changes with the active sequence and with an edit, so the framework fails a capture
+    /// admitted before either; passes that change neither keep it.
+    #[test]
+    fn the_screenshot_document_follows_the_sequence_and_the_revision() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let first = app.control_document();
+        assert!(first.same_document(app.control_document()), "nothing changed");
+        let a = app.session.state.active_sequence.unwrap();
+        app.session.execute("file.newSequence", json!({"name": "B"})).unwrap();
+        assert_ne!(app.session.state.active_sequence, Some(a));
+        let b = app.control_document();
+        assert!(!first.same_document(b), "another sequence is another document");
+        app.session.execute("markers.add", json!({})).unwrap();
+        assert!(!b.same_document(app.control_document()), "an edit changes what the capture shows");
+    }
 }
