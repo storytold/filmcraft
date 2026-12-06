@@ -130,7 +130,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     }
     // Save All on a never-saved project asks where to save, like Save
     if id == "file.saveAll" && app.session.path.is_none() {
-        return Some(app.file_dialog("file.save", params));
+        return Some(app.file_dialog(None, "file.save", params));
     }
     if (id == "file.closeProject" && !app.session.has_unsaved_changes()) || id == "app.quit" {
         return None;

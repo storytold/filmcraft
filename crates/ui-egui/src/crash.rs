@@ -7,6 +7,9 @@ use std::sync::Mutex;
 
 /// The most recent panic, as shown to the user: message, `file:line`, thread.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
+/// Serialize tests that share the process-global panic hook summary.
+#[cfg(test)]
+pub(crate) static PANIC_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// Where crash logs go (desktop); `None` = stderr only (web, tests).
 static LOG_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
