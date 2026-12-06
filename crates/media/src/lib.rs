@@ -16,6 +16,7 @@ pub mod digits;
 pub mod dpx;
 pub mod generators;
 pub mod pending;
+pub mod raw;
 pub mod reader;
 pub mod sequence;
 pub mod still;
@@ -253,11 +254,28 @@ pub trait MediaSource: Send + Sync {
     }
     /// `frames` audio frames starting at sample index `start` (at `sample_rate`, media time).
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer>;
+    /// The EXIF Orientation the decoder applied to this source's still picture, as the
+    /// `image` crate reports it: the mapping from the file's stored pixel coordinates
+    /// to the upright picture [`video_frame`](Self::video_frame) returns. Anything
+    /// that is not a turned still reports `NoTransforms`.
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        image::metadata::Orientation::NoTransforms
+    }
     /// Like [`audio`](Self::audio) for audio stream `stream` (an index into
     /// [`MediaInfo::audio_streams`]). Sources with a single audio stream need not override this:
     /// stream 0 is `audio`, any other index is [`MediaError::NoStream`].
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
         if stream == 0 { self.audio(start, frames, sample_rate) } else { Err(MediaError::NoStream("audio")) }
+    }
+    /// Camera raw sources (DNG stills and sequences, CinemaDNG in MXF): the as-shot white balance
+    /// and the settings in use. None for every other source.
+    fn raw_info(&self) -> Option<raw::RawInfo> {
+        None
+    }
+    /// Camera raw sources: the same media developed with `settings` (a new source; this one is
+    /// unchanged). None for every other source.
+    fn with_raw_settings(&self, _settings: &raw::RawSettings) -> Option<SharedSource> {
+        None
     }
 }
 
@@ -295,8 +313,12 @@ pub fn open_bytes(name: &str, bytes: Arc<[u8]>, extra: &[Opener]) -> Result<Shar
     if wav::sniff(&bytes) {
         return Ok(Arc::new(wav::WavSource::parse(name, bytes)?));
     }
+    // a DNG is a TIFF too: develop its raw image instead of reading its preview
+    if still::dng::sniff(&bytes) {
+        return Ok(Arc::new(still::dng::DngStill::open(name, bytes, raw::RawSettings::default())?));
+    }
     // APNG, animated GIF, and animated WebP play as movies (#402); single-frame files fall through to the stills
-    if let Some(r) = animated::open(name, &bytes) {
+    if let Some(r) = animated::from_bytes(name, bytes.clone()) {
         return Ok(Arc::new(r?));
     }
     if still::sniff(name, &bytes) {

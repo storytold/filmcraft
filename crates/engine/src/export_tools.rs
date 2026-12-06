@@ -231,6 +231,42 @@ fn apply_nested_settings(settings: &mut ExportSettings, params: &Value, cmd: &st
     Ok(())
 }
 
+/// Apply flat bitrate / rate-control override parameters to export settings.
+fn apply_rate_control_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> Result<()> {
+    if let Some(v) = crate::commands::checked_u32_p(p, "bitrateKbps", cmd)? {
+        settings.bitrate_kbps = v;
+        settings.adaptive_bitrate = None;
+    }
+    if let Some(v) = crate::commands::checked_u32_p(p, "maxBitrateKbps", cmd)? {
+        settings.max_bitrate_kbps = Some(v);
+    }
+    if let Some(v) = str_p(p, "bitrateMode") {
+        settings.bitrate_mode = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "bitrateMode: cbr | vbr1Pass | vbr2Pass | crf | cqp"))?;
+    }
+    if let Some(v) = f64_p(p, "crf") {
+        settings.crf = v as f32;
+        if p.get("bitrateMode").is_none() {
+            settings.bitrate_mode = BitrateMode::Crf;
+        }
+    }
+    if let Some(v) = crate::commands::checked_u32_p(p, "qp", cmd)? {
+        settings.qp = Some(v);
+        if p.get("bitrateMode").is_none() {
+            settings.bitrate_mode = BitrateMode::Cqp;
+        }
+    }
+    if let Some(v) = bool_p(p, "multipass") {
+        settings.multipass = v;
+    }
+    if let Some(v) = bool_p(p, "spatialAq") {
+        settings.spatial_aq = v;
+    }
+    if let Some(v) = crate::commands::checked_u32_p(p, "lookahead", cmd)? {
+        settings.lookahead = (v > 0).then_some(v);
+    }
+    Ok(())
+}
+
 /// Apply the legacy flat export parameters after preset and nested settings have been resolved.
 fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> Result<()> {
     // flat overrides (the original file.exportMedia parameters and a few common ones)
@@ -246,25 +282,10 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
     if let Some(v) = u64_p(p, "quality") {
         settings.quality = v.min(100) as u8;
     }
-    if let Some(v) = crate::commands::checked_u32_p(p, "bitrateKbps", cmd)? {
-        settings.bitrate_kbps = v;
-        settings.adaptive_bitrate = None;
-    }
     if let Some(v) = crate::commands::checked_u32_p(p, "maxThreads", cmd)? {
         settings.max_threads = v;
     }
-    if let Some(v) = crate::commands::checked_u32_p(p, "maxBitrateKbps", cmd)? {
-        settings.max_bitrate_kbps = Some(v);
-    }
-    if let Some(v) = str_p(p, "bitrateMode") {
-        settings.bitrate_mode = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "bitrateMode: cbr | vbr1Pass | vbr2Pass | crf"))?;
-    }
-    if let Some(v) = f64_p(p, "crf") {
-        settings.crf = v as f32;
-        if p.get("bitrateMode").is_none() {
-            settings.bitrate_mode = BitrateMode::Crf;
-        }
-    }
+    apply_rate_control_overrides(settings, p, cmd)?;
     if let Some(v) = crate::commands::checked_u32_p(p, "keyframeDistance", cmd)? {
         settings.keyframe_distance = Some(v);
     }
@@ -491,10 +512,17 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     let range = filmcraft_export::export_range(project, seq, settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut doc = filmcraft_captions::document_from_track(track, range.start);
     doc.cues.retain_mut(|cue| {
-        cue.end = cue.end.min(range.duration);
+        cue.end = cue.end.min(filmcraft_captions::Tick(range.duration.0));
         cue.start < cue.end
     });
-    let bytes = filmcraft_captions::write(&doc, format, filmcraft_captions::write_options(q.settings.drop_frame, Some(q.settings.frame_rate)));
+    let bytes = filmcraft_captions::write(
+        &doc,
+        format,
+        filmcraft_captions::write_options(
+            q.settings.drop_frame,
+            Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
+        ),
+    );
     let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
     let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
@@ -531,7 +559,8 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
         return Ok(id);
     }
     let run = move || {
-        let r = filmcraft_export::export(&project, seq, &settings, &provider, &prog).map_err(|e| e.to_string());
+        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
+            .map_err(|e| e.to_string());
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
@@ -564,6 +593,9 @@ pub(crate) fn guard_job(
             progress.finished.store(true, Ordering::Relaxed);
             *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(msg));
         }
+        // the parts of a job (preview segments, proxies) share the renderers they kept; the job
+        // is over, so free them (GPU devices and memory) instead of holding them idle
+        filmcraft_export::release_idle_renderers();
     }
 }
 
