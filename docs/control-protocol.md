@@ -223,10 +223,10 @@ Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. The dialog (Edit ▸ Keyboard Shortcu
 
 ## Agents in the open window
 
-While agents may use FilmCraft (with the suite's `AI-MCP` flag: the switch for FilmCraft in ArtCraft
-Launcher › Settings › AI agents), the app runs a second server for them
-(`craft_automation::agents::AgentLink`), separate from `--control`: loopback only,
-on Settings › AI Integrations › Control Port (0 picks a free one), with the token in `agent-token`
+While agents may use FilmCraft (Settings › AI Integrations › Let AI agents connect (MCP),
+`integrations.connectAgents`; with the suite's `AI-MCP` flag the ArtCraft Launcher's switch
+instead), the app runs a second server for them (`craft_automation::agents::AgentLink`), separate
+from `--control`: loopback only, on Settings › AI Integrations › Control Port (0 picks a free one), with the token in `agent-token`
 in the data folder (created owner-only) and the connection in `agent-connection.json` beside it.
 It speaks the same methods and the same JSON lines without a `token` field: a connection first
 authenticates once with the challenge handshake (`auth.challenge {clientNonce}` answered with
@@ -240,8 +240,8 @@ authenticates once with the challenge handshake (`auth.challenge {clientNonce}` 
 path (setup for both routes: [agents.md § Setting up an MCP client](agents.md#setting-up-an-mcp-client)).
 Plain `mcp` drives the open window while agents may use FilmCraft (above) and otherwise works
 headless; `--headless` (or `--demo` / `--project p.fcproj`) always runs an in-process session, not
-confined to folders yet; the deprecated `--bridge 127.0.0.1:9886` drives an app started with
-`--control`. Tools: `command_list`, `command_run`,
+confined to folders yet. `--bridge 127.0.0.1:9886` to an app started with `--control` still works
+for now; it is deprecated. Tools: `command_list`, `command_run`,
 `command_batch`, `doc_inspect`, `render_preview`, `project_inspect`, `sequence_inspect`, `media_import`,
 `render_frame`, `ui_inspect`, `ui_elements`, `ui_click`, `ui_drag`, `ui_key`, `ui_type`, `ui_screenshot`,
 `ui_control`; resources `filmcraft://document` and `filmcraft://commands`. `.mcp.json` registers both.

@@ -842,29 +842,52 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) {
     let t = app.tokens;
-    if !app.agents.mcp_flag() {
-        // FilmCraft had no agent consent of its own before the launcher's switch, so without the flag
-        // there is nothing to set here.
+    let mcp_flag = app.agents.mcp_flag();
+    let status = app.agents.status();
+    if !mcp_flag {
+        // Without the flag FilmCraft's own consent lets agents in (`integrations.connectAgents`, off by
+        // default, as PhotoCraft's); the shared page below then shows Allow Agent Control and Control
+        // Port. This checkbox, a line on what it does and where the link stands come first.
+        let key = "integrations.connectAgents";
+        let label = "Let AI agents connect (MCP)";
+        let mut on = get(&d.values, key).as_bool().unwrap_or(false);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let r = ui.checkbox(&mut on, RichText::new(tl!("Let AI agents connect (MCP)")).size(12.5));
+        app.auto.add(&format!("settings.{key}"), r.rect, label);
+        if r.changed() {
+            put(&mut d.values, key, json!(on));
+        }
         note(
             ui,
             &t,
             tl!(
-                "AI apps reach the open FilmCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with FilmCraft without a window."
+                "AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself."
             ),
         );
-        return;
+        let words = craft_ui::runtime::env::Env::of(ui).words::<craft_automation::ui::agents::AgentsWords>();
+        if status.launch_flags {
+            note(ui, &t, words.managed.as_str());
+        } else if let Some(problem) = &status.problem {
+            note(ui, &t, &words.problem(problem, "FilmCraft"));
+        } else if let Some(port) = status.port {
+            note(ui, &t, &words.listening.fill(&[("port", &port.to_string())]));
+        }
     }
     let mut draft = craft_ui::patterns::preferences::SettingsDraft::default();
     if let Err(e) = draft.replace(&json!({ AGENTS: d.values[AGENTS].clone() })) {
         note(ui, &t, &e);
         return;
     }
-    let status = app.agents.status();
-    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(true).show(ui);
+    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
     if out.changed
         && let Some(values) = draft.to::<Value>()
     {
+        // The shared page knows only the framework's keys: FilmCraft's `connectAgents` stays as set.
+        let connect = d.values[AGENTS].get("connectAgents").cloned();
         d.values[AGENTS] = values[AGENTS].clone();
+        if let (Some(connect), Some(section)) = (connect, d.values[AGENTS].as_object_mut()) {
+            section.insert("connectAgents".into(), connect);
+        }
     }
 }
 
@@ -1080,6 +1103,32 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
+
+    /// An agent can't let itself in: a request over the agent link or `--control` (both run through
+    /// `control::handle`) that sets Let AI agents connect (MCP) or the Control Port, by command or in
+    /// the open dialog, is refused, and nothing changes.
+    #[test]
+    fn an_agent_request_cannot_turn_its_own_consent_on() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let before = app.session.prefs.integrations.clone();
+        for params in [
+            json!({"command": "prefs.set", "params": {"values": {"integrations.connectAgents": true}}}),
+            json!({"command": "prefs.set", "params": {"key": "integrations.connectAgents", "value": true}}),
+            json!({"command": "prefs.set", "params": {"values": {"integrations": {"connectAgents": true, "controlPort": 9886}}}}),
+            json!({"command": "prefs.reset", "params": {"category": "integrations"}}),
+        ] {
+            let (req, _reply) = crate::control::ControlRequest::new("engine.execute", params.clone());
+            let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("{params}: no reply") };
+            assert_eq!(reply["ok"], json!(false), "{params}: {reply}");
+        }
+        open(&mut app, "integrations").unwrap();
+        assert!(patch(&mut app, &json!({"values": {"integrations.connectAgents": true}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"integrations.controlPort": 9886}})).is_err());
+        assert_eq!(get(&app.ui.settings.as_ref().unwrap().values, "integrations.connectAgents"), &json!(false));
+        assert_eq!(app.session.prefs.integrations, before, "consent and port unchanged");
+        assert!(!app.agents.allowed(&app.session.prefs.integrations));
+    }
 
     /// OK saves Settings ▸ AI Integrations although `prefs.set` refuses the agent settings (an agent
     /// must not change its own folders); the other changes are left for `prefs.set`.

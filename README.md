@@ -271,7 +271,7 @@ git clone https://github.com/storytold/craft-fonts ../craft-fonts
 CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p filmcraft
 ```
 
-To connect an agent, install the CLI with `cargo install --path apps/filmcraft-cli --locked` from the checkout's root and register `filmcraft-cli mcp` with your MCP client by its absolute path: plain `mcp` drives the open window while agents may use FilmCraft, `mcp --headless` works without one (and is not confined to folders yet). Setup for both: [docs/agents.md](docs/agents.md#setting-up-an-mcp-client). The control protocol is documented in [docs/control-protocol.md](docs/control-protocol.md). Stuck, or want to show what you made? Ask in [Discord](https://discord.gg/artcraft).
+To connect an agent, install the CLI with `cargo install --path apps/filmcraft-cli --locked` from the checkout's root and register `filmcraft-cli mcp` with your MCP client by its absolute path: plain `mcp` drives the open window once agents are on in FilmCraft (Settings › AI Integrations › Let AI agents connect (MCP)), `mcp --headless` works without one (and is not confined to folders yet). Setup for both: [docs/agents.md](docs/agents.md#setting-up-an-mcp-client). The control protocol is documented in [docs/control-protocol.md](docs/control-protocol.md). Stuck, or want to show what you made? Ask in [Discord](https://discord.gg/artcraft).
 
 ## Documentation
 

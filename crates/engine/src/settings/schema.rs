@@ -737,6 +737,14 @@ pub fn migrate(v: &mut Value) {
         a.insert("darkTheme".into(), json!(p.dark_theme));
         a.insert("lightTheme".into(), json!(p.light_theme));
     }
+    // A Control Port saved without `connectAgents` keeps its connection, as PhotoCraft migrates it:
+    // the port now means "on, at this port". An explicit `connectAgents` wins.
+    if let Some(i) = m.get_mut("integrations").and_then(Value::as_object_mut)
+        && !i.contains_key("connectAgents")
+        && i.get("controlPort").and_then(Value::as_u64).is_some_and(|p| (1..=65535).contains(&p))
+    {
+        i.insert("connectAgents".into(), json!(true));
+    }
 }
 
 impl crate::autosave::Preferences {

@@ -12,9 +12,9 @@ command, so you register the command and its arguments with the client once. It 
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Live | `filmcraft-cli mcp` (with the suite's `AI-MCP` flag) | the open FilmCraft window while agents may use FilmCraft; otherwise a session without a window |
-| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` (or plain `mcp` without the `AI-MCP` flag) | an in-process engine session, no window |
-| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; prints a deprecation line and goes away in the next release |
+| Live | `filmcraft-cli mcp` | the open FilmCraft window while agents are on in FilmCraft; otherwise a session without a window |
+| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` | an in-process engine session, no window |
+| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; still works for now, prints a deprecation line |
 
 `--data-dir DIR` names the data folder (user presets; in live mode also where the app publishes its
 connection and keeps Settings). Any other option is rejected (exit 2): there are no folder-confinement
@@ -32,25 +32,26 @@ or use a release build's `filmcraft-cli` (`cargo build --release -p filmcraft-cl
 `target/release/`). Register it by its **absolute path**: an MCP client does not always start
 commands with your shell's `PATH`.
 
-**The open window.** The client starts plain `filmcraft-cli mcp`; it holds no port and no token.
+**The open window.** The client starts plain `filmcraft-cli mcp`; its configuration holds no port
+and no token.
 
-1. Let agents use FilmCraft. With the suite's `AI-MCP` flag, that is the switch for FilmCraft in
-   ArtCraft Launcher › Settings › AI agents; then the open app serves its agent link (below) and
-   Settings › AI Integrations sets its port, folders and what happens while FilmCraft is closed.
+1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents connect (MCP)* (off by
+   default; Allow Agent Control stays on). The open app then serves its agent link (below) at once,
+   without a restart, and the page says the port agents can connect on. Control Port picks the port;
+   0 is any free one, published for `mcp` to find.
 2. Register the command with your MCP client, for example:
 
    ```json
    { "mcpServers": { "filmcraft": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp"] } } }
    ```
 
-3. Open FilmCraft. Each tool call finds the window by itself through `agent-connection.json`, so
-   FilmCraft may start, quit or move to another port while the client stays connected.
+3. Use FilmCraft as usual. Each tool call finds the window by itself through
+   `agent-connection.json`, so FilmCraft may start, quit or move to another port while the client
+   stays connected. What happens while FilmCraft is closed: `--when-closed` (below).
 
-Without the `AI-MCP` flag FilmCraft has no in-app setting that lets agents in, and plain `mcp`
-works without a window. The open window is then still reachable the way it always was: start
-`filmcraft --control 9886` and register `mcp --bridge 127.0.0.1:9886`, with the same
-`FILMCRAFT_CONTROL_TOKEN` in both environments ([control-protocol.md](control-protocol.md#desktop-control-channel)).
-That route is deprecated and prints a line saying so.
+`filmcraft --control 9886` with `mcp --bridge 127.0.0.1:9886` and the same `FILMCRAFT_CONTROL_TOKEN`
+on both sides ([control-protocol.md](control-protocol.md#desktop-control-channel)) still works for
+now; it is deprecated.
 
 **Without a window.** The client starts `filmcraft-cli mcp --headless` (or `--demo`, or
 `--project /abs/path/p.fcproj`): an engine session of its own, no FilmCraft window needed.
@@ -66,15 +67,17 @@ those files.
 
 ### Agents in the open window
 
-- With the suite's `AI-MCP` flag, the ArtCraft Launcher can also write the MCP client entry for you:
-  its Settings › AI agents › *Let AI agents use Craft apps* writes one `ArtCraft` entry for every
-  installed Craft app into the MCP clients it supports. FilmCraft writes no client configuration
-  itself.
-- While the switch names FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
-  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder
-  (`agent-token`), and publishes the port, its process id and the token file in
-  `agent-connection.json` beside it. When the switch turns off, the server stops and the file goes,
-  without a restart. `filmcraft --control` manages its own server for the whole run instead.
+- Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents connect (MCP)*
+  (`integrations.connectAgents`, off by default; a preferences file with a Control Port saved and no
+  `connectAgents` loads with it on). Allow Agent Control off keeps agents out either way. With the
+  suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead (its Settings › AI agents ›
+  *Let AI agents use Craft apps*, which also writes the MCP client entries); the page then also
+  shows the agent folders and the closed-app choice.
+- While agents may use FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
+  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder (`agent-token`,
+  owner-only), and publishes the port, its process id and the token file in `agent-connection.json`
+  beside it. When agents are turned off, the server stops and the file goes, without a restart.
+  `filmcraft --control` manages its own server for the whole run instead.
 - `filmcraft-cli mcp` reads that file on every tool call, so the app may start, quit or change port
   while the MCP client stays connected. It signs in with the challenge handshake: the app first
   proves it holds the token, and the token never crosses the wire.
@@ -89,7 +92,7 @@ those files.
 - Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
   `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
   puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't
-  widen its own folders.
+  turn itself on or widen its own folders.
 
 **Developing FilmCraft.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
 `filmcraft-headless` = demo). Both point at `target/release/filmcraft-cli`, so build it first:

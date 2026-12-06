@@ -4,9 +4,9 @@
 //!
 //! * **Headless** mode drives an in-process [`filmcraft_engine::Session`]: every engine command,
 //!   project/sequence inspection and frame rendering (PNG) — no window needed.
-//! * **Live** mode ([`live`], plain `mcp` with the suite's `AI-MCP` flag) sends each call to the open
-//!   desktop app while the ArtCraft Launcher's switch lets agents use it, and to a headless session
-//!   otherwise; in the window agents can also inspect, screenshot, click, drag, scroll and type in
+//! * **Live** mode ([`live`], plain `mcp`) sends each call to the open desktop app while agents may
+//!   use it (Settings ▸ AI Integrations; with the suite's `AI-MCP` flag the ArtCraft Launcher's
+//!   switch), and to a headless session otherwise; in the window agents can also inspect, screenshot, click, drag, scroll and type in
 //!   the live UI — every menu, panel, timeline gesture and keystroke.
 //! * **Bridge** mode (`--bridge`, deprecated) forwards to an app started with
 //!   `filmcraft --control <port>` over the JSON-lines control channel.
