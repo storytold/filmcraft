@@ -149,6 +149,28 @@ fn remove_attributes_dialog_leaves_out_essential_sound_effects() {
 }
 
 #[test]
+fn make_subclip_uses_the_focused_timeline_cut_over_the_loaded_source() {
+    let mut d = Driver::demo();
+    let original = d.v1(0);
+    let other = d.app().session.project.items.values().find(|item| item.id != original.item && item.as_media().is_some()).unwrap().id;
+    d.exec("source.open", json!({"item": other.0}));
+    let split = original.start + d.app().session.sequence_rate().tick_of(5);
+    d.exec("timeline.razor", json!({"clip": original.id.0, "time": split.0}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    for (index, name) in ["First split", "Second split"].into_iter().enumerate() {
+        let clip = d.v1(index);
+        d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+        d.menu("clip.makeSubclip");
+        d.ok("ui.set", json!({"clipDialog": {"name": name}}));
+        d.click("makeSubclip.ok");
+        let id = filmcraft_engine::project::ItemId(d.item_named(name));
+        let item = d.app().session.project.item(id).unwrap();
+        let ItemKind::Subclip { parent, range, .. } = &item.kind else { panic!("expected a subclip") };
+        assert_eq!((*parent, range.start, range.end()), (original.item, clip.source_in, clip.source_out()));
+    }
+}
+
+#[test]
 fn make_subclip_frame_hold_and_audio_channel_dialogs() {
     let mut d = Driver::demo();
     let ocean = d.item_named("Ocean_Sunset.mp4");

@@ -43,13 +43,7 @@ impl Out {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
-        let f = std::fs::OpenOptions::new()
-            .read(settings.format.is_mp4_with(settings.multiplexer))
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
+        let f = open_output_file(settings, path).map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
         Ok(Out::File(std::io::BufWriter::new(f)))
     }
 
@@ -62,11 +56,28 @@ impl Out {
         match self {
             Out::File(mut w) => {
                 w.flush().map_err(|e| ExportError::Io(e.to_string()))?;
+                if settings.exclusive_output {
+                    if !path_is_file(path, w.get_ref()) {
+                        return Err(ExportError::Io(format!("{path} was replaced while the export was written")));
+                    }
+                    return w.get_ref().metadata().map(|m| m.len()).map_err(|e| ExportError::Io(format!("{path}: {e}")));
+                }
                 Ok(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
             }
             Out::Mem(c) => write_output(settings, path, c.into_inner()),
         }
     }
+}
+
+fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(settings.format.is_mp4_with(settings.multiplexer)).write(true);
+    if settings.exclusive_output {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
+    options.open(path)
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can
@@ -108,9 +119,13 @@ pub(crate) fn write_output(settings: &ExportSettings, path: &str, data: Vec<u8>)
                 Err(std::io::Error::other(format!("{path} was replaced while the export was written; the export was not saved there")))
             }
         })(),
+        (None, _) if settings.exclusive_output => open_output_file(settings, path).and_then(|mut f| {
+            f.write_all(&data)?;
+            if path_is_file(path, &f) { Ok(()) } else { Err(std::io::Error::other("file was replaced while the export was written")) }
+        }),
         (None, _) => std::fs::write(path, &data),
     }
-    .map_err(|e| ExportError::Io(e.to_string()))?;
+    .map_err(|e| ExportError::Io(if settings.exclusive_output { format!("{path}: {e}") } else { e.to_string() }))?;
     Ok(n)
 }
 
