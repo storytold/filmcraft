@@ -619,7 +619,7 @@ mod tests {
             p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
         }
         let opts = RenderOptions::default();
-        for (id, reverse) in [("push", false), ("push", true)] {
+        for (id, reverse) in [("push", false), ("push", true), ("linear_wipe", false), ("linear_wipe", true), ("soft_wipe", false), ("soft_wipe", true)] {
             p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
                 id: filmcraft_project::TransitionId(1),
                 effect: filmcraft_project::find_effect(id).unwrap().instance(),
@@ -643,9 +643,13 @@ mod tests {
                 assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
             }
         }
-        // Film Dissolve has no GPU stage: the whole frame stays a CPU image
+        // Film Dissolve has no shader: its two clips are mixed on the CPU and the frame still plans
+        // as layers for the GPU, matching the CPU reference
         p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0].effect = filmcraft_project::find_effect("film_dissolve").unwrap().instance();
-        assert!(filmcraft_render::plan::is_cpu_frame(&p, seq, rate.tick_of(24), opts, r.caps()));
+        let t = rate.tick_of(24);
+        assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "film dissolve plans as layers");
+        let gpu = r.render(&p, seq, t, opts, &m).expect("film dissolve frame");
+        assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, "film dissolve frame 24");
     }
 
     #[test]
