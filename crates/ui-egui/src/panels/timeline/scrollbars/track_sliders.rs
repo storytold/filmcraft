@@ -995,6 +995,11 @@ pub(in crate::panels::timeline) fn vertical_scrollbar(
     let point = on_circle || (resp.dragged() && matches!(mode, 1 | 2));
     if point {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        craft_ui::runtime::cursor::request(
+            ui.ctx(),
+            craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand),
+            craft_behavior::CursorPriority::Part,
+        );
     }
     if resp.dragged() && !controls_capturing(ui) {
         tl.track_slider_dragging = true;
