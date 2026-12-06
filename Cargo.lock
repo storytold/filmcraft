@@ -3615,6 +3615,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-theme",
  "craft-ui",
