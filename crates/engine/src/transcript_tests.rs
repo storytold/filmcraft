@@ -459,6 +459,67 @@ fn a_transcript_set_meanwhile_is_kept() {
     assert!(jobs.contains("left as they are"), "{jobs}");
 }
 
+/// A file replaced at the same path and reread (`media.refreshChanged`) while its transcription
+/// runs keeps the old recording's words off the new one: its media reference didn't change.
+#[test]
+fn a_file_reread_meanwhile_keeps_the_old_words_off_it() {
+    let dir = crate::media_test_util::tmp_dir("transcribe-reread");
+    let wav = dir.join("voice.wav");
+    let write = |seconds: f32| std::fs::write(&wav, crate::voiceover::write_wav_f32(&vec![0.0; (48_000.0 * seconds) as usize], 48_000)).unwrap();
+    write(2.0);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [wav.to_string_lossy()]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    let said = Transcript { language: "en".into(), words: vec![Word::new("Old", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() };
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.transcriber = Some(Arc::new(Gate { open: open.clone(), inner: Arc::new(FixedTranscriber { transcript: said, id: "fixed".into() }) }));
+    // the first look only remembers the files
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    write(3.0);
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "the new file is read");
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    assert!(!s.project.transcripts.contains_key(&item), "the old recording's words are not stored on the new one");
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("left as they are"), "{jobs}");
+}
+
+/// A speaker renamed in another clip while this one is transcribed again doesn't count as this
+/// clip changing.
+#[test]
+fn a_speaker_renamed_elsewhere_keeps_the_result() {
+    let (mut s, item, open) = gated_session();
+    let other = s.project.items.values().find(|i| i.id != item && i.as_media().is_some_and(|m| m.info.has_audio())).expect("another audio item").id;
+    let with =
+        |name: &str| json!({"language": "en", "speakers": [{"name": name}], "words": [{"text": "Hi", "start": 0, "end": 254016000000_i64, "speaker": 0}]});
+    s.execute("transcript.set", json!({"item": item.0, "transcript": with("Ann")})).unwrap();
+    s.execute("transcript.set", json!({"item": other.0, "transcript": with("Bob")})).unwrap();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    s.execute("transcript.renameSpeaker", json!({"speaker": "Bob", "name": "Rob"})).unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts[&item].words.iter().any(|w| w.text == "Hello"), "this clip's new transcript is stored");
+    assert_eq!(s.project.transcripts[&other].speakers[0].name, "Rob", "the rename stays");
+}
+
+/// A Cancel that lands after the recogniser finished stores nothing, and the job says so instead
+/// of its "Transcribed" status.
+#[test]
+fn a_cancel_after_recognition_says_nothing_was_stored() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    let prog = progress_of(&s, id);
+    wait_finished(&prog);
+    prog.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.poll_persistence();
+    assert!(!s.project.transcripts.contains_key(&item), "nothing stored");
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("nothing was stored"), "{jobs}");
+}
+
 /// A transcription that finishes during a dynamic trim is stored once the trim is committed: the
 /// trim's live updates re-apply the project from before it and would drop it.
 #[test]

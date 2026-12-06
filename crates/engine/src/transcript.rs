@@ -257,7 +257,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         match item_source(s, item) {
             Some((src, len)) => {
                 let name = s.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
-                let basis = basis(&s.project, item);
+                let basis = basis(s, item);
                 work.push(TranscribeWork { item, name, src, len, basis });
             }
             None => skipped.push(item.0),
@@ -333,15 +333,18 @@ struct TranscribeWork {
 #[derive(Clone)]
 struct Basis {
     media: Option<filmcraft_project::MediaRef>,
+    /// The file reread at the same path ([`Session::media_revisions`]): new audio, same reference.
+    revision: u64,
     transcript: Option<Arc<Transcript>>,
 }
 
-fn basis(pr: &Project, item: ItemId) -> Basis {
-    let media = pr.item(item).and_then(|i| match &i.kind {
+fn basis(s: &Session, item: ItemId) -> Basis {
+    let media = s.project.item(item).and_then(|i| match &i.kind {
         ItemKind::Media(m) => Some(m.media.clone()),
         _ => None,
     });
-    Basis { media, transcript: pr.transcripts.get(&item).cloned() }
+    let revision = s.media_revisions.get(&item).copied().unwrap_or(0);
+    Basis { media, revision, transcript: s.project.transcripts.get(&item).cloned() }
 }
 
 fn bases(work: &[TranscribeWork]) -> Vec<(ItemId, Basis)> {
@@ -349,11 +352,12 @@ fn bases(work: &[TranscribeWork]) -> Vec<(ItemId, Basis)> {
 }
 
 /// Whether `item` is still what it was when its transcription started (and still exists).
-fn unchanged(pr: &Project, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
+fn unchanged(s: &Session, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
     let Some((_, then)) = bases.iter().find(|(i, _)| *i == item) else { return false };
-    let now = basis(pr, item);
+    let now = basis(s, item);
     now.media.is_some()
         && now.media == then.media
+        && now.revision == then.revision
         && match (&now.transcript, &then.transcript) {
             (None, None) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -412,7 +416,7 @@ fn run_transcription(
 /// are left out (their count is returned); with none left there is no undo step.
 fn apply_transcripts(s: &mut Session, done: Vec<(ItemId, Transcript)>, bases: &[(ItemId, Basis)]) -> Result<usize> {
     let total = done.len();
-    let keep: Vec<_> = done.into_iter().filter(|(i, _)| unchanged(&s.project, *i, bases)).collect();
+    let keep: Vec<_> = done.into_iter().filter(|(i, _)| unchanged(s, *i, bases)).collect();
     let left_out = total - keep.len();
     if !keep.is_empty() {
         s.edit("Transcribe", move |pr, _| {
@@ -445,7 +449,13 @@ pub fn poll(s: &mut Session) {
             continue;
         }
         let pj = s.transcribe_jobs.remove(i);
-        let Some(done) = lock(&pj.results).take().filter(|_| !cancelled) else { continue };
+        let Some(done) = lock(&pj.results).take() else { continue };
+        if cancelled {
+            // the recogniser may have finished just as Cancel was pressed: its status must not
+            // read as stored
+            job_outcome(s, pj.job, "cancelled; nothing was stored");
+            continue;
+        }
         let total = done.len();
         if pj.epoch != s.document_epoch {
             job_outcome(s, pj.job, "nothing was stored: another project was opened meanwhile");
@@ -647,6 +657,12 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     let mut next = s.project.transcripts.clone();
     for (i, t) in next.iter_mut() {
         if item.is_some_and(|x| x != *i) {
+            continue;
+        }
+        let renames = |k: usize, sp: &filmcraft_project::Speaker| old_name.as_ref().is_some_and(|o| *o == sp.name) || index == Some(k);
+        // a transcript without this speaker keeps its `Arc`, so a background transcription
+        // started on it still sees it unchanged
+        if !t.speakers.iter().enumerate().any(|(k, sp)| renames(k, sp)) {
             continue;
         }
         let tt = Arc::make_mut(t);

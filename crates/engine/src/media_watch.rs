@@ -163,6 +163,7 @@ impl Session {
                     m.identity = identity;
                 }
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                *self.media_revisions.entry(id).or_default() += 1;
                 refreshed.push(id);
             }
         }

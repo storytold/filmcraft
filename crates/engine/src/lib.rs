@@ -582,6 +582,9 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Background transcriptions whose transcripts are stored when they finish.
     pub transcribe_jobs: Vec<transcript::PendingTranscribe>,
+    /// How many times each media item's file was reread at the same path (`media.refreshChanged`),
+    /// so a background transcription can tell its audio was replaced while it ran.
+    pub(crate) media_revisions: std::collections::HashMap<ItemId, u64>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -696,6 +699,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             transcribe_jobs: Vec::new(),
+            media_revisions: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
