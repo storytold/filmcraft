@@ -80,7 +80,8 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
 /// the app's `raw_input_hook` drops the main window's.
 pub fn before_input(ctx: &Context, app: &FilmcraftApp) {
     let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
-    let mut root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor()));
+    let direction = if app.ui.language.is_rtl() { craft_ui::runtime::env::Direction::Rtl } else { craft_ui::runtime::env::Direction::Ltr };
+    let mut root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor())).direction(direction);
     if let Some(theme) = crate::theme::craft_theme(&app.tokens) {
         let accent = app.tokens.accent;
         root = root.library_theme(theme).accent(Some(craft_theme::Rgba([accent.r(), accent.g(), accent.b(), 255])));
