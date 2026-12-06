@@ -88,7 +88,7 @@ pub struct PlaybackPrefs {
       /// Maximum wait for decoded frames before starting the playback clock.
       pub start_wait_seconds: f64,
       /// Lead-in for Lined Script marks and linked cues in the Source monitor.
-    pub lined_script_preroll_seconds: f64,
+      pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -118,9 +118,8 @@ impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
-      /// Maximum wait for decoded frames before starting the playback clock.
-      pub start_wait_seconds: f64,
-      /// Lead-in for Lined Script marks and linked cues in the Source monitor.
+            start_wait_seconds: 0.5,
+            lined_script_preroll_seconds: 1.0,
             postroll_seconds: 2.0,
             step_many_frames: 5,
             pause_encoder_queue: true,

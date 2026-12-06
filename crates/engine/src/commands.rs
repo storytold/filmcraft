@@ -5567,7 +5567,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     let fence_arc = s.project_file_fence.clone();
     let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;    let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
