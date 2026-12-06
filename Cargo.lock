@@ -3249,6 +3249,7 @@ dependencies = [
 name = "filmcraft-engine"
 version = "0.21.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "craft-control",
  "craft-docpath",
@@ -3267,6 +3268,7 @@ dependencies = [
  "filmcraft-isobmff",
  "filmcraft-media",
  "filmcraft-project",
+ "filmcraft-publish",
  "filmcraft-render",
  "filmcraft-scopes",
  "filmcraft-speech",
@@ -3275,11 +3277,13 @@ dependencies = [
  "filmcraft-time",
  "filmcraft-tts",
  "image",
+ "libc",
  "log",
  "rayon",
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "web-time",
@@ -3503,6 +3507,22 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "url",
+]
+
+[[package]]
+name = "filmcraft-publish"
+version = "0.21.0"
+dependencies = [
+ "base64 0.23.1",
+ "filmcraft-publish",
+ "getrandom 0.3.4",
+ "rustls",
+ "rustls-rustcrypto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

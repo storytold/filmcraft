@@ -68,6 +68,8 @@ egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 # synthetic DNG footage for the Source Settings dialog test
 filmcraft-dng = { workspace = true, features = ["writer"] }
 tempfile = "3"
+# The Export page's YouTube destination shows only in builds that can publish.
+filmcraft-engine = { workspace = true, features = ["publish"] }
 
 # build.rs bakes contributors/contributors.json into the binary (About ▸ Contributors).
 [build-dependencies]
