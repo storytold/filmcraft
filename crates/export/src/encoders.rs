@@ -37,6 +37,100 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: 
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
 }
 
+/// VP9 Profile 0, 8-bit 4:2:0 SDR via craft-video::vp9::Vp9Encoder.
+/// WebM container uses TrackSpec directly for metadata; sample_entry returns a minimal
+/// isobmff entry for trait compliance (not used by the WebM muxer).
+struct Vp9Encoder {
+    enc: craft_video::vp9::Vp9Encoder,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+}
+
+impl VideoEncoder for Vp9Encoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // WebM uses TrackSpec::new(TrackKind::Video, "V_VP9") with video_size and
+        // codec_private passed directly to MkvWriter. This entry is for trait compliance only.
+        SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![], vec![], 4), self.w as u16, self.h as u16)
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+        super::convert::rgba_to_yuv420_8(f.rgba, f.width as usize, f.height as usize, &mut y, &mut u, &mut v);
+        let frame = self.enc.encode_frame(&y, &u, &v, f.index as i64 == 0);
+        let data = frame.data;
+        Ok(vec![EncodedPacket { data, key: frame.key, duration: self.rate.den as u32, composition_offset: 0 }])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, _s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    if format != Format::Vp9 {
+        return None;
+    }
+    let cfg = craft_video::vp9::EncoderConfig { width: w, height: h, ..Default::default() };
+    let enc = craft_video::vp9::Vp9Encoder::new(cfg);
+    Some(Ok(Box::new(Vp9Encoder { enc, w, h, rate }) as Box<dyn VideoEncoder>))
+}
+
+/// Opus audio encoder via craft-audio::opus::Encoder.
+/// WebM container uses TrackSpec::new(TrackKind::Audio, "A_OPUS") with codec_private
+/// (OpusHead), pre_skip, and seek_pre_roll; sample_entry returns a minimal entry for
+/// trait compliance.
+struct OpusEncoder {
+    enc: craft_audio::opus::Encoder,
+    rate: u32,
+    channels: u32,
+}
+
+impl AudioEncoder for OpusEncoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // WebM uses TrackSpec::new(TrackKind::Audio, "A_OPUS") with codec_private =
+        // audio.opus_head(), pre_skip, and seek_pre_roll. This entry is for trait
+        // compliance only. Use AAC-like entry since Opus has no direct SampleEntry.
+        SampleEntry::aac(vec![0u8; 2], self.channels, self.rate)
+    }
+    fn encode(&mut self, planar: &[Vec<f32>]) -> Result<Vec<Vec<u8>>> {
+        let frames = planar.first().map_or(0, Vec::len);
+        let mut interleaved = Vec::with_capacity(frames * planar.len());
+        for i in 0..frames {
+            for channel in planar {
+                interleaved.push(channel.get(i).copied().unwrap_or(0.0));
+            }
+        }
+        let data = self.enc.encode_float(&interleaved).map_err(|e| ExportError::Encode(e.to_string()))?;
+        Ok(vec![data])
+    }
+    fn flush(&mut self) -> Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+    fn priming(&self) -> u32 {
+        // Convert u16 to u32 as required by the trait
+        self.enc.pre_skip().into()
+    }
+    fn frame_size(&self) -> u32 {
+        // Use a default frame size for Opus (typically 480 samples at 48kHz = 10ms)
+        480
+    }
+}
+
+pub(crate) fn opus_factory(format: Format, sample_rate: u32, channels: u32, s: &ExportSettings) -> Option<Result<Box<dyn AudioEncoder>>> {
+    if format != Format::Vp9 {
+        return None;
+    }
+    // Use bitrate from export settings (default to 128 kbps if not set)
+    let bitrate_bps = s.audio.bitrate_kbps.saturating_mul(1000).max(64_000);
+    Some(
+        craft_audio::opus::Encoder::new(channels as u8, bitrate_bps)
+            .map(|enc| Box::new(OpusEncoder { enc, rate: sample_rate, channels }) as Box<dyn AudioEncoder>)
+            .map_err(|e| ExportError::Encode(e.to_string())),
+    )
+}
+
 /// AAC-LC (our encoder), 320 kbps stereo by default.
 struct AacEncoder {
     enc: craft_audio::aac::Encoder,
@@ -512,7 +606,7 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
         BitrateMode::Cbr => craft_video::h264::RateControl::Cbr { kbps },
         // the encoder clamps to 0..=51; a NaN from a hand-edited preset becomes the default
         BitrateMode::Crf => craft_video::h264::RateControl::Crf(if s.crf.is_finite() { s.crf } else { DEFAULT_CRF }),
-        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("the software H.264 encoder does not support CQP: choose CBR, VBR or CRF".into()))),
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("CQP is not supported by the software H.264 encoder".into()))),
         _ => craft_video::h264::RateControl::Vbr { target_kbps: kbps, max_kbps: max },
     };
     cfg.pass = match &s.h264_pass {

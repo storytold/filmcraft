@@ -1457,7 +1457,7 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     }
     assert_eq!(Format::from_name(Format::Hevc.id()), Some(Format::Hevc));
     assert_eq!((Format::Hevc.extension(), Format::Hevc.label()), ("mp4", "H.265 (HEVC)"));
-    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 22);
+    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 23);
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "hevc"})).unwrap();
     assert_eq!(s.format, Format::Hevc);
     assert_eq!(serde_json::to_value(&s).unwrap()["format"], "hevc");
@@ -2126,4 +2126,25 @@ fn gif_output_goes_through_the_reserved_handle_and_a_displaced_path_is_an_error(
     std::fs::write(&path, b"decoy").unwrap();
     assert!(export(&p, seq, &settings, &m, &Progress::default()).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"decoy", "the replaced entry must not be written");
+}
+
+#[test]
+fn vp9_webm_export_writes_video_to_the_requested_path() {
+    let (p, seq, sources) = matte([0.0, 0.0, 1.0, 1.0], 160, 96, None);
+    let scratch = Scratch::new("vp9-webm");
+    let path = scratch.path("out.webm");
+    let settings = ExportSettings {
+        format: Format::Vp9,
+        path: path.clone(),
+        include_audio: false,
+        range: Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(3))),
+        ..Default::default()
+    };
+    let report = export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(report.bytes, bytes.len() as u64);
+    let webm = craft_media::matroska::open(bytes.as_slice()).unwrap();
+    assert_eq!(webm.tracks.len(), 1);
+    assert!(matches!(webm.tracks[0].codec, craft_media::matroska::Codec::Vp9 { .. }));
+    assert_eq!(webm.tracks[0].samples.len(), 3);
 }

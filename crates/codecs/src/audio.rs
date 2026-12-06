@@ -201,6 +201,10 @@ impl PacketDecoder {
     /// Opus from an `OpusHead` (Matroska `CodecPrivate`, Ogg) or a `dOps` box payload. Output is
     /// 48 kHz; pre-skip is *not* trimmed here (Matroska `CodecDelay` / MP4 edit lists do that).
     pub fn opus(head: craft_audio::opus::OpusHead) -> Result<Self> {
+        // Strip Opus output gain so decode level matches ALAC/AAC (which have no post-decode gain).
+        // The OpusHead output gain is meant for the player/container, not the decoder (#4083).
+        let mut head = head;
+        head.output_gain = 0;
         let dec = craft_audio::opus::Decoder::from_head(head, OPUS_RATE).map_err(|e| CodecError::Unsupported(format!("Opus: {e}")))?;
         let channels = dec.channels();
         let order = if dec.head().mapping_family == 1 { vorbis_to_wav_order(channels) } else { None };

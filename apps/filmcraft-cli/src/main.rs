@@ -248,6 +248,7 @@ fn format_for(path: &str) -> Option<&'static str> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
         "mp4" | "m4v" => "h264",
+        "webm" => "vp9",
         "mov" => "prores",
         "mxf" => "mxf-op1a",
         "png" => "png",
