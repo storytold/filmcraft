@@ -301,7 +301,11 @@ fn set_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = bounds_p(p, &words, cmd)?;
     let mut next = working(s);
     let mut n = 0;
-    for r in runs(&words, from, to) {
+    let runs = runs(&words, from, to);
+    // the media words selected: a join between two of them is inside the selection, not at its
+    // edge, even with a cut between them (two runs)
+    let selected: BTreeSet<(ItemId, usize)> = runs.iter().flat_map(|r| (r.lo..=r.hi).map(move |i| (r.item, i))).collect();
+    for r in &runs {
         let t = transcript_mut(&mut next, r.item, cmd)?;
         let index = match &name {
             Some(name) => Some(t.speaker_index(name).ok_or_else(|| bad(cmd, "the transcript has too many speakers"))?),
@@ -314,10 +318,10 @@ fn set_speaker(s: &mut Session, p: &Value) -> Result<Value> {
             n += 1;
         }
         // a join made by hand stays where the speaker did not change
-        if first != index {
+        if first != index && !(r.lo > 0 && selected.contains(&(r.item, r.lo - 1))) {
             unjoin(t, r.lo);
         }
-        if last != index {
+        if last != index && !selected.contains(&(r.item, r.hi + 1)) {
             unjoin(t, r.hi + 1);
         }
     }

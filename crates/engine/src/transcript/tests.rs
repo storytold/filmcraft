@@ -1192,3 +1192,28 @@ fn a_malformed_filler_list_is_refused() {
     assert_eq!(s.execute("transcript.findFillers", json!({"fillers": null})).unwrap()["fillers"].as_array().unwrap().len(), 1, "\"um\"");
     assert_eq!(s.execute("transcript.findFillers", json!({})).unwrap()["fillers"].as_array().unwrap().len(), 1, "\"um\"");
 }
+
+/// A join made by hand between two selected words stays when both get the same speaker, whether
+/// or not a cut lies between them: the speaker does not change at the join, only at the
+/// selection's edges.
+#[test]
+fn a_join_between_two_selected_runs_given_one_speaker_stays() {
+    let (mut s, item) = session();
+    // "world." and "Second" joined by hand across the 1.2 s pause (the paragraph is the first
+    // speaker's)
+    s.execute("transcript.mergeParagraphs", json!({"from": 2, "to": 3, "paragraphGapSeconds": 1.0})).unwrap();
+    assert_eq!(s.project.transcripts[&item].words[3].para, Some(false));
+    // a cut in the pause: the two words are now in two clips, two runs of the same transcript
+    let cut = inspect(&mut s)["words"][3]["start"].as_i64().unwrap() - Tick::from_seconds_f64(0.5).0;
+    s.execute("sequence.addEditAllTracks", json!({"time": cut})).unwrap();
+    let v = inspect(&mut s);
+    assert_ne!(v["words"][2]["clip"], v["words"][3]["clip"]);
+    s.execute("transcript.setSpeaker", json!({"from": 2, "to": 3, "speaker": "Speaker 2"})).unwrap();
+    assert_eq!(s.project.transcripts[&item].words[3].para, Some(false), "still joined");
+    let v = s.execute("transcript.inspect", json!({"paragraphGapSeconds": 1.0})).unwrap();
+    assert_eq!(
+        paragraphs(&v),
+        [("Speaker 1".into(), "Hello um".into()), ("Speaker 2".into(), "world. Second".into()), ("Speaker 1".into(), "speaker here.".into())]
+    );
+    s.project.transcripts[&item].check().unwrap();
+}
