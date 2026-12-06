@@ -35,9 +35,9 @@ fn tab_traversal_and_space_select_only_the_focused_tool_with_visible_focus() {
     let third = Id::unique(("tool", "Ripple".to_string()));
     // The tool shortcuts choose a tool from the keyboard.
     key(&mut h, Key::B, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Ripple, "B chooses the Ripple Edit tool");
-    key(&mut h, Key::V, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Selection, "V chooses the Selection tool");
+    assert_eq!(h.state().ui.tool, Tool::Razor, "B chooses the Razor tool");
+    key(&mut h, Key::A, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Selection, "A chooses the Selection tool");
     // Under the framework's rule Tab moves between its focus stops (the dock's tab, its panes) and
     // never reaches the tools' own buttons: it moves focus somewhere, and neither it nor Space on
     // what it reached changes the tool, starts playback or edits the project.

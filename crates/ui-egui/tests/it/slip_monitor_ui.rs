@@ -302,7 +302,7 @@ fn slip_and_trim_tools_still_edit_after_a_slip() {
         d.move_to(at + egui::vec2(5.0 * i as f32, 0.0));
     }
     d.release(at + egui::vec2(30.0, 0.0));
-    d.key(egui::Key::V);
+    d.key(egui::Key::A);
     assert_eq!(d.app().ui.tool, Tool::Selection);
     let before = d.clip(clip);
     d.ok("engine.execute", json!({"command": "timeline.trim", "params": {"clip": clip.0, "edge": "out", "deltaFrames": -3}}));

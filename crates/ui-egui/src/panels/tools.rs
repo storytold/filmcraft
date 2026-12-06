@@ -141,7 +141,7 @@ mod tests {
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
         let modified = if cfg!(target_os = "macos") { "⇧⌘K" } else { "Ctrl+Shift+K" };
         for (tool, command, default, keys, display) in
-            [(Tool::Razor, "tool.razor", "C", "S", "S"), (Tool::TrackSelectBackward, "tool.trackSelectBackward", "Shift+A", "Cmd+Shift+K", modified)]
+            [(Tool::Razor, "tool.razor", "B", "S", "S"), (Tool::TrackSelectBackward, "tool.trackSelectBackward", "[", "Cmd+Shift+K", modified)]
         {
             let label = app.ui.language.tr(tool.label()).to_owned();
             assert_eq!(tooltip(&app, tool), format!("{label} ({})", crate::menus::shortcut_text(default)));

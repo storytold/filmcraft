@@ -476,6 +476,13 @@ mod exact_modifier_tests {
         assert!(fired(PanelKind::Timeline, Key::Space, Modifiers::ALT).is_empty(), "Alt+Space is not Play/Stop");
     }
 
+    #[test]
+    fn split_shortcut_respects_the_focused_panel() {
+        assert_eq!(fired(PanelKind::Timeline, Key::B, cmd()), ["sequence.addEdit"]);
+        assert_eq!(fired(PanelKind::Timeline, Key::B, cmd() | Modifiers::SHIFT), ["sequence.addEditAllTracks"]);
+        assert_eq!(fired(PanelKind::Project, Key::B, cmd()), ["file.newBin"]);
+    }
+
     /// Chords that name more modifiers still win over the shorter ones on the same key.
     #[test]
     fn specific_chords_still_win() {
@@ -491,7 +498,7 @@ mod exact_modifier_tests {
     fn shifted_punctuation_still_matches() {
         assert_eq!(fired(PanelKind::Timeline, Key::Colon, Modifiers::SHIFT), ["sequence.goToNextGap"]);
         let equals = fired(PanelKind::Timeline, Key::Equals, cmd());
-        assert_eq!(equals, ["timeline.increaseVideoHeight"]);
+        assert_eq!(equals, ["view.zoomIn"]);
         assert_eq!(fired(PanelKind::Timeline, Key::Plus, cmd() | Modifiers::SHIFT), equals);
         assert_eq!(fired(PanelKind::Timeline, Key::Plus, cmd()), equals);
     }

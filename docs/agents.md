@@ -88,7 +88,7 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 | `ui_elements` | bridge | on-screen interactive elements with id, label and rect (`prefix` filter) |
 | `ui_click` | bridge | click by `id` or `x`,`y`; `button`, `count`, `modifiers` |
 | `ui_drag` | bridge | press–move–release between points or element ids |
-| `ui_key` | bridge | key or shortcut: `Space`, `Cmd+K`, `Shift+Delete` |
+| `ui_key` | bridge | key or shortcut: `Space`, `Cmd+B`, `Shift+Delete` |
 | `ui_type` | bridge | type text into the focused field |
 | `ui_screenshot` | bridge | PNG of the window or one `panel` |
 | `ui_control` | bridge | call any control-channel method directly (`ui.set`, `ui.scroll`, `ui.timeline.locate`, …) |

@@ -48,7 +48,7 @@ fn defaults_follow_the_registry_and_the_premiere_audit() {
     with_ui_commands(&mut s);
     let sc = &s.shortcuts;
     assert_eq!(sc.preset, "FilmCraft Default");
-    assert_eq!(sc.primary("sequence.addEdit").as_deref(), Some("Cmd+K"));
+    assert_eq!(sc.primary("sequence.addEdit").as_deref(), Some("Cmd+B"));
     assert_eq!(sc.primary("playback.toggle").as_deref(), Some("Space"));
     // the audit adopts Premiere defaults for commands that had none
     let audit = sc.audit();
@@ -68,7 +68,7 @@ fn defaults_follow_the_registry_and_the_premiere_audit() {
     // command.list reports the live bindings
     let list = s.execute("command.list", json!({})).unwrap();
     let ae = list.as_array().unwrap().iter().find(|c| c["id"] == "sequence.addEdit").unwrap();
-    assert_eq!(ae["shortcut"], json!("Cmd+K"));
+    assert_eq!(ae["shortcut"], json!("Cmd+B"));
 }
 
 #[test]
@@ -77,11 +77,11 @@ fn assign_reassigns_conflicts_and_undoes() {
     // macOS Control folds into the primary modifier on Linux/Windows, so compare changes
     // against the platform's original conflicts rather than assuming the set starts empty.
     let baseline = s.execute("shortcuts.conflicts", json!({})).unwrap()["conflicts"].clone();
-    let r = s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Shift+K"})).unwrap();
+    let r = s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Shift+B"})).unwrap();
     assert_eq!(r["reassigned"][0]["command"], json!("sequence.addEditAllTracks"), "{r}");
     assert!(s.shortcuts.primary("sequence.addEditAllTracks").is_none());
-    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Shift+K"), "replaces Cmd+Z");
-    let hit = s.execute("shortcuts.resolve", json!({"keys": "⇧⌘K"})).unwrap();
+    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Shift+B"), "replaces Cmd+Z");
+    let hit = s.execute("shortcuts.resolve", json!({"keys": "⇧⌘B"})).unwrap();
     assert_eq!(hit["command"], json!("edit.undo"));
     assert!(s.shortcuts.modified);
     // add a second shortcut, keep a conflict on purpose
@@ -97,12 +97,12 @@ fn assign_reassigns_conflicts_and_undoes() {
     s.execute("shortcuts.undo", json!({})).unwrap();
     s.execute("shortcuts.undo", json!({})).unwrap();
     assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Z"));
-    assert_eq!(s.shortcuts.primary("sequence.addEditAllTracks").as_deref(), Some("Cmd+Shift+K"));
+    assert_eq!(s.shortcuts.primary("sequence.addEditAllTracks").as_deref(), Some("Cmd+Shift+B"));
     s.execute("shortcuts.redo", json!({})).unwrap();
-    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Shift+K"));
+    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Shift+B"));
     // clear
     let r = s.execute("shortcuts.clear", json!({"command": "edit.undo"})).unwrap();
-    assert_eq!(r["removed"], json!(2), "Cmd+Shift+K and History ▸ Left");
+    assert_eq!(r["removed"], json!(2), "Cmd+Shift+B and History ▸ Left");
     assert!(s.shortcuts.for_command("edit.undo").is_empty());
     assert!(s.execute("shortcuts.set", json!({"command": "no.such", "keys": "K"})).is_err());
     assert!(s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "K", "panel": "Nowhere"})).is_err());
@@ -139,6 +139,7 @@ fn clear_new_bin_frees_cmd_b_in_the_project_panel_too() {
     // sends panel Application, so only the first went; the Project panel kept Cmd+B.
     let dir = temp_dir("new-bin");
     let mut s = Session::default();
+    s.shortcuts.set("file.newBin", "Cmd+B", None, false, false).unwrap();
     s.shortcuts.set_dir(&dir);
     let b = Chord::parse("Cmd+B").unwrap();
     let p = Platform::current();
@@ -160,6 +161,7 @@ fn clear_new_bin_frees_cmd_b_in_the_project_panel_too() {
 fn reassigning_new_bin_moves_its_project_panel_key_too() {
     // #1333: assigning New Bin another key replaced Cmd+B application-wide only.
     let mut s = Session::default();
+    s.shortcuts.set("file.newBin", "Cmd+B", None, false, false).unwrap();
     s.execute("shortcuts.set", json!({"command": "file.newBin", "keys": "Cmd+Alt+B"})).unwrap();
     let keys: Vec<(&str, Option<&str>)> = s.shortcuts.for_command("file.newBin").iter().map(|b| (b.keys.as_str(), b.panel.as_deref())).collect();
     assert_eq!(keys, [("Cmd+Alt+B", None)]);
@@ -244,7 +246,7 @@ fn custom_presets_persist_export_and_import() {
     assert_eq!(t.primary("sequence.addEdit").as_deref(), Some("Cmd+Shift+B"));
     // switch away and back
     s.execute("shortcuts.loadPreset", json!({"name": "FilmCraft Default"})).unwrap();
-    assert_eq!(s.shortcuts.primary("sequence.addEdit").as_deref(), Some("Cmd+K"));
+    assert_eq!(s.shortcuts.primary("sequence.addEdit").as_deref(), Some("Cmd+B"));
     s.execute("shortcuts.loadPreset", json!({"name": "My Keys"})).unwrap();
     assert_eq!(s.shortcuts.primary("sequence.addEdit").as_deref(), Some("Cmd+Shift+B"));
     // export, then import a Windows-notation file
@@ -312,7 +314,7 @@ fn list_searches_labels_and_keys() {
     let mut s = s;
     let v = s.execute("shortcuts.list", json!({"query": "ripple delete"})).unwrap();
     assert!(v.as_array().unwrap().iter().any(|c| c["id"] == "edit.rippleDelete"), "{v}");
-    let v = s.execute("shortcuts.list", json!({"query": "cmd+k", "platform": "windows"})).unwrap();
+    let v = s.execute("shortcuts.list", json!({"query": "cmd+b", "platform": "windows"})).unwrap();
     assert!(v.as_array().unwrap().iter().any(|c| c["id"] == "sequence.addEdit"), "{v}");
     let v = s.execute("shortcuts.list", json!({"panel": "History", "assigned": true})).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 3, "{v}");
