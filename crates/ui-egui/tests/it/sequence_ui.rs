@@ -696,7 +696,7 @@ fn marker_editor_time_range_delete_and_source_owner() {
     d.exec("source.open", json!({"item":5}));
     let source = d.exec("markers.add", json!({"target":"source","time":0,"name":"Source cue"}))["marker"].as_u64().unwrap();
     d.frames(3);
-    d.ok("ui.click", json!({"id":format!("source.marker.{source}"),"button":"right"}));
+    d.ok("ui.click", json!({"id":format!("source.markerStart.{source}"),"button":"right"}));
     d.frames(3);
     d.click("monitor.markerMenu.properties");
     assert_eq!(d.app().ui.marker_properties.as_ref().unwrap().owner, filmcraft_ui_egui::panels::marker_properties::Owner::Source(5));
@@ -1831,7 +1831,7 @@ fn range_marker_end_flags_keep_their_owner_in_timeline_and_monitors() {
     let middle = (marker.start.0 as f64 + marker.duration.0 as f64 / 2.0) / seq.duration().0 as f64;
     d.harness.state_mut().ui.program.time_zoom = Some([middle, 1.0]);
     d.frames(3);
-    assert!(d.ids(&format!("program.marker.{range}")).is_empty());
+    assert!(d.ids(&format!("program.markerStart.{range}")).is_empty());
     assert!(!d.ids(&format!("program.markerEnd.{range}")).is_empty());
     d.snapshot("range-marker-program-clipped", "program.scrubBar");
     d.exec("source.open", json!({"item":5}));
