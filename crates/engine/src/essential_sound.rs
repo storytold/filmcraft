@@ -235,12 +235,14 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     prefs.essential_sound.user_presets.push(UserSoundPreset { name: name.clone(), settings: st });
     s.set_prefs(prefs).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
     // the clips now show the saved preset
-    let _ = update(s, cmd, "Save Sound Preset", None, &clips, |_, e| {
+    if let Err(e) = update(s, cmd, "Save Sound Preset", None, &clips, |_, e| {
         if let Some(x) = e.as_mut().filter(|x| x.kind == kind) {
             x.preset = name.clone();
         }
         Ok(())
-    });
+    }) {
+        log::warn!("{cmd}: preset saved but the clips were not relabelled: {e}");
+    }
     Ok(json!({"name": name, "type": kind.label()}))
 }
 
