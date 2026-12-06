@@ -300,3 +300,19 @@ fn quit_save_keeps_the_prompt_when_no_dialog_can_open() {
     assert_eq!(d.files.requests().len(), count);
     assert!(!d.app().quit_confirmed);
 }
+
+#[test]
+fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
+    let mut d = Driver::new();
+    let (_, clips) = crate::support::demo_footage(d.app());
+    let (first, second) = (clips[0], clips[1]);
+    d.exec("project.select", json!({"items": [first]}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    // A second relink while the first pick is open is refused, and the open pick keeps its hint.
+    d.exec("project.select", json!({"items": [second]}));
+    assert_eq!(d.call("ui.menu.invoke", json!({"id": "media.attachProxies"}))["ok"], false);
+    d.frames(2);
+    assert_eq!(d.app().take_pending_relink(), Some(("media.attachProxies".to_string(), json!({"item": first}))));
+}
