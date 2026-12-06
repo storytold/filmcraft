@@ -2091,3 +2091,27 @@ fn help_section_pasted_into_a_project_script_links_only_the_projects_own_clips()
         }
     }
 }
+
+/// `script.applyCandleColor`, which scripts and saved shortcuts name, paints the selected candle rows as a click on the
+/// candle-colour swatch does.
+#[test]
+fn apply_candle_color_runs_by_its_command() {
+    let mut driver = Driver::new();
+    let source = driver.harness.state_mut().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).unwrap().id.0;
+    let script = driver.exec("script.importText", json!({"name":"Paint","text":"First\nSecond\nThird"}))["item"].as_u64().unwrap();
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|line| line["id"].as_u64().unwrap()).collect();
+    let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(4);
+    driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{}", lines[0]),"fy":0.1}));
+    driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{}", lines[1]),"fx":0.5,"shift":true}));
+    driver.ok("ui.click", json!({"id":"script.color.apply","button":"right"}));
+    driver.ok("ui.click", json!({"id":"script.color.rose"}));
+    driver.ok("ui.menu.invoke", json!({"id":"script.applyCandleColor"}));
+    let styled = driver.exec("script.inspect", json!({"item":script}));
+    let colors = &styled["document"]["slates"][0]["takes"][0]["line_colors"];
+    assert_eq!(colors.as_array().map(Vec::len), Some(2), "{colors}");
+    assert_eq!(colors[0]["color"], "Rose");
+}

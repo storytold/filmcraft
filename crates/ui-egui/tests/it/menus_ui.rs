@@ -541,3 +541,53 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
         .unwrap_or_else(|| panic!("the title {shown} shows apart from the bar"));
     assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
 }
+
+/// Undo and Copy invoked as menu commands while a text field has the keyboard (the Project search) go to the field,
+/// whatever panel has focus: the project's last edit stays and the selected clips are not copied.
+#[test]
+fn edit_commands_reach_a_focused_text_field() {
+    let mut d = Driver::new();
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    let history = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let before = history(&mut d);
+    let clip = d.app().session.active_sequence().unwrap().all_tracks().find_map(|t| t.items.first().map(|i| i.id.0)).expect("a clip");
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.click("project.search");
+    d.ok("ui.type", json!({"text": "abc"}));
+    d.frames(2);
+    d.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Timeline;
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
+    d.frames(2);
+    assert!(d.app().session.state.clipboard.is_empty(), "Copy took the field's text, not the clip");
+    d.ok("ui.menu.invoke", json!({"id": "edit.undo", "params": {}}));
+    d.frames(2);
+    assert_eq!(history(&mut d), before, "Undo went to the field, not the project");
+}
+
+/// Window ▸ <panel> is checked while the panel is open.
+#[test]
+fn window_panel_rows_show_whether_the_panel_is_open() {
+    let mut d = Driver::new();
+    let checked = |d: &mut Driver| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == "window.panel.Project").expect("Window ▸ Project")["checked"].clone()
+    };
+    assert_eq!(checked(&mut d), json!(true));
+    d.ok("ui.panel.close", json!({"panel": "Project"}));
+    d.frames(2);
+    assert_eq!(checked(&mut d), json!(false));
+}
+
+/// The header's Export tab and Progress button stop Program and Source playback before Export, which only previews.
+#[test]
+fn the_export_tab_and_progress_button_stop_playback() {
+    for control in ["header.mode.export", "header.notifications"] {
+        let mut d = Driver::new();
+        d.app().play(1.0);
+        assert!(d.app().playback.playing, "the premise: Program plays");
+        d.click(control);
+        d.frames(2);
+        assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "{control} enters Export");
+        assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "{control} stopped playback");
+    }
+}

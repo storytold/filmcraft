@@ -59,8 +59,13 @@ pub fn list(bar: &MenuBar) -> Vec<MenuEntry> {
 
 /// The menu bar of a default app, as the shipped menu: English, default preferences.
 pub fn shipped() -> Vec<MenuEntry> {
-    let app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
-    list(&build(&app))
+    // English whatever language this thread's interface shows
+    crate::i18n::in_english(|| {
+        let mut session = filmcraft_engine::Session::default();
+        session.prefs.general.interface_language = "en".into();
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        list(&build(&app))
+    })
 }
 
 fn translate(text: &str) -> String {
@@ -114,7 +119,7 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         rows.splice(at + 1..at + 1, sub);
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
-    // plain commands whose check state is the command's (`command_states`).
+    // plain commands whose check state is the command's (`menus::state_of`: open or not).
     for p in PanelKind::ALL {
         let label = menus::panel_menu_label(p);
         rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
@@ -315,6 +320,18 @@ mod tests {
         }
         let undo = bar.find(&CommandRef::new("edit.undo")).expect("Undo is in the bar");
         assert_eq!(undo.enabled, app.session.is_enabled("edit.undo"));
+    }
+
+    /// The shipped menu is English after the interface switched language on the same thread, which keeps its own.
+    #[test]
+    fn the_shipped_menu_is_english_whatever_the_interface_shows() {
+        let _english = crate::i18n::English::hold();
+        let german = crate::i18n::code_lang("de").expect("German is offered");
+        crate::i18n::set_lang(&egui::Context::default(), german);
+        let menu = shipped();
+        let open = menu.iter().find(|it| it.id == "file.open").expect("File ▸ Open Project…");
+        assert_eq!((open.path[0].as_str(), open.label.as_str()), ("File", "Open Project…"));
+        assert_eq!(crate::i18n::lang(), german, "the interface keeps its language");
     }
 
     /// The rows of the submenu `path` (titles by their English names) of `bar`, in order.

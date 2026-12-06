@@ -328,13 +328,12 @@ struct LegacyBinding {
     panel: Option<String>,
 }
 
-/// The id an earlier version's file names, today; `None` for ids that went with their commands.
-fn legacy_id(id: &str) -> Option<&str> {
+/// The id an earlier version's file names, today.
+fn legacy_id(id: &str) -> &str {
     match id {
-        "projectPanel.thumbnailLarger" => Some("mediaBin.zoom_in"),
-        "projectPanel.thumbnailSmaller" => Some("mediaBin.zoom_out"),
-        _ if id.starts_with("projectPanel.move") || id.starts_with("projectPanel.extend") => None,
-        _ => Some(id),
+        "projectPanel.thumbnailLarger" => "mediaBin.zoom_in",
+        "projectPanel.thumbnailSmaller" => "mediaBin.zoom_out",
+        _ => id,
     }
 }
 
@@ -782,7 +781,7 @@ impl Shortcuts {
         let mut km = Keymap::new(self.catalog(), scopes(), self.keymap.platform());
         let mut wanted: HashMap<String, Vec<Binding>> = HashMap::new();
         for b in &f.bindings {
-            let Some(id) = legacy_id(&b.command) else { continue };
+            let id = legacy_id(&b.command);
             if km.bindable(&CommandRef::new(id)).is_none() {
                 continue;
             }

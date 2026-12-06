@@ -176,6 +176,13 @@ fn without_cjk() -> egui::Context {
     installed(&without_cjk_source())
 }
 
+/// A session whose interface language is English by choice, not the host's.
+fn english_session() -> filmcraft_engine::Session {
+    let mut session = filmcraft_engine::Session::default();
+    session.prefs.general.interface_language = "en".into();
+    session
+}
+
 /// A context with the fonts this build and machine have.
 fn with_build_fonts() -> egui::Context {
     installed(&crate::appearance::FontSource::default())
@@ -188,12 +195,13 @@ fn with_build_fonts() -> egui::Context {
 fn chinese_switches_and_persists_or_is_refused_without_a_font() {
     let _english = English::hold();
     let ctx = installed(&without_cjk_source());
-    let mut app = App::new(filmcraft_engine::Session::default(), &ctx).with_font_source(without_cjk_source());
+    // English chosen, so the host's language (Spanish on a Spanish system) plays no part
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
     assert!(!crate::appearance::covers_language(&ctx, "zh-cn"), "the premise: no face draws Chinese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.chinese", serde_json::json!({}));
     assert!(r.is_err(), "{r:?}");
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
-    assert_eq!(app.session.prefs.general.interface_language, "system");
+    assert_eq!(app.session.prefs.general.interface_language, "en", "the refused switch leaves the preference");
     app.session.execute("prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "zh-cn"})).unwrap();
     app.apply_prefs(&ctx);
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN), "a saved Chinese preference falls back to English");
@@ -618,23 +626,54 @@ fn system_language_preference_uses_the_host_languages() {
     }
 }
 
+/// Edit ▸ Language ▸ Automatic, a `system` preference and launch read the host's own tags through one
+/// resolver, which takes a Simplified Chinese tag of no catalog region as the Simplified Chinese catalog
+/// before it tries the next tag; an explicit language ignores the host's.
+#[test]
+fn the_system_language_comes_from_the_host_tags_everywhere() {
+    let host = |tags: &'static [&'static str]| {
+        let mut hooks = crate::HostHooks::default();
+        hooks.system_languages = Some(Box::new(move || tags.iter().map(|t| (*t).to_owned()).collect()));
+        hooks
+    };
+    let zh = code_lang("zh-cn").unwrap();
+    assert_eq!(super::system_lang(&host(&["zh-SG", "ja-JP"])), zh, "zh-SG is Simplified Chinese before Japanese is tried");
+    assert_eq!(super::pref_lang("system", &host(&["zh-Hans", "es-ES"])), zh);
+    assert_eq!(super::pref_lang("ja", &host(&["es-ES"])), code_lang("ja").unwrap(), "an explicit language ignores the host's");
+
+    let _english = English::hold();
+    let ctx = with_build_fonts();
+    let mut app = App::new(english_session(), &ctx);
+    app.hooks = host(&["nl-NL", "id-ID"]);
+    let r = crate::menus::invoke(&mut app, &ctx, "app.language", serde_json::json!({"lang": "auto"}));
+    assert_eq!(r.ok(), Some(serde_json::json!("id")), "Automatic shows the host's first offered language");
+    assert_eq!((app.ui.language.as_str(), app.session.prefs.general.interface_language.as_str()), ("id", "system"));
+    crate::i18n::apply_language(&mut app, &ctx, "en");
+    crate::i18n::apply_language(&mut app, &ctx, "system");
+    assert_eq!(app.ui.language, "id", "a `system` preference resolves the same way");
+    switch(&mut app, &ctx, "app.language.english");
+}
+
 /// Japanese is refused, and the interface stays English, while no installed face draws it (no
 /// craft Japanese face, no system face); where the build's fonts draw it, it switches.
 #[test]
 fn japanese_needs_an_installed_font() {
     let _english = English::hold();
     let ctx = without_cjk();
-    let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
+    // the app installs the same fonts as the context, none of which draws Japanese, whatever this machine has
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
     assert!(!crate::appearance::covers_language(&ctx, "ja"), "the premise: no face draws Japanese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.japanese", serde_json::json!({}));
     assert!(r.is_err(), "{r:?}");
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert_eq!(app.session.prefs.general.interface_language, "en", "the refused switch leaves the preference");
 
     let ctx = with_build_fonts();
     if !crate::appearance::covers_language(&ctx, "ja") {
         eprintln!("skipped the switch: no craft or system face draws Japanese here");
         return;
     }
+    let mut app = App::new(english_session(), &ctx);
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.japanese", serde_json::json!({}));
     assert_eq!(r.ok(), Some(serde_json::json!("ja")));
     assert_eq!((app.ui.language.as_str(), lang()), ("ja", code_lang("ja").unwrap()));

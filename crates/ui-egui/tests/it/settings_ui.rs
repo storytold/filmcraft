@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, start, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, start, with_shots};
 use craft::host::ScriptedFiles;
 use craft::window::system::NoWindows;
 use egui_kittest::kittest::Queryable;
@@ -53,6 +53,10 @@ impl Driver {
         self.ok("ui.set", json!({"settings": {"values": values}}));
         self.frames(2);
     }
+    /// With `FILMCRAFT_UI_SHOTS` set, writes `settings-<name>.png` there.
+    fn shot(&mut self, name: &str) {
+        save_shot(self, 4, &format!("settings-{name}.png"));
+    }
 }
 
 /// One table for edits: they reach the draft, apply on OK and not on Cancel; Reset Section resets only its page
@@ -62,6 +66,7 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     let mut d = Driver::demo();
     d.menu("app.settings.trim");
     d.edit(json!({"trim.selectionToolRollRipple": true}));
+    d.shot("trim");
     assert_eq!(d.draft()["values"]["trim"]["selectionToolRollRipple"], true, "the draft changes");
     assert_eq!(d.pref("trim.selectionToolRollRipple"), false, "nothing applied before OK");
     d.click("settings.cancel");
@@ -89,8 +94,11 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     assert_eq!(d.pref("playback.stepManyFrames"), 9, "other pages untouched");
 
     // the recent-projects list outlives a reset of General
+    d.app().session.prefs.general.recent_projects = vec!["/projects/Interview.fcproj".into()];
     d.menu("app.settings.general");
     let recent = d.draft()["values"]["general"]["recentProjects"].clone();
+    assert_eq!(recent, json!(["/projects/Interview.fcproj"]), "the premise: a recent project to keep");
+    d.shot("general");
     d.edit(json!({"general.showToolTips": false}));
     d.click("settings.reset");
     assert_eq!(d.draft()["values"]["general"]["recentProjects"], recent);
@@ -276,6 +284,7 @@ fn label_color_presets() {
     answer(&mut d, &good);
     assert!(folder.join("Team.json").is_file());
     assert_eq!(d.draft()["values"]["labels"]["colors"]["rose"], json!({"name": "Team 6", "color": "#102030"}));
+    d.shot("labels-presets");
 
     // Save writes what the window shows
     d.edit(json!({"labels.colors.violet.color": "#abcdef"}));
@@ -342,4 +351,46 @@ fn reset_by_control_input_is_not_saved_by_the_persons_ok() {
     assert!(!draft.is_null(), "the window stays open");
     assert_eq!(draft["values"]["integrations"]["readRoot"], "/mine", "put back");
     assert!(!draft["message"].as_str().unwrap_or_default().is_empty(), "and says why: {draft}");
+}
+
+/// Reset Section on Appearance keeps the saved copy of the suite's selection (`appearance.lastSuite`, which the
+/// preferences refuse to replace), so OK saves and closes, and it drops a mode picked before it: OK shows the default
+/// appearance, not the discarded pick.
+#[test]
+fn reset_appearance_saves_and_drops_a_pending_pick() {
+    use craft::theme::ModeChoice;
+    let mut d = Driver::demo();
+    d.wait_until("the suite accepted a selection", |d| d.harness.state().session.prefs.appearance.last_suite.is_object());
+    d.menu("app.settings.appearance");
+    d.click("settings.reset");
+    d.click("settings.ok");
+    assert!(d.draft().is_null(), "OK saves the reset and closes: {}", d.draft());
+    assert!(d.harness.state().session.prefs.appearance.last_suite.is_object(), "the saved selection stays");
+
+    let pick_light = |d: &mut Driver| {
+        d.menu("app.settings.appearance");
+        d.harness.get_by_label("Appearance Mode").click();
+        d.frames(3);
+        d.harness.get_by_label("Light").click();
+        d.frames(3);
+    };
+    let shown = |d: &mut Driver| {
+        d.frames(3);
+        let system = craft::ui::runtime::env::system_appearance(&d.harness.ctx);
+        filmcraft_ui_egui::appearance::app_root_env(d.harness.state(), &system).mode
+    };
+    assert_eq!(shown(&mut d), ModeChoice::Dark, "the premise: the default appearance");
+    // a pick that OK applies, then the same pick discarded by Reset
+    pick_light(&mut d);
+    d.click("settings.ok");
+    assert_eq!(shown(&mut d), ModeChoice::Light, "the premise: the pick reaches the suite on OK");
+    d.menu("app.settings.appearance");
+    d.click("settings.reset");
+    d.click("settings.ok");
+    assert_eq!(shown(&mut d), ModeChoice::Dark, "Reset alone puts the default appearance back");
+    pick_light(&mut d);
+    d.click("settings.reset");
+    d.click("settings.ok");
+    assert!(d.draft().is_null(), "OK closes");
+    assert_eq!(shown(&mut d), ModeChoice::Dark, "the default appearance, not the discarded Light");
 }

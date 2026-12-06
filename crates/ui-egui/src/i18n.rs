@@ -108,6 +108,19 @@ pub fn set_lang(ctx: &egui::Context, lang: Lang) {
     }
 }
 
+/// Runs `f` with this thread's interface language English, then puts the language back: for what is built in
+/// English whatever the interface shows (the shipped menu). The live app's language and the host's are untouched.
+pub fn in_english<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(Lang);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LANG.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(LANG.with(|current| current.replace(Lang::EN)));
+    f()
+}
+
 /// Translates an English UI string into the language shown (the `tl!` macro, for literals).
 // Kept for readers not yet migrated: i18n::t; remove when they move to `I18N.t(lang(), ..)`
 pub fn t(text: &str) -> &str {
@@ -222,12 +235,48 @@ pub fn lang_for_pref(value: &str, system: &[String]) -> Lang {
     code_lang(value).unwrap_or(Lang::EN)
 }
 
-/// Shows the interface in the language the saved preference `code` names ([`lang_for_pref`]): it
+/// The host's preferred locale tags, most preferred first: the host's own list
+/// (`HostHooks::system_languages`) when it gives one, else on Linux and the BSDs the POSIX locale
+/// variables (`LANGUAGE`, then `LC_ALL`, `LC_MESSAGES` and `LANG`); empty where neither tells.
+fn host_tags(hooks: &crate::HostHooks) -> Vec<String> {
+    if let Some(tags) = hooks.system_languages.as_ref() {
+        return tags();
+    }
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    {
+        let var = |key: &str| std::env::var(key).ok();
+        let mut tags: Vec<String> = var("LANGUAGE").map(|v| v.split(':').map(str::to_owned).collect()).unwrap_or_default();
+        tags.extend(["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(var));
+        tags.retain(|tag| !tag.is_empty());
+        tags
+    }
+    #[cfg(not(all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+    {
+        Vec::new()
+    }
+}
+
+/// The language the `system` preference shows: the first of the host's preferred tags the interface
+/// has ([`lang_for_pref`], which also takes a Simplified Chinese tag of no catalog region), or the
+/// framework's reading of the system where the host gives no tags. Launch, a preference change and
+/// Edit ▸ Language ▸ Automatic all resolve `system` here.
+pub fn system_lang(hooks: &crate::HostHooks) -> Lang {
+    let tags = host_tags(hooks);
+    if tags.is_empty() { I18N.system_lang() } else { lang_for_pref("system", &tags) }
+}
+
+/// The language a saved preference `value` names: `system` resolved by [`system_lang`], a code of
+/// [`LANGUAGES`] as itself, anything else English. An explicit language never looks at the host.
+pub fn pref_lang(value: &str, hooks: &crate::HostHooks) -> Lang {
+    if value == "system" { system_lang(hooks) } else { lang_for_pref(value, &[]) }
+}
+
+/// Shows the interface in the language the saved preference `code` names ([`pref_lang`]): it
 /// installs the interface fonts for that language and, when they cannot draw it, keeps English and
 /// says so in the status line. The one place the language changes: at launch and at each change
 /// (Edit ▸ Language, Settings, the control channel). `app.ui.language` gets the code shown.
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
-    let wanted = lang_for_pref(code, &[]);
+    let wanted = pref_lang(code, &app.hooks);
     let wanted_code = self::code(wanted);
     app.font_source.fonts(&I18nScripts, wanted_code).install(ctx);
     let shown = if crate::appearance::covers_language(ctx, wanted_code) {

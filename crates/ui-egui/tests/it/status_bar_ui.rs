@@ -37,15 +37,22 @@ fn a_click_beside_the_text_dismisses_the_message() {
     assert!(d.app().ui.status.is_empty(), "{}", d.app().ui.status);
 }
 
-/// Automation reaches the status bar's message as `status.text`, where the message is drawn.
+/// Automation reaches the status bar's message as `status.text`, where the message is drawn, with the full message
+/// as its label.
 #[test]
 fn the_message_is_keyed_status_text() {
     let mut d = Driver::demo();
     d.app().ui.status = MESSAGE.into();
     d.frames(2);
     let text = d.harness.query_by_label(MESSAGE).expect("the message is shown in the status bar").rect();
+    let entry = d.find_element("status.text").expect("the message is keyed status.text");
+    assert_eq!(entry["label"], MESSAGE, "the key carries the whole message");
     let keyed = d.element("status.text").expect("the message is keyed status.text");
-    assert!(text.intersects(egui::Rect::from_min_size(pos2(keyed[0], keyed[1]), egui::vec2(keyed[2], keyed[3]))), "the key is on the message");
+    let keyed = egui::Rect::from_min_size(pos2(keyed[0], keyed[1]), egui::vec2(keyed[2], keyed[3]));
+    assert!(text.contains(keyed.center()), "the key's click point {:?} is on the message {text:?}", keyed.center());
+    // a click at the key's point lands on the text, which keeps the message, not on the bar, which dismisses it
+    d.click(keyed.center());
+    assert_eq!(d.app().ui.status, MESSAGE, "a click on status.text keeps the message");
 }
 
 /// The error prompt after a caught UI panic keys its answers `error.save` and `error.dismiss`; Continue closes it.

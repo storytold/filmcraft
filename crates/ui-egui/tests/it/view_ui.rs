@@ -269,3 +269,24 @@ fn elements_answer_promptly_once_the_timeline_is_at_rest() {
         assert!(n <= 3, "ui.elements took {n} frames at rest after zooming to {pps} px/s");
     }
 }
+
+/// Manage Guides acts on the template a row names even after another command changed the list under the open dialog:
+/// with A deleted meanwhile, Delete on B's row deletes B, not C.
+#[test]
+fn manage_guides_rows_keep_their_templates() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "view.addGuide", "params": {"orientation": "vertical", "position": 1300}}));
+    for name in ["A", "B", "C"] {
+        d.ok("ui.menu.invoke", json!({"id": "view.guideTemplates.save", "params": {"name": name}}));
+    }
+    d.ok("ui.menu.invoke", json!({"id": "view.guideTemplates.manage", "params": {"monitor": "program"}}));
+    d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id": "view.guideTemplates.delete", "params": {"name": "A"}}));
+    d.frames(2);
+    // the open dialog still lists A, B, C: B is its second row
+    d.click("guides.manage.row.1");
+    d.click("guides.manage.delete");
+    d.frames(3);
+    let names: Vec<Value> = d.exec("prefs.get", json!({"key": "guides.templates"})).as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
+    assert_eq!(names, [json!("C")], "B went, C stayed");
+}

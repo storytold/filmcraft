@@ -409,6 +409,18 @@ fn seed_change(prefs: &AppearancePrefs) -> SelectionChange {
     if prefs.animations { change } else { change.then(SelectionChange::motion(MotionChoice::Reduced)) }
 }
 
+/// The root values `app`'s window installs each frame ([`root_env`] of the suite's accepted selection and the
+/// saved highlight), before its scale and library theme.
+pub fn app_root_env(app: &FilmcraftApp, system: &SystemState) -> RootEnv {
+    root_env(app.theme.accepted(), system, &app.session.prefs.appearance.highlight_color)
+}
+
+/// The suite selection of the default appearance prefs, motion following the system: what Settings ▸ Appearance's
+/// Reset Section puts back.
+pub(crate) fn default_selection() -> SelectionChange {
+    seed_change(&AppearancePrefs::default()).then(SelectionChange::motion(MotionChoice::System))
+}
+
 /// Writes the app's saved copy of the suite selection (`appearance.lastSuite`) when the store
 /// accepted one it does not hold, and saves the preferences file itself: `prefs.set` refuses an
 /// object slot. While neither the store nor the saved copy holds a choice, it seeds the store once

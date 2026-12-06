@@ -279,6 +279,31 @@ pub(crate) fn toggle_offscreen_selection(app: &mut FilmcraftApp) -> Result<Value
     execute(app, "script.setTakeStyle", params)
 }
 
+/// Paints the selected candle rows of the selected take in the candle colour (`script.applyCandleColor`), as a click
+/// on the candle-colour swatch does.
+pub(crate) fn apply_candle_color(app: &mut FilmcraftApp) -> Result<Value, String> {
+    let doc = document(app).ok_or("open a script first")?;
+    let take = take_by_id(&doc, app.ui.script.selected_take).ok_or("select a candle first")?;
+    let params = candle_color_params(&app.ui.script, &doc, take).ok_or("select candle rows first")?;
+    execute(app, "script.setTakeStyle", params)
+}
+
+/// The `script.setTakeStyle` parameters that paint the selected rows of `take` in the candle colour: rows in the
+/// take's own colour lose their row colour. `None` with no row selected.
+fn candle_color_params(state: &ScriptUi, doc: &ScriptDocument, take: &ScriptTake) -> Option<Value> {
+    let ids = selected_take_lines(doc, state, take);
+    if ids.is_empty() {
+        return None;
+    }
+    let mut updated = take.line_colors.clone();
+    updated.retain(|entry| !ids.contains(&entry.line));
+    if state.paint_color != take.color {
+        updated.extend(ids.into_iter().map(|line| filmcraft_project::ScriptLineColor { line, color: state.paint_color }));
+    }
+    Some(json!({"item": state.item, "take": take.id.0,
+        "lineColors": updated.iter().map(|entry| json!({"line":entry.line.0,"color":entry.color.name()})).collect::<Vec<_>>()}))
+}
+
 pub(crate) fn shuttle_thumbnail(app: &mut FilmcraftApp, ctx: &egui::Context, direction: i8) -> Result<Value, String> {
     let item = app.ui.script.item;
     let slate_id = app.ui.script.selected_slate.ok_or("select a thumbnail first")?;
