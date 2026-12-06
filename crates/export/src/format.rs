@@ -522,6 +522,9 @@ impl ExportSettings {
         if self.audio.float && self.audio.bits != 32 {
             return Err(ExportError::Unsupported("floating-point audio is 32-bit: set the sample size to 32".into()));
         }
+        if (self.has_audio() || self.format.is_audio_only()) && self.audio_codec() == AudioCodec::Opus && self.format != Format::Vp8 {
+            return Err(ExportError::Unsupported("Opus audio is only supported in WebM exports".into()));
+        }
         let sample_format = self.audio.sample_format();
         if (self.has_audio() || self.format.is_audio_only())
             && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus)

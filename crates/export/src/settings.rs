@@ -678,7 +678,8 @@ impl ExportSettings {
         let audio_bps = if self.has_audio() || self.format.is_audio_only() {
             let pcm = r.sample_rate as f64 * r.channels as f64 * f64::from(self.audio.sample_format().bits());
             match self.audio_codec() {
-                AudioCodec::Aac | AudioCodec::Opus => self.audio.bitrate_kbps as f64 * 1000.0,
+                AudioCodec::Aac => self.audio.bitrate_kbps as f64 * 1000.0,
+                AudioCodec::Opus => self.audio.bitrate_kbps.clamp(6, 510) as f64 * 1000.0,
                 AudioCodec::Mp3 => self.mp3_stream(seq_sr).2 as f64 * 1000.0,
                 // typical of music and dialogue; noise compresses less, silence far more
                 AudioCodec::Flac => pcm * 0.6,

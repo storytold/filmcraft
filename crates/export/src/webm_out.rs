@@ -48,7 +48,17 @@ pub(crate) fn export_webm_vp8(job: WebmJob<'_>) -> Result<(u64, u64)> {
     let mut audio_out = if settings.include_audio {
         let mut audio_settings = settings.clone();
         audio_settings.audio.sample_rate = Some(OPUS_RATE);
-        AudioOut::new(project, seq, &audio_settings, range).ok().filter(|a| a.remaining() > 0)
+        let mut out = AudioOut::new(project, seq, &audio_settings, range)?;
+        if out.channels > 2 {
+            return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
+        }
+        if out.remaining() > 0 {
+            out.measure(&audio_settings, sources, cancelled)?;
+            *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = out.loudness;
+            Some(out)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -114,25 +124,35 @@ pub(crate) fn export_webm_vp8(job: WebmJob<'_>) -> Result<(u64, u64)> {
         for (offset, data) in frames.into_iter().enumerate() {
             let f = idx + offset as i64;
             let pts_ns = ((f - f0) as u128 * u128::from(frame_ns)) as i64;
-            writer.write_frame(0, pts_ns, true, &data, None).map_err(|e| ExportError::Encode(format!("webm write video: {e}")))?;
-        }
-
-        if let (Some(a), Some(enc)) = (audio_out.as_mut(), opus.as_mut()) {
-            let chunk = ((OPUS_FRAME_SAMPLES * 4) as u64).min(a.remaining()) as usize;
-            if chunk > 0
-                && let Some(planar) = a.pull(a.out.saturating_add(chunk as i64), sources)
-            {
-                let mixed = interleave(&planar);
-                pcm_buf.extend_from_slice(&mixed);
-                let frame_floats = OPUS_FRAME_SAMPLES * ch;
-                while pcm_buf.len() >= frame_floats {
-                    let pkt = enc.encode_float(&pcm_buf[..frame_floats]).map_err(|e| ExportError::Encode(format!("opus encode: {e}")))?;
-                    let pts_ns = (audio_samples_written * 1_000_000_000 / u64::from(OPUS_RATE)) as i64;
-                    writer.write_frame(1, pts_ns, true, &pkt, None).map_err(|e| ExportError::Encode(format!("webm write audio: {e}")))?;
-                    pcm_buf.drain(..frame_floats);
-                    audio_samples_written += OPUS_FRAME_SAMPLES as u64;
+            if let (Some(a), Some(enc)) = (audio_out.as_mut(), opus.as_mut()) {
+                let target_samples = (u128::from(pts_ns.max(0) as u64) * u128::from(OPUS_RATE) / 1_000_000_000) as u64;
+                loop {
+                    if cancelled() {
+                        return Err(ExportError::Cancelled);
+                    }
+                    let frame_floats = OPUS_FRAME_SAMPLES * ch;
+                    while pcm_buf.len() >= frame_floats {
+                        let audio_pts_ns = (audio_samples_written * 1_000_000_000 / u64::from(OPUS_RATE)) as i64;
+                        if audio_pts_ns > pts_ns {
+                            break;
+                        }
+                        let pkt = enc.encode_float(&pcm_buf[..frame_floats]).map_err(|e| ExportError::Encode(format!("opus encode: {e}")))?;
+                        writer.write_frame(1, audio_pts_ns, true, &pkt, None).map_err(|e| ExportError::Encode(format!("webm write audio: {e}")))?;
+                        pcm_buf.drain(..frame_floats);
+                        audio_samples_written += OPUS_FRAME_SAMPLES as u64;
+                    }
+                    let pulled_so_far = audio_samples_written + (pcm_buf.len() / ch) as u64;
+                    let chunk = target_samples.saturating_sub(pulled_so_far).min(a.remaining()).min((OPUS_FRAME_SAMPLES * 4) as u64);
+                    if chunk == 0 {
+                        break;
+                    }
+                    let Some(planar) = a.pull(a.out.saturating_add(chunk as i64), sources) else {
+                        break;
+                    };
+                    pcm_buf.extend_from_slice(&interleave(&planar));
                 }
             }
+            writer.write_frame(0, pts_ns, true, &data, None).map_err(|e| ExportError::Encode(format!("webm write video: {e}")))?;
         }
 
         done += (end - idx) as u64;
@@ -161,8 +181,19 @@ pub(crate) fn export_webm_vp8(job: WebmJob<'_>) -> Result<(u64, u64)> {
                 audio_samples_written += OPUS_FRAME_SAMPLES as u64;
             }
         }
+        let pre_skip_floats = usize::from(enc.pre_skip()) * ch;
+        if pre_skip_floats > 0 {
+            pcm_buf.resize(pcm_buf.len() + pre_skip_floats, 0.0);
+        }
+        let frame_floats = OPUS_FRAME_SAMPLES * ch;
+        while pcm_buf.len() >= frame_floats {
+            let pkt = enc.encode_float(&pcm_buf[..frame_floats]).map_err(|e| ExportError::Encode(format!("opus encode: {e}")))?;
+            let pts_ns = (audio_samples_written * 1_000_000_000 / u64::from(OPUS_RATE)) as i64;
+            writer.write_frame(1, pts_ns, true, &pkt, None).map_err(|e| ExportError::Encode(format!("webm write audio: {e}")))?;
+            pcm_buf.drain(..frame_floats);
+            audio_samples_written += OPUS_FRAME_SAMPLES as u64;
+        }
         if !pcm_buf.is_empty() {
-            let frame_floats = OPUS_FRAME_SAMPLES * ch;
             pcm_buf.resize(frame_floats, 0.0);
             let pkt = enc.encode_float(&pcm_buf[..frame_floats]).map_err(|e| ExportError::Encode(format!("opus flush: {e}")))?;
             let pts_ns = (audio_samples_written * 1_000_000_000 / u64::from(OPUS_RATE)) as i64;
