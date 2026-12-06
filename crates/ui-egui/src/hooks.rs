@@ -11,8 +11,15 @@ pub trait AudioOut {
     fn channels(&self) -> usize {
         2
     }
-    /// Frames played since `start` (the playback master clock), if the device reports it.
+    /// Frames played since `start` (the playback master clock), if the device reports it. The
+    /// reading should run on between device callbacks rather than step once per buffer: the
+    /// playhead takes its frame from it, and a clock that moves 100 times a second cannot show a
+    /// 119.88 fps sequence (#5421).
     fn played_frames(&self) -> Option<u64>;
+    /// Playback position in device frames, including a fraction when the platform clock has one.
+    fn playback_position_frames(&self) -> Option<f64> {
+        self.played_frames().map(|frames| frames as f64)
+    }
     /// Called every frame while playing, before `played_frames`: restart a stream the device
     /// dropped (a driver error, an unplugged device), keeping the clock and `fill`. A stream that
     /// cannot be restarted reports `played_frames() == None`.
