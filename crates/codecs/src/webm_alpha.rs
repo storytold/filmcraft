@@ -58,7 +58,13 @@ impl AlphaLayer {
     }
 
     fn read(&self, i: usize) -> Option<Vec<u8>> {
-        self.file.read_sample_addition(&self.src, self.track, i).ok().flatten()
+        match self.file.read_sample_addition(&self.src, self.track, i) {
+            Ok(data) => data,
+            Err(e) => {
+                log::debug!("alpha addition read for sample {i} failed: {e:?}");
+                None
+            }
+        }
     }
 }
 

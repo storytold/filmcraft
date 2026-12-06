@@ -131,8 +131,13 @@ impl OggSource {
             d.reset();
             let from = timing.starts.partition_point(|&x| x <= timing.starts[i].saturating_sub(OPUS_PRE_ROLL as i64)).saturating_sub(1);
             for j in from..i {
-                if let Ok(prev) = read(j) {
-                    let _ = d.decode(&prev, 0);
+                match read(j) {
+                    Ok(prev) => {
+                        if let Err(e) = d.decode(&prev, 0) {
+                            log::debug!("audio priming packet {j} failed: {e:?}");
+                        }
+                    }
+                    Err(e) => log::debug!("audio priming packet {j} unreadable: {e:?}"),
                 }
             }
         }
