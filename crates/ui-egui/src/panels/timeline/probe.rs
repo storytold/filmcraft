@@ -40,6 +40,9 @@ fn edge_name(edge: ClipEdge) -> &'static str {
 /// Before the first shown pass, and off the shown parts and rows, it answers `none`.
 pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> Value {
     let none = json!({"hit": "none"});
+    if !app.tl.lays_out(app.session.state.active_sequence) {
+        return none;
+    }
     let (Some(axis), Some(zones), Some(seq)) = (app.tl.axis.as_ref(), app.tl.zones.as_ref(), app.session.active_sequence()) else { return none };
     let winner = press_winner_at(ctx, pos).and_then(|(_, part)| part);
     // The protocol has no marker kind: as production's probe, it answers the ruler's part under a marker flag that
@@ -132,6 +135,9 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
 
 /// Screen point of a clip (centre, or its in/out edge).
 pub(crate) fn locate(app: &FilmcraftApp, clip: u64, edge: Option<&str>) -> Option<(f32, f32)> {
+    if !app.tl.lays_out(app.session.state.active_sequence) {
+        return None;
+    }
     let axis = app.tl.axis.as_ref()?;
     // 2 points inside the edge, as production answered
     let inset = 2.0;
