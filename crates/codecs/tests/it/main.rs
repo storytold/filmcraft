@@ -2,6 +2,7 @@ mod aac_channels_oracle;
 mod ac3_mp4_layout;
 mod adts_file;
 mod common;
+mod dnx_hqx_mxf;
 mod draft_decoders;
 mod eac3_oracle;
 mod frame_color_oracle;
