@@ -228,6 +228,11 @@ struct Owner {
     name: String,
     bin: Option<u64>,
     new_sequence: bool,
+    /// The sequence the form edits (`sequence.settings` edits the active one): none for a new sequence.
+    sequence: Option<u64>,
+    /// Drop-frame or non-drop-frame timecode as last chosen in this form, which a switch to Frames or Feet keeps;
+    /// `None` until a timecode format is chosen.
+    timecode: Option<bool>,
 }
 impl FormOwner for Owner {
     fn edited(&mut self, _app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
@@ -235,12 +240,36 @@ impl FormOwner for Owner {
             let r = parse_rate(form.fields().text("timebase").unwrap_or(""), self.cur.frame_rate);
             if matches!(form.fields().text("videoDisplay"), Some("df" | "ndf" | "tc")) {
                 form.set_field("videoDisplay", if r.supports_drop_frame() { "df" } else { "tc" }.to_string().into());
+                // the format the new timebase starts on is not a choice of the user's
+                self.timecode = None;
+            }
+        }
+        if keys.iter().any(|k| k == "videoDisplay") {
+            match form.fields().text("videoDisplay") {
+                Some("df") => self.timecode = Some(true),
+                Some("ndf") => self.timecode = Some(false),
+                _ => {}
             }
         }
     }
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        // The form compares its fields with the sequence it opened for; another one made active meanwhile would take
+        // the difference.
+        if !self.new_sequence && app.session.state.active_sequence.map(|s| s.0) != self.sequence {
+            return Accepted::Refused(tlf!(
+                "These are the settings of “{name}”, which is no longer the active sequence. Cancel and open Sequence Settings again.",
+                name = self.name
+            ));
+        }
         let fields = &result.fields;
-        let d = SettingsValues::from_fields(fields, &self.cur, self.bin);
+        let mut d = SettingsValues::from_fields(fields, &self.cur, self.bin);
+        // Frames or Feet with a timecode format chosen first in this form: that choice is kept with them.
+        if d.preserve_drop_frame
+            && let Some(df) = self.timecode
+        {
+            d.drop_frame = df;
+            d.preserve_drop_frame = false;
+        }
         let result = if self.new_sequence {
             let (p, rest) = new_sequence_params(&d);
             // the settings `file.newSequence` has no parameter for go on the new sequence in the
@@ -405,7 +434,8 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             .values(Bind::bound(fields))
     });
     // The menu route answers for the opener; a refused open leaves nothing to show.
-    let _ = command_forms::open(app, ctx, form, Box::new(Owner { cur, name, bin, new_sequence }));
+    let sequence = if new_sequence { None } else { app.session.state.active_sequence.map(|s| s.0) };
+    let _ = command_forms::open(app, ctx, form, Box::new(Owner { cur, name, bin, new_sequence, sequence, timecode: None }));
 }
 
 /// Open settings for the active sequence.
