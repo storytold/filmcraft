@@ -859,13 +859,7 @@ pub fn link_unlinks(s: &Session, clips: &[ClipId]) -> bool {
 }
 
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
-'/// Whether `clip.link` on `clips` unlinks: any of them is linked.
-pub fn link_unlinks(s: &Session, clips: &[ClipId]) -> bool {
-    let Some(seq) = s.active_sequence() else { return false };
-    clips.iter().any(|c| seq.find_item(*c).is_some_and(|(_, item)| item.link.is_some()))
-}
-
-'pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
+pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let mut out = Vec::new();
     for c in clips {
         if !out.contains(c) {
