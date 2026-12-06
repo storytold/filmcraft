@@ -829,3 +829,56 @@ fn keyframe_menu_clear_deletes_only_the_clicked_keyframe_of_a_selection() {
     assert_eq!((scale.len(), position), (1, 1), "2 of 3 keyframes remain: {scale:?}");
     assert!(!scale.contains(&time), "the right-clicked Scale keyframe is the one deleted");
 }
+
+#[test]
+fn motion_path_drag_linear_and_spatial_bezier() {
+    let (mut d, clip) = Driver::demo();
+    // Place two Position keyframes across the clip so the Program monitor draws the motion path.
+    d.seek(0.5);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "position", "value": [320.0, 540.0], "keyframe": true}));
+    d.seek(2.5);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "position", "value": [1600.0, 540.0], "keyframe": true}));
+    d.seek(1.5);
+    d.frames(4);
+
+    let keys = d.parameter(&clip, "motion", "position").keyframes;
+    assert_eq!(keys.len(), 2);
+    let kf0_id = format!("program.motionPath.{}.keyframe.{}", clip.id, keys[0].time.0);
+    let kf0_rect = d.rect(&kf0_id);
+
+    // 1. Drag the first keyframe square on the Program monitor → moves Position in 1 undo step.
+    let undo0 = d.harness.state().session.history.undo.len();
+    let x0 = kf0_rect[0] + kf0_rect[2] * 0.5;
+    let y0 = kf0_rect[1] + kf0_rect[3] * 0.5;
+    d.ok("ui.drag", json!({"from": {"x": x0, "y": y0}, "to": {"x": x0 + 25.0, "y": y0 - 20.0}, "steps": 6}));
+    d.frames(3);
+    let moved = d.parameter(&clip, "motion", "position").keyframes[0].value.as_vec2().unwrap();
+    assert!(moved.x > 330.0 && moved.y < 530.0, "dragging keyframe square moved position: {moved:?}");
+    assert_eq!(d.harness.state().session.history.undo.len(), undo0 + 1, "drag is 1 undo step");
+
+    // 2. Right-click the keyframe square → switch to Spatial Bezier, exposing its .out handle.
+    d.right_click(&kf0_id);
+    d.click("program.motionPath.menu.bezier");
+    d.frames(3);
+    let kf0_after_bez = d.parameter(&clip, "motion", "position").keyframes[0].clone();
+    assert_eq!(kf0_after_bez.spatial, filmcraft_project::SpatialInterpolation::Bezier);
+    let out_id = format!("{kf0_id}.out");
+    let out_rect = d.rect(&out_id);
+
+    // 3. Drag the amber Spatial Bezier handle upward → bends the midpoint position off the straight line.
+    let mid_before = d.parameter(&clip, "motion", "position").vec2_at(Tick((keys[0].time.0 + keys[1].time.0) / 2));
+    let hx = out_rect[0] + out_rect[2] * 0.5;
+    let hy = out_rect[1] + out_rect[3] * 0.5;
+    d.ok("ui.drag", json!({"from": {"x": hx, "y": hy}, "to": {"x": hx, "y": hy - 40.0}, "steps": 6}));
+    d.frames(3);
+    let mid_after = d.parameter(&clip, "motion", "position").vec2_at(Tick((keys[0].time.0 + keys[1].time.0) / 2));
+    assert!(mid_after.y < mid_before.y - 10.0, "dragging spatial handle curved path upward: {mid_before:?} -> {mid_after:?}");
+
+    // 4. Switch back to Spatial: Linear → straightens the segment again.
+    d.right_click(&kf0_id);
+    d.click("program.motionPath.menu.linear");
+    d.frames(3);
+    let kf0_lin = d.parameter(&clip, "motion", "position").keyframes[0].clone();
+    assert_eq!(kf0_lin.spatial, filmcraft_project::SpatialInterpolation::Linear);
+    assert!(d.find(&out_id).is_none(), "Linear hides spatial Bezier handle");
+}

@@ -87,13 +87,11 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
                 .keyframes
                 .iter()
                 .map(|k| {
-                    Ok(film::Keyframe {
-                        time: Tick(k.time.0),
-                        value: from_value(&k.value)?,
-                        interp: from_interp(k.interp),
-                        out_influence: k.out_influence,
-                        in_influence: k.in_influence,
-                    })
+                    let mut kf = film::Keyframe::new(Tick(k.time.0), from_value(&k.value)?);
+                    kf.interp = from_interp(k.interp);
+                    kf.out_influence = k.out_influence;
+                    kf.in_influence = k.in_influence;
+                    Ok(kf)
                 })
                 .collect::<Result<Vec<_>, serde_json::Error>>()?;
             Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes }))
