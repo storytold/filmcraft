@@ -57,6 +57,7 @@ pub struct Front<A: Accel> {
     refs: [VASurfaceID; NUM_REFS],
     /// The last decoded frame's surface per slot (for show_existing_frame and DPB management).
     slot_surfaces: [Option<usize>; NUM_REFS],
+    slot_is_key: [bool; NUM_REFS],
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -155,7 +156,7 @@ impl<A: Accel> Front<A> {
     /// A front end for samples whose sequence header declares `profile`, `size` and `bits`,
     /// decoding into `accel`'s surfaces.
     pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, _parameter_sets: &[Vec<u8>]) -> Result<Self> {
-        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; NUM_REFS], slot_surfaces: [None; NUM_REFS] })
+        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; NUM_REFS], slot_surfaces: [None; NUM_REFS], slot_is_key: [false; NUM_REFS] })
     }
 
     pub fn accel(&self) -> &A {
@@ -187,6 +188,11 @@ impl<A: Accel> Front<A> {
             };
             let frame = self.accel.read(surface).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
+            if self.slot_is_key[slot] {
+                self.refs = [self.refs[slot]; NUM_REFS];
+                self.slot_surfaces = [Some(surface); NUM_REFS];
+                self.slot_is_key = [true; NUM_REFS];
+            }
             return Ok(frames);
         }
 
@@ -255,6 +261,7 @@ impl<A: Accel> Front<A> {
             if frame_info.refresh_frame_flags & (1 << slot) != 0 {
                 self.refs[slot] = self.accel.surfaces()[target];
                 self.slot_surfaces[slot] = Some(target);
+                self.slot_is_key[slot] = frame_info.frame_type == 0;
             }
         }
 
@@ -276,6 +283,7 @@ impl<A: Accel> Front<A> {
     pub fn reset(&mut self) {
         self.refs = [ffi::VA_INVALID_SURFACE; NUM_REFS];
         self.slot_surfaces = [None; NUM_REFS];
+        self.slot_is_key = [false; NUM_REFS];
     }
 
     /// Find a surface index not currently used by any reference slot.
