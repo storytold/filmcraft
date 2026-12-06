@@ -190,6 +190,11 @@ pub struct Playback {
     stopping_by_itself: Option<u64>,
     /// The frame of the stop a live switching pass is held open at (`panels::multicam::on_stop`).
     held_since: Option<u64>,
+    /// Where a stop by itself rests on the end of its range rather than on the last frame played (a
+    /// postroll's end): a pass held there cuts on the frame before, and ends here.
+    pub(crate) stop_end: Option<Tick>,
+    /// The end a held live switching pass ends at, when it is not the time it is held at.
+    pub(crate) held_end: Option<Tick>,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar

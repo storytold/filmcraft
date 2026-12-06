@@ -221,7 +221,8 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     d.frames(1);
     let a = d.app();
     assert!(a.playback.playing && a.session.mcrec.active(), "still recording when 4 is pressed");
-    a.playback.stop_at = Some(a.session.playhead());
+    let stop = a.session.playhead();
+    a.playback.stop_at = Some(stop);
     d.until("key answered", |_| reply.try_recv().is_ok());
     d.frames(4);
     assert!(!d.app().playback.playing, "playback stopped by itself");
@@ -230,6 +231,10 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     assert_eq!(labels.len(), 1, "one undo step per pass: {labels:?}");
     let v = d.angles(false);
     assert_eq!(v.get(..3), Some(&[0, 1, 3][..]), "camera 2, then camera 4 at the stop: {v:?}");
+    // The stop point is the end of the range played (as a postroll's end is): the late key cuts the last frame
+    // played, and the first frame past the range keeps its camera.
+    let late = d.app().session.active_sequence().unwrap().video_tracks[0].items.get(2).cloned().unwrap();
+    assert!(late.start < stop && late.end() <= stop, "camera 4 covers the last frame before the stop at {stop:?}: {:?}..{:?}", late.start, late.end());
     d.exec("edit.undo", json!({}));
     assert_eq!(d.angles(false), [0], "one undo takes the whole pass back");
 }

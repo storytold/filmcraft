@@ -446,9 +446,16 @@ pub fn on_stop(app: &mut FilmcraftApp) {
     if let Some(frame) = app.playback.stopping_by_itself
         && !app.session.mcrec.held()
     {
-        let t = app.session.playhead();
+        // A stop resting on the end of its range (a postroll's) holds the pass on the last frame played, so a late
+        // camera key cuts that frame rather than the first one past the range; the pass still ends at the range's end.
+        let end = app.playback.stop_end;
+        let t = match end {
+            Some(end) => (end - app.session.sequence_rate().frame_duration()).max(Tick::ZERO),
+            None => app.session.playhead(),
+        };
         if app.session.execute("multicam.recordStop", json!({"time": t.0, "hold": true})).is_ok() {
             app.playback.held_since = Some(frame);
+            app.playback.held_end = end;
             return;
         }
     }
@@ -481,8 +488,13 @@ pub fn end_held_pass(app: &mut FilmcraftApp) {
 
 fn end_pass(app: &mut FilmcraftApp) {
     app.playback.held_since = None;
-    // a held pass ends at the time it was held at
-    let params = if app.session.mcrec.held() { json!({}) } else { json!({"time": app.session.playhead().0}) };
+    let held_end = app.playback.held_end.take();
+    // a held pass ends at the time it was held at, or at the end of the range it was held in
+    let params = match held_end {
+        _ if !app.session.mcrec.held() => json!({"time": app.session.playhead().0}),
+        Some(end) => json!({"time": end.0}),
+        None => json!({}),
+    };
     match app.session.execute("multicam.recordStop", params) {
         Ok(v) if v["cuts"].as_u64().unwrap_or(0) > 0 => app.ui.status = tlf!("Recorded {n} multi-camera cut(s)", n = v["cuts"]),
         Ok(_) => {}
