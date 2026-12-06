@@ -22,7 +22,7 @@ struct Fixture {
     pickup: u64,
     /// "Slate" (comment "fix sync", #123456) on the bars media.
     slate: u64,
-    /// "Clip note" on the bars clip in sequence B.
+    /// "Clip note" (a web link marker) on the bars clip in sequence B.
     clip_note: u64,
 }
 
@@ -64,7 +64,7 @@ fn fixture(s: &mut Session) -> Fixture {
                 duration: Tick::ZERO,
                 name: "Clip note".into(),
                 comment: String::new(),
-                kind: Default::default(),
+                kind: filmcraft_project::MarkerKind::WebLink,
                 color: filmcraft_project::Label::Blue,
             });
             Ok(id.0)
@@ -104,6 +104,11 @@ fn check(s: &mut Session, f: &Fixture) {
     assert_eq!(ids(&found(s, json!({"color": "red"}))), BTreeSet::from([f.fix_colour, f.pickup]), "one colour, both sequences");
     assert_eq!(ids(&found(s, json!({"color": "#123456"}))), BTreeSet::from([f.slate]), "a custom colour matches exactly");
     assert_eq!(ids(&found(s, json!({"text": "fix", "color": "Red", "in": "comment"}))), BTreeSet::from([f.pickup]), "every filter applies");
+    assert_eq!(ids(&found(s, json!({"kind": "webLink"}))), BTreeSet::from([f.clip_note]), "one kind");
+    // a result's kind is the filter's spelling: passed back, it finds that marker again
+    for h in &all {
+        assert!(ids(&found(s, json!({"kind": h["kind"]}))).contains(&h["marker"].as_u64().unwrap()), "{h}");
+    }
     assert!(s.execute("markers.find", json!({"in": "author"})).is_err());
     assert!(s.execute("markers.find", json!({"color": "no such colour"})).is_err());
 
