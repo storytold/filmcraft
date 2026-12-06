@@ -8,14 +8,14 @@ impl FilmcraftApp {
         panels::project::view_of(self, panels::project::shown_inst(self)).bin
     }
 
-    pub fn file_dialog(&mut self, ctx: Option<&egui::Context>, id: &str, params: &Value) -> Result<Value, String> {
+    pub fn file_dialog(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         match id {
             "file.import" => {
                 let exts: Vec<&str> = filmcraft_media::VIDEO_EXTENSIONS
                     .iter()
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "prfpset"])
+                    .chain(&["srt", "vtt", "scc", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "prfpset", "fcproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
@@ -57,7 +57,6 @@ impl FilmcraftApp {
                 let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
                 self.pick(FileDialog::SaveProject { name: suggested }, move |app, paths| {
                     let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                    app.sync_timeline_view();
                     let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
                     match &r {
                         Ok(_) => crate::menus::saved_status(app, cmd, &path),
@@ -66,19 +65,13 @@ impl FilmcraftApp {
                     r
                 })
             }
-            "file.open" => {
-                let ctx = ctx.cloned();
-                self.pick(FileDialog::OpenProject, move |app, paths| {
-                    let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                    if let Some(ctx) = &ctx {
-                        crate::panels::timeline::flush_pending_zoombar_view_change_before_document_replacement(app, ctx);
-                    }
-                    if let Some(asked) = crate::panels::clip_dialogs::ask_before_open(app, &path) {
-                        return asked;
-                    }
-                    app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string())
-                })
-            }
+            "file.open" => self.pick(FileDialog::OpenProject, |app, paths| {
+                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
+                if let Some(asked) = crate::panels::clip_dialogs::ask_before_open(app, &path) {
+                    return asked;
+                }
+                app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string())
+            }),
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
                 self.pick(FileDialog::open_files(&exts), |app, paths| {
