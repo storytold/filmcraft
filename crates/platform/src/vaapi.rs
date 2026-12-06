@@ -25,6 +25,8 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 pub use linux::VaDecoder;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::stream_info;
 
 use filmcraft_frame::VideoFrame;
 
@@ -220,7 +222,7 @@ mod linux {
                 Front::Hevc(f) => f.decode(sample, pts),
                 Front::Vp8 { front, session } => {
                     let frame = front.decode_frame(session, sample).map_err(CodecError::Decode)?;
-                    Ok(frame.into_iter().map(|frame| DecodedFrame { frame, pts }).collect())
+                    Ok(frame.into_iter().map(|frame| DecodedFrame { frame, pts, draft: false }).collect())
                 }
             }
         }

@@ -663,32 +663,24 @@ impl Accel for Session {
     ) -> Result<(), String> {
         let surface = *self.surfaces.get(target).ok_or("target surface out of range")?;
         let mut buffers = vec![
-            self.create_buffer(ffi::VAPictureParameterBufferType, std::slice::from_ref(pic))?,
-            self.create_buffer(ffi::VAIQMatrixBufferType, std::slice::from_ref(iq))?,
-            self.create_buffer(ffi::VAProbabilityBufferType, std::slice::from_ref(prob))?,
-            self.create_buffer(ffi::VASliceParameterBufferType, std::slice::from_ref(slice))?,
-            self.create_buffer(ffi::VASliceDataBufferType, data)?,
+            self.value_buffer(ffi::VAPictureParameterBufferType, pic)?,
+            self.value_buffer(ffi::VAIQMatrixBufferType, iq)?,
+            self.value_buffer(ffi::VAProbabilityBufferType, prob)?,
+            self.value_buffer(ffi::VASliceParameterBufferType, slice)?,
+            self.buffer(ffi::VASliceDataBufferType, data.as_ptr().cast(), data.len())?,
         ];
-        // SAFETY: `self.display`, `self.context`, and `surface` are live VA handles owned by `self`,
-        // and `buffers` holds valid VA buffer ids created above.
-        let r = unsafe {
-            let status = (self.api.begin_picture)(self.display, self.context, surface);
-            if status != ffi::VA_STATUS_SUCCESS {
-                Err(format!("vaBeginPicture failed ({status})"))
-            } else {
-                let render = (self.api.render_picture)(self.display, self.context, buffers.as_mut_ptr(), buffers.len() as c_int);
-                let end = (self.api.end_picture)(self.display, self.context);
-                if render != ffi::VA_STATUS_SUCCESS {
-                    Err(format!("vaRenderPicture failed ({render})"))
-                } else if end != ffi::VA_STATUS_SUCCESS {
-                    Err(format!("vaEndPicture failed ({end})"))
-                } else {
-                    Ok(())
-                }
-            }
-        };
+        let api = self.display.api;
+        // SAFETY: `surface` is one of this context's render targets.
+        let st = unsafe { (api.begin_picture)(self.display.dpy, self.context, surface) };
+        let r = self.display.check(st, "vaBeginPicture").and_then(|()| {
+            let rendered = self.render(&mut buffers);
+            // SAFETY: `vaBeginPicture` succeeded above.
+            let end = self.display.check(unsafe { (api.end_picture)(self.display.dpy, self.context) }, "vaEndPicture");
+            rendered.and(end)
+        });
         for id in buffers {
-            self.destroy_buffer(id);
+            // SAFETY: each id is a buffer made above on this display, destroyed once after vaEndPicture.
+            unsafe { (api.destroy_buffer)(self.display.dpy, id) };
         }
         r
     }
