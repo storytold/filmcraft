@@ -2494,7 +2494,7 @@ fn build() -> Vec<CommandSpec> {
                         // set_speed_group uses for sync-locked tracks
                         let from = unlocked.iter().filter_map(|c| q.find_item(*c)).map(|(_, i)| i.end()).min();
                         let before = lens(q);
-                        edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        edit::set_speed_group_in(q, &unlocked, &sel, speed, reverse, ripple, ctx)?;
                         if ripple
                             && st.ripple_sequence_markers
                             && let Some(from) = from

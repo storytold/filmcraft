@@ -426,3 +426,79 @@ fn slow_down_with_ripple_leaves_a_sync_locked_clip_across_the_old_end() {
         assert_eq!((range(&s, v2[0]).0, range(&s, v2[1]).0), (f(90), f(148)), "sound picked: {pick_sound}");
     }
 }
+
+/// Clips with no links, each on its own track as `(track, first frame, end frame)`, in a sequence
+/// with two video tracks and one audio track, all sync-locked. Returns the clips in the order given.
+fn unlinked_clips(s: &mut Session, clips: &[(&str, i64, i64)]) -> Vec<ClipId> {
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Speed", "video": 2, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let ids = |s: &Session| -> Vec<ClipId> { s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id)).collect() };
+    let mut placed = Vec::new();
+    for (track, a, b) in clips {
+        let before = ids(s);
+        let mut p = json!({"item": item.0, "frame": a, "track": track, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(b - a).0});
+        if track.starts_with('V') {
+            p["audio"] = json!(false);
+        }
+        s.execute("timeline.place", p).unwrap();
+        placed.push(ids(s).into_iter().find(|i| !before.contains(i)).unwrap());
+    }
+    let q = s.active_sequence().unwrap();
+    assert!(q.all_tracks().all(|t| t.sync_lock), "every track has Sync Lock on");
+    assert!(q.all_tracks().flat_map(|t| t.items.iter()).all(|i| i.link.is_none()), "no clip is linked");
+    placed
+}
+
+/// Two selected clips with no link between them change in separate groups. Each sat in the
+/// stretch the other's speed-up closes, so the edit refused with a sync-lock conflict, whichever
+/// clip came first. Both clips change in the same command, so nothing is in the way.
+#[test]
+fn speed_up_with_ripple_on_two_selected_clips_without_a_link_goes_ahead() {
+    let cases = [("both 0–100", (0, 100), (0, 100), (50, 50)), ("V1 0–100, A1 20–70", (0, 100), (20, 70), (50, 45))];
+    for (name, v1, a1, (v1_end, a1_end)) in cases {
+        for reversed in [false, true] {
+            let mut s = Session::default();
+            let c = unlinked_clips(&mut s, &[("V1", v1.0, v1.1), ("A1", a1.0, a1.1)]);
+            let rate = s.sequence_rate();
+            let f = |n: i64| rate.tick_of(n);
+            let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+            s.execute("clip.speedDuration", json!({"clips": order, "speed": 200, "ripple": true})).unwrap();
+            s.active_sequence().unwrap().check().unwrap();
+            let label = format!("{name}, reversed: {reversed}");
+            assert_eq!((range(&s, c[0]), range(&s, c[1])), ((f(v1.0), f(v1_end)), (f(a1.0), f(a1_end))), "{label}");
+        }
+    }
+}
+
+/// An unselected clip in the closing stretch on a sync-locked track still refuses the edit when
+/// two selected clips change speed, whichever comes first.
+#[test]
+fn speed_up_with_ripple_on_two_selected_clips_is_refused_when_an_unselected_clip_is_in_the_way() {
+    for reversed in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips(&mut s, &[("V1", 0, 100), ("A1", 0, 100), ("V2", 60, 90)]);
+        let before = s.project.clone();
+        let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+        let e = s.execute("clip.speedDuration", json!({"clips": order, "speed": 200, "ripple": true})).unwrap_err();
+        assert!(e.to_string().contains("would break sync: V2 is sync-locked"), "reversed: {reversed}: {e}");
+        assert_eq!(*s.project, *before, "reversed: {reversed}: a refused edit changes nothing");
+    }
+}
+
+/// A later clip on the track of a selected clip must not move onto or past it while that clip waits
+/// for its own group: with V1 first, the A1 clip at 100–105 moved to 50–55, ahead of the selected
+/// A1 clip at 60–100. The edit refuses with a sync-lock conflict, whichever clip comes first.
+#[test]
+fn speed_up_with_ripple_on_two_selected_clips_is_refused_when_a_later_clip_would_pass_one() {
+    for reversed in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips(&mut s, &[("V1", 0, 100), ("A1", 60, 100), ("A1", 100, 105)]);
+        let before = s.project.clone();
+        let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+        let e = s.execute("clip.speedDuration", json!({"clips": order, "speed": 200, "ripple": true})).unwrap_err();
+        assert!(e.to_string().contains("would break sync"), "reversed: {reversed}: {e}");
+        assert_eq!(*s.project, *before, "reversed: {reversed}: a refused edit changes nothing");
+    }
+}
