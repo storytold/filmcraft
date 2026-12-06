@@ -563,7 +563,7 @@ impl Exporter {
                 let enc = self.opus_encoder.as_ref().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
                 audio_codec_private = enc.opus_head();
                 let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
-                audio_seek_pre_roll_ns = delay_ns as i64;
+                audio_seek_pre_roll_ns = 80_000_000;
                 audio_track.codec_delay_ns = delay_ns;
                 audio_track.audio = Some((48_000.0, a.channels as u64, None));
             }
@@ -677,7 +677,18 @@ impl Exporter {
         let (bytes, extra_files) = match self.mxf.take() {
             Some(m) => m.finish(&self.settings)?,
             None => {
-                if let Some(m) = self.webm.take() {
+                if let Some(mut m) = self.webm.take() {
+                    if !self.opus_pcm_leftover.is_empty() {
+                        let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+                        let frame_floats = 960 * ch;
+                        self.opus_pcm_leftover.resize(frame_floats, 0.0);
+                        let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
+                        let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
+                        let pts_ns = (self.opus_sample_pos * 1_000_000_000 / 48_000) as i64;
+                        m.write_frame(1, pts_ns, true, &encoded, Some(20_000_000)).map_err(|e| ExportError::Io(e.to_string()))?;
+                        self.opus_pcm_leftover.clear();
+                        self.opus_sample_pos += 960;
+                    }
                     let out = m.finish().map_err(|e| ExportError::Io(e.to_string()))?;
                     (out.finish(&self.settings)?, Vec::new())
                 } else {
