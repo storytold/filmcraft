@@ -315,7 +315,9 @@ fn layout_frame(info: &FrameStreamInfo) -> std::result::Result<Layout, String> {
         (true, false) => P010_VIDEO,
         (true, true) => P010_FULL,
     };
-    let color = info.color.unwrap_or(filmcraft_color::ColorInfo::REC709);
+    let color = info.color.unwrap_or_else(|| {
+        if info.codec == FrameCodec::Vp9 && w <= 720 && h <= 576 { filmcraft_color::ColorInfo::REC601_525 } else { filmcraft_color::ColorInfo::REC709 }
+    });
     Ok(Layout { pixel_format, coded: (w, h), crop: (0, 0, w, h), chroma: Chroma::C420, bits: info.bit_depth, color, par: (1, 1) })
 }
 
@@ -417,9 +419,32 @@ fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRet
     }
     match info.codec {
         FrameCodec::Vp9 => {
+            let full_range = u8::from(info.color.is_some_and(|c| c.range == filmcraft_color::Range::Full));
+            let vpcc: [u8; 12] = [
+                1,
+                0,
+                0,
+                0, // version=1, flags=0
+                info.profile,
+                10, // level 1.0
+                ((info.bit_depth as u8) << 4) | (1 << 1) | full_range,
+                2,
+                2,
+                2, // unspecified primaries, transfer, matrix (from bitstream)
+                0,
+                0, // codecInitializationDataSize = 0
+            ];
+            let atom = CFString::from_str("vpcC");
+            let data = CFData::from_bytes(&vpcc);
+            let atoms = CFDictionary::<CFString, CFType>::from_slices(&[&atom], &[data.as_ref()]);
+            // SAFETY: immutable framework constant.
+            let key = unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
+            let extensions = CFDictionary::<CFString, CFType>::from_slices(&[key], &[atoms.as_ref()]);
             let mut out: *const CMFormatDescription = std::ptr::null();
-            // SAFETY: dimensions are nonzero; CoreMedia copies the (absent) extensions dictionary.
-            let status = unsafe { CMVideoFormatDescriptionCreate(None, kCMVideoCodecType_VP9, w as i32, h as i32, None, NonNull::from(&mut out)) };
+            // SAFETY: dimensions are nonzero; CoreMedia copies the extensions dictionary.
+            let status = unsafe {
+                CMVideoFormatDescriptionCreate(None, kCMVideoCodecType_VP9, w as i32, h as i32, Some(extensions.as_opaque()), NonNull::from(&mut out))
+            };
             let fd = NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("bad VP9 format description ({status})"))?;
             // SAFETY: a "Create" function returns the description retained (+1); `CFRetained` takes it over.
             Ok(unsafe { CFRetained::from_raw(fd) })
@@ -503,7 +528,12 @@ pub fn hardware_available(codec: NalCodec) -> bool {
 /// Whether VideoToolbox reports a hardware decoder for a VP9 / AV1 stream at all.
 pub fn hardware_available_frame(codec: FrameCodec) -> bool {
     let t = match codec {
-        FrameCodec::Vp9 => u32::from_be_bytes(*b"vp09"),
+        FrameCodec::Vp9 => {
+            let fourcc = u32::from_be_bytes(*b"vp09");
+            // SAFETY: registers the supplemental VP9 hardware decoder on macOS 11+ if available.
+            unsafe { objc2_video_toolbox::VTRegisterSupplementalVideoDecoderIfAvailable(fourcc) };
+            fourcc
+        }
         FrameCodec::Av1 => u32::from_be_bytes(*b"av01"),
     };
     // SAFETY: a pure query with no pointer arguments.
@@ -601,7 +631,7 @@ impl VtDecoder {
     fn reorder_depth(&self) -> usize {
         match &self.info {
             StreamInfo::Nal(info) => info.reorder,
-            StreamInfo::Frame(_) => 0,
+            StreamInfo::Frame(_) => 8,
         }
     }
 

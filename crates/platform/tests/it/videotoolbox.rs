@@ -80,7 +80,9 @@ fn mid_stream_failure_continues_in_software() {
     for (name, _) in FIXTURES {
         let Some(path) = named(&ff, name) else { continue };
         let s = read_stream(&path);
-        let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+        let Some(info) = NalStreamInfo::from_entry(&s.entry).unwrap() else {
+            continue;
+        };
         let Ok(_) = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())) else {
             eprintln!("SKIPPED: no VideoToolbox hardware decoder for {name}");
             continue;
