@@ -57,28 +57,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
-
-/// The `format` tag written in every envelope.
-pub const FORMAT_ID: &str = "filmcraft.project";
-
-/// A migration upgrades a whole document from schema `n` to `n + 1`.
-pub type Migration = fn(Value) -> Result<Value, String>;
-
-/// `MIGRATIONS[i]` upgrades schema `i + 1` to `i + 2`. Append one function per schema bump; never
-/// edit a shipped one.
-pub const MIGRATIONS: &[Migration] = &[
-    v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14, v14_to_v15,
-    v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19,
-];
-
-/// The schema version this build writes (and the newest it reads).
-pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32 + 1;
+pub use craft_fcproj_format::{FORMAT_ID, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION};
 
 /// Largest project document accepted from disk. Projects contain references and metadata, not media.
 pub const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Oldest schema this build can still upgrade.
-pub const OLDEST_SCHEMA: u32 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {
@@ -365,109 +347,6 @@ pub fn migrate_with(table: &[Migration], mut doc: Value, from: u32) -> Result<Va
     Ok(doc)
 }
 
-/// v1 → v2: wrap the bare project in the envelope and drop the per-project `version` field.
-fn v1_to_v2(doc: Value) -> Result<Value, String> {
-    let Value::Object(mut project) = doc else { return Err("expected a JSON object".into()) };
-    project.remove("version");
-    Ok(serde_json::json!({
-        "format": FORMAT_ID,
-        "schema_version": 2,
-        "generator": "FilmCraft (schema v1)",
-        "project": Value::Object(project),
-    }))
-}
-
-/// v2 → v3: graphic clips added; existing data needs no change.
-fn v2_to_v3(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v3 → v4: Essential Sound fields added; existing data needs no change.
-fn v3_to_v4(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v4 → v5: colour-management fields added; existing data needs no change.
-fn v4_to_v5(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v5 → v6: media identity and ingest settings added; existing data needs no change.
-fn v5_to_v6(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v6 → v7: effect masks (Bézier mask paths as keyframable parameters); existing data needs no change.
-fn v6_to_v7(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v7 → v8: multi-camera source sequences / clips and merged clips added; existing data needs no
-/// change.
-fn v7_to_v8(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v8 → v9: per-media-item transcripts (`project.transcripts`) added; existing data needs no change.
-fn v8_to_v9(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v9 → v10: clip time interpolation, Hold Filters, Field Options and audio source channels; the
-/// Modify ▸ Audio Channels map; subclips' Restrict Trims flag. Existing data needs no change.
-fn v9_to_v10(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v10 → v11: search bins (`project.search_bins`), Flash Cue markers, Project Settings safe areas,
-/// capture format and scratch disks. Existing data needs no change.
-fn v10_to_v11(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v11 → v12: graphics templates, rolls / crawls, responsive design and per-character text styles
-/// on graphic clips, and source graphics. Existing data needs no change.
-fn v11_to_v12(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v12 → v13: container audio streams and per-clip stream selection. `MediaInfo` reads the old
-/// `audio` field as stream zero; `TrackItem::audio_stream` defaults to zero.
-fn v12_to_v13(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v13 → v14: narrations (Text to Speech). Existing data needs no change.
-fn v13_to_v14(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v14 → v15: project notes. Existing data needs no change.
-fn v14_to_v15(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v15 → v16: existing colors remain presets; authors and the named custom palette default empty.
-fn v15_to_v16(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v16 → v17: marker URLs default empty. Older builds must not silently drop saved URLs.
-fn v16_to_v17(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v17 → v18: camera raw Source Settings; absent settings use the footage defaults.
-fn v17_to_v18(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v18 → v19: Script items with linked takes, marks and independently positioned thumbnails.
-/// Fields absent from earlier Script builds use their model defaults when decoded.
-fn v18_to_v19(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +354,23 @@ mod tests {
     #[test]
     fn schema_version_matches_table() {
         assert_eq!(SCHEMA_VERSION, 19);
+        assert_eq!(MIGRATIONS.len() as u32 + 1, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn v18_and_v19_documents_are_supported() {
+        let project = Project::new("Schema compatibility");
+        for version in [18, 19] {
+            let document = serde_json::json!({
+                "format": FORMAT_ID,
+                "schema_version": version,
+                "generator": "test",
+                "project": project,
+            });
+            let loaded = decode(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert_eq!(loaded.schema_version, version);
+            assert_eq!(loaded.project.name, "Schema compatibility");
+        }
     }
 
     #[test]
