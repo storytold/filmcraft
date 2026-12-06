@@ -160,7 +160,6 @@
 	Go to Previous Caption Segment	Přejít na předchozí segment titulků
 	Go to Previous Marker	Přejít na předchozí značku
 	Go to Split	Přejít na rozdělený střih
-	Graphics and Titles	Grafika a titulky
 	Graphics…	Grafika…
 	Green	Zelená
 	Group	Seskupit
@@ -3610,6 +3609,7 @@
 	no Korean font is installed on this system; the interface stays in English	v systému není nainstalováno korejské písmo; rozhraní zůstává v angličtině
 	Animate zoom, scrolling and menus	Animovat přibližování, posouvání a nabídky
 	No matching text.	Žádný odpovídající text.
+	Set Playhead	Nastavit přehrávací hlavu
 	No text graphics in this sequence. Add text with the Type tool.	V této sekvenci nejsou žádné textové grafiky. Přidejte text nástrojem Text.
 	Open a sequence to search its graphics	Pro hledání v grafikách otevřete sekvenci
 	Reset Interface Zoom	Obnovit měřítko rozhraní
@@ -3650,3 +3650,15 @@
 	Toggle Color Grading Section	Přepnout sekci barevných úprav
 	Color Grading Section	Sekce barevných úprav
 	Read Video Scopes	Načíst videoskopy
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 průchod, cíl 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 průchod, cíl 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (konstantní kvantizátor)
+	Quantizer (QP)	Kvantizátor (QP)
+	Multipass	Víceprůchodový
+	Spatial AQ	Prostorová AQ
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Povolit hardwarové dvouprůchodové / víceprůchodové řízení datového toku
+	Enable spatial adaptive quantization	Povolit prostorovou adaptivní kvantizaci
+	Enable lookahead frame analysis	Povolit dopřednou analýzu snímků
