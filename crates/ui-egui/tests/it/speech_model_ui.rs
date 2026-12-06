@@ -83,6 +83,9 @@ fn the_download_dialog_names_the_model_licence_and_can_be_cancelled() {
     assert!(!d.label("speechModel.license.weights").is_empty(), "the weights' licence is shown");
     assert!(!d.label("speechModel.license.files").is_empty(), "the files' licence is shown");
     assert!(!d.label("speechModel.download").is_empty(), "Download and Transcribe is offered");
+    // agents see the open dialog in `ui.inspect`
+    let shown = d.ok("ui.inspect", json!({}))["ui"]["speech_download"].clone();
+    assert_eq!(shown["model"], json!(model.id), "{shown}");
     // a build with downloads (the app's default features, unified into this test when built
     // together) would really download: only a build without them is checked here, offline
     if d.app().session.is_enabled("transcript.downloadModel") {

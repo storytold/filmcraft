@@ -34,7 +34,11 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     }
     // the clips to transcribe are the ones asked for now, not whatever is selected after the
     // download; nothing to transcribe: let the command say so
-    let Some((then_command, then_params)) = filmcraft_engine::transcript::pinned_transcription(&app.session, command, &params) else { return false };
+    let Some((then_command, mut then_params)) = filmcraft_engine::transcript::pinned_transcription(&app.session, command, &params) else { return false };
+    // the model the dialog names, even if Settings changes meanwhile
+    if then_params.get("model").is_none() {
+        then_params["model"] = json!(m.id);
+    }
     app.ui.speech_download =
         Some(SpeechDownload { model: m.id.to_string(), then_command, then_params, epoch: app.session.document_epoch, ..Default::default() });
     true
@@ -96,7 +100,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if d.job.is_some() || stopping {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    let mut keep = true;
+
     let mut start = false;
     let mut cancel = false;
     let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
@@ -138,7 +142,13 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.add_space(8.0);
             if let Some((done, total, ..)) = &progress {
                 let f = if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
-                let bar = ui.add(egui::ProgressBar::new(f).text(format!("{} / {}", crate::panels::settings::mb(*done), crate::panels::settings::mb(*total))));
+                // no total yet: the job is still checking the files already there
+                let text = if *total > 0 {
+                    format!("{} / {}", crate::panels::settings::mb(*done), crate::panels::settings::mb(*total))
+                } else {
+                    tl!("Checking…").to_string()
+                };
+                let bar = ui.add(egui::ProgressBar::new(f).text(text));
                 elems.push(("speechModel.progress".into(), bar.rect, format!("{f:.2}")));
             }
             if d.failed {
@@ -176,7 +186,9 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some(j) = d.job.and_then(|id| app.session.jobs.iter().find(|j| j.id == id)) {
             j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        keep = false;
+        // a Download in the same frame as Escape or Cancel starts nothing
+        app.ui.speech_download = None;
+        return;
     }
     if start {
         d.error.clear();
@@ -193,5 +205,5 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             Err(e) => d.error = e.to_string(),
         }
     }
-    app.ui.speech_download = keep.then_some(d);
+    app.ui.speech_download = Some(d);
 }

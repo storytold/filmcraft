@@ -238,8 +238,11 @@ fn a_transcription_waiting_for_a_download_keeps_its_clips() {
     assert_eq!(p["items"], json!([item.0]), "the selection at the time is named");
     assert_eq!(p["language"], json!("en"), "the other parameters are kept");
     if let Some(o) = other {
+        // run the saved command after the selection moved: only the clip named then is transcribed
         s.state.project_selection = vec![o];
-        assert_eq!(p["items"], json!([item.0]), "a later selection does not move it");
+        s.execute(&cmd, p.clone()).unwrap();
+        assert!(s.project.transcripts.contains_key(&item), "the clip named then is transcribed");
+        assert!(!s.project.transcripts.contains_key(&o), "a later selection does not move it");
     }
     // Transcribe Sequence… names the active sequence's audio clips, as running it now would
     let (cmd, q) = crate::transcript::pinned_transcription(&s, "sequence.transcribe", &json!({})).unwrap();

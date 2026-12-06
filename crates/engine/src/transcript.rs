@@ -576,15 +576,18 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("the previous download of {} is still stopping; try again in a moment", m.name)));
     };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    if filmcraft_speech::models::installed(&dir, m) {
+    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(true);
+    // checking what is there hashes up to 1 GB: here only when the caller waits anyway (agents,
+    // the CLI) or this build can't download; the app's download checks in its job, where the
+    // download skips every file already there
+    if (wait || !cfg!(feature = "speech-download")) && filmcraft_speech::models::installed(&dir, m) {
         return Ok(json!({"model": m.id, "job": null, "installed": true, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}));
     }
     if !cfg!(feature = "speech-download") {
         return Err(bad(cmd, "model downloads are not available in this build (built without the `speech-download` feature)"));
     }
-    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(true);
+    // the total is unknown (0) until the job has counted what is missing
     let job = crate::narration::new_job(s, format!("Downloading {}", m.name));
-    job.progress.total.store(filmcraft_speech::models::missing_bytes(&dir, m), std::sync::atomic::Ordering::Relaxed);
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let target = filmcraft_speech::models::model_dir(&dir, m).to_string_lossy().to_string();
     let job_id = crate::narration::spawn(s, job, wait, "filmcraft-speech-download", move || {
@@ -610,9 +613,10 @@ fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.removeModel";
     let id = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string();
     let m = filmcraft_speech::models::find(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
-    if downloading(m.id) {
+    // reserved like a download, so none can start between this check and the removal
+    let Some(_reserved) = InFlight::start(m.id) else {
         return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
-    }
+    };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     let r = filmcraft_speech::models::remove(&dir, m);
     // even a partial removal changed what is on disk
