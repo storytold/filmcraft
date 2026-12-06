@@ -595,7 +595,8 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if let Some(e) = app.auto.elements.last_mut() {
             e.enabled = Some(available);
         }
-        if available && resp.clicked() {
+        // without the speech model, ask to download it first (G19)
+        if available && resp.clicked() && !crate::panels::speech_model::request(app, "transcript.generate", json!({})) {
             actions.push(("transcript.generate".into(), json!({})));
         } else if !available {
             resp.on_hover_text(note);

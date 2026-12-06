@@ -46,6 +46,7 @@ pub mod sequence_settings;
 pub mod settings;
 pub mod shortcuts_dialog;
 pub mod slip_monitor;
+pub mod speech_model;
 pub mod text;
 pub mod timecode;
 pub mod timeline;
