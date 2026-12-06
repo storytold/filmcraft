@@ -292,6 +292,7 @@ fn captions_never_overlap_with_dense_words() {
             track: 0,
             speaker: if i % 3 == 0 { Some("A".into()) } else { Some("B".into()) },
             confidence: 1.0,
+            para: None,
         })
         .collect();
     let rules = CaptionRules { gap_frames: 1, ..Default::default() };
@@ -325,7 +326,91 @@ fn sw(text: &str, i: usize) -> SeqWord {
         track: 0,
         speaker: None,
         confidence: 1.0,
+        para: None,
     }
+}
+
+#[test]
+fn a_paragraph_break_made_by_hand_wins_over_the_speaker_and_the_pause() {
+    let mut words: Vec<SeqWord> = (0..6).map(|i| sw("w", i * 10)).collect();
+    for (i, w) in words.iter_mut().enumerate() {
+        w.speaker = Some(if i < 3 { "A" } else { "B" }.into());
+    }
+    let gap = Tick(5);
+    // every word is 9 ticks after the one before: each is its own paragraph by the pause
+    assert_eq!(paragraphs(&words, gap).len(), 6);
+    assert_eq!(paragraphs(&words, Tick(100)), [0..3, 3..6], "the speaker change");
+    words[3].para = Some(false);
+    assert_eq!(paragraphs(&words, Tick(100)), vec![0..6], "joined by hand across the speaker change");
+    words[1].para = Some(true);
+    assert_eq!(paragraphs(&words, Tick(100)), [0..1, 1..6], "split by hand inside a speaker's run");
+    words[2].para = Some(false);
+    assert_eq!(paragraphs(&words, gap), [0..1, 1..4, 4..5, 5..6], "the joins hold across the pauses");
+}
+
+#[test]
+fn search_settings_whole_word_and_capitals() {
+    let words: Vec<SeqWord> = ["Mid", "term", "rentals.", "A", "rental", "Term"].iter().enumerate().map(|(i, t)| sw(t, i)).collect();
+    let all = SearchOptions::default();
+    assert_eq!(search_with(&words, "rental", all), [2..3, 4..5]);
+    assert_eq!(search_with(&words, "rental", SearchOptions { whole_word: true, ..all }), vec![4..5]);
+    assert_eq!(search_with(&words, "term", all), [1..2, 5..6]);
+    assert_eq!(search_with(&words, "Term", SearchOptions { match_case: true, ..all }), vec![5..6]);
+    assert_eq!(search_with(&words, "mid term", SearchOptions { match_case: true, ..all }), [], "the capital M");
+    assert_eq!(search_with(&words, "Mid term rent", SearchOptions { match_case: true, ..all }), vec![0..3]);
+}
+
+#[test]
+fn a_replacement_keeps_what_the_match_did_not_cover() {
+    assert_eq!(replaced_text("rentals.", "rentals.", "rental", "lease"), "leases.");
+    assert_eq!(replaced_text("rental", "rental", "rental", "lease"), "lease");
+    assert_eq!(replaced_text("(mid", "term),", "term", "long term"), "(long term),");
+    assert_eq!(replaced_text("\"Um,", "\"Um,", "um", ""), "\",");
+    assert_eq!(replaced_text("Été,", "Été,", "ét", "Hiver"), "Hiveré,");
+}
+
+#[test]
+fn pauses_are_listed_with_the_word_they_follow() {
+    let mut words: Vec<SeqWord> = (0..4).map(|i| sw("w", i)).collect();
+    words[2].start = Tick(50);
+    words[2].end = Tick(60);
+    words[3].start = Tick(60);
+    words[3].end = Tick(70);
+    assert_eq!(pauses(&words, Tick(10)), [Pause { after: 1, start: Tick(2), end: Tick(50) }]);
+    assert!(pauses(&words, Tick(49)).is_empty());
+    assert!(pauses(&words[..1], Tick(0)).is_empty());
+}
+
+/// A word on a lower track that lasts through two words of a higher track: the time between those
+/// two is not a silence, so it is neither listed nor removed. The gap after it still is.
+#[test]
+fn a_word_heard_through_others_leaves_no_pause_under_it() {
+    let r = FrameRate { num: 1, den: 1 };
+    let f = r.frame_duration().0;
+    let mut words: Vec<SeqWord> = (0..4).map(|i| sw("w", i)).collect();
+    for (w, (a, b)) in words.iter_mut().zip([(0, 100), (60, 70), (80, 90), (150, 160)]) {
+        (w.start, w.end) = (Tick(a * f), Tick(b * f));
+    }
+    assert_eq!(pauses(&words, Tick(5 * f)), [Pause { after: 2, start: Tick(100 * f), end: Tick(150 * f) }]);
+    assert_eq!(pause_ranges(&words, Tick(5 * f), Tick::ZERO, r), [(2, TimeRange::from_bounds(Tick(100 * f), Tick(150 * f)))]);
+}
+
+/// Lowercasing can turn one character into two (`İ` into `i̇`): the rest of the word is counted
+/// in the word's own characters, so nothing the match did not cover is dropped.
+#[test]
+fn a_replacement_counts_the_match_in_the_words_own_characters() {
+    let words = [sw("İstanbul", 0)];
+    assert_eq!(search(&words, "i\u{307}s"), vec![0..1]);
+    assert_eq!(replaced_text("İstanbul", "İstanbul", "i\u{307}s", "X"), "Xtanbul");
+    assert_eq!(replaced_text("İstanbul", "İstanbul", "İs", "X"), "Xtanbul");
+}
+
+/// A filler mark is a filler of its own: a configured phrase does not run on into it.
+#[test]
+fn a_filler_phrase_stops_at_a_filler_mark() {
+    let mark = filmcraft_project::transcript::FILLER_MARK;
+    let words: Vec<SeqWord> = ["a", mark, "a", "filler"].iter().enumerate().map(|(i, t)| sw(t, i)).collect();
+    assert_eq!(find_fillers(&words, &["a filler".to_string()]), [1..2, 2..4]);
 }
 
 /// The straightforward search: restart the query at every position.

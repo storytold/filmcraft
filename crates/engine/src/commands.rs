@@ -4632,7 +4632,7 @@ fn copy_selection(s: &mut Session) {
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
-type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
+pub(crate) type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
 
 fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard = clips;
@@ -4643,7 +4643,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
 
 /// Put a Lift or Extract cut on the clipboard; returns how many clips it holds (0 leaves the
 /// clipboard as it was).
-fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
+pub(crate) fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let Some(cut) = cut else { return 0 };
     let copied = cut.0.len();
     set_clipboard(&mut s.state, cut);
@@ -4654,7 +4654,13 @@ fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
 /// `tracks` (the targeted ones) in `range`, cut at its edges and held the way Copy holds them.
 /// Extract also cuts sync-locked tracks only to keep them in sync; that material is not copied.
 /// Reads the sequence before the edit; None when the range has no clips on those tracks.
-fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut edit::EditCtx, with_markers: bool) -> Option<Clipboard> {
+pub(crate) fn cut_range(
+    q: &filmcraft_project::Sequence,
+    tracks: &[TrackId],
+    range: TimeRange,
+    ctx: &mut edit::EditCtx,
+    with_markers: bool,
+) -> Option<Clipboard> {
     let mut links = std::collections::HashMap::new();
     let mut clips = Vec::new();
     for (kind, list) in [(TrackKind::Video, &q.video_tracks), (TrackKind::Audio, &q.audio_tracks)] {
@@ -4681,7 +4687,7 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
 /// and groups of their own, are selected, and the playhead moves to their end.
-fn paste(s: &mut Session, insert: bool) -> Result<Value> {
+pub(crate) fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
     }
