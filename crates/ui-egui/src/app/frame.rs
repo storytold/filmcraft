@@ -77,6 +77,14 @@ impl FilmcraftApp {
         panels::file_dialogs::show_overwrite(self, &ctx);
         updates_ui::show(self, ui);
         if !self.ui.show_status_bar {
+            if (self.tl.track_slider_point_cursor || self.tl.zoombar_point_cursor) && self.tl.zoombar_cursor_lock.is_none() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                craft_ui::runtime::cursor::request(
+                    &ctx,
+                    craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand),
+                    craft_behavior::CursorPriority::Drag,
+                );
+            }
             return;
         }
         // Status / hint bar
@@ -123,6 +131,18 @@ impl FilmcraftApp {
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(text).id_salt("status-text").layout(egui::Layout::left_to_right(egui::Align::Center)));
         let shown = row.add(egui::Label::new(egui::RichText::new(&hint).font(Tokens::ui(11.0)).color(t.text_dim)).selectable(true).truncate());
         self.auto.add("status.text", shown.rect, &hint);
+
+        // Other docked panels can set resize cursors after the Timeline has drawn its edge
+        // circles. Reassert the slider cursor after the whole app layout so Windows receives the
+        // intended cursor for the actual pointer position, including when it is over a circle.
+        if (self.tl.track_slider_point_cursor || self.tl.zoombar_point_cursor) && self.tl.zoombar_cursor_lock.is_none() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            craft_ui::runtime::cursor::request(
+                &ctx,
+                craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand),
+                craft_behavior::CursorPriority::Drag,
+            );
+        }
     }
 
     /// The running job (export / render previews), if any; plays the rendered range when a preview
