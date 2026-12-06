@@ -153,8 +153,15 @@ fn caption_style_drags_commit_once_on_release() {
         assert_eq!((value(&mut d), undo(&mut d)), (before, steps), "{key}: Escape cancels the drag");
         // the pointer rests for some frames before the release: the dragged value still counts
         pointer_drag_path(&mut d, at, &[20.0, 45.0], 3, false);
-        assert!(value(&mut d) > before, "{key}: releasing after the pointer rested keeps the dragged value");
+        let dragged = value(&mut d) - before;
+        assert!(dragged > 0.0, "{key}: releasing after the pointer rested keeps the dragged value");
         assert_eq!(undo(&mut d), steps + 1, "{key}: the drag is one undo step");
+        // the commit is the value where the pointer ended, not one from the way there: a single move to the same
+        // place, from the committed value, changes it by the same amount
+        let committed = value(&mut d);
+        pointer_drag_path(&mut d, at, &[45.0], 3, false);
+        let direct = value(&mut d) - committed;
+        assert!((dragged - direct).abs() < dragged * 0.1, "{key}: the drag commits {dragged}, a direct move to its end changes the value by {direct}");
     }
 }
 
