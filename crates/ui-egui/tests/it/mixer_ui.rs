@@ -266,3 +266,67 @@ fn a_clicked_pan_readout_takes_the_typed_value_in_place_of_its_own() {
     d.frames(2);
     assert_eq!(d.strip("A1")["pan"].as_f64(), Some(7.0));
 }
+
+/// A track's automation line edits that track, even one named like another strip ("Mix"): a
+/// dragged keyframe moves in time, a dragged segment moves both its keyframes and adds none at the
+/// playhead, and its menu's Delete removes the clicked track's keyframe.
+#[test]
+fn track_keyframe_line_edits_reach_the_track_they_are_on() {
+    use filmcraft_project::mixer::LANE_VOLUME;
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.exec("mixer.setStrip", json!({"strip": "A2", "name": "Mix"}));
+    let sec = |s: f64| filmcraft_time::Tick::from_seconds_f64(s).0;
+    for (strip, t) in [("A2", 1.0), ("A2", 3.0), ("Mix", 1.0), ("Mix", 3.0)] {
+        d.exec("mixer.setKeyframe", json!({"strip": strip, "time": sec(t), "value": -10.0}));
+    }
+    d.exec("playhead.set", json!({"seconds": 6.0}));
+    d.click("timeline.track.A2.keyframes");
+    d.click("timeline.track.A2.keyframes.volume");
+    let keys = |d: &mut Driver, strip: &str| -> Vec<(i64, f64)> {
+        let s = &d.harness.state().session;
+        let seq = s.active_sequence().unwrap();
+        let tr = match strip {
+            "Mix" => seq.master_strip(),
+            _ => seq.audio_tracks[1].clone(),
+        };
+        tr.lane_keyframes(LANE_VOLUME).iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+    };
+    let master = keys(&mut d, "Mix");
+
+    // the keyframe at 3 s dragged right
+    d.drag_frames_by("timeline.track.A2.lane.kf.1", egui::vec2(40.0, 0.0), 5, |_, _| {});
+    let a2 = keys(&mut d, "A2");
+    assert_eq!(a2.len(), 2, "{a2:?}");
+    assert!(a2[1].0 > sec(3.0), "the keyframe moved later: {a2:?}");
+    assert_eq!(keys(&mut d, "Mix"), master, "the master strip is untouched");
+
+    // the segment between them dragged up: both keyframes rise, none is added at the playhead
+    let (k0, k1) = (d.element("timeline.track.A2.lane.kf.0").unwrap(), d.element("timeline.track.A2.lane.kf.1").unwrap());
+    let middle = egui::pos2((k0[0] + k0[2] / 2.0 + k1[0] + k1[2] / 2.0) / 2.0, k0[1] + k0[3] / 2.0);
+    let push = |d: &mut Driver, e: egui::Event| {
+        d.harness.input_mut().events.push(e);
+        d.frames(1);
+    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(&mut d, egui::Event::PointerMoved(middle));
+    push(&mut d, button(middle, true));
+    for step in 1..=5 {
+        push(&mut d, egui::Event::PointerMoved(middle - egui::vec2(0.0, 4.0 * step as f32)));
+    }
+    push(&mut d, button(middle - egui::vec2(0.0, 20.0), false));
+    d.frames(2);
+    let after = keys(&mut d, "A2");
+    assert_eq!(after.len(), 2, "no keyframe added at the playhead: {after:?}");
+    assert!(after[0].1 > a2[0].1 && after[1].1 > a2[1].1, "both ends rose: {a2:?} -> {after:?}");
+    assert_eq!(keys(&mut d, "Mix"), master);
+
+    // Delete from the keyframe's menu removes the A2 keyframe, not the master's
+    d.ok("ui.click", json!({"id": "timeline.track.A2.lane.kf.0", "button": "right"}));
+    d.frames(2);
+    d.click("timeline.track.A2.lane.kf.0.delete");
+    d.frames(2);
+    assert_eq!(keys(&mut d, "A2").len(), 1, "the A2 keyframe is gone");
+    assert_eq!(keys(&mut d, "Mix"), master, "the master strip is untouched");
+}

@@ -992,26 +992,64 @@ fn remove_send(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The undo-step key a gesture sends (`merge`): edits under one key share an undo step, and
+/// `begin: true` starts a new one.
+fn merge_key(s: &mut Session, p: &Value) -> Option<String> {
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    p.get("merge").and_then(Value::as_str).filter(|k| !k.is_empty()).map(|k| format!("mixer.keyframe:{k}"))
+}
+
+/// Most keyframes one `mixer.setKeyframe` writes through `keys`.
+const MAX_SET_KEYS: usize = 1024;
+
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
     let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
-    let v = value_p(p, &lane, "mixer.setKeyframe")?;
+    // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
+    let keys: Vec<(Tick, f64)> = match p.get("keys") {
+        Some(keys) => {
+            let keys = keys
+                .as_array()
+                .filter(|a| !a.is_empty() && a.len() <= MAX_SET_KEYS)
+                .ok_or_else(|| bad("mixer.setKeyframe", format!("`keys` must hold 1 to {MAX_SET_KEYS} [time, value] pairs")))?;
+            keys.iter()
+                .map(|k| {
+                    let pair = k.as_array().filter(|a| a.len() == 2);
+                    let time = pair.and_then(|a| a.first()).and_then(Value::as_i64).filter(|t| *t >= 0);
+                    let value = pair.and_then(|a| a.get(1)).and_then(Value::as_f64).filter(|v| v.is_finite());
+                    match (time, value) {
+                        (Some(t), Some(v)) => Ok((Tick(t), clamp_lane(&lane, v))),
+                        _ => Err(bad("mixer.setKeyframe", "each of `keys` must be [time ticks >= 0, finite value]")),
+                    }
+                })
+                .collect::<Result<_>>()?
+        }
+        None => vec![(time_p(s, p, "").unwrap_or(s.playhead()), value_p(p, &lane, "mixer.setKeyframe")?)],
+    };
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
-    s.edit_sequence("Add Track Keyframe", move |q, _, _| {
+    let merge = merge_key(s, p);
+    let written = keys.clone();
+    s.edit_sequence_as("Add Track Keyframe", merge.as_deref(), move |q, _, _| {
         q.with_strip_mut(id, |tr| {
             if let Some(par) = tr.lane_mut(&lane) {
-                if par.keyframes.is_empty() {
-                    // the first keyframe keeps the current value everywhere else
-                    let cur = par.value.as_f64().unwrap_or(v);
-                    par.value = ParamValue::Float(cur);
+                for (t, v) in written {
+                    if par.keyframes.is_empty() {
+                        // the first keyframe keeps the current value everywhere else
+                        let cur = par.value.as_f64().unwrap_or(v);
+                        par.value = ParamValue::Float(cur);
+                    }
+                    set_keyframe(par, t, v, hold);
                 }
-                set_keyframe(par, t, v, hold);
             }
         })
         .ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
-    Ok(json!({"time": t.0, "value": v}))
+    match keys.as_slice() {
+        [(t, v)] => Ok(json!({"time": t.0, "value": v})),
+        _ => Ok(json!({"keys": keys.iter().map(|(t, v)| json!([t.0, v])).collect::<Vec<_>>()})),
+    }
 }
 
 fn delete_kf(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1033,30 +1071,31 @@ fn move_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let t = time_p(s, p, "").ok_or_else(|| bad("mixer.moveKeyframe", "need `time` (the keyframe)"))?;
     let nt = time_p(s, p, "new");
     let nv = p.get("value").map(|_| value_p(p, &lane, "mixer.moveKeyframe")).transpose()?;
-    let ok = s.edit_sequence("Move Track Keyframe", move |q, _, _| {
+    let merge = merge_key(s, p);
+    let moved = s.edit_sequence_as("Move Track Keyframe", merge.as_deref(), move |q, _, _| {
         Ok(q.with_strip_mut(id, |tr| {
-            let Some(par) = tr.lane_mut(&lane) else { return false };
-            let Ok(i) = par.keyframes.binary_search_by_key(&t, |k| k.time) else { return false };
+            let par = tr.lane_mut(&lane)?;
+            let i = par.keyframes.binary_search_by_key(&t, |k| k.time).ok()?;
             let mut k = par.keyframes.remove(i);
             if let Some(nt) = nt {
                 // keep keyframe order: clamp between the neighbours
-                let lo = i.checked_sub(1).map(|j| par.keyframes[j].time + Tick(1)).unwrap_or(Tick::ZERO);
+                let lo = i.checked_sub(1).and_then(|j| par.keyframes.get(j)).map(|n| n.time + Tick(1)).unwrap_or(Tick::ZERO);
                 let hi = par.keyframes.get(i).map(|n| n.time - Tick(1)).unwrap_or(Tick(i64::MAX));
-                k.time = nt.clamp(lo, hi);
+                k.time = nt.clamp(lo, hi.max(lo));
             }
             if let Some(v) = nv {
                 k.value = ParamValue::Float(v);
             }
+            let time = k.time;
             let j = par.keyframes.partition_point(|x| x.time < k.time);
             par.keyframes.insert(j, k);
-            true
+            Some(time)
         })
-        .unwrap_or(false))
+        .flatten())
     })?;
-    if !ok {
-        return Err(bad("mixer.moveKeyframe", "no keyframe at that time"));
-    }
-    Ok(Value::Null)
+    // the keyframe's time after the move, which a dragging caller moves on from
+    let time = moved.ok_or_else(|| bad("mixer.moveKeyframe", "no keyframe at that time"))?;
+    Ok(json!({"time": time.0}))
 }
 
 fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1543,7 +1582,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Add Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"value":f64}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"value":f64,"keys":[[ticks,f64]]? (instead of time and value: several keyframes in one step),"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: set_kf,
             journal: true,
@@ -1563,7 +1602,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Move Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks,"newTime":ticks?,"value":f64?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks,"newTime":ticks?,"value":f64?,"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: move_kf,
             journal: true,

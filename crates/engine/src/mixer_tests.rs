@@ -148,6 +148,39 @@ fn keyframes_by_command_and_pen_edits() {
     assert!(a1(&s).automated_lanes().contains(&"fx.0.gain".to_string()));
 }
 
+/// A dragged segment writes both its ends at their own times in one step, wherever the playhead
+/// is; a dragged keyframe moves to `newTime`, says where it landed, and a gesture's updates under
+/// one `merge` key are one undo step.
+#[test]
+fn segment_and_keyframe_drags_are_one_step_each() {
+    let mut s = demo();
+    s.execute("mixer.setKeyframe", json!({"strip": "A1", "time": sec(1.0), "value": -10.0})).unwrap();
+    s.execute("mixer.setKeyframe", json!({"strip": "A1", "time": sec(3.0), "value": -20.0})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 5.0})).unwrap();
+    let steps = |s: &Session| s.history.undo.len();
+    let before = steps(&s);
+    for (n, delta) in [(0, 2.0), (1, 4.0)] {
+        let keys = json!([[sec(1.0), -10.0 + delta], [sec(3.0), -20.0 + delta]]);
+        s.execute("mixer.setKeyframe", json!({"strip": "A1", "keys": keys, "merge": "segment", "begin": n == 0})).unwrap();
+    }
+    assert_eq!(steps(&s), before + 1, "one gesture, one step");
+    assert_eq!((vol_at(&s, 1.0), vol_at(&s, 3.0)), (-6.0, -16.0), "both ends moved");
+    assert_eq!(a1(&s).lane_keyframes(LANE_VOLUME).len(), 2, "no keyframe at the playhead");
+    assert!(s.execute("mixer.setKeyframe", json!({"strip": "A1", "keys": [[-1, 0.0]]})).is_err());
+    assert!(s.execute("mixer.setKeyframe", json!({"strip": "A1", "keys": []})).is_err());
+
+    // a keyframe dragged later over several updates: each moves on from where the last left it
+    let before = steps(&s);
+    let mut at = sec(3.0);
+    for (n, to) in [3.5, 4.0].into_iter().enumerate() {
+        let r = s.execute("mixer.moveKeyframe", json!({"strip": "A1", "time": at, "newTime": sec(to), "merge": "key", "begin": n == 0})).unwrap();
+        at = r["time"].as_i64().unwrap();
+        assert_eq!(at, sec(to));
+    }
+    assert_eq!(steps(&s), before + 1, "one gesture, one step");
+    assert_eq!(vol_at(&s, 4.0), -16.0, "the keyframe sits at 4 s");
+}
+
 /// Simulate a fader gesture: `(seconds, dB)` samples as the UI would send them each frame.
 fn gesture(s: &mut Session, strip: &str, pts: &[(f64, f64)]) {
     for &(t, v) in pts {
@@ -198,48 +231,6 @@ fn touch_over_existing_automation_and_custom_automatch() {
     assert_eq!(vol_at(&s, 7.0), -20.0);
 }
 
-#[test]
-fn latch_holds_until_stop() {
-    let mut s = demo();
-    s.execute("mixer.writeAutomation", json!({"strip": "A1", "points": [[0, 0.0], [sec(8.0), 0.0]]})).unwrap();
-    set_mode(&mut s, "A1", "Latch");
-    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
-    gesture(&mut s, "A1", &[(1.0, -4.0), (1.5, -8.0), (2.0, -12.0)]);
-    s.execute("mixer.release", json!({"strip": "A1", "time": sec(2.0)})).unwrap();
-    s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
-    assert_eq!(vol_at(&s, 0.5), 0.0);
-    assert!((vol_at(&s, 1.25) + 6.0).abs() < 1e-6);
-    assert_eq!(vol_at(&s, 3.0), -12.0, "latched");
-    assert_eq!(vol_at(&s, 3.99), -12.0);
-    assert!(vol_at(&s, 4.5) > -12.0, "existing automation after the stop resumes");
-}
-
-#[test]
-fn write_overwrites_from_start_and_switches_to_touch() {
-    let mut s = demo();
-    s.execute("mixer.writeAutomation", json!({"strip": "A1", "points": [[0, -30.0], [sec(8.0), 0.0]]})).unwrap();
-    s.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
-    s.execute("mixer.recordStart", json!({"time": sec(2.0)})).unwrap();
-    let start_val = -30.0 + 30.0 * 2.0 / 8.0;
-    // untouched until 3 s: the fader's value at the start is written
-    gesture(&mut s, "A1", &[(3.0, -6.0), (3.5, -6.0)]);
-    s.execute("mixer.release", json!({"strip": "A1", "time": sec(3.5)})).unwrap();
-    s.execute("mixer.recordStop", json!({"time": sec(5.0)})).unwrap();
-    assert!((vol_at(&s, 1.0) - (-30.0 + 30.0 / 8.0)).abs() < 0.05, "before the pass: unchanged");
-    assert!((vol_at(&s, 2.5) - start_val).abs() < 0.05, "{}", vol_at(&s, 2.5));
-    assert_eq!(vol_at(&s, 4.0), -6.0);
-    assert_eq!(vol_at(&s, 4.9), -6.0, "Write holds the last value to the stop");
-    assert_eq!(a1(&s).mixer.mode, AutomationMode::Touch, "Switch to Touch after Write");
-    // pan and mute are written too
-    assert!(a1(&s).lane_keyframes("pan").len() >= 2 && a1(&s).lane_keyframes("mute").len() >= 2);
-    // the preference can keep Write
-    s.execute("prefs.set", json!({"key": "audio.switchToTouchAfterWrite", "value": false})).unwrap();
-    s.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
-    s.execute("mixer.recordStart", json!({"time": sec(6.0)})).unwrap();
-    s.execute("mixer.recordStop", json!({"time": sec(7.0)})).unwrap();
-    assert_eq!(a1(&s).mixer.mode, AutomationMode::Write);
-}
-
 /// Escape on a touch takes back only that touch: its samples and its live override go, an
 /// earlier touch of the same lane and other lanes stay, and nothing is committed.
 #[test]
@@ -280,6 +271,48 @@ fn a_cancelled_touch_drops_only_its_own_samples() {
     s.execute("mixer.release", json!({"strip": "A1", "cancel": true})).unwrap();
     assert_eq!(a1(&s).volume_db, 0.0);
     assert!(!s.previews.live.is_active());
+}
+
+#[test]
+fn latch_holds_until_stop() {
+    let mut s = demo();
+    s.execute("mixer.writeAutomation", json!({"strip": "A1", "points": [[0, 0.0], [sec(8.0), 0.0]]})).unwrap();
+    set_mode(&mut s, "A1", "Latch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    gesture(&mut s, "A1", &[(1.0, -4.0), (1.5, -8.0), (2.0, -12.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "time": sec(2.0)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
+    assert_eq!(vol_at(&s, 0.5), 0.0);
+    assert!((vol_at(&s, 1.25) + 6.0).abs() < 1e-6);
+    assert_eq!(vol_at(&s, 3.0), -12.0, "latched");
+    assert_eq!(vol_at(&s, 3.99), -12.0);
+    assert!(vol_at(&s, 4.5) > -12.0, "existing automation after the stop resumes");
+}
+
+#[test]
+fn write_overwrites_from_start_and_switches_to_touch() {
+    let mut s = demo();
+    s.execute("mixer.writeAutomation", json!({"strip": "A1", "points": [[0, -30.0], [sec(8.0), 0.0]]})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
+    s.execute("mixer.recordStart", json!({"time": sec(2.0)})).unwrap();
+    let start_val = -30.0 + 30.0 * 2.0 / 8.0;
+    // untouched until 3 s: the fader's value at the start is written
+    gesture(&mut s, "A1", &[(3.0, -6.0), (3.5, -6.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "time": sec(3.5)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(5.0)})).unwrap();
+    assert!((vol_at(&s, 1.0) - (-30.0 + 30.0 / 8.0)).abs() < 0.05, "before the pass: unchanged");
+    assert!((vol_at(&s, 2.5) - start_val).abs() < 0.05, "{}", vol_at(&s, 2.5));
+    assert_eq!(vol_at(&s, 4.0), -6.0);
+    assert_eq!(vol_at(&s, 4.9), -6.0, "Write holds the last value to the stop");
+    assert_eq!(a1(&s).mixer.mode, AutomationMode::Touch, "Switch to Touch after Write");
+    // pan and mute are written too
+    assert!(a1(&s).lane_keyframes("pan").len() >= 2 && a1(&s).lane_keyframes("mute").len() >= 2);
+    // the preference can keep Write
+    s.execute("prefs.set", json!({"key": "audio.switchToTouchAfterWrite", "value": false})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
+    s.execute("mixer.recordStart", json!({"time": sec(6.0)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(7.0)})).unwrap();
+    assert_eq!(a1(&s).mixer.mode, AutomationMode::Write);
 }
 
 #[test]
