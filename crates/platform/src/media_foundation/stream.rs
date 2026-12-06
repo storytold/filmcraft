@@ -23,24 +23,28 @@ use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
 /// Convert filmcraft_color::Transfer to Media Foundation MFVideoTransferFunction.
 fn mf_transfer(t: Transfer) -> MFVideoTransferFunction {
     use filmcraft_color::Transfer::*;
+    use windows::Win32::Media::MediaFoundation::{
+        MFVideoTransFunc_10, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransFunc_sRGB,
+    };
     match t {
-        Bt709 => MFVideoTransferFunction(1),  // MFVideoTransFunc_709
-        Srgb => MFVideoTransferFunction(7),   // MFVideoTransFunc_sRGB
-        Linear => MFVideoTransferFunction(0), // MFVideoTransFunc_Unknown (no linear 1.0 enum)
-        Pq => MFVideoTransferFunction(15),    // MFVideoTransFunc_2084 (PQ / SMPTE ST 2084)
-        Hlg => MFVideoTransferFunction(16),   // MFVideoTransFunc_HLG
+        Bt709 => MFVideoTransFunc_709,
+        Srgb => MFVideoTransFunc_sRGB,
+        Linear => MFVideoTransFunc_10,
+        Pq => MFVideoTransFunc_2084,
+        Hlg => MFVideoTransFunc_HLG,
     }
 }
 
 /// Convert filmcraft_color::Primaries to Media Foundation MFVideoPrimaries.
 fn mf_primaries(p: Primaries) -> MFVideoPrimaries {
     use filmcraft_color::Primaries::*;
+    use windows::Win32::Media::MediaFoundation::{MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoPrimaries_SMPTE170M};
     match p {
-        Bt709 => MFVideoPrimaries(1),     // MFVideoPrimaries_BT709
-        Bt601_625 => MFVideoPrimaries(3), // MFVideoPrimaries_BT470_2_SysBG
-        Bt601_525 => MFVideoPrimaries(4), // MFVideoPrimaries_SMPTE170M
-        Bt2020 => MFVideoPrimaries(9),    // MFVideoPrimaries_BT2020
-        P3D65 => MFVideoPrimaries(10),    // Display P3 (SMPTE 432, D65 white point)
+        Bt709 => MFVideoPrimaries_BT709,
+        Bt601_625 => MFVideoPrimaries_BT470_2_SysBG,
+        Bt601_525 => MFVideoPrimaries_SMPTE170M,
+        Bt2020 => MFVideoPrimaries_BT2020,
+        P3D65 => MFVideoPrimaries(13), // MFVideoPrimaries_Display_P3 (D65 white point)
     }
 }
 
@@ -415,10 +419,9 @@ mod tests {
         let transfer = attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION).unwrap();
         let matrix = attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX).unwrap();
         let nominal = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE).unwrap();
-        // BT.709 primaries = 1
-        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(1)));
-        // BT.709 transfer = 1
-        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(1)));
+        use windows::Win32::Media::MediaFoundation::{MFVideoPrimaries_BT709, MFVideoTransFunc_709};
+        assert_eq!(primaries, &(MF_MT_VIDEO_PRIMARIES, Attr::U32(MFVideoPrimaries_BT709.0 as u32)));
+        assert_eq!(transfer, &(MF_MT_TRANSFER_FUNCTION, Attr::U32(MFVideoTransFunc_709.0 as u32)));
         // BT.709 matrix = 1
         assert_eq!(matrix, &(MF_MT_YUV_MATRIX, Attr::U32(1)));
         // Limited range = 2
