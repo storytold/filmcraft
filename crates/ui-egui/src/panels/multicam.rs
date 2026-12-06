@@ -76,6 +76,8 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     }
     let selected = filmcraft_engine::multicam::selected_items(&app.session);
     let items: Vec<u64> = selected.iter().map(|i| i.0).collect();
+    // Synchronize moves the timeline clips selected now, not those selected when OK is pressed.
+    let clips: Vec<u64> = app.session.state.selection.iter().map(|c| c.0).collect();
     let names: Vec<String> = selected.iter().filter_map(|i| app.session.project.item(*i).map(|it| it.name.clone())).collect();
     let first = names.first().cloned().unwrap_or_default();
     let name = match kind {
@@ -85,7 +87,8 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     };
     let rows = sync_params(kind, &name, &names, app.session.state.selection.len());
     let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| ParamDialog::new(key, title, rows.clone()).values(Bind::bound(fields)));
-    Some(command_forms::open(app, ctx, form, Box::new(SyncOwner { kind, items })))
+    // The reply names the dialog by its command's kind, as it did before the forms had keys.
+    Some(command_forms::open(app, ctx, form, Box::new(SyncOwner { kind, items, clips })).map(|_| json!({"dialog": kind})))
 }
 
 fn methods() -> [(&'static str, &'static str); 5] {
@@ -173,6 +176,8 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
 struct SyncOwner {
     kind: &'static str,
     items: Vec<u64>,
+    /// The timeline clips selected when the form opened, which Synchronize moves.
+    clips: Vec<u64>,
 }
 
 impl FormOwner for SyncOwner {
@@ -202,6 +207,7 @@ impl FormOwner for SyncOwner {
                 "clip.createMulticam"
             }
             _ => {
+                p["clips"] = json!(self.clips);
                 if let Some(track) = fields.text("track").filter(|s| !s.is_empty()) {
                     p["track"] = json!(track);
                 }
