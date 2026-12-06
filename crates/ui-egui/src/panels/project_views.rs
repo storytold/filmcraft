@@ -481,6 +481,12 @@ pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
     ]
 }
 
+/// The rows of a search bin's context menu in the panel keyed `prefix`: a search bin lists its matches under its
+/// disclosure and opens nowhere else, and it is deleted as a search bin, not cleared as a bin of the project.
+pub(crate) fn search_bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
+    vec![row("project.deleteSearchBin", json!({"bin": bin}), "Delete Search Bin", format!("{prefix}.binMenu.deleteSearchBin"))]
+}
+
 /// The New Item rows, making their item in `bin` (`None`: the root).
 pub(crate) fn new_item_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
     crate::panels::project::NEW_ITEMS

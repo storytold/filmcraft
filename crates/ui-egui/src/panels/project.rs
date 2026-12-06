@@ -357,6 +357,9 @@ fn dock(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action<PanelKi
 /// Open `bin` from `from` as `how` says. A tab or window already open on the same bin comes
 /// forward; otherwise a new tab opens in the Project panel after its others, or a bin window floats.
 pub(crate) fn open_bin(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64, how: OpenHow) -> Result<Value, String> {
+    if app.session.project.search_bins.iter().any(|sb| sb.id.0 == bin) {
+        return Err(tl!("A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window").into());
+    }
     if app.session.project.root.find_bin(BinId(bin)).is_none() {
         return Err(format!("no bin {bin}"));
     }
@@ -889,6 +892,9 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let bin = (shown != app.session.project.root.id).then_some(shown.0);
     let freeform = view_state(app, panel).is_some_and(|(view, ..)| view == BinView::Freeform);
     let nodes: Vec<Node> = match &held.target {
+        MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
+            crate::panels::project_views::search_bin_nodes(&prefix, *b)
+        }
         MenuTarget::Entry(ProjectKey::Bin(b)) => crate::panels::project_views::bin_nodes(&prefix, *b),
         MenuTarget::Entry(ProjectKey::Item(i)) => {
             let selected: Vec<u64> = app.session.state.project_selection.iter().map(|s| s.0).collect();
