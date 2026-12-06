@@ -512,6 +512,21 @@ fn silence_preview_context(s: &filmcraft_engine::Session) -> Value {
 /// Draw the open dialog, if any.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.extras.dialog.clone() else { return };
+    if d.command == "audio.removeSilence" && d.info.get("pending").and_then(Value::as_bool) == Some(true) {
+        match app.session.execute("audio.silencePreviewPoll", d.params.clone()) {
+            Ok(result) if result.get("pending").and_then(Value::as_bool) == Some(true) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Ok(result) => {
+                d.info = json!({"result": result, "context": silence_preview_context(&app.session)});
+                d.error.clear();
+            }
+            Err(error) => {
+                d.info = Value::Null;
+                d.error = error.to_string();
+            }
+        }
+    }
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("menu-dialog-before-drag"), &mut d);
     if d.command == "audio.removeSilence" && d.info.get("result").is_some()
         && d.info.get("context") != Some(&silence_preview_context(&app.session))
@@ -542,8 +557,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 if *p != before {
                     d.info = Value::Null;
                     d.error.clear();
+                    action = Some("cancelPreview");
                 }
-                let r = ui.button(tl!("Preview cuts"));
+                let pending = d.info.get("pending").and_then(Value::as_bool) == Some(true);
+                if pending {
+                    ui.spinner();
+                    ui.label(tl!("Analyzing audio…"));
+                }
+                let r = ui.add_enabled(!pending, egui::Button::new(tl!("Preview cuts")));
                 push(&mut elems, format!("{pre}.preview"), &r, tl!("Preview cuts"));
                 if r.clicked() {
                     action = Some("preview");
@@ -940,18 +961,22 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     match action {
         Some("cancel") => {
+            if d.command == "audio.removeSilence" {
+                let _ = app.session.execute("audio.silencePreviewCancel", json!({}));
+            }
             app.ui.extras.dialog = None;
             return;
         }
+        Some("cancelPreview") => {
+            let _ = app.session.execute("audio.silencePreviewCancel", json!({}));
+        }
         Some("preview") => {
             d.info = Value::Null;
-            let mut params = d.params.clone();
-            params["preview"] = json!(true);
-            match app.session.execute("audio.removeSilence", params) {
+            match app.session.execute("audio.silencePreviewStart", d.params.clone()) {
                 Ok(result) => {
-                    d.info["result"] = result;
-                    d.info["context"] = silence_preview_context(&app.session);
+                    d.info = result;
                     d.error.clear();
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 Err(error) => d.error = error.to_string(),
             }
@@ -980,6 +1005,7 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
             }
             let mut params = p.clone();
             params["preview"] = json!(false);
+            params["usePreview"] = json!(true);
             let result = s.execute("audio.removeSilence", params).map_err(|e| e.to_string())?;
             app.ui.status =
                 tlf!("Removed {count} silence ranges ({seconds} seconds)", count = result["removed"].as_u64().unwrap_or(0), seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0)));

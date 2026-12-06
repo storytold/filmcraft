@@ -575,6 +575,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// In-flight or completed silence preview for the active document.
+    pub(crate) silence_preview: Option<silence::PendingPreview>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
@@ -684,6 +686,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            silence_preview: None,
             presets: Default::default(),
             export_presets: Default::default(),
             export_queue: Default::default(),

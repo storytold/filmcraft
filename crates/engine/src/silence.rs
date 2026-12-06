@@ -7,7 +7,7 @@ use filmcraft_audio_dsp::silence::detect_silence;
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 fn setting(p: &Value, name: &str, default: f64) -> Result<f64> {
     let value = match p.get(name) {
@@ -25,6 +25,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         None => true,
         Some(v) => v.as_bool().ok_or_else(|| bad("audio.removeSilence", "preview must be a boolean"))?,
     };
+    if let Some(v) = p.get("usePreview") {
+        if v.as_bool() != Some(true) || preview {
+            return Err(bad("audio.removeSilence", "usePreview requires true and preview=false"));
+        }
+        let pending = s.silence_preview.take().ok_or_else(|| bad("audio.removeSilence", "preview cuts first"))?;
+        if !pending.current(s, p) {
+            return Err(bad("audio.removeSilence", "silence preview is stale; preview cuts again"));
+        }
+        let ranges = pending.ranges.clone().ok_or_else(|| bad("audio.removeSilence", "silence preview is not ready"))?;
+        return apply(s, ranges);
+    }
     let analysis = SilenceAnalysis::new(s)?;
     let merged = analysis.detect(p, &AtomicBool::new(false))?;
     if preview {
@@ -221,16 +232,102 @@ fn push_cut(ranges: &mut Vec<TimeRange>, clip_start: Tick, begin: usize, end: us
     }
 }
 
+/// A preview owns a cancellation flag and only stores ranges from the captured project.
+pub(crate) struct PendingPreview {
+    project: Arc<filmcraft_project::Project>,
+    sequence: Option<filmcraft_project::ItemId>,
+    epoch: u64,
+    revision: u64,
+    settings: Value,
+    cancel: Arc<AtomicBool>,
+    receiver: mpsc::Receiver<std::result::Result<Vec<TimeRange>, String>>,
+    ranges: Option<Vec<TimeRange>>,
+}
+
+impl Drop for PendingPreview {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PendingPreview {
+    fn current(&self, s: &Session, p: &Value) -> bool {
+        self.epoch == s.document_epoch && self.revision == s.revision && self.sequence == s.state.active_sequence
+            && Arc::ptr_eq(&self.project, &s.project) && self.settings == preview_settings(p)
+    }
+}
+
+fn preview_settings(p: &Value) -> Value {
+    json!({"thresholdDb": p.get("thresholdDb"), "minSeconds": p.get("minSeconds"), "paddingSeconds": p.get("paddingSeconds")})
+}
+
+fn start_preview(s: &mut Session, p: &Value) -> Result<Value> {
+    if cfg!(target_arch = "wasm32") {
+        return Err(bad("audio.removeSilence", "background silence preview is not supported in the browser"));
+    }
+    let analysis = SilenceAnalysis::new(s)?;
+    s.silence_preview = None;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let params = p.clone();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new().name("filmcraft-silence".into()).spawn(move || {
+        let result = analysis.detect(&params, &worker_cancel).map_err(|e| e.to_string());
+        let _ = sender.send(result);
+    }).map_err(|e| EngineError::Other(e.to_string()))?;
+    s.silence_preview = Some(PendingPreview {
+        project: s.project.clone(), sequence: s.state.active_sequence, epoch: s.document_epoch, revision: s.revision,
+        settings: preview_settings(p), cancel, receiver, ranges: None,
+    });
+    Ok(json!({"pending": true}))
+}
+
+fn poll_preview(s: &mut Session, p: &Value) -> Result<Value> {
+    let Some(mut pending) = s.silence_preview.take() else {
+        return Err(bad("audio.removeSilence", "no silence preview"));
+    };
+    if !pending.current(s, p) {
+        return Err(bad("audio.removeSilence", "silence preview is stale; preview cuts again"));
+    }
+    if pending.ranges.is_none() {
+        match pending.receiver.try_recv() {
+            Ok(Ok(ranges)) => pending.ranges = Some(ranges),
+            Ok(Err(e)) => return Err(EngineError::Other(e)),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => return Err(EngineError::Other("silence analysis did not complete".into())),
+        }
+    }
+    let result = pending.ranges.as_ref().map_or_else(|| json!({"pending": true}), |ranges| preview_result(ranges));
+    s.silence_preview = Some(pending);
+    Ok(result)
+}
+
+fn cancel_preview(s: &mut Session, _: &Value) -> Result<Value> {
+    s.silence_preview = None;
+    Ok(json!({"cancelled": true}))
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "audio.removeSilence",
         label: "Remove Silence…",
         menu: &["Sequence", "Audio"],
         shortcut: None,
-        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?,"preview":true?}"#,
+        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?,"preview":true?,"usePreview":true?}"#,
         enabled: has_seq,
         run,
         journal: true,
         named: crate::commands::NamedKeys::NONE,
+    }, CommandSpec {
+        id: "audio.silencePreviewStart", label: "Analyze Silence", menu: &[], shortcut: None,
+        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#, enabled: has_seq,
+        run: start_preview, journal: false, named: crate::commands::NamedKeys::NONE,
+    }, CommandSpec {
+        id: "audio.silencePreviewPoll", label: "Silence Preview Status", menu: &[], shortcut: None,
+        params: r#"{"thresholdDb":-40?,"minSeconds":0.7?,"paddingSeconds":0.12?}"#, enabled: |_| Ok(()),
+        run: poll_preview, journal: false, named: crate::commands::NamedKeys::NONE,
+    }, CommandSpec {
+        id: "audio.silencePreviewCancel", label: "Cancel Silence Preview", menu: &[], shortcut: None,
+        params: "{}", enabled: |_| Ok(()), run: cancel_preview, journal: false, named: crate::commands::NamedKeys::NONE,
     }]
 }
