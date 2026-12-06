@@ -574,13 +574,18 @@ impl Exporter {
             let opts = MuxOptions { doc_type: "webm".into(), ..opts };
             let mut tracks = vec![video_track];
             if self.audio.is_some() {
+                if self.settings.audio.sample_rate.unwrap_or(48_000) != 48_000 {
+                    return Err(ExportError::Encode("WebM Opus requires 48000 Hz audio".into()));
+                }
                 tracks.push(audio_track);
             }
             self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Io(e.to_string()))?);
             self.webm_audio = webm_audio;
-            // Reset sample position tracking when starting a new export
+            // Reset sample position, video tick counter, and Opus encoder state for a new export
             self.opus_sample_pos = 0;
             self.opus_pcm_leftover.clear();
+            self.webm_video_ticks = 0;
+            self.opus_encoder = None;
             return Ok(());
         }
         let file = Out::create(&self.settings)?;

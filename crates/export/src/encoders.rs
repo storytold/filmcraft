@@ -95,10 +95,12 @@ impl AudioEncoder for OpusEncoder {
         SampleEntry::aac(vec![0u8; 2], self.channels, self.rate)
     }
     fn encode(&mut self, planar: &[Vec<f32>]) -> Result<Vec<Vec<u8>>> {
-        // Flatten planar to interleaved [f32]; Opus encode_float expects a single slice
-        let mut interleaved: Vec<f32> = Vec::new();
-        for channel in planar {
-            interleaved.extend(channel);
+        let frames = planar.first().map_or(0, Vec::len);
+        let mut interleaved = Vec::with_capacity(frames * planar.len());
+        for i in 0..frames {
+            for channel in planar {
+                interleaved.push(channel.get(i).copied().unwrap_or(0.0));
+            }
         }
         let data = self.enc.encode_float(&interleaved).map_err(|e| ExportError::Encode(e.to_string()))?;
         Ok(vec![data])
