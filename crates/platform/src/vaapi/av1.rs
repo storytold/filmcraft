@@ -26,7 +26,6 @@ struct SeqInfo {
     use_128x128_superblock: bool,
     enable_order_hint: bool,
     enable_cdef: bool,
-    enable_restoration: bool,
     film_grain_params_present: bool,
 }
 
@@ -87,7 +86,6 @@ fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
         use_128x128_superblock: h.use_128x128_superblock,
         enable_order_hint: h.enable_order_hint,
         enable_cdef: h.enable_cdef,
-        enable_restoration: h.enable_restoration,
         film_grain_params_present: h.film_grain_params_present,
     })
 }
@@ -440,7 +438,6 @@ mod tests {
             use_128x128_superblock: false,
             enable_order_hint: false,
             enable_cdef: false,
-            enable_restoration: false,
             film_grain_params_present: false,
         };
         let fields = pack_av1_seq_fields(Some(&seq));
