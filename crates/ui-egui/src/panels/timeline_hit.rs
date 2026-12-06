@@ -97,16 +97,35 @@ pub fn marker_under_pointer<'a>(seq: &'a Sequence, layout: &Layout, pos: Pos2) -
     if !layout.ruler.contains(pos) {
         return None;
     }
-    seq.markers.iter().rev().find(|m| {
-        marker_rect(layout, m.start).contains(pos)
-            || marker_end_rect(layout, m).is_some_and(|r| r.contains(pos))
-            || marker_range_rect(layout, m).is_some_and(|r| r.contains(pos))
-    })
+    seq.markers.iter().rev().find(|m| on_marker_flag(layout, m, pos) || marker_range_rect(layout, m).is_some_and(|r| r.contains(pos)))
 }
 
-/// A press on a marker puts the playhead on its start for Clear Selected Marker (#695).
+/// A press on a marker's pentagon or end flag puts the playhead on its start for Clear Selected
+/// Marker (#695). Its range band is left out: a press there scrubs like the rest of the ruler,
+/// or a long range marker would pull every press on the ruler back to its start (#5384).
 pub fn marker_at(seq: &Sequence, layout: &Layout, pos: Pos2) -> Option<Tick> {
-    marker_under_pointer(seq, layout, pos).map(|m| m.start)
+    if !layout.ruler.contains(pos) {
+        return None;
+    }
+    seq.markers.iter().rev().find(|m| on_painted_flag(layout, m, pos)).map(|m| m.start)
+}
+
+/// Like [`on_marker_flag`], but a range marker counts only the outer half of each flag, the half
+/// the ruler paints: the inner halves lie over its band, where a press scrubs (#5384).
+fn on_painted_flag(layout: &Layout, marker: &filmcraft_project::Marker, pos: Pos2) -> bool {
+    let start = marker_rect(layout, marker.start);
+    match marker_end_rect(layout, marker) {
+        Some(end) => {
+            Rect::from_min_max(start.min, pos2(start.center().x, start.max.y)).contains(pos)
+                || Rect::from_min_max(pos2(end.center().x, end.min.y), end.max).contains(pos)
+        }
+        None => start.contains(pos),
+    }
+}
+
+/// Whether `pos` is on the marker's start pentagon or, for a range marker, its end flag.
+fn on_marker_flag(layout: &Layout, marker: &filmcraft_project::Marker, pos: Pos2) -> bool {
+    marker_rect(layout, marker.start).contains(pos) || marker_end_rect(layout, marker).is_some_and(|r| r.contains(pos))
 }
 
 /// Where the Timeline ruler draws (and hit-tests) the work area bar, between the markers row and
@@ -537,8 +556,14 @@ pub(crate) mod tests {
         let band = marker_range_rect(&layout, &seq.markers[1]).unwrap();
         let at = band.center();
         assert_eq!(marker_under_pointer(&seq, &layout, at).unwrap().id.0, 10);
-        assert_eq!(marker_at(&seq, &layout, at), Some(seq.markers[1].start));
+        // the band opens the marker's menu and dialog, but a press on it scrubs
+        assert_eq!(marker_at(&seq, &layout, at), None);
         let end = marker_end_rect(&layout, &seq.markers[1]).unwrap();
+        // the inner half of each flag is not painted: a press there scrubs
+        assert_eq!(marker_at(&seq, &layout, pos2(end.center().x - 3.0, layout.ruler.min.y + 6.0)), None);
+        let start = marker_rect(&layout, seq.markers[1].start);
+        assert_eq!(marker_at(&seq, &layout, pos2(start.center().x + 3.0, layout.ruler.min.y + 6.0)), None);
+        assert_eq!(marker_at(&seq, &layout, pos2(start.center().x - 3.0, layout.ruler.min.y + 6.0)), Some(seq.markers[1].start));
         let cap = pos2(end.center().x + 3.0, end.bottom() - 2.0);
         assert!(!band.contains(cap));
         assert_eq!(marker_under_pointer(&seq, &layout, cap).unwrap().id.0, 10, "the end flag outside the range band belongs to the same marker");
