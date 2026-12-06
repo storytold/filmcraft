@@ -506,6 +506,23 @@ mod tests {
         }
     }
 
+    /// Hindi file, clip and font names draw with craft-fonts' Devanagari face: every proportional
+    /// family falls back to it, whatever the interface language. Skipped without craft-fonts.
+    #[test]
+    fn every_text_family_falls_back_to_the_devanagari_face() {
+        if !CRAFT_FACES.iter().any(|f| f.scripts.contains(&"Deva")) {
+            eprintln!("skipped: no craft-fonts Devanagari face");
+            return;
+        }
+        for language in ["en", "ja"] {
+            let stack = fonts_with(&I18nScripts, language, &CRAFT_FACES).system_fonts(SystemFonts::Off).stack();
+            for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD)] {
+                let chain = stack.chain(&family);
+                assert!(chain.iter().any(|name| name.contains("Devanagari")), "{language} {family:?}: {chain:?}");
+            }
+        }
+    }
+
     #[test]
     fn sizes_json_parses() {
         let sizes = AppSizes::parse(include_bytes!("sizes.json")).map_err(|e| e.0.iter().map(ToString::to_string).collect::<Vec<_>>());
