@@ -303,6 +303,10 @@ impl Transfer {
         self.submit(frame, commands, destination)
     }
 
+    pub fn destination_unsettled(&self) -> bool {
+        self.cuda.unsettled.get() == Some(Unsettled::Copy)
+    }
+
     fn record(&self, frame: &Frame) -> Result<Vec<wgpu::CommandBuffer>> {
         if self.raw._owner != frame.device
             || self.rows != (frame.texture.width(), frame.texture.height())
@@ -457,6 +461,12 @@ type CreateStream = unsafe extern "C" fn(*mut *mut c_void, u32) -> i32;
 type HandleOp = unsafe extern "C" fn(*mut c_void) -> i32;
 type Free = unsafe extern "C" fn(u64) -> i32;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsettled {
+    Imports,
+    Copy,
+}
+
 struct CudaImport {
     context: Device,
     memory: *mut c_void,
@@ -472,8 +482,8 @@ struct CudaImport {
     destroy_memory: HandleOp,
     destroy_semaphore: HandleOp,
     free: Free,
-    /// A failed stream sync left queued work unknown: keep the imports.
-    unsettled: Cell<bool>,
+    /// What a failed synchronization may have left queued.
+    unsettled: Cell<Option<Unsettled>>,
     _lib: libloading::Library,
 }
 
@@ -504,7 +514,7 @@ impl CudaImport {
                 destroy_memory: *library.get(b"cuDestroyExternalMemory\0").map_err(message)?,
                 destroy_semaphore: *library.get(b"cuDestroyExternalSemaphore\0").map_err(message)?,
                 free: *library.get(b"cuMemFree_v2\0").map_err(message)?,
-                unsettled: Cell::new(false),
+                unsettled: Cell::new(None),
                 _lib: library,
             };
             {
@@ -533,25 +543,27 @@ impl CudaImport {
         let _current = self.context.push_current()?;
         let mut params = SemaphoreParams { params: [0; 9], flags: 0, reserved: [0; 16] };
         params.params[0] = ready;
-        let sync = |stream: *mut c_void, operation: &str| {
+        let sync = |stream: *mut c_void, operation: &str, unsettled: Unsettled| {
             // SAFETY: the stream is this context's copy stream or its legacy default stream.
             let status = unsafe { (self.sync)(stream) };
-            self.unsettled.set(self.unsettled.get() || status != 0);
+            if status != 0 {
+                self.unsettled.set(Some(unsettled));
+            }
             check(status, operation)
         };
         // SAFETY: CUDA owns the imported source at this timeline value, and the
         // destination is a free packed NVENC slot. Both allocations contain
         // every row at their respective pitches. Drain any queued work before
-        // either allocation can be reused; a failed drain marks the imports unsettled.
+        // either allocation can be reused; a failed drain records what may still be in use.
         unsafe {
             check((self.wait)(&self.semaphore, &params, 1, self.stream), "waiting for Vulkan on CUDA")?;
-            let copy = if src_pitch == row_bytes {
-                (self.copy)(destination, self.pointer, row_bytes * rows, self.stream)
+            let (copy, unsettled) = if src_pitch == row_bytes {
+                ((self.copy)(destination, self.pointer, row_bytes * rows, self.stream), Unsettled::Copy)
             } else {
                 // The unaligned 2D copy accepts Vulkan pitch and packs the
                 // destination. It runs on CUDA's legacy default stream, so
                 // complete the non-blocking semaphore wait before issuing it.
-                sync(self.stream, "completing the Vulkan wait")?;
+                sync(self.stream, "completing the Vulkan wait", Unsettled::Imports)?;
                 let mut desc: Copy2d = std::mem::zeroed();
                 desc.src_type = CUDA_DEVICE_MEMORY;
                 desc.src_device = self.pointer;
@@ -562,8 +574,8 @@ impl CudaImport {
                 desc.width = row_bytes;
                 desc.height = rows;
                 let status = (self.copy_rows)(&desc);
-                sync(std::ptr::null_mut(), "completing the packed CUDA copy")?;
-                status
+                sync(std::ptr::null_mut(), "completing the packed CUDA copy", Unsettled::Copy)?;
+                (status, Unsettled::Imports)
             };
             let signal = if copy == 0 {
                 params.params[0] = ready + 1;
@@ -571,7 +583,7 @@ impl CudaImport {
             } else {
                 0
             };
-            sync(self.stream, "completing the CUDA copy")?;
+            sync(self.stream, "completing the CUDA copy", unsettled)?;
             check(copy, "copying pixels to NVENC input")?;
             check(signal, "releasing the Vulkan buffer from CUDA")
         }
@@ -582,7 +594,7 @@ impl Drop for CudaImport {
     fn drop(&mut self) {
         // Queued work may still use the imports after a failed sync. The
         // driver reclaims them when the last reference to the context goes.
-        if self.unsettled.get() {
+        if self.unsettled.get().is_some() {
             return;
         }
         let Ok(_current) = self.context.push_current() else { return };
@@ -664,6 +676,9 @@ mod tests {
     extern "C" fn sync_failed(_: *mut c_void) -> i32 {
         999 // CUDA_ERROR_UNKNOWN
     }
+    extern "C" fn default_stream_sync_failed(stream: *mut c_void) -> i32 {
+        if stream.is_null() { 999 } else { 0 }
+    }
     extern "C" fn released(_: *mut c_void) -> i32 {
         RELEASED.fetch_add(1, Ordering::SeqCst);
         0
@@ -674,33 +689,38 @@ mod tests {
     }
 
     #[test]
-    fn failed_cuda_sync_keeps_the_imports_alive() {
+    fn failed_cuda_sync_keeps_allocations_that_queued_work_may_use() {
         // SAFETY: loading the CUDA driver runs only its library initializers.
-        let (Ok(context), Ok(library)) = (Device::new(), unsafe { libloading::Library::new("libcuda.so.1") }) else {
+        let (Ok(_context), Ok(_library)) = (Device::new(), unsafe { libloading::Library::new("libcuda.so.1") }) else {
             eprintln!("no CUDA device");
             return;
         };
         let handle = std::ptr::NonNull::<c_void>::dangling().as_ptr();
-        let cuda = CudaImport {
-            context,
-            memory: handle,
-            semaphore: handle,
-            stream: handle,
-            pointer: 1,
-            wait: queued,
-            signal: queued,
-            copy: copied,
-            copy_rows: copied_rows,
-            sync: sync_failed,
-            destroy_stream: released,
-            destroy_memory: released,
-            destroy_semaphore: released,
-            free: freed,
-            unsettled: Cell::new(false),
-            _lib: library,
-        };
-        assert!(cuda.copy_to(2, 4, 4, 1, 1).is_err());
-        drop(cuda);
-        assert_eq!(RELEASED.load(Ordering::SeqCst), 0, "a failed sync must not release imports that queued work may use");
+        let cases: [(usize, HandleOp, bool); 3] = [(4, sync_failed, true), (8, sync_failed, false), (8, default_stream_sync_failed, true)];
+        for (src_pitch, sync, destination_unsettled) in cases {
+            let cuda = CudaImport {
+                context: Device::new().unwrap(),
+                memory: handle,
+                semaphore: handle,
+                stream: handle,
+                pointer: 1,
+                wait: queued,
+                signal: queued,
+                copy: copied,
+                copy_rows: copied_rows,
+                sync,
+                destroy_stream: released,
+                destroy_memory: released,
+                destroy_semaphore: released,
+                free: freed,
+                unsettled: Cell::new(None),
+                // SAFETY: loading the CUDA driver runs only its library initializers.
+                _lib: unsafe { libloading::Library::new("libcuda.so.1") }.unwrap(),
+            };
+            assert!(cuda.copy_to(2, src_pitch, 4, 1, 1).is_err());
+            assert_eq!(cuda.unsettled.get() == Some(Unsettled::Copy), destination_unsettled);
+            drop(cuda);
+            assert_eq!(RELEASED.load(Ordering::SeqCst), 0, "a failed sync must keep imports that queued work may use");
+        }
     }
 }

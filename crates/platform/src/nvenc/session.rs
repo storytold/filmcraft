@@ -728,7 +728,11 @@ impl Drop for Session {
             self.api.list.nvEncDestroyEncoder.is_some_and(|d| d(self.enc) == NV_ENC_SUCCESS)
         };
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        self.free_gpu_inputs(allocations, destroyed);
+        Self::free_gpu_inputs(allocations, destroyed, |address| {
+            // SAFETY: this context owns the allocation, its copy has settled,
+            // and NVENC no longer owns it.
+            unsafe { self._device.free(address) };
+        });
         #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
         let _ = destroyed;
     }

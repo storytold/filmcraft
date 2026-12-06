@@ -16,6 +16,13 @@ pub(super) struct GpuSlot {
     registered: *mut c_void,
     mapped: *mut c_void,
     mapped_fmt: u32,
+    copy_unsettled: bool,
+}
+
+pub(super) struct GpuAllocation {
+    address: u64,
+    unregistered: bool,
+    copy_unsettled: bool,
 }
 
 impl Session {
@@ -28,13 +35,23 @@ impl Session {
             None => Transfer::new(frame, self._device.uuid()?)?,
         };
         let address = self.gpu_slot(slot, &transfer)?;
-        transfer.copy_to(frame, address)?;
+        if let Err(error) = transfer.copy_to(frame, address) {
+            if transfer.destination_unsettled()
+                && let Some(input) = &mut self.slots[slot].gpu
+            {
+                input.copy_unsettled = true;
+            }
+            return Err(error);
+        }
         self.gpu_transfer = Some(transfer);
         self.map_gpu(slot)
     }
 
     fn gpu_slot(&mut self, slot: usize, transfer: &Transfer) -> Result<u64, String> {
         if let Some(input) = &self.slots.get(slot).ok_or("no such NVENC buffer slot")?.gpu {
+            if input.copy_unsettled {
+                return Err("the previous CUDA copy into this NVENC slot did not settle".into());
+            }
             if !input.mapped.is_null() || input.pitch != transfer.packed_pitch() {
                 return Err("the NVENC GPU input slot is still mapped or its layout changed".into());
             }
@@ -63,7 +80,7 @@ impl Session {
             unsafe { self._device.free(address) };
             return Err(status("registering a CUDA input", st, self.enc, self.api));
         }
-        self.slots[slot].gpu = Some(GpuSlot { address, pitch: transfer.packed_pitch(), registered, mapped: null_mut(), mapped_fmt: 0 });
+        self.slots[slot].gpu = Some(GpuSlot { address, pitch: transfer.packed_pitch(), registered, mapped: null_mut(), mapped_fmt: 0, copy_unsettled: false });
         Ok(address)
     }
 
@@ -123,7 +140,7 @@ impl Session {
         self.slots.iter().any(|slot| slot.gpu.as_ref().is_some_and(|input| !input.mapped.is_null()))
     }
 
-    pub(super) fn unregister_gpu_inputs(&mut self) -> Vec<(u64, bool)> {
+    pub(super) fn unregister_gpu_inputs(&mut self) -> Vec<GpuAllocation> {
         if self.slots.iter().all(|slot| slot.gpu.is_none()) {
             return Vec::new();
         }
@@ -141,18 +158,38 @@ impl Session {
                             || self.api.list.nvEncUnmapInputResource.is_some_and(|unmap| unmap(self.enc, input.mapped) == NV_ENC_SUCCESS);
                         unmapped && self.api.list.nvEncUnregisterResource.is_some_and(|unregister| unregister(self.enc, input.registered) == NV_ENC_SUCCESS)
                     };
-                (input.address, unregistered)
+                GpuAllocation { address: input.address, unregistered, copy_unsettled: input.copy_unsettled }
             })
             .collect()
     }
 
-    pub(super) fn free_gpu_inputs(&self, allocations: Vec<(u64, bool)>, destroyed: bool) {
-        for (address, unregistered) in allocations {
-            if unregistered || destroyed {
-                // SAFETY: the allocation was created on this context and NVENC
-                // relinquished it, or the session itself no longer exists.
-                unsafe { self._device.free(address) };
+    pub(super) fn free_gpu_inputs(allocations: Vec<GpuAllocation>, destroyed: bool, mut free: impl FnMut(u64)) {
+        for allocation in allocations {
+            // NVENC cleanup cannot settle the CUDA copy. Leave its destination to
+            // the driver when the last reference to the primary context is released.
+            if !allocation.copy_unsettled && (allocation.unregistered || destroyed) {
+                free(allocation.address);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GpuAllocation, Session};
+
+    #[test]
+    fn teardown_frees_settled_destinations_and_keeps_unsettled_ones() {
+        let settled = 1;
+        let unsettled = 2;
+        for (unregistered, destroyed) in [(true, false), (false, true), (true, true)] {
+            let allocations = vec![
+                GpuAllocation { address: settled, unregistered, copy_unsettled: false },
+                GpuAllocation { address: unsettled, unregistered, copy_unsettled: true },
+            ];
+            let mut freed = Vec::new();
+            Session::free_gpu_inputs(allocations, destroyed, |address| freed.push(address));
+            assert_eq!(freed, [settled]);
         }
     }
 }
