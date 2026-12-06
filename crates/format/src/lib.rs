@@ -63,6 +63,8 @@ pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLD
 /// Largest project file this build will read (256 MiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
 pub const MAX_PROJECT_BYTES: u64 = 256 << 20;
+/// Compatibility name for bounded project-file reads in the engine.
+pub const MAX_PROJECT_FILE_BYTES: u64 = MAX_PROJECT_BYTES;
 
 /// A project read from disk.
 #[derive(Debug)]
