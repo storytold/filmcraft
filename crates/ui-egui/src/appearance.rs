@@ -248,6 +248,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // A collapsible section's automation key names its disclosure, the part a click toggles.
     env.values.set(craft::ui::sections::SectionKeyOn::Disclosure);
     // The update dialog's head: the app's mark beside both lines, and "v1 to v2".
+    // the updater (and its dialogs) is native only: the web build has no `update` feature
+    #[cfg(not(target_arch = "wasm32"))]
     env.values.set(craft::update::stack_dialogs::UpdateHeadLook::Thumbnail);
     // Production's timeline: the focus-ink playhead with a pentagon head on the ticks, the grey work-area bar, a fit
     // with room past the end, a docked zoom bar, a marching-ants marquee, thick light clip outlines, names in a top band.
