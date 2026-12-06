@@ -74,11 +74,7 @@ impl AudioOut {
         let mut limiter: Option<Limiter> = None;
         if ln.enabled || is_integer_format {
             let mut l = Limiter::new(sr as f32, r.channels as usize);
-            l.set_param("ceiling", if ln.enabled {
-                ln.true_peak_dbtp.clamp(-24.0, 0.0) as f32
-            } else {
-                safety_ceiling
-            });
+            l.set_param("ceiling", if ln.enabled { ln.true_peak_dbtp.clamp(-24.0, 0.0) as f32 } else { safety_ceiling });
             l.set_param("true_peak", 1.0);
             l.set_param("release", 80.0);
             l.reset();
