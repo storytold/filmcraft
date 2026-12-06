@@ -2,16 +2,16 @@
 # Check an Apple-silicon Nightly archive as the Launcher unpacks it, then ask the GUI its version.
 # For a job without signing material (it refuses to run with any), after nightly-sign.sh:
 #
-#   nightly-verify.sh --input /abs/filmcraft-<version>-macos-aarch64-nightly.zip --expect signed [--team ID]
-#   nightly-verify.sh --input /abs/filmcraft-<version>-macos-aarch64-nightly.zip --expect unsigned
+#   nightly-verify.sh --input /abs/botanical-<version>-macos-aarch64-nightly.zip --expect signed [--team ID]
+#   nightly-verify.sh --input /abs/botanical-<version>-macos-aarch64-nightly.zip --expect unsigned
 #
-# Both: the archive holds only the GUI-only Nightly bundle with the exact FilmCraftVersion, unpacked
+# Both: the archive holds only the GUI-only Nightly bundle with the exact BotanicalVersion, unpacked
 # without extended attributes. `signed` (the feed artifact): Developer ID of the team (--team, else
 # NIGHTLY_APPLE_TEAM_ID), hardened runtime, secure timestamp, stapled ticket, Gatekeeper accepts it as
 # notarized. `unsigned` (nightly.sh's compile output, e.g. pull-request CI) checks no signature.
 # Last, the bundle's GUI answers its version query with an empty environment, both plainly and in the
 # Launcher's form `--launch-profile nightly-v1 --profile-root <fresh dir> --version` (the shared producer
-# smoke): each must exit 0 within 15 seconds, print exactly `FilmCraft <version> (nightly-v1)` and
+# smoke): each must exit 0 within 15 seconds, print exactly `Botanical <version> (nightly-v1)` and
 # write nothing to standard error.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,7 +38,7 @@ done
 VERSION="$(mac_nightly_version_from_asset "$(basename -- "$INPUT")")" || mac_nightly_die 'the input is not a prepared Nightly archive name'
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || mac_nightly_die 'needs an Apple silicon Mac'
 
-WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/filmcraft-nightly-verify.XXXXXX")"
+WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/botanical-nightly-verify.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 mac_nightly_check_zip_entries "$INPUT"
 ditto -x -k --norsrc --noextattr "$INPUT" "$WORK/payload"
@@ -63,12 +63,12 @@ fi
 query() {
   local out
   out="$(env -i HOME="$WORK/home" TMPDIR="$WORK/tmp/" PATH=/usr/bin:/bin \
-    /usr/bin/perl -e 'alarm 15; exec @ARGV or die' "$APP/Contents/MacOS/FilmCraft" "$@" 2>"$WORK/stderr")" \
+    /usr/bin/perl -e 'alarm 15; exec @ARGV or die' "$APP/Contents/MacOS/botanical" "$@" 2>"$WORK/stderr")" \
     || mac_nightly_die "the version query ($*) failed or did not finish within 15 s"
   [[ ! -s "$WORK/stderr" ]] || mac_nightly_die "the version query ($*) wrote to standard error: $(head -c 2000 "$WORK/stderr")"
-  [[ "$out" == "FilmCraft $VERSION (nightly-v1)" ]] || mac_nightly_die "the version query ($*) reports '$out', not FilmCraft $VERSION (nightly-v1)"
+  [[ "$out" == "Botanical $VERSION (nightly-v1)" ]] || mac_nightly_die "the version query ($*) reports '$out', not Botanical $VERSION (nightly-v1)"
 }
 mkdir -m 700 "$WORK/home" "$WORK/tmp" "$WORK/profile"
 query --version
 query --launch-profile nightly-v1 --profile-root "$WORK/profile" --version
-echo "==> verified ($EXPECT): FilmCraft $VERSION (nightly-v1), plain and in the Launcher's profile form"
+echo "==> verified ($EXPECT): Botanical $VERSION (nightly-v1), plain and in the Launcher's profile form"

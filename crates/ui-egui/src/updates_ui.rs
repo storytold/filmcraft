@@ -71,7 +71,7 @@ pub(crate) fn check(app: &mut FilmcraftApp) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if app.updates_rt.disabled {
-            return Err("Updates are managed by ArtCraft Launcher.".into());
+            return Err(tl!("Botanical has no release channel yet.").into());
         }
         app.updates_rt.check_requested = true;
         app.updates_rt.manual_window_open = true;
@@ -82,8 +82,8 @@ pub(crate) fn check(app: &mut FilmcraftApp) -> Result<Value, String> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        app.updates_rt.manual_window_open = true;
-        Ok(Value::Null)
+        let _ = app;
+        Err(tl!("Botanical has no release channel yet.").into())
     }
 }
 
@@ -165,7 +165,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
         let mut open = true;
-        egui::Window::new(crate::i18n::t("FilmCraft Updates"))
+        egui::Window::new(crate::i18n::t("Botanical Updates"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -313,7 +313,7 @@ mod tests {
         let release = craft_update::Release {
             tag: "v99.0.0".into(),
             version: craft_update::parse_version("99.0.0"),
-            name: "FilmCraft 99.0.0".into(),
+            name: "Botanical 99.0.0".into(),
             html_url: "https://github.com/storytold/filmcraft/releases/tag/v99.0.0".into(),
             ..Default::default()
         };
@@ -360,6 +360,6 @@ mod nightly_tests {
         let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
         app.set_startup_update_check(true);
         app.disable_updates();
-        assert!(super::check(&mut app).unwrap_err().contains("ArtCraft Launcher"));
+        assert!(super::check(&mut app).unwrap_err().contains("no release channel"));
     }
 }

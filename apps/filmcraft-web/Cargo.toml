@@ -1,6 +1,6 @@
 [package]
-name = "filmcraft-web"
-description = "FilmCraft in the browser (wasm32): eframe web runner, WebGPU/WebGL2, Blob media, OPFS, WebAudio, WebCodecs"
+name = "botanical-web"
+description = "Botanical in the browser (wasm32): eframe web runner, WebGPU/WebGL2, Blob media, OPFS, WebAudio, WebCodecs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -86,3 +86,6 @@ web-sys = { version = "0.3", features = [
     "Window",
     "WritableStream",
 ] }
+
+[dev-dependencies]
+filmcraft-format = { workspace = true }

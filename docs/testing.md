@@ -301,13 +301,13 @@ project's sequences through a simulated 48 kHz device and counts dropouts, mixin
 For visual work, drive the real app:
 
 ```sh
-cargo run --release -p filmcraft -- --control 9886
+cargo run --release -p botanical -- --control 9886
 ```
 
 Then script it over the control channel or MCP: run commands, click by automation id,
 `ui.inspect` / `ui.elements` to assert state, and `ui.screenshot {"path": "…"}` to capture the window
 or a single panel (`{"panel": "Timeline"}`). Look at every screenshot. Examples are in
-[agents.md](agents.md). The headless path (`filmcraft-cli run script.jsonl`, MCP `--demo`) covers
+[agents.md](agents.md). The headless path (`botanical-cli run script.jsonl`, MCP `--demo`) covers
 engine behaviour without a window.
 
 ## 5. Performance
@@ -319,7 +319,7 @@ engine behaviour without a window.
 | ProRes decode/encode | in craft-libs: `cargo test --release -p craft-video --features prores,threads --test prores perf:: -- --ignored --nocapture` |
 | Encoder speed / PSNR / bitrate | in craft-libs: `cargo run --release -p craft-video --features h264-encode --example h264_h264enc_bench -- …` |
 | Export to H.264 + AAC on the CPU (1080p clip through `file.exportMedia`, wall time per run, `--keep out.mp4` to compare files) | `cargo run --release -p filmcraft-engine --example bench_export -- --runs 7` |
-| Decode a real file through the media stack | `cargo run --release -p filmcraft-cli -- bench-decode file.mp4 --frames 120` |
+| Decode a real file through the media stack | `cargo run --release -p botanical-cli -- bench-decode file.mp4 --frames 120` |
 | Coding-tool coverage of the fixtures | in craft-libs: `cargo test --release -p craft-video --features h264-decode --test h264_decode conformance::coverage_report -- --ignored --nocapture` (same for `hevc`) |
 | **Whole-app suite**: decode fps per codec, playback, scrubbing, timeline UI, export, project save/open, peak RSS | `cargo xtask bench` ([performance.md](performance.md)) |
 

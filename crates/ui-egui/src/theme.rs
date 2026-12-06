@@ -1,7 +1,6 @@
 //! Design tokens. Every widget reads colours/sizes from [`Tokens`] so themes apply everywhere.
 //!
-//! The default theme follows the look of Premiere Pro's current dark UI (values measured from
-//! black-box screenshots, see `plan/premiere/02-ui-ux.md`); fonts are Inter + JetBrains Mono (OFL).
+//! Night Garden supplies the default dark palette. Fonts are Inter and JetBrains Mono (OFL).
 
 use std::sync::Arc;
 
@@ -10,10 +9,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeKind {
-    /// Premiere-style darkest (default).
+    /// Night Garden (default).
     #[default]
     Dark,
-    /// Slightly lighter grey panels (Premiere's brightness slider mid position).
+    /// Lighter dark panels.
     Medium,
     Light,
 }
@@ -57,7 +56,7 @@ pub struct Tokens {
     pub tab_bg: Color32,
     pub tab_text: Color32,
     pub tab_text_active: Color32,
-    /// Blue focus rectangle around the active panel.
+    /// Focus rectangle around the active panel.
     pub focus: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
@@ -151,48 +150,48 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
-        // Measured from Premiere 26 "Darkest" (plan/premiere/02-ui-ux.md §1).
+        // Night Garden, Botanical’s default dark palette.
         let dark = Tokens {
             kind,
-            app_bg: Color32::from_rgb(0, 0, 0),
-            header_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            panel_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tab_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tab_text: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            tab_text_active: Color32::from_rgb(0xd1, 0xd1, 0xd1),
-            focus: Color32::from_rgb(0x57, 0x94, 0xec),
-            accent: Color32::from_rgb(0x2f, 0x6b, 0xdf),
-            accent_hover: Color32::from_rgb(0x3f, 0x7c, 0xe8),
-            text: Color32::from_rgb(0xd1, 0xd1, 0xd1),
-            text_dim: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            text_faint: Color32::from_rgb(0x6e, 0x6e, 0x6e),
-            icon: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            icon_active: Color32::from_rgb(0xd1, 0xd1, 0xd1),
-            hover: Color32::from_rgb(0x2c, 0x2c, 0x2c),
-            pressed: Color32::from_rgb(0x4b, 0x4b, 0x4b),
-            field_bg: Color32::from_rgb(0x0e, 0x0e, 0x0e),
-            field_border: Color32::from_rgb(0x30, 0x30, 0x30),
-            separator: Color32::from_rgb(0x30, 0x30, 0x30),
-            row_alt: Color32::from_rgb(0x21, 0x21, 0x21),
-            row_selected: Color32::from_rgb(0x33, 0x33, 0x33),
-            hot_text: Color32::from_rgb(0x40, 0x96, 0xf3),
-            pill_active_bg: Color32::from_rgb(0x3a, 0x3a, 0x3a),
+            app_bg: Color32::from_rgb(0x10, 0x0f, 0x12),
+            header_bg: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            panel_bg: Color32::from_rgb(0x14, 0x13, 0x16),
+            tab_bg: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            tab_text: Color32::from_rgb(0xb9, 0xb2, 0xc3),
+            tab_text_active: Color32::from_rgb(0xf2, 0xee, 0xf5),
+            focus: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            accent: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            accent_hover: Color32::from_rgb(0xc6, 0xb0, 0xfa),
+            text: Color32::from_rgb(0xf2, 0xee, 0xf5),
+            text_dim: Color32::from_rgb(0xb9, 0xb2, 0xc3),
+            text_faint: Color32::from_rgb(0x96, 0x8d, 0xa3),
+            icon: Color32::from_rgb(0xb9, 0xb2, 0xc3),
+            icon_active: Color32::from_rgb(0xf2, 0xee, 0xf5),
+            hover: Color32::from_rgb(0x27, 0x24, 0x2d),
+            pressed: Color32::from_rgb(0x2d, 0x25, 0x3c),
+            field_bg: Color32::from_rgb(0x10, 0x0f, 0x12),
+            field_border: Color32::from_rgb(0x70, 0x67, 0x7a),
+            separator: Color32::from_rgb(0x38, 0x33, 0x3f),
+            row_alt: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            row_selected: Color32::from_rgb(0x2d, 0x25, 0x3c),
+            hot_text: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            pill_active_bg: Color32::from_gray(0x3a),
             clip_bar_bg: Color32::from_rgb(58, 58, 70),
-            control_surface: Color32::from_rgb(0x24, 0x24, 0x24),
-            control_well: Color32::from_rgb(0x10, 0x10, 0x10),
-            control_border: Color32::from_rgb(0x50, 0x50, 0x50),
-            control_handle_bg: Color32::from_rgb(0x2a, 0x2a, 0x2a),
-            control_handle: Color32::from_rgb(0xe0, 0xe0, 0xe0),
-            control_handle_dim: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            plot_bg: Color32::from_rgb(0x18, 0x18, 0x18),
-            plot_grid: Color32::from_rgb(0x2c, 0x2c, 0x2c),
-            plot_axis: Color32::from_rgb(0x44, 0x44, 0x44),
+            control_surface: Color32::from_gray(0x24),
+            control_well: Color32::from_gray(0x10),
+            control_border: Color32::from_rgb(0x70, 0x67, 0x7a),
+            control_handle_bg: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            control_handle: Color32::from_gray(0xe0),
+            control_handle_dim: Color32::from_rgb(0xb9, 0xb2, 0xc3),
+            plot_bg: Color32::from_gray(0x18),
+            plot_grid: Color32::from_gray(0x2c),
+            plot_axis: Color32::from_rgb(0x38, 0x33, 0x3f),
             plot_handle: Color32::from_rgb(0xe0, 0xe0, 0xe0),
-            plot_handle_dim: Color32::from_rgb(0x90, 0x90, 0x90),
+            plot_handle_dim: Color32::from_rgb(0x96, 0x8d, 0xa3),
             meter_bg: Color32::BLACK,
-            meter_readout_bg: Color32::from_rgb(0x14, 0x14, 0x14),
-            meter_clip_off: Color32::from_rgb(0x30, 0x30, 0x30),
-            panner_bg: Color32::from_gray(22),
+            meter_readout_bg: Color32::from_rgb(0x14, 0x13, 0x16),
+            meter_clip_off: Color32::from_rgb(0x38, 0x33, 0x3f),
+            panner_bg: Color32::from_rgb(0x10, 0x0f, 0x12),
             panner_border: Color32::from_gray(96),
             panner_speaker: Color32::from_gray(144),
             fader_knob: Color32::from_gray(90),
@@ -203,39 +202,39 @@ impl Tokens {
             eq_node: Color32::from_gray(232),
             eq_node_off: Color32::from_gray(112),
             crossover_handle: Color32::from_gray(255),
-            keyframe_plot_bg: Color32::from_gray(25),
-            keyframe_plot_grid: Color32::from_gray(42),
-            keyframe_plot_axis: Color32::from_gray(51),
+            keyframe_plot_bg: Color32::from_gray(0x19),
+            keyframe_plot_grid: Color32::from_gray(0x2a),
+            keyframe_plot_axis: Color32::from_gray(0x33),
             keyframe_handle: Color32::from_gray(208),
-            switch_fill: Color32::from_gray(212),
-            switch_knob: Color32::from_gray(29),
-            switch_border: Color32::from_gray(138),
+            switch_fill: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            switch_knob: Color32::from_rgb(0x14, 0x13, 0x16),
+            switch_border: Color32::from_rgb(0x38, 0x33, 0x3f),
             slider_disabled_track: Color32::from_gray(74),
             slider_disabled_knob: Color32::from_gray(106),
-            button_hover: Color32::from_gray(42),
-            button_border: Color32::from_gray(75),
-            caption_track_bg: Color32::from_rgb(0x23, 0x20, 0x2a),
+            button_hover: Color32::from_rgb(0x27, 0x24, 0x2d),
+            button_border: Color32::from_rgb(0x70, 0x67, 0x7a),
+            caption_track_bg: Color32::from_rgb(0x27, 0x24, 0x2d),
             scroll_thumb: Color32::from_gray(0x4b),
             scroll_thumb_hover: Color32::from_gray(0x6a),
             vertical_scroll_thumb: Color32::from_gray(80),
-            disabled_clip_bg: Color32::from_gray(0x2a),
-            tl_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tl_track_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tl_track_bg_alt: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tl_header_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tl_ruler_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            tl_ruler_tick: Color32::from_rgb(0x8d, 0x8d, 0x8d),
-            tl_ruler_text: Color32::from_rgb(0xb0, 0xb0, 0xb0),
-            playhead: Color32::from_rgb(0x58, 0x95, 0xec),
-            track_target: Color32::from_rgb(0x26, 0x5b, 0xc1),
-            in_out_shade: Color32::from_rgb(0x3f, 0x3f, 0x3f),
-            clip_selected_border: Color32::from_rgb(0xeb, 0xeb, 0xeb),
-            render_red: Color32::from_rgb(0xe3, 0x48, 0x50),
-            render_yellow: Color32::from_rgb(0xf0, 0xf0, 0x4f),
-            render_green: Color32::from_rgb(0x2d, 0x9d, 0x78),
-            monitor_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-            timecode: Color32::from_rgb(0x40, 0x96, 0xf3),
-            danger: Color32::from_rgb(0xdc, 0x51, 0x3d),
+            disabled_clip_bg: Color32::from_rgb(0x27, 0x24, 0x2d),
+            tl_bg: Color32::from_rgb(0x10, 0x0f, 0x12),
+            tl_track_bg: Color32::from_rgb(0x14, 0x13, 0x16),
+            tl_track_bg_alt: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            tl_header_bg: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            tl_ruler_bg: Color32::from_rgb(0x1d, 0x1b, 0x20),
+            tl_ruler_tick: Color32::from_rgb(0x96, 0x8d, 0xa3),
+            tl_ruler_text: Color32::from_rgb(0xb9, 0xb2, 0xc3),
+            playhead: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            track_target: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            in_out_shade: Color32::from_rgb(0x27, 0x24, 0x2d),
+            clip_selected_border: Color32::from_rgb(0xf2, 0xee, 0xf5),
+            render_red: Color32::from_rgb(0xee, 0x97, 0x8a),
+            render_yellow: Color32::from_rgb(0xed, 0xc6, 0x6f),
+            render_green: Color32::from_rgb(0xaa, 0xd0, 0xad),
+            monitor_bg: Color32::from_rgb(0x14, 0x13, 0x16),
+            timecode: Color32::from_rgb(0xb6, 0x9a, 0xf7),
+            danger: Color32::from_rgb(0xee, 0x97, 0x8a),
             radius: 0.0,
             radius_sm: 4.0,
             gap: 4.0,
@@ -354,10 +353,10 @@ impl Tokens {
                 self.timecode = tint(0.98, 1.09);
                 self.hot_text = self.timecode;
                 self.track_target = tint(1.0, 0.865);
+                let lift = |v: u8| v.saturating_add(16);
+                self.accent = c;
+                self.accent_hover = Color32::from_rgb(lift(r), lift(g), lift(b));
             }
-            let lift = |v: u8| v.saturating_add(16);
-            self.accent = c;
-            self.accent_hover = Color32::from_rgb(lift(r), lift(g), lift(b));
         }
         if accessible_contrast {
             if self.kind == ThemeKind::Light {
@@ -457,6 +456,18 @@ fn add_craft_fonts(fonts: &mut FontDefinitions) {
     }
 }
 
+/// Text and icons drawn over a solid accent or enabled-control fill.
+pub fn accent_ink(fill: Color32) -> Color32 {
+    let background = craft_theme::Rgba(fill.to_array());
+    if craft_theme::contrast_ratio(craft_theme::Rgba([0x14, 0x13, 0x16, 255]), background) >= 4.5 {
+        Color32::from_rgb(0x14, 0x13, 0x16)
+    } else if craft_theme::contrast_ratio(craft_theme::Rgba([255; 4]), background) >= 4.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
 pub fn apply_visuals(ctx: &egui::Context, t: &Tokens) {
     let light = t.kind == ThemeKind::Light;
     // FilmCraft decides between light and dark itself (Settings ▸ Appearance ▸ Appearance Mode), so
@@ -468,9 +479,10 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Tokens) {
     v.extreme_bg_color = t.field_bg;
     v.faint_bg_color = t.row_alt;
     v.override_text_color = Some(t.text);
-    v.selection.bg_fill = t.accent;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = t.accent;
+    v.selection.bg_fill = t.row_selected;
+    v.selection.stroke = Stroke::new(1.0, t.focus);
+    let [r, g, b, _] = craft_theme::ensure_contrast(craft_theme::Rgba(t.accent.to_array()), craft_theme::Rgba(t.panel_bg.to_array()), 4.5).0;
+    v.hyperlink_color = Color32::from_rgb(r, g, b);
     v.window_stroke = Stroke::new(1.0, t.field_border);
     v.window_corner_radius = egui::CornerRadius::same(6);
     v.menu_corner_radius = egui::CornerRadius::same(6);

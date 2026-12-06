@@ -38,8 +38,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut open = true;
     match d {
         Dialog::About => {
-            egui::Window::new(tl!("About FilmCraft"))
-                .id(egui::Id::unique("About FilmCraft"))
+            egui::Window::new(tl!("About Botanical"))
+                .id(egui::Id::unique("About Botanical"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -158,7 +158,7 @@ fn audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                 if c.clicked() {
                     keep = false;
                 }
-                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
+                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(crate::theme::accent_ink(app.tokens.accent))).fill(app.tokens.accent));
                 elems.push(("audioGain.ok".into(), o.rect, "OK".into()));
                 if o.clicked() {
                     apply = true;
@@ -290,7 +290,7 @@ fn add_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
             }
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
+                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(crate::theme::accent_ink(app.tokens.accent))).fill(app.tokens.accent));
                 elems.push(("addTracks.ok".into(), o.rect, "OK".into()));
                 if o.clicked() {
                     apply = true;
@@ -392,7 +392,7 @@ fn delete_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                 }
                 let o = ui.add_enabled(
                     draft.video || draft.audio || (draft.captions && !cnames.is_empty()),
-                    egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent),
+                    egui::Button::new(egui::RichText::new(tl!("OK")).color(crate::theme::accent_ink(app.tokens.accent))).fill(app.tokens.accent),
                 );
                 elems.push(("deleteTracks.ok".into(), o.rect, "OK".into()));
                 if o.clicked() {
@@ -471,13 +471,13 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use crate::links;
     let t = app.tokens;
     ui.set_width(380.0);
-    // ArtCraft wordmark (first-party trademark, docs/brand/).
-    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
-    crate::brand::paint_wordmark(ui, egui::pos2(r.min.x, r.center().y), 20.0, app.ui.dark);
+    // Botanical logo. The heading below supplies the name.
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
+    crate::brand::paint_logo(ui, egui::pos2(r.min.x, r.center().y), 48.0);
     ui.add_space(6.0);
     ui.heading(crate::os_window::name());
     ui.label(tlf!("Version {version}", version = crate::os_window::display_version()));
-    ui.label(tl!("A clean-room, pure-Rust non-linear video editor. Part of the ArtCraft family."));
+    ui.label(tl!("A video editor written in Rust, forked from FilmCraft."));
     ui.add_space(10.0);
     let mut link = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, url: &str, primary: bool| {
         let size = egui::vec2(ui.available_width(), if primary { 36.0 } else { 28.0 });
@@ -492,7 +492,7 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             egui::Color32::TRANSPARENT
         };
         ui.painter().rect_filled(r, 6.0, bg);
-        let fg = if primary { egui::Color32::WHITE } else { t.text };
+        let fg = if primary { crate::theme::accent_ink(bg) } else { t.text };
         let ir = egui::Rect::from_center_size(egui::pos2(r.min.x + 20.0, r.center().y), egui::vec2(18.0, 18.0));
         icons::paint(ui.painter(), ir, icon, fg);
         ui.painter().text(
@@ -509,7 +509,7 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     link(ui, "discord", Icon::Chat, tl!("Join the ArtCraft Discord"), links::DISCORD, true);
     ui.add_space(6.0);
     link(ui, "website", Icon::Globe, "getartcraft.com", links::WEBSITE, false);
-    link(ui, "appPage", Icon::Globe, tl!("FilmCraft on getartcraft.com"), links::APP_PAGE, false);
+    link(ui, "appPage", Icon::Globe, tl!("Botanical Project Page"), links::APP_PAGE, false);
     link(ui, "github", Icon::Code, tl!("Source code on GitHub"), links::GITHUB, false);
     link(ui, "reportIssue", Icon::Code, tl!("Report an issue"), links::ISSUES, false);
     ui.add_space(10.0);

@@ -1,11 +1,11 @@
 [package]
-name = "filmcraft"
-description = "FilmCraft desktop app"
+name = "botanical"
+description = "Botanical desktop app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-default-run = "filmcraft"
+default-run = "botanical"
 build = "build.rs"
 
 [lints]

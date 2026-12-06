@@ -234,8 +234,8 @@ impl FilmcraftApp {
     pub(super) fn error_window(&mut self, ctx: &egui::Context) {
         let Some(msg) = self.ui_error.clone() else { return };
         let mut close = false;
-        egui::Window::new(tl!("FilmCraft hit an error"))
-            .id(egui::Id::unique("FilmCraft hit an error"))
+        egui::Window::new(tl!("Botanical hit an error"))
+            .id(egui::Id::unique("Botanical hit an error"))
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)

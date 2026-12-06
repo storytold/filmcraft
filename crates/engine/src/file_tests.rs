@@ -145,7 +145,7 @@ fn media_paths_are_stored_relative_to_the_project_file() {
         matches!(&s.project.item(item).unwrap().as_media().unwrap().media, filmcraft_project::MediaRef::File { path } if path == clip.to_string_lossy().as_ref())
     );
     // Save As to another folder rebases the stored path, it does not blindly copy it.
-    let other = d.join("nested").join("saveas.fcproj");
+    let other = d.join("nested").join("saveas.botproj");
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();
     s.execute("file.saveAs", json!({"path": other.to_string_lossy()})).unwrap();
     let loaded = filmcraft_format::decode(&std::fs::read(&other).unwrap()).unwrap();
@@ -158,7 +158,7 @@ fn media_paths_are_stored_relative_to_the_project_file() {
     std::fs::remove_dir(&moved).unwrap();
     std::fs::rename(&d, &moved).unwrap();
     let mut t = Session::default();
-    let r = t.execute("file.open", json!({"path": moved.join("cut.fcproj").to_string_lossy()})).unwrap();
+    let r = t.execute("file.open", json!({"path": moved.join("nested/saveas.botproj").to_string_lossy()})).unwrap();
     assert_eq!(r["missingMedia"], json!(0), "{r}");
     let m = t.project.item(item).and_then(|i| i.as_media()).unwrap();
     assert_eq!(m.media, filmcraft_project::MediaRef::File { path: moved.join("media").join("clip.mov").to_string_lossy().into_owned() });
@@ -193,4 +193,26 @@ fn open_demo_project_clears_saved_path_so_save_does_not_overwrite() {
         "original.fcproj still has the ORIGINAL bin"
     );
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn legacy_save_and_failed_save_as_keep_the_active_document() {
+    let directory = temp_dir("legacy-save-as");
+    let legacy = directory.join("Legacy.FCPROJ").to_string_lossy().into_owned();
+    let mut session = demo();
+    session.execute("file.saveAs", json!({"path": legacy})).unwrap();
+    session.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    session.execute("file.save", json!({})).unwrap();
+    let saved = std::fs::read(&legacy).unwrap();
+    assert_eq!(filmcraft_format::decode(&saved).unwrap().project, *session.project);
+    session.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+    assert!(session.is_dirty());
+    let blocked = directory.join("blocked.botproj");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(session.execute("file.saveAs", json!({"path": blocked.to_string_lossy()})).is_err());
+    assert_eq!(session.project.name, "Legacy");
+    assert_eq!(session.path.as_deref(), Some(legacy.as_str()));
+    assert!(session.is_dirty());
+    assert_eq!(std::fs::read(&legacy).unwrap(), saved);
+    let _ = std::fs::remove_dir_all(directory);
 }

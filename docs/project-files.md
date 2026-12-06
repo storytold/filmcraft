@@ -1,7 +1,8 @@
 # Project files
 
-FilmCraft projects are `.fcproj` files: UTF-8 JSON with an explicit schema version. Reading and
-writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` commands use it.
+Botanical saves new projects as `.botproj` and can open FilmCraft projects with the `.fcproj` extension.
+Save writes to the open file. Save As suggests a `.botproj` copy beside it. Both extensions use
+UTF-8 JSON with an explicit schema version, read and written by the `filmcraft-format` crate.
 
 ## Format
 
@@ -9,7 +10,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 {
   "format": "filmcraft.project",
   "schema_version": 19,
-  "generator": "FilmCraft 0.12.0",
+  "generator": "Botanical 0.0.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
 }
@@ -27,7 +28,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   project restores its sequence view when the Timeline preference "Restore open sequences when opening projects"
   is on. Lined Script independently restores its open tabs in order and its active tab. In
   `script_tabs`, a null tab ID represents Help. Help edits live only in memory. Older builds
-  ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
+  ignore unfamiliar view fields. On load, Botanical drops missing or mismatched tab IDs, clamps
   view values to their supported ranges, and snaps each playhead to a frame of its sequence.
   A project with an unreadable or missing view opens on its first sequence and the Help script.
 - A coordinate of an effect's point parameter may be `null`. Point parameters use NaN for "auto"
@@ -161,7 +162,7 @@ A crash, `kill -9` or power cut at any point leaves either the complete old file
 one. If a step fails, the temp file is removed and the old file is untouched.
 
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
-the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
+the one that saves last replaces what the other saved. `botanical-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
 
 ## Commands

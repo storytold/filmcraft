@@ -25,13 +25,13 @@ macOS.
 ## 2. Build and run
 
 ```sh
-cargo run --release -p filmcraft                      # desktop app with the demo project
-cargo run --release -p filmcraft -- --empty           # start without the demo project
-cargo run --release -p filmcraft -- --control 9886    # plus the JSON-lines control server
-cargo run --release -p filmcraft -- a.mp4 b.wav       # import media (or open a .fcproj)
-cargo run --release -p filmcraft-cli -- commands      # list engine commands
-cargo run --release -p filmcraft-cli -- render --demo --seconds 3 --out frame.png
-cargo run --release -p filmcraft-cli -- mcp --demo    # headless MCP server on stdio
+cargo run --release -p botanical                      # desktop app with the demo project
+cargo run --release -p botanical -- --empty           # start without the demo project
+cargo run --release -p botanical -- --control 9886    # plus the JSON-lines control server
+cargo run --release -p botanical -- a.mp4 b.wav       # import media (or open a .fcproj)
+cargo run --release -p botanical-cli -- commands      # list engine commands
+cargo run --release -p botanical-cli -- render --demo --seconds 3 --out frame.png
+cargo run --release -p botanical-cli -- mcp --demo    # headless MCP server on stdio
 cargo xtask web --serve 8765                          # the web app on http://127.0.0.1:8765/ (docs/web.md)
 ```
 
@@ -44,7 +44,7 @@ cargo xtask web --serve 8765                          # the web app on http://12
 | `FILMCRAFT_DATA_DIR` | Same as `--data-dir <dir>`: auto-save, crash recovery, settings and logs |
 | `RUST_LOG` | Log levels for standard error and the log file (see [Logs](#logs)) |
 
-`filmcraft --help` lists the app's options. An option it does not know, or a control port that is
+`botanical --help` lists the app's options. An option it does not know, or a control port that is
 not a number (from `--control` or from `FILMCRAFT_CONTROL_PORT`), is an error on stderr with exit
 code 2 instead of a window.
 
@@ -78,7 +78,7 @@ dependency:
 
 ```sh
 git clone https://github.com/storytold/craft-fonts ../craft-fonts
-CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p filmcraft
+CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p botanical
 ```
 
 Use an absolute path: `build.rs` runs in `crates/text`, so a relative `CRAFT_FONTS_DIR` would
@@ -159,7 +159,7 @@ export CARGO_TARGET_DIR=target/agent-hevc     # separate build dir, no lock figh
 - The workspace includes `crates/*` and `apps/*` by glob, so one broken `Cargo.toml` breaks every
   build. Keep every manifest valid at all times, including half-finished crates.
 - Test fixtures always go to `<repo>/target/fixtures/`, whatever `CARGO_TARGET_DIR` says.
-- `.mcp.json` points at `target/release/filmcraft-cli`. With a custom target dir, use your own path.
+- `.mcp.json` points at `target/release/botanical-cli`. With a custom target dir, use your own path.
 
 ## 6. How to add…
 
@@ -187,7 +187,7 @@ export CARGO_TARGET_DIR=target/agent-hevc     # separate build dir, no lock figh
    case.
 3. Frontend-only actions (tools, zoom, panels) go in `UI_COMMANDS` in
    `crates/ui-egui/src/menus.rs` with a branch in `menus::invoke`.
-4. The command now appears in menus (from `menu`), shortcuts, `filmcraft-cli commands`,
+4. The command now appears in menus (from `menu`), shortcuts, `botanical-cli commands`,
    `engine.commands` and MCP `command_list` without further work.
 
 **Move identity uniqueness.** A move plan lists each clip identity at most once. The core move operation rejects repeated ids before mutation or id allocation; placing one identity on multiple tracks makes selection and later identity-based editing ambiguous. Copies receive new ids and retain each entry's requested destination. Destination track creation and the edit commit together. In an idle session, a rejected duplicate move retains the project and its undo and redo history. Selection-derived edit plans keep each identity once in first-occurrence order before expanding linked partners; explicit move requests with repeated identities are still rejected.

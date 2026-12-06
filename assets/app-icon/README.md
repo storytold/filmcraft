@@ -1,4 +1,10 @@
-# FilmCraft app icon
+# Botanical app icon
+
+`botanical.png` and `botanical.svg` carry the original Night Garden background. The runtime logo,
+macOS `.icns`, Windows `.ico`, Linux hicolor assets, and browser favicon all use this artwork.
+The Nightly bundle uses the same artwork and identifies its channel in the app name.
+
+## Upstream FilmCraft artwork
 
 **Creature:** an owl with ear tufts, in a frontal head-and-shoulders portrait. It is the template the
 other Crafting App icons follow.
@@ -38,8 +44,6 @@ the drawing to the three-colour palette and traces the ink. Licence: [LICENSE.tx
 | `filmcraft.ico` | Windows icon, 16–256 px (embedded in `filmcraft.exe` by `apps/filmcraft/build.rs`) |
 | `hicolor/<size>/apps/ai.storyteller.filmcraft.png`, `hicolor/scalable/…svg` | Linux icon theme, used by the source-build desktop entry |
 
-The web app's `apps/filmcraft-web/web/favicon.png` (128 px) comes from the same artwork.
-
 ## How the icon reaches each OS
 
 - **macOS:** the window icon set at startup (`ViewportBuilder::with_icon`) is the Dock and app-switcher
@@ -72,5 +76,4 @@ text.
 | `filmcraft-nightly-macos-512.png` | Runtime Dock icon on macOS |
 
 Input/output hashes and the palette recipe are recorded in
-[`nightly-provenance.json`](nightly-provenance.json). The macOS nightly packager and nightly source builds select these files. Stable builds use the
-original icons.
+[`nightly-provenance.json`](nightly-provenance.json). FilmCraft used these files for its nightly builds.

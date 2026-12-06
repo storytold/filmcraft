@@ -752,6 +752,93 @@ dependencies = [
 ]
 
 [[package]]
+name = "botanical"
+version = "0.0.0"
+dependencies = [
+ "arboard",
+ "chrono",
+ "cpal",
+ "craft-control-protocol",
+ "craft-nightly",
+ "craft-update",
+ "eframe",
+ "egui",
+ "filmcraft-engine",
+ "filmcraft-export",
+ "filmcraft-format",
+ "filmcraft-gpu",
+ "filmcraft-platform",
+ "filmcraft-project",
+ "filmcraft-render",
+ "filmcraft-time",
+ "filmcraft-ui-egui",
+ "glob",
+ "log",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "open",
+ "pollster 1.0.1",
+ "rfd",
+ "serde_json",
+ "sys-locale",
+ "thiserror 2.0.21",
+ "winit",
+ "winreg",
+ "winresource",
+ "winsafe",
+ "zbus",
+]
+
+[[package]]
+name = "botanical-cli"
+version = "0.0.0"
+dependencies = [
+ "craft-media",
+ "filmcraft-automation",
+ "filmcraft-codecs",
+ "filmcraft-engine",
+ "filmcraft-export",
+ "filmcraft-gpu",
+ "filmcraft-media",
+ "filmcraft-platform",
+ "filmcraft-project",
+ "filmcraft-render",
+ "filmcraft-testkit",
+ "filmcraft-time",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "botanical-web"
+version = "0.0.0"
+dependencies = [
+ "craft-web-api",
+ "craft-web-host",
+ "eframe",
+ "egui",
+ "filmcraft-codecs",
+ "filmcraft-color",
+ "filmcraft-engine",
+ "filmcraft-format",
+ "filmcraft-frame",
+ "filmcraft-isobmff",
+ "filmcraft-media",
+ "filmcraft-time",
+ "filmcraft-ui-egui",
+ "js-sys",
+ "log",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2852,55 +2939,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "filmcraft"
-version = "0.21.0"
-dependencies = [
- "arboard",
- "chrono",
- "cpal",
- "craft-control-protocol",
- "craft-nightly",
- "craft-update",
- "eframe",
- "egui",
- "filmcraft-engine",
- "filmcraft-export",
- "filmcraft-format",
- "filmcraft-gpu",
- "filmcraft-platform",
- "filmcraft-project",
- "filmcraft-render",
- "filmcraft-time",
- "filmcraft-ui-egui",
- "glob",
- "log",
- "muda",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "open",
- "pollster 1.0.1",
- "rfd",
- "serde_json",
- "sys-locale",
- "thiserror 2.0.21",
- "winit",
- "winreg",
- "winresource",
- "winsafe",
- "zbus",
-]
-
-[[package]]
 name = "filmcraft-audio-dsp"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-testkit",
 ]
 
 [[package]]
 name = "filmcraft-automation"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "base64",
  "craft-control-protocol",
@@ -2919,14 +2966,14 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-bitstream"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-media",
 ]
 
 [[package]]
 name = "filmcraft-captions"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-captions",
  "filmcraft-color",
@@ -2937,35 +2984,14 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-cfb"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-cfb",
 ]
 
 [[package]]
-name = "filmcraft-cli"
-version = "0.21.0"
-dependencies = [
- "craft-media",
- "filmcraft-automation",
- "filmcraft-codecs",
- "filmcraft-engine",
- "filmcraft-export",
- "filmcraft-gpu",
- "filmcraft-media",
- "filmcraft-platform",
- "filmcraft-project",
- "filmcraft-render",
- "filmcraft-testkit",
- "filmcraft-time",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "filmcraft-codecs"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-audio",
  "craft-jpeg",
@@ -2992,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-color"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "proptest",
  "serde",
@@ -3000,7 +3026,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-dng"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-raw",
  "craft-tiff",
@@ -3014,7 +3040,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-edit"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-geom",
  "filmcraft-media",
@@ -3027,7 +3053,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-engine"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "chrono",
  "craft-docpath",
@@ -3066,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-export"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-audio",
  "craft-dpx",
@@ -3101,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-format"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "chrono",
  "craft-docpath",
@@ -3118,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-frame"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-time",
@@ -3128,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-geom"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "proptest",
  "serde",
@@ -3136,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-golden"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-frame",
@@ -3153,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-gpu"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "bytemuck",
  "filmcraft-color",
@@ -3174,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-interchange"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-aaf",
  "craft-audio",
@@ -3194,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-isobmff"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-media",
  "filmcraft-testkit",
@@ -3204,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-matroska"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-media",
  "filmcraft-testkit",
@@ -3213,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-media"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-audio",
  "craft-dpx",
@@ -3240,7 +3266,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-platform"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-video",
  "filmcraft-bitstream",
@@ -3271,7 +3297,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-project"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-geom",
@@ -3286,7 +3312,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-render"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-audio-dsp",
  "filmcraft-captions",
@@ -3306,7 +3332,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-scopes"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-color",
  "serde",
@@ -3315,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-speech"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -3334,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-testkit"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "chrono",
  "png",
@@ -3343,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-text"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-font-catalog",
  "filmcraft-color",
@@ -3357,7 +3383,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-time"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "craft-time",
  "craft-timeline",
@@ -3365,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-tts"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -3380,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-tts-text"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3388,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-ui-egui"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "cpu-time",
  "craft-behavior",
@@ -3432,32 +3458,6 @@ dependencies = [
  "tempfile",
  "toml 1.1.6+spec-1.1.0",
  "unicode-bidi",
- "web-time",
-]
-
-[[package]]
-name = "filmcraft-web"
-version = "0.21.0"
-dependencies = [
- "craft-web-api",
- "craft-web-host",
- "eframe",
- "egui",
- "filmcraft-codecs",
- "filmcraft-color",
- "filmcraft-engine",
- "filmcraft-format",
- "filmcraft-frame",
- "filmcraft-isobmff",
- "filmcraft-media",
- "filmcraft-time",
- "filmcraft-ui-egui",
- "js-sys",
- "log",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
  "web-time",
 ]
 
@@ -9964,7 +9964,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.21.0"
+version = "0.0.0"
 dependencies = [
  "filmcraft-testkit",
  "serde_json",

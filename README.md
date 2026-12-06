@@ -42,13 +42,13 @@ Botanical’s planned parallel editing workflow would let you keep cutting your 
 Install Rust 1.95 or newer and the [build prerequisites for your platform](docs/contributing.md#1-setup).
 
 ```sh
-cargo run --release -p filmcraft
+cargo run --release -p botanical
 ```
 
-Botanical packages the desktop app and CLI for macOS. See the [local packaging guide](docs/releasing.md) to build a DMG and CLI ZIP. Linux and Windows source builds are still possible. See the [browser build guide](docs/web.md) to run the web editor locally. The Cargo packages are named `filmcraft` and `filmcraft-cli`.
+Botanical packages the desktop app and CLI for macOS. See the [local packaging guide](docs/releasing.md) to build a DMG and CLI ZIP. Linux and Windows source builds are still possible. See the [browser build guide](docs/web.md) to run the web editor locally. The Cargo packages are named `botanical` and `botanical-cli`.
 
 ```sh
-cargo run --release -p filmcraft-cli -- commands
+cargo run --release -p botanical-cli -- commands
 ```
 
 For a first edit, try the [video fades and audio keyframes walkthrough](docs/getting-started-fades.md).

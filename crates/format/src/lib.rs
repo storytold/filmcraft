@@ -1,9 +1,9 @@
-//! `.fcproj` project files.
+//! Botanical and FilmCraft project files.
 //!
 //! A project file is UTF-8 JSON with an explicit schema version:
 //!
 //! ```json
-//! { "format": "filmcraft.project", "schema_version": 2, "generator": "FilmCraft 0.1.0", "project": { … } }
+//! { "format": "filmcraft.project", "schema_version": 2, "generator": "Botanical 0.0.0", "project": { … } }
 //! ```
 //!
 //! - **Versioning.** [`SCHEMA_VERSION`] is the version this build writes. Older files are upgraded on
@@ -60,6 +60,16 @@ pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
 
+/// File extension used for new projects.
+pub const PROJECT_EXTENSION: &str = "botproj";
+/// Project extensions accepted by the editor and its file pickers.
+pub const PROJECT_EXTENSIONS: [&str; 2] = [PROJECT_EXTENSION, "fcproj"];
+
+/// Whether the path has a supported project extension.
+pub fn is_project_path(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|extension| PROJECT_EXTENSIONS.iter().any(|candidate| extension.eq_ignore_ascii_case(*candidate)))
+}
+
 /// Largest project file this build will read (256 MiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
 pub const MAX_PROJECT_BYTES: u64 = 256 << 20;
@@ -86,7 +96,7 @@ impl Loaded {
 
 /// Writer identification stored in the envelope.
 pub fn generator() -> String {
-    format!("FilmCraft {}", env!("CARGO_PKG_VERSION"))
+    format!("Botanical {}", env!("CARGO_PKG_VERSION"))
 }
 
 fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32) -> Loaded {

@@ -1,8 +1,7 @@
 asset:        favicon.png
-title:        FilmCraft web app icon (favicon and loading image), 128 px
-author:       Brandon Thomas (FilmCraft owner), for the FilmCraft project
-source:       original work (drawn by the owner in ArtCraft, then vectorised)
+title:        Botanical application logo
+author:       Botanical
+source:       128 px rendering of assets/app-icon/botanical.png.
 license:      MIT OR Apache-2.0
-license-file: assets/app-icon/LICENSE.txt
-added:        2026-10-02 by Claude (agent) for Brandon Thomas
-notes:        Rendered from assets/app-icon/filmcraft.svg with resvg by packaging/icons.sh. Replaces the earlier hand-drawn favicon.svg.
+license-file: LICENSE-MIT, LICENSE-APACHE
+added:        2026-12-03

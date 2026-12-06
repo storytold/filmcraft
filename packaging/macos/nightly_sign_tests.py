@@ -25,8 +25,8 @@ PLIST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PLIST)
 COMMIT = "b" * 40
 VERSION = "0.23.1-nightly.20261123.4567.1.g" + COMMIT[:12]
-ASSET = f"filmcraft-{VERSION}-macos-aarch64-nightly.zip"
-APP = "FilmCraft Nightly.app"
+ASSET = f"botanical-{VERSION}-macos-aarch64-nightly.zip"
+APP = "Botanical Nightly.app"
 APP_NOTICES = ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md")
 OPTIONAL_NOTICES = ("LICENSE", "COPYRIGHT")
 TEAM = "ABCDE12345"
@@ -103,7 +103,7 @@ elif name == "codesign":
         (target / "Contents/_CodeSignature").mkdir(exist_ok=True)
         (target / "Contents/_CodeSignature/CodeResources").write_bytes(b"sealed")
     if "-d" in args:
-        sys.stderr.write("Executable=%s\nIdentifier=ai.storyteller.filmcraft.nightly\n"
+        sys.stderr.write("Executable=%s\nIdentifier=io.github.aryank1511.botanical.nightly\n"
                          "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+7 location=embedded\n"
                          "Authority=Developer ID Application: Generated Fixture (%s)\n"
                          "Timestamp=23 Nov 2026 at 17:00:00\nTeamIdentifier=%s\n" % (target, team, team))
@@ -166,10 +166,10 @@ class Fixture:
         app = stage / APP
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/Resources").mkdir()
-        exe = app / "Contents/MacOS/FilmCraft"
-        exe.write_text(gui or f"#!/bin/sh\ntouch {self.ran}\necho 'FilmCraft {version} (nightly-v1)'\n")
+        exe = app / "Contents/MacOS/botanical"
+        exe.write_text(gui or f"#!/bin/sh\ntouch {self.ran}\necho 'Botanical {version} (nightly-v1)'\n")
         exe.chmod(0o755)
-        (app / "Contents/Resources/filmcraft-nightly.icns").write_bytes(b"generated icon")
+        (app / "Contents/Resources/botanical-nightly.icns").write_bytes(b"generated icon")
         rendered = PLIST.render((HERE / "Info.plist.in").read_bytes(), version, COMMIT)
         (app / "Contents/Info.plist").write_bytes(rendered)
         for relative, data in (extra or {}).items():
@@ -194,7 +194,7 @@ class Fixture:
         for relative in (*notices, "packaging/env.sh", "packaging/nightly-common.sh", "packaging/nightly_paths.py",
                          "packaging/macos/nightly.sh", "packaging/macos/nightly-lib.sh",
                          "packaging/macos/Info.plist.in", "packaging/macos/nightly_plist.py",
-                         "assets/app-icon/filmcraft-nightly.icns"):
+                         "assets/app-icon/botanical-nightly.icns"):
             target = checkout / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / relative, target)
@@ -218,9 +218,9 @@ class Fixture:
         # The existing cargo stub fails for every invocation. Only this producer fixture emits a GUI.
         (self.bin / "cargo").write_text(
             '#!/bin/sh\nset -eu\n'
-            'gui="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/filmcraft"\n'
+            'gui="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/botanical"\n'
             'mkdir -p "$(dirname "$gui")"\n'
-            "printf \"#!/bin/sh\\necho 'FilmCraft %s (nightly-v1)'\\n\" \"$FILMCRAFT_VERSION\" >\"$gui\"\n",
+            "printf \"#!/bin/sh\\necho 'Botanical %s (nightly-v1)'\\n\" \"$FILMCRAFT_VERSION\" >\"$gui\"\n",
         )
         result = self.run(checkout / "packaging/macos/nightly.sh", "--arch", "aarch64", **dict.fromkeys(SECRETS),
                           DIST=str(self.dist), CARGO_TARGET_DIR=str(self.root / "target"), CRAFT_FONTS_DIR=str(fonts),
@@ -257,7 +257,7 @@ def lib(function, *args):
     return result.returncode, result.stdout.strip()
 
 
-DETAILS = (f"Identifier=ai.storyteller.filmcraft.nightly\nCodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1\n"
+DETAILS = (f"Identifier=io.github.aryank1511.botanical.nightly\nCodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1\n"
            f"Authority=Developer ID Application: Generated Fixture ({TEAM})\nAuthority=Developer ID Certification Authority\n"
            f"Timestamp=23 Nov 2026\nTeamIdentifier={TEAM}\n")
 
@@ -265,8 +265,8 @@ DETAILS = (f"Identifier=ai.storyteller.filmcraft.nightly\nCodeDirectory v=20500 
 class Checks(unittest.TestCase):
     def test_the_version_comes_only_from_a_prepared_nightly_asset_name(self):
         self.assertEqual(lib("mac_nightly_version_from_asset", ASSET), (0, VERSION))
-        for name in (f"filmcraft-0.23.1-macos-aarch64.zip", f"filmcraft-{VERSION}-macos-universal-nightly.zip",
-                     f"filmcraft-{VERSION}-linux-x86_64-nightly.tar.gz", ASSET.replace(".g", ".x"), "../" + ASSET):
+        for name in (f"botanical-0.23.1-macos-aarch64.zip", f"botanical-{VERSION}-macos-universal-nightly.zip",
+                     f"botanical-{VERSION}-linux-x86_64-nightly.tar.gz", ASSET.replace(".g", ".x"), "../" + ASSET):
             with self.subTest(name=name):
                 self.assertNotEqual(lib("mac_nightly_version_from_asset", name)[0], 0)
 
@@ -274,9 +274,9 @@ class Checks(unittest.TestCase):
         self.assertEqual(lib("mac_nightly_check_signature", DETAILS, TEAM)[0], 0)
         for broken in (DETAILS.replace("flags=0x10000(runtime)", "flags=0x0(none)"),
                        DETAILS.replace("Timestamp=23 Nov 2026\n", "Signed Time=23 Nov 2026\n"),
-                       "Identifier=filmcraft-1234\nSignature=adhoc\nTeamIdentifier=not set\n",
-                       DETAILS.replace("ai.storyteller.filmcraft.nightly", "ai.storyteller.filmcraft"),
-                       DETAILS.replace("ai.storyteller.filmcraft.nightly", "aiXstorytellerXfilmcraftXnightly")):
+                       "Identifier=botanical-1234\nSignature=adhoc\nTeamIdentifier=not set\n",
+                       DETAILS.replace("io.github.aryank1511.botanical.nightly", "io.github.aryank1511.botanical"),
+                       DETAILS.replace("io.github.aryank1511.botanical.nightly", "aiXstorytellerXbotanicalXnightly")):
             with self.subTest(broken=broken):
                 self.assertNotEqual(lib("mac_nightly_check_signature", broken, TEAM)[0], 0)
         self.assertNotEqual(lib("mac_nightly_check_signature", DETAILS, "ZZZZZ99999")[0], 0, "another team")
@@ -322,7 +322,7 @@ class Sign(unittest.TestCase):
         self.assertFalse(self.f.ran.exists(), "the payload must never run in the signing step")
         self.assertEqual(self.f.input.read_bytes(), self.unsigned)
         signs = [call for call in calls if call[0] == "codesign" and "--sign" in call]
-        self.assertEqual([Path(call[-1]).name for call in signs], ["FilmCraft", APP], "inside-out: executable, then bundle")
+        self.assertEqual([Path(call[-1]).name for call in signs], ["botanical", APP], "inside-out: executable, then bundle")
         for call in signs:
             for flag in ("--force", "--timestamp", "runtime", str(HERE / "entitlements.plist"), IDENTITY):
                 self.assertIn(flag, call)
@@ -341,7 +341,7 @@ class Sign(unittest.TestCase):
             self.assertIn(f"{APP}/Contents/CodeResources", names, "stapled ticket inside the bundle")
             self.assertIn(f"{APP}/Contents/_CodeSignature/CodeResources", names)
             self.assertTrue(all(name.startswith(APP) for name in names))
-            mode = z.getinfo(f"{APP}/Contents/MacOS/FilmCraft").external_attr >> 16
+            mode = z.getinfo(f"{APP}/Contents/MacOS/botanical").external_attr >> 16
             self.assertTrue(mode & stat.S_IXUSR)
 
     def test_every_signing_and_notarization_secret_is_required(self):
@@ -369,7 +369,7 @@ class Sign(unittest.TestCase):
 
     def test_refuses_a_payload_that_is_not_the_exact_gui_only_nightly(self):
         cases = {
-            "cli": dict(extra={"Contents/MacOS/filmcraft-cli": b"generated cli"}),
+            "cli": dict(extra={"Contents/MacOS/botanical-cli": b"generated cli"}),
             "version": dict(version=VERSION.replace("4567", "4568")),
         }
         for label, change in cases.items():
@@ -408,14 +408,14 @@ class Verify(unittest.TestCase):
         return self.f.run("nightly-verify.sh", "--input", self.f.input, *args, **{name: None for name in SECRETS}, **env)
 
     def test_asks_the_gui_its_version_with_an_empty_environment(self):
-        self.f.bundle(gui=f"#!/bin/sh\n[ -z \"$INHERITED\" ] || exit 9\necho 'FilmCraft {VERSION} (nightly-v1)'\n")
+        self.f.bundle(gui=f"#!/bin/sh\n[ -z \"$INHERITED\" ] || exit 9\necho 'Botanical {VERSION} (nightly-v1)'\n")
         result = self.verify("--expect", "unsigned", INHERITED="generated")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.f.bundle(gui="#!/bin/sh\necho 'FilmCraft 0.23.1 (stable)'\n")
+        self.f.bundle(gui="#!/bin/sh\necho 'Botanical 0.23.1 (stable)'\n")
         self.assertNotEqual(self.verify("--expect", "unsigned").returncode, 0)
 
     def test_the_launcher_profile_form_must_answer_promptly_and_cleanly(self):
-        answer = f"echo 'FilmCraft {VERSION} (nightly-v1)'"
+        answer = f"echo 'Botanical {VERSION} (nightly-v1)'"
         # The shared producer smoke's exact form, with a fresh profile directory.
         exact = ('#!/bin/sh\nif [ "$1" = --launch-profile ]; then\n'
                  '  [ "$#" = 5 ] && [ "$2" = nightly-v1 ] && [ "$3" = --profile-root ] && [ -d "$4" ] && [ "$5" = --version ] || exit 7\n'
@@ -462,7 +462,7 @@ class Build(unittest.TestCase):
         archive = f.package(fonts)
         source = HERE.parents[1]
         resources = f"{APP}/Contents/Resources"
-        icon = "filmcraft-nightly.icns"
+        icon = "botanical-nightly.icns"
         notice_files = {name: (source / name).read_bytes() for name in APP_NOTICES}
         notice_files.update({name: (source / name).read_bytes() for name in OPTIONAL_NOTICES if (source / name).is_file()})
         notice_files.update({f"OFL-{family}.txt": data for family, data in fonts.items()})
@@ -470,7 +470,7 @@ class Build(unittest.TestCase):
         expected_files = {f"{resources}/docs/{name}": data for name, data in notice_files.items()}
         expected_files[f"{resources}/{icon}"] = (source / "assets/app-icon" / icon).read_bytes()
         contents = f"{APP}/Contents"
-        gui = f"{contents}/MacOS/FilmCraft"
+        gui = f"{contents}/MacOS/botanical"
         with zipfile.ZipFile(archive) as zipped:
             entries = zipped.infolist()
             names = {entry.filename for entry in entries}

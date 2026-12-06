@@ -22,7 +22,7 @@ fn patch_button(ui: &mut egui::Ui, button: PatchButton<'_>) -> egui::Response {
     let p = ui.painter().with_clip_rect(clip);
     if on {
         p.rect_filled(r, 2.0, t.track_target);
-        p.text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(10.0), Color32::from_rgb(0xeb, 0xeb, 0xeb));
+        p.text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(10.0), crate::theme::accent_ink(t.track_target));
     } else if show_off {
         if resp.hovered() {
             p.rect_filled(r, 2.0, t.hover);

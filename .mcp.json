@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "filmcraft": {
-      "command": "target/release/filmcraft-cli",
+    "botanical": {
+      "command": "target/release/botanical-cli",
       "args": ["mcp", "--bridge", "127.0.0.1:9886"]
     },
-    "filmcraft-headless": {
-      "command": "target/release/filmcraft-cli",
+    "botanical-headless": {
+      "command": "target/release/botanical-cli",
       "args": ["mcp", "--demo"]
     }
   }

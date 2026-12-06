@@ -1,8 +1,9 @@
-# macOS DMG window
+# Legacy FilmCraft DMG layout
+
+Botanical uses Finder’s default layout with Botanical.app and an Applications alias. The files below record the inherited FilmCraft layout.
 
 Finder shows a 660 × 400 pt background with the app icon and the `Applications` link side by side
-when browsing the mounted volume. `package.sh` copies these files into the image without generating
-them at build time or scripting Finder.
+in the FilmCraft disk image.
 
 | File | What |
 |---|---|

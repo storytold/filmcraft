@@ -1,4 +1,4 @@
-//! Workspace automation: `cargo xtask <layers|wasm|ci>`.
+ //! Workspace automation: `cargo xtask <layers|wasm|ci>`.
 //!
 //! - `layers`: enforces the dependency layering of `docs/architecture.md` §1 (downward-only edges,
 //!   listed same-layer edges, L0 codec crates depend on `bitstream` only, no UI/OS crates below L5).
@@ -72,7 +72,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("platform", 5),
     ("ui-egui", 5),
     ("automation", 5),
-    ("filmcraft", 6),
+    ("botanical", 6),
     ("cli", 6),
     ("web", 6),
 ];
@@ -92,7 +92,7 @@ const SAME_LAYER: &[(&str, &str)] = &[
     ("export", "render"),
     ("scopes", "gpu"),
     ("gpu", "render"),
-    ("cli", "filmcraft"),
+    ("cli", "botanical"),
     ("tts", "tts-text"),
 ];
 
@@ -100,7 +100,7 @@ const SAME_LAYER: &[(&str, &str)] = &[
 const UI_ONLY: &[&str] = &["craft-ui", "egui", "eframe", "egui-wgpu", "winit", "rfd", "cpal", "muda"];
 
 fn short(name: &str) -> &str {
-    name.strip_prefix("filmcraft-").unwrap_or(name)
+    name.strip_prefix("filmcraft-").or_else(|| name.strip_prefix("botanical-")).unwrap_or(name)
 }
 
 fn layer_of(name: &str) -> Option<u8> {
@@ -242,7 +242,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 }
 
 /// Crates above L4 that must also build for the web.
-const WEB_CRATES: &[&str] = &["filmcraft-ui-egui", "filmcraft-web"];
+const WEB_CRATES: &[&str] = &["filmcraft-ui-egui", "botanical-web"];
 
 fn wasm() -> Result<(), String> {
     let md = metadata()?;
@@ -276,7 +276,7 @@ fn web(args: &[String]) -> Result<(), String> {
     let serve = args.iter().position(|a| a == "--serve").map(|i| args.get(i + 1).and_then(|p| p.parse::<u16>().ok()).unwrap_or(8765));
     let profile = if dev { "dev" } else { "release" };
     let mut build = Command::new(env!("CARGO"));
-    build.args(["build", "--target", "wasm32-unknown-unknown", "-p", "filmcraft-web", "--profile", profile]);
+    build.args(["build", "--target", "wasm32-unknown-unknown", "-p", "botanical-web", "--profile", profile]);
     run(&mut build)?;
     let out = Command::new("wasm-bindgen")
         .arg("--version")
@@ -290,15 +290,15 @@ fn web(args: &[String]) -> Result<(), String> {
         ));
     }
     let dir = if dev { "debug" } else { "release" };
-    let wasm = target_dir().join("wasm32-unknown-unknown").join(dir).join("filmcraft_web.wasm");
+    let wasm = target_dir().join("wasm32-unknown-unknown").join(dir).join("botanical_web.wasm");
     let dist = target_dir().join("web").join("dist");
     let _ = std::fs::remove_dir_all(&dist);
     std::fs::create_dir_all(&dist).map_err(|e| e.to_string())?;
     run(Command::new("wasm-bindgen").args(["--target", "web", "--no-typescript", "--out-dir"]).arg(&dist).arg(&wasm))?;
-    let bg = dist.join("filmcraft_web_bg.wasm");
+    let bg = dist.join("botanical_web_bg.wasm");
     if !dev && Command::new("wasm-opt").arg("--version").output().is_ok() {
         // optional: smaller and faster (binaryen); skipped when not installed
-        let opt = dist.join("filmcraft_web_opt.wasm");
+        let opt = dist.join("botanical_web_opt.wasm");
         run(Command::new("wasm-opt")
             .args(["-O2", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"])
             .arg(&bg)
@@ -310,7 +310,7 @@ fn web(args: &[String]) -> Result<(), String> {
     // immutable (see docs/web-hosting.md), so a new build must change their URLs.
     let build = {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
-        for f in ["filmcraft_web.js", "filmcraft_web_bg.wasm"] {
+        for f in ["botanical_web.js", "botanical_web_bg.wasm"] {
             for b in std::fs::read(dist.join(f)).map_err(|e| format!("{f}: {e}"))? {
                 h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
             }

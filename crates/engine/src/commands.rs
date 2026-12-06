@@ -5403,17 +5403,15 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
-    if adopt
-        && let Some(name) = project_name_for(path)
-        && s.project.name != name
-    {
-        name_project(std::sync::Arc::make_mut(&mut s.project), name);
-    }
+    let new_name = adopt.then(|| project_name_for(path)).flatten().filter(|name| *name != s.project.name);
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    let mut stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    if let Some(name) = &new_name {
+        name_project(stored.to_mut(), name.clone());
+    }
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
@@ -5427,6 +5425,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     }
     s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if adopt {
+        if let Some(name) = new_name {
+            name_project(std::sync::Arc::make_mut(&mut s.project), name);
+        }
         s.path = Some(path.to_string());
         s.previews_follow_path();
         s.note_recent_project();
@@ -5437,8 +5438,11 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
 }
 
 fn schema_backup_path(path: &str, schema: u32) -> String {
-    let stem = path.strip_suffix(".fcproj").unwrap_or(path);
-    format!("{stem} (schema v{schema} backup).fcproj")
+    let (stem, extension) = path
+        .rsplit_once('.')
+        .filter(|(_, extension)| crate::PROJECT_EXTENSIONS.iter().any(|candidate| candidate.eq_ignore_ascii_case(extension)))
+        .unwrap_or((path, crate::PROJECT_EXTENSION));
+    format!("{stem} (schema v{schema} backup).{extension}")
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).

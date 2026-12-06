@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate every derived app icon from assets/app-icon/filmcraft.svg (the canonical artwork; a
+# Regenerate the inherited FilmCraft icon set from assets/app-icon/filmcraft.svg (the canonical artwork; a
 # 512-unit full-bleed tile with rx=112). filmcraft-small.svg is a lighter trace of the same drawing
 # and is copied, not generated.
 #
@@ -36,9 +36,6 @@ for s in 16 24 32 48 64 128 256 512; do
 done
 mkdir -p "$DIR/hicolor/scalable/apps"
 cp "$DIR/filmcraft-small.svg" "$DIR/hicolor/scalable/apps/$APP_ID.svg"
-
-# Web app favicon and loading image.
-render "$SVG" 128 "$ROOT/apps/filmcraft-web/web/favicon.png"
 
 # Windows .ico.
 ICO_PNGS=()

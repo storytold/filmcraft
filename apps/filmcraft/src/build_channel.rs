@@ -15,7 +15,7 @@ pub fn is_nightly_version(version: &str) -> bool {
 }
 
 pub fn windows_icon_path(nightly: bool) -> &'static str {
-    if nightly { "../../assets/app-icon/filmcraft-nightly.ico" } else { "../../assets/app-icon/filmcraft.ico" }
+    if nightly { "../../assets/app-icon/botanical-nightly.ico" } else { "../../assets/app-icon/botanical.ico" }
 }
 
 #[cfg(test)]
@@ -23,8 +23,8 @@ mod tests {
     use super::*;
     #[test]
     fn windows_resource_uses_the_flavor_specific_icon_without_changing_stable() {
-        assert_eq!(windows_icon_path(false), "../../assets/app-icon/filmcraft.ico");
-        assert_eq!(windows_icon_path(true), "../../assets/app-icon/filmcraft-nightly.ico");
+        assert_eq!(windows_icon_path(false), "../../assets/app-icon/botanical.ico");
+        assert_eq!(windows_icon_path(true), "../../assets/app-icon/botanical-nightly.ico");
     }
 
     #[test]

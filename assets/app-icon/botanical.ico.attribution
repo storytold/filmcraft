@@ -1,0 +1,7 @@
+asset:        botanical.ico
+title:        Botanical application logo
+author:       Botanical
+source:       Windows icon containing PNG sizes 16–256 px derived from assets/app-icon/botanical.png.
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT, LICENSE-APACHE
+added:        2026-12-03

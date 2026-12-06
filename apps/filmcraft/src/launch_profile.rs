@@ -41,7 +41,7 @@ mod tests {
     }
 
     fn absolute() -> &'static str {
-        if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" }
+        if cfg!(windows) { r"C:\NightlyData\profiles\botanical" } else { "/nightly-data/profiles/botanical" }
     }
 
     fn nightly() -> Vec<OsString> {

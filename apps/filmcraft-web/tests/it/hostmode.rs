@@ -17,6 +17,8 @@ fn open_names_fall_back_to_the_default_and_lose_path_separators() {
 
 #[test]
 fn only_project_files_open_as_projects() {
+    assert!(is_project("Trailer.botproj"));
+    assert!(is_project("Trailer.BOTPROJ"));
     assert!(is_project("Trailer.fcproj"));
     assert!(is_project("TRAILER.FCPROJ"));
     assert!(!is_project("clip.mp4"));

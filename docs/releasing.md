@@ -10,8 +10,8 @@ bash packaging/macos/package.sh --arch aarch64 # Apple silicon only
 bash packaging/macos/package.sh --arch x86_64  # Intel only
 ```
 
-The script writes a DMG containing `FilmCraft.app` and a ZIP containing `filmcraft-cli` to
-`dist/release/` by default. The packaged app and executables still use the FilmCraft names.
+The script writes a DMG containing `Botanical.app` and a ZIP containing `botanical-cli` to
+`dist/release/` by default. The desktop executable is `botanical`.
 Set `DIST` to choose an output directory. Pass `--skip-build` to package existing release
 binaries for the selected architecture under `target/<target-triple>/release/`.
 
@@ -37,7 +37,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 export DIST="$PWD/dist/nightly"
 bash packaging/macos/nightly.sh --arch aarch64
 bash packaging/macos/nightly-verify.sh --expect unsigned \
-  --input "$DIST/filmcraft-$FILMCRAFT_VERSION-macos-aarch64-nightly.zip"
+  --input "$DIST/botanical-$FILMCRAFT_VERSION-macos-aarch64-nightly.zip"
 ```
 
 Run nightly compilation without signing credentials. The unsigned bundle is a build artifact.

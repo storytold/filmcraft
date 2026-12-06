@@ -2705,7 +2705,7 @@ fn opening_script_panel_preserves_workspace_and_empty_state_has_actions() {
         Ok(())
     }));
     driver.ok("ui.click", json!({"id":"script.help.openGuide"}));
-    assert_eq!(opened.borrow().as_str(), "https://github.com/storytold/filmcraft/blob/main/docs/lined-script.md");
+    assert_eq!(opened.borrow().as_str(), "https://github.com/AryanK1511/botanical/blob/main/docs/lined-script.md");
     driver.frames(2);
     assert!(driver.ok("ui.elements", json!({"prefix":"script.help.guide"})).as_array().unwrap().is_empty());
     assert_eq!(driver.exec("script.inspect", json!({"item":item})), created, "help leaves the open script unchanged");

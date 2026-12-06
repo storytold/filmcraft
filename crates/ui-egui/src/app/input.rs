@@ -180,7 +180,7 @@ impl FilmcraftApp {
 
 /// Whether a dropped file is a FilmCraft project (opened, not imported).
 fn is_project_file(path: &str) -> bool {
-    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj"))
+    filmcraft_engine::is_project_path(std::path::Path::new(path))
 }
 
 /// A physical-pixel screen position as a point in the window's UI space, given the window's content origin in points.

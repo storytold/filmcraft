@@ -24,13 +24,13 @@
     <string>zh-Hans</string>
   </array>
   <key>CFBundleDisplayName</key>
-  <string>FilmCraft</string>
+  <string>Botanical</string>
   <key>CFBundleName</key>
-  <string>FilmCraft</string>
+  <string>Botanical</string>
   <key>CFBundleExecutable</key>
-  <string>FilmCraft</string>
+  <string>botanical</string>
   <key>CFBundleIdentifier</key>
-  <string>ai.storyteller.filmcraft</string>
+  <string>io.github.aryank1511.botanical</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundlePackageType</key>
@@ -41,12 +41,12 @@
   <string>@SHORT_VERSION@</string>
   <key>CFBundleVersion</key>
   <string>@SHORT_VERSION@</string>
-  <key>FilmCraftVersion</key>
+  <key>BotanicalVersion</key>
   <string>@VERSION@</string>
-  <key>FilmCraftBuildCommit</key>
+  <key>BotanicalBuildCommit</key>
   <string>@BUILD_SHA@</string>
   <key>CFBundleIconFile</key>
-  <string>FilmCraft</string>
+  <string>Botanical</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.video</string>
   <!-- Must match MACOSX_DEPLOYMENT_TARGET in package.sh. Big Sur is the first release on
@@ -62,49 +62,49 @@
   <!-- Voice-over recording (timeline track header ▸ Voice-over Record) reads the microphone.
        Without this string macOS never asks and the app gets no input. -->
   <key>NSMicrophoneUsageDescription</key>
-  <string>FilmCraft uses the microphone to record voice-over onto the timeline.</string>
+  <string>Botanical uses the microphone to record voice-over onto the timeline.</string>
   <key>NSHumanReadableCopyright</key>
-  <string>Copyright © the FilmCraft authors. MIT OR Apache-2.0.</string>
+  <string>Copyright © the Botanical and FilmCraft contributors. MIT OR Apache-2.0.</string>
 
   <!-- Finder opens a project by this claim. The exported type alone is not enough:
-       without it Launch Services reports that FilmCraft cannot open a FilmCraft Project (#1229). -->
+       without it Launch Services reports that Botanical cannot open a Botanical Project (#1229). -->
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>FilmCraft Project</string>
+      <string>Botanical Project</string>
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
       <key>LSHandlerRank</key>
       <string>Owner</string>
       <key>LSItemContentTypes</key>
       <array>
-        <string>ai.storyteller.filmcraft.project</string>
+        <string>io.github.aryank1511.botanical.project</string>
       </array>
     </dict>
   </array>
 
-  <!-- Filmcraft's own format. -->
+  <!-- Botanical's project extension uses the shared project format. -->
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
-      <string>ai.storyteller.filmcraft.project</string>
+      <string>io.github.aryank1511.botanical.project</string>
       <key>UTTypeDescription</key>
-      <string>FilmCraft Project</string>
+      <string>Botanical Project</string>
       <key>UTTypeConformsTo</key>
       <array>
         <string>public.data</string>
         <string>public.json</string>
       </array>
       <key>UTTypeIconFile</key>
-      <string>FilmCraft</string>
+      <string>Botanical</string>
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key>
-        <array><string>fcproj</string></array>
+        <array><string>botproj</string></array>
         <key>public.mime-type</key>
-        <array><string>application/x-filmcraft</string></array>
+        <array><string>application/x-botanical-project</string></array>
       </dict>
     </dict>
   </array>

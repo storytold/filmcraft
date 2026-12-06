@@ -297,7 +297,8 @@ fn link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         action = Some(id);
                     }
                 }
-                let r = ui.add_enabled(d.candidate.is_some(), egui::Button::new(RichText::new(tl!("Link")).color(Color32::WHITE)).fill(accent));
+                let r =
+                    ui.add_enabled(d.candidate.is_some(), egui::Button::new(RichText::new(tl!("Link")).color(crate::theme::accent_ink(accent))).fill(accent));
                 push(&mut elems, "linkMedia.link", &r, "Link");
                 if r.clicked() {
                     action = Some("link");
@@ -468,7 +469,7 @@ fn create_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let r = ui.button(tl!("Cancel"));
                 push(&mut elems, "proxies.cancel", &r, "Cancel");
                 keep &= !r.clicked();
-                let r = ui.add(egui::Button::new(RichText::new(tl!("OK")).color(Color32::WHITE)).fill(app.tokens.accent));
+                let r = ui.add(egui::Button::new(RichText::new(tl!("OK")).color(crate::theme::accent_ink(app.tokens.accent))).fill(app.tokens.accent));
                 push(&mut elems, "proxies.ok", &r, "OK");
                 ok = r.clicked();
             });
@@ -602,7 +603,7 @@ fn project_manager(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 keep &= !r.clicked();
                 let r = ui.add_enabled(
                     !d.destination.is_empty() && !d.sequences.is_empty(),
-                    egui::Button::new(RichText::new(tl!("OK")).color(Color32::WHITE)).fill(app.tokens.accent),
+                    egui::Button::new(RichText::new(tl!("OK")).color(crate::theme::accent_ink(app.tokens.accent))).fill(app.tokens.accent),
                 );
                 push(&mut elems, "pm.ok", &r, "OK");
                 ok = r.clicked();
@@ -687,7 +688,7 @@ fn review_script_mark_relink(app: &mut FilmcraftApp, ctx: &egui::Context, d: &mu
     let mut confirm = false;
     let mut cancel = false;
     egui::Window::new(tl!("Review Script marks")).collapsible(false).resizable(false).show(ctx, |ui| {
-        ui.label(tl!("FilmCraft cannot confirm this is the same footage used by linked Lined Script takes."));
+        ui.label(tl!("Botanical cannot confirm this is the same footage used by linked Lined Script takes."));
         ui.label(tl!("If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script."));
         ui.label(path);
         ui.horizontal(|ui| {

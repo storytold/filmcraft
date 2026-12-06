@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use craft_nightly::AppProfileSpec;
 
-pub const APP_ID: &str = "filmcraft";
-pub const DISPLAY_NAME: &str = "FilmCraft";
-pub const STABLE_DIR_NAMES: &[&str] = &["filmcraft", "FilmCraft"];
+pub const APP_ID: &str = "botanical";
+pub const DISPLAY_NAME: &str = "Botanical";
+pub const STABLE_DIR_NAMES: &[&str] = &["botanical", "Botanical"];
 pub const FORBIDDEN_ENV_VARS: &[&str] = &["FILMCRAFT_DATA_DIR"];
 /// The portable marker `filmcraft_engine::autosave` looks for beside the executable.
 pub const PORTABLE_MARKERS: &[&str] = &["portable.txt"];
@@ -52,11 +52,11 @@ fn extra_forbidden_roots(env: &impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf
         let local =
             non_empty_abs_env(env, "LOCALAPPDATA").or_else(|| non_empty_abs_env(env, "USERPROFILE").map(|profile| profile.join("AppData").join("Local")));
         if let Some(local) = local {
-            roots.push(local.join("Programs").join("ArtCraft").join("FilmCraft"));
+            roots.push(local.join("Programs").join("Botanical"));
         }
         for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(base) = non_empty_abs_env(env, key) {
-                roots.push(base.join("ArtCraft").join("FilmCraft"));
+                roots.push(base.join("Botanical"));
             }
         }
         roots
@@ -64,29 +64,29 @@ fn extra_forbidden_roots(env: &impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let mut roots = vec![PathBuf::from("/usr/bin/filmcraft"), PathBuf::from("/usr/local/bin/filmcraft"), PathBuf::from("/opt/filmcraft")];
+        let mut roots = vec![PathBuf::from("/usr/bin/botanical"), PathBuf::from("/usr/local/bin/botanical"), PathBuf::from("/opt/botanical")];
         let home = non_empty_abs_env(env, "HOME");
         let data = non_empty_abs_env(env, "XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
         if let Some(data) = data {
             // Dev builds write a desktop entry and its hicolor icons into the XDG data dir
-            // (apps/filmcraft/src/dev_icon.rs); a Nightly profile is never inside them.
-            roots.push(data.join("applications").join("ai.storyteller.filmcraft.desktop"));
+            // (apps/botanical/src/dev_icon.rs); a Nightly profile is never inside them.
+            roots.push(data.join("applications").join("io.github.aryank1511.botanical.desktop"));
             roots.push(data.join("icons").join("hicolor"));
         }
         if let Some(home) = home {
-            roots.push(home.join(".var/app/ai.storyteller.filmcraft"));
+            roots.push(home.join(".var/app/io.github.aryank1511.botanical"));
         }
         roots
     }
 
     #[cfg(target_os = "macos")]
     {
-        let mut roots = vec![PathBuf::from("/Applications/FilmCraft.app")];
+        let mut roots = vec![PathBuf::from("/Applications/Botanical.app")];
         if let Some(home) = non_empty_abs_env(env, "HOME") {
             let library = home.join("Library");
-            roots.push(library.join("Preferences/ai.storyteller.filmcraft.plist"));
-            roots.push(library.join("Saved Application State/ai.storyteller.filmcraft.savedState"));
-            roots.push(home.join("Applications/FilmCraft.app"));
+            roots.push(library.join("Preferences/io.github.aryank1511.botanical.plist"));
+            roots.push(library.join("Saved Application State/io.github.aryank1511.botanical.savedState"));
+            roots.push(home.join("Applications/Botanical.app"));
         }
         roots
     }
@@ -181,28 +181,28 @@ mod tests {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            assert!(roots.contains(&PathBuf::from("/usr/bin/filmcraft")));
-            assert!(roots.contains(&PathBuf::from("/usr/local/bin/filmcraft")));
-            assert!(roots.contains(&PathBuf::from("/opt/filmcraft")));
-            assert!(roots.contains(&fixture.root.join("xdg-data/applications/ai.storyteller.filmcraft.desktop")));
+            assert!(roots.contains(&PathBuf::from("/usr/bin/botanical")));
+            assert!(roots.contains(&PathBuf::from("/usr/local/bin/botanical")));
+            assert!(roots.contains(&PathBuf::from("/opt/botanical")));
+            assert!(roots.contains(&fixture.root.join("xdg-data/applications/io.github.aryank1511.botanical.desktop")));
             assert!(roots.contains(&fixture.root.join("xdg-data/icons/hicolor")));
-            assert!(roots.contains(&home.join(".var/app/ai.storyteller.filmcraft")));
+            assert!(roots.contains(&home.join(".var/app/io.github.aryank1511.botanical")));
         }
 
         #[cfg(target_os = "macos")]
         {
-            assert!(roots.contains(&PathBuf::from("/Applications/FilmCraft.app")));
-            assert!(roots.contains(&home.join("Applications/FilmCraft.app")));
-            assert!(roots.contains(&home.join("Library/Preferences/ai.storyteller.filmcraft.plist")));
-            assert!(roots.contains(&home.join("Library/Saved Application State/ai.storyteller.filmcraft.savedState")));
+            assert!(roots.contains(&PathBuf::from("/Applications/Botanical.app")));
+            assert!(roots.contains(&home.join("Applications/Botanical.app")));
+            assert!(roots.contains(&home.join("Library/Preferences/io.github.aryank1511.botanical.plist")));
+            assert!(roots.contains(&home.join("Library/Saved Application State/io.github.aryank1511.botanical.savedState")));
         }
 
         #[cfg(target_os = "windows")]
         {
-            assert!(roots.contains(&fixture.root.join("local/Programs/ArtCraft/FilmCraft")));
-            assert!(roots.contains(&fixture.root.join("pf/ArtCraft/FilmCraft")));
-            assert!(roots.contains(&fixture.root.join("pf64/ArtCraft/FilmCraft")));
-            assert!(roots.contains(&fixture.root.join("pf86/ArtCraft/FilmCraft")));
+            assert!(roots.contains(&fixture.root.join("local/Programs/ArtCraft/Botanical")));
+            assert!(roots.contains(&fixture.root.join("pf/ArtCraft/Botanical")));
+            assert!(roots.contains(&fixture.root.join("pf64/ArtCraft/Botanical")));
+            assert!(roots.contains(&fixture.root.join("pf86/ArtCraft/Botanical")));
         }
     }
 

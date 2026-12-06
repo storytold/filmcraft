@@ -1,4 +1,4 @@
-//! Windows only: embed the app icon and version info (VERSIONINFO) into `filmcraft.exe`, so it
+//! Windows only: embed the app icon and version info (VERSIONINFO) into `botanical.exe`, so it
 //! shows in Explorer, the taskbar, the Start menu and Alt-Tab. Also selects the build channel.
 //!
 //! On every other target the resource step does nothing (`winresource` is only a build-dependency
@@ -13,8 +13,8 @@ mod build_channel;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../../assets/app-icon/filmcraft.ico");
-    println!("cargo:rerun-if-changed=../../assets/app-icon/filmcraft-nightly.ico");
+    println!("cargo:rerun-if-changed=../../assets/app-icon/botanical.ico");
+    println!("cargo:rerun-if-changed=../../assets/app-icon/botanical-nightly.ico");
     println!("cargo:rerun-if-env-changed=FILMCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-env-changed=FILMCRAFT_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=FILMCRAFT_VERSION");
@@ -71,11 +71,11 @@ mod windows {
     pub fn embed_resources(nightly: bool, version: &str) {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(super::build_channel::windows_icon_path(nightly))
-            .set("ProductName", if nightly { "FilmCraft Nightly" } else { "FilmCraft" })
-            .set("FileDescription", if nightly { "FilmCraft Nightly video editor" } else { "FilmCraft video editor" })
+            .set("ProductName", if nightly { "Botanical Nightly" } else { "Botanical" })
+            .set("FileDescription", if nightly { "Botanical Nightly video editor" } else { "Botanical video editor" })
             .set("LegalCopyright", "Copyright (c) the FilmCraft contributors. MIT OR Apache-2.0.")
-            .set("OriginalFilename", "filmcraft.exe")
-            .set("InternalName", "filmcraft");
+            .set("OriginalFilename", "botanical.exe")
+            .set("InternalName", "botanical");
         if nightly {
             // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
             res.set("ProductVersion", version);
@@ -84,7 +84,7 @@ mod windows {
             if std::env::var_os("FILMCRAFT_REQUIRE_WINRES").is_some() {
                 panic!("embedding Windows resources failed: {e}");
             }
-            println!("cargo:warning=filmcraft.exe built without icon/version resources: {e}");
+            println!("cargo:warning=botanical.exe built without icon/version resources: {e}");
         }
     }
 }
@@ -96,8 +96,8 @@ mod windows {
         // The release and nightly builds require the icon and the PE `ProductVersion` the Launcher
         // verifies, so a cross-build that cannot embed them fails instead of shipping without.
         if std::env::var_os("FILMCRAFT_REQUIRE_WINRES").is_some() {
-            panic!("FILMCRAFT_REQUIRE_WINRES=1 needs a Windows host: a cross-compiled filmcraft.exe has no icon or ProductVersion");
+            panic!("FILMCRAFT_REQUIRE_WINRES=1 needs a Windows host: a cross-compiled botanical.exe has no icon or ProductVersion");
         }
-        println!("cargo:warning=filmcraft.exe built without icon/version resources (cross-compiled from a non-Windows host)");
+        println!("cargo:warning=botanical.exe built without icon/version resources (cross-compiled from a non-Windows host)");
     }
 }

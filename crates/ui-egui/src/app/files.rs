@@ -52,8 +52,14 @@ impl FilmcraftApp {
                 r
             }),
             "file.saveAs" | "file.save" | "file.saveCopy" => {
-                let suggested =
-                    if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
+                let suffix = if id == "file.saveCopy" { " copy" } else { "" };
+                let name = format!("{}{suffix}.{}", self.session.project.name, filmcraft_engine::PROJECT_EXTENSION);
+                let suggested = self
+                    .session
+                    .path
+                    .as_deref()
+                    .and_then(|path| std::path::Path::new(path).parent())
+                    .map_or_else(|| name.clone(), |parent| parent.join(&name).to_string_lossy().into_owned());
                 let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
                 self.pick(FileDialog::SaveProject { name: suggested }, move |app, paths| {
                     let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };

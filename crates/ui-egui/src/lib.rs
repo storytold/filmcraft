@@ -10,9 +10,11 @@
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")),
-    accent: Some([0x8b, 0x5c, 0xf6]),
-    ..craft_update::suite::FILMCRAFT
+    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/io.github.aryank1511.botanical.png")),
+    accent: Some([0xb6, 0x9a, 0xf7]),
+    developer: "Botanical",
+    bundle_id_override: Some(os_window::APP_ID),
+    ..craft_update::app::App::new("botanical", "Botanical", "Video editor", "AryanK1511/botanical")
 };
 
 /// A literal UI string in the language the interface is drawn in (`i18n::t`). Only literals: the

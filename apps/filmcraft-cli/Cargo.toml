@@ -1,6 +1,6 @@
 [package]
-name = "filmcraft-cli"
-description = "FilmCraft headless CLI and MCP server"
+name = "botanical-cli"
+description = "Botanical headless CLI and MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ repository.workspace = true
 workspace = true
 
 [[bin]]
-name = "filmcraft-cli"
+name = "botanical-cli"
 path = "src/main.rs"
 
 [features]

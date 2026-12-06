@@ -36,3 +36,5 @@ sync_github_name = true   # use the name on your public GitHub profile as displa
 
 Names show for entries committed by their own user (or by a maintainer with a `consent_source`).
 Delete your entry to remove your names. Git author names and emails are never recorded.
+
+Botanical forked from FilmCraft at commit `1c2616fa`.

@@ -1,4 +1,4 @@
-# FilmCraft on the web
+# Botanical on the web
 
 `apps/filmcraft-web` runs the same engine and egui UI as the desktop app in the browser: the
 workspace compiled to `wasm32-unknown-unknown`, started by eframe's web runner on WebGPU (WebGL2
@@ -14,7 +14,7 @@ fallback). It is a static site: one `.wasm`, its `wasm-bindgen` JavaScript glue,
 | wasm-opt (optional) | any recent binaryen | `brew install binaryen`; used by `cargo xtask web` when found |
 
 ```sh
-cargo xtask web                 # release build → target/web/dist (index.html, filmcraft_web.js, filmcraft_web_bg.wasm, …)
+cargo xtask web                 # release build → target/web/dist (index.html, botanical_web.js, botanical_web_bg.wasm, …)
 cargo xtask web --dev           # unoptimised build (faster to compile, slow to run)
 cargo xtask web --serve 8765    # build, then serve dist on http://127.0.0.1:8765/
 ```
@@ -31,11 +31,11 @@ unaffected; `cargo xtask wasm` (part of `cargo xtask ci`) checks it, with `filmc
 URL flags: `?empty` (no demo project), `?norecover` (don't reopen the auto-saved project),
 `?fresh` (also don't restore media kept in OPFS), `?cpu` (CPU compositor), `?webgl` (WebGL2 only;
 the page reloads with it when WebGPU is present but fails to start), `?nowebcodecs` (decode with
-FilmCraft's own decoders only), `?host=parent` (host mode: a same-origin page embedding the app
+Botanical's own decoders only), `?host=parent` (host mode: a same-origin page embedding the app
 hands it files and takes its saves back instead of downloads; `data-host="page"` on the canvas
 is the no-iframe form — [hosting](web-hosting.md)).
 
-If the app panics after start-up (or runs out of memory), `index.html` shows a "FilmCraft stopped
+If the app panics after start-up (or runs out of memory), `index.html` shows a "Botanical stopped
 working" overlay with the panic message and a Reload button instead of a frozen canvas, and sets
 `window.filmcraftLoad.fatal`. Code the web build runs must not call `std::env::temp_dir`,
 `std::time::{Instant, SystemTime}::now`, `std::thread::sleep`/`spawn` or `std::process::id`: they
@@ -81,7 +81,7 @@ copy exists (files up to 4 GiB are copied in the background).
 
 ### Decoding
 
-FilmCraft's own decoders (H.264, HEVC, VP9, AV1, ProRes, DNxHR, MJPEG, AAC, Opus…) run in the
+Botanical's own decoders (H.264, HEVC, VP9, AV1, ProRes, DNxHR, MJPEG, AAC, Opus…) run in the
 browser unchanged. When the browser has WebCodecs, H.264, HEVC, VP9 and AV1 video in MP4/MOV is
 decoded by the browser's (usually hardware) `VideoDecoder` instead: `webcodecs::reader_opener` is
 registered ahead of the built-in openers and opens such files as a `WcSource`, whose audio and
@@ -102,7 +102,7 @@ until the first click or key press; until then playback runs on the wall clock.
 
 ### GPU
 
-eframe creates a WebGPU device when the browser has one, else WebGL2. FilmCraft's GPU compositor
+eframe creates a WebGPU device when the browser has one, else WebGL2. Botanical's GPU compositor
 (`filmcraft-gpu`) is used on WebGPU; on WebGL2 frames are composited on the CPU. Check
 `filmcraft.info().backend` and `.compositor`.
 
@@ -111,11 +111,11 @@ eframe creates a WebGPU device when the browser has one, else WebGL2. FilmCraft'
 The control channel of the desktop app (`docs/control-protocol.md`) as promises. Results resolve
 with the method's `result`, errors reject.
 
-`request`, `execute`, `commands`, `uiInspect` and `screenshot` come from [`craft-web-api`](https://github.com/storytold/craft-libs/tree/main/crates/web-api) (storytold/craft-libs#413), the same shape in every Craft app; a call the app does not answer within 30 seconds rejects. The rest are FilmCraft's own.
+`request`, `execute`, `commands`, `uiInspect` and `screenshot` come from [`craft-web-api`](https://github.com/storytold/craft-libs/tree/main/crates/web-api) (storytold/craft-libs#413), the same shape in every Craft app; a call the app does not answer within 30 seconds rejects. The rest are Botanical's own.
 
 | Call | |
 |---|---|
-| `filmcraft.execute(command, params)` | run an engine command (same ids and params as MCP / `filmcraft-cli`) |
+| `filmcraft.execute(command, params)` | run an engine command (same ids and params as MCP / `botanical-cli`) |
 | `filmcraft.request(method, params)` | any control method: `ui.inspect`, `ui.click`, `ui.key`, `ui.playback`, `ui.menu.invoke`… |
 | `filmcraft.commands()` | the command list |
 | `filmcraft.inspect()` / `filmcraft.uiInspect(params)` | `ui.inspect` |

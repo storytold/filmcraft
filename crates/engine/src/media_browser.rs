@@ -78,7 +78,7 @@ pub const DEFAULT_COLUMNS: [&str; 5] = ["Name", "Frame Rate", "Media Duration", 
 /// interchange document `file.import` reads ([`crate::interchange::EXTENSIONS`], AAF and OMF
 /// included). Avid Log Exchange (`.ale`) is left out: FilmCraft writes it (File ▸ Export) but,
 /// like Premiere, does not read it (#1292).
-const PROJECT_EXTENSIONS: [&str; 8] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
+const INTERCHANGE_EXTENSIONS: [&str; 7] = ["edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
 const CAPTION_EXTENSIONS: [&str; 3] = ["srt", "vtt", "scc"];
 const RECENT_MAX: usize = 10;
 
@@ -167,7 +167,7 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
         Some("audio")
     } else if filmcraft_media::STILL_EXTENSIONS.contains(&e.as_str()) {
         Some("image")
-    } else if PROJECT_EXTENSIONS.contains(&e.as_str()) {
+    } else if crate::PROJECT_EXTENSIONS.contains(&e.as_str()) || INTERCHANGE_EXTENSIONS.contains(&e.as_str()) {
         Some("project")
     } else if CAPTION_EXTENSIONS.contains(&e.as_str()) {
         Some("caption")
@@ -191,7 +191,8 @@ pub fn extensions() -> Vec<&'static str> {
         .iter()
         .chain(filmcraft_media::AUDIO_EXTENSIONS)
         .chain(filmcraft_media::STILL_EXTENSIONS)
-        .chain(&PROJECT_EXTENSIONS)
+        .chain(&crate::PROJECT_EXTENSIONS)
+        .chain(&INTERCHANGE_EXTENSIONS)
         .chain(&CAPTION_EXTENSIONS)
         .copied()
         .collect()

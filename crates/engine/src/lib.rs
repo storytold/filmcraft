@@ -76,6 +76,7 @@ use serde_json::Value;
 
 pub use commands::{CommandSpec, command_specs, find as find_command};
 pub use filmcraft_export as export;
+pub use filmcraft_format::{PROJECT_EXTENSION, PROJECT_EXTENSIONS, is_project_path};
 pub use filmcraft_project as project;
 pub use filmcraft_render as render;
 pub use filmcraft_time as time;
