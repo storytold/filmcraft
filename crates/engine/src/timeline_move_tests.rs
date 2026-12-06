@@ -466,6 +466,117 @@ fn a_partner_whose_position_does_not_change_is_left_alone() {
     assert_eq!(state(&s, a.id).1 - a.start, later - v.start);
 }
 
+/// An insert opens its gap on every sync-locked track. With the sound left out of an insert move
+/// of its picture to the same time, that gap pushed the sound one clip length later, out of sync.
+/// The sound now goes back in at its own time, on its own track, with the picture.
+#[test]
+fn an_insert_move_to_the_same_time_keeps_the_partner_in_sync() {
+    let mut s = demo();
+    let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 0.0);
+    let v2 = s.active_sequence().unwrap().video_tracks[1].id;
+    for to_track in [v2, v_track] {
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        let r = s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": to_track.0, "time": v.start.0}], "insert": true})).unwrap();
+        assert_eq!(state(&s, v.id), (to_track, v.start));
+        assert_eq!(state(&s, a.id), (a_track, a.start), "the sound stays under its picture");
+        assert_eq!(r["moved"], json!([v.id.0, a.id.0]));
+        assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+        s.active_sequence().unwrap().check().unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+    }
+    // an overwrite move still leaves the unchanged sound alone
+    let r = s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v2.0, "time": v.start.0}]})).unwrap();
+    assert_eq!(r["moved"], json!([v.id.0]));
+    assert_eq!(state(&s, a.id), (a_track, a.start));
+}
+
+/// The sound that goes back to its own place in an insert move (above) kept none of its
+/// transitions and sized the gap with its picture: taking it out and back dropped the crossfade
+/// into it from the sound before, though the two still meet at the same cut, and a split edit's
+/// lead opened the gap early, cutting the shot before the picture on every sync-locked track.
+#[test]
+fn an_insert_move_to_the_same_time_keeps_the_partners_crossfade_and_the_pictures_gap() {
+    let mut s = demo();
+    let q = s.active_sequence().unwrap();
+    let (v1, a1, v3) = (q.video_tracks[0].id, q.audio_tracks[0].id, q.video_tracks[2].id);
+    let (first, v, a) = (q.video_tracks[0].items[0].clone(), q.video_tracks[0].items[1].clone(), q.audio_tracks[0].items[1].clone());
+    assert!(v.link.is_some() && v.link == a.link && a.start == v.start, "the demo's second shot and its sound");
+    let cross = q.audio_tracks[0].transitions.iter().find(|t| t.to == Some(a.id)).cloned().unwrap();
+    let insert = |s: &mut Session| s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v3.0, "time": v.start.0}], "insert": true})).unwrap();
+    let r = insert(&mut s);
+    assert_eq!(r["moved"], json!([v.id.0, a.id.0]));
+    assert_eq!((state(&s, v.id), state(&s, a.id)), ((v3, v.start), (a1, a.start)));
+    let q = s.active_sequence().unwrap();
+    assert!(q.audio_tracks[0].transitions.contains(&cross), "the crossfade into the sound is still on its cut: {:?}", q.audio_tracks[0].transitions);
+    q.check().unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    // a J-cut: the sound starts 6 frames before its picture
+    let lead = s.sequence_rate().tick_of(6);
+    s.execute("timeline.move", json!({"moves": [{"clip": a.id.0, "track": a1.0, "time": (a.start - lead).0}], "linked": false})).unwrap();
+    let next = s.active_sequence().unwrap().video_tracks[0].items[2].clone();
+    insert(&mut s);
+    assert_eq!((state(&s, v.id), state(&s, a.id)), ((v3, v.start), (a1, a.start - lead)));
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].items[0], first, "the shot before the picture is not cut at the sound's start");
+    assert_eq!(state(&s, next.id), (v1, next.start + v.duration), "later shots move by the picture's length");
+    q.check().unwrap();
+}
+
+/// Sync Lock off on the sound's track keeps that track out of an insert unless a clip lands on
+/// it. A sound that goes back to its own time in an insert move of its picture made its track a
+/// destination, so a later clip there moved by the picture's length.
+#[test]
+fn an_insert_move_to_the_same_time_leaves_a_sync_unlocked_partners_track_alone() {
+    let mut s = demo();
+    let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 0.0);
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    s.execute("timeline.place", json!({"item": item.0, "seconds": 60.0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let v2 = q.video_tracks[1].id;
+    let fa = q.audio_tracks[0].items.iter().find(|i| i.id != a.id).cloned().expect("a later clip on A1");
+    let fv = q.video_tracks[0].items.iter().find(|i| i.id != v.id).cloned().expect("a later clip on V1");
+    assert!(fa.start >= a.start + a.duration, "the later clip comes after the partner");
+    s.execute("timeline.setTrack", json!({"track": a_track.0, "syncLock": false})).unwrap();
+    let r = s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v2.0, "time": v.start.0}], "insert": true})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    assert_eq!(r["moved"], json!([v.id.0]));
+    assert_eq!(state(&s, v.id), (v2, v.start));
+    assert_eq!(state(&s, a.id), (a_track, a.start), "the partner stays under its picture");
+    assert_eq!(state(&s, fa.id), (a_track, fa.start), "a sync-unlocked track with no clip landing on it opens no gap");
+    assert_eq!(state(&s, fv.id), (v_track, fv.start + v.duration), "a sync-locked track still opens the gap");
+}
+
+/// A clip that lands on a sync-unlocked track opens the insert's gap there, so a partner on that
+/// track goes back in at its own time and stays under its picture. Without it the gap pushed the
+/// partner away, whether the clip landed after the partner or before it.
+#[test]
+fn an_insert_move_that_lands_a_clip_on_a_sync_unlocked_partners_track_keeps_the_pair_in_sync() {
+    const SEC: i64 = 254_016_000_000;
+    // (pair at, seconds; where the unlinked sound lands, seconds): after the partner, then before it
+    for (pair_at, x_at) in [(0.0, 20), (10.0, 2)] {
+        let mut s = demo();
+        let (_v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, pair_at);
+        let tone = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": tone.0, "audioTrack": "A2", "seconds": 30.0, "duration": 2 * SEC})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let v2 = q.video_tracks[1].id;
+        let x = q.audio_tracks[1].items[0].clone();
+        assert!(x.link.is_none(), "the sound on A2 is not linked");
+        s.execute("timeline.setTrack", json!({"track": a_track.0, "syncLock": false})).unwrap();
+        let moves = json!([{"clip": v.id.0, "track": v2.0, "time": v.start.0}, {"clip": x.id.0, "track": a_track.0, "time": x_at * SEC}]);
+        s.execute("timeline.move", json!({"moves": moves, "insert": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        let (_, p_start) = state(&s, v.id);
+        let (s_track, s_start) = state(&s, a.id);
+        assert_eq!(p_start, v.start, "the picture keeps its time");
+        assert_eq!(s_track, a_track, "pair at {pair_at} s, sound lands at {x_at} s: the partner keeps its track");
+        assert_eq!(s_start, p_start, "pair at {pair_at} s, sound lands at {x_at} s: the partner stays under its picture");
+        assert_eq!(state(&s, x.id).0, a_track, "the unlinked sound lands on A1");
+    }
+}
+
 /// When a clip would start before the sequence start, every clip of the call lands later by the
 /// same amount: a split edit keeps its offset and several listed clips keep their spacing.
 #[test]
