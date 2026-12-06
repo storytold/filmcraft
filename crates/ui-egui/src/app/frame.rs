@@ -1,4 +1,4 @@
-use craft::ui::bars::{Bar, BarKind, StatusMessage, StatusProgress};
+use craft::ui::bars::{Bar, BarBackgroundPress, BarKind, StatusMessage, StatusProgress};
 use craft::ui::contract::{Bind, BodyCx, ShowContainer as _};
 use craft::ui::dialog::Prompt;
 use craft::ui::notices::NoticeCenter;
@@ -94,7 +94,9 @@ impl FilmcraftApp {
                 show_status_bar,
                 |_: &FilmcraftApp| None,
                 |ui, _, _: &mut FilmcraftApp| {
+                    // A click on the bar beside the message dismisses it, as production did.
                     let bar = Bar::new("", BarKind::Status)
+                        .background_press(BarBackgroundPress::Click)
                         .trailing(|ui, _| {
                             let Some(job) = &job else { return };
                             let fraction = job.progress.fraction().clamp(0.0, 1.0);
