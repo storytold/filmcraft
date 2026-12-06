@@ -346,7 +346,13 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v
     };
-    let current = tx::word_at(&words, if source_view_p(p) { s.state.source_playhead } else { s.playhead() });
+    // a clip's current word is under the Source monitor's playhead, and only while that clip is
+    // open there
+    let current = match item_p(p, "transcript.inspect")?.and_then(|i| media_item(s, i)) {
+        None => tx::word_at(&words, s.playhead()),
+        Some(media) if s.state.source_item == Some(media) => tx::word_at(&words, s.state.source_playhead),
+        Some(_) => None,
+    };
     Ok(json!({
         "words": words.iter().enumerate().map(|(i, w)| word_json(i, w)).collect::<Vec<_>>(),
         "paragraphs": paras,

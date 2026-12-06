@@ -1154,3 +1154,23 @@ fn renaming_a_speaker_of_one_clip_leaves_the_other_transcripts() {
         assert_eq!((names(&s, a), names(&s, b)), (before_a.clone(), before_b.clone()), "{item}");
     }
 }
+
+/// A clip's current word is read from the Source monitor's playhead only while that clip is open
+/// there: with another clip open, the clip has no current word.
+#[test]
+fn a_clip_not_in_the_source_monitor_has_no_current_word() {
+    let (mut s, a) = session();
+    let b = s.active_sequence().unwrap().audio_tracks[0].items[1].item;
+    assert_ne!(a, b);
+    let sec = |x: f64| Tick::from_seconds_f64(x).0;
+    let words: Vec<Value> = [("One", 0.5, 0.8), ("two.", 0.8, 1.1)].iter().map(|(w, x, y)| json!({"text": w, "start": sec(*x), "end": sec(*y)})).collect();
+    s.execute("transcript.set", json!({"item": b.0, "transcript": {"words": words}})).unwrap();
+    s.execute("source.open", json!({"item": b.0})).unwrap();
+    s.execute("source.setPlayhead", json!({"time": sec(0.6)})).unwrap();
+    assert_eq!(s.execute("transcript.inspect", json!({"item": b.0})).unwrap()["current"], 0, "open: the word under its playhead");
+    // the other clip open, its playhead at the same time
+    s.execute("source.open", json!({"item": a.0})).unwrap();
+    s.execute("source.setPlayhead", json!({"time": sec(0.6)})).unwrap();
+    assert!((sec(0.5)..sec(0.8)).contains(&s.state.source_playhead.0), "inside \"One\" in the other clip's time too");
+    assert_eq!(s.execute("transcript.inspect", json!({"item": b.0})).unwrap()["current"], Value::Null);
+}
