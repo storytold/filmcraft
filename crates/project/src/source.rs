@@ -10,6 +10,7 @@ pub fn resolve_auto_points(e: &mut EffectInstance, frame: (u32, u32), source: (u
 /// [`resolve_auto_points`] for a source whose size may not be known yet (`None`): the points
 /// measured in the source (`anchor`) then stay "auto".
 fn resolve_auto_points_sized(e: &mut EffectInstance, frame: (u32, u32), source: Option<(u32, u32)>) {
+    let source = source.filter(|&(width, height)| width > 0 && height > 0);
     for (k, p) in e.params.iter_mut() {
         if let ParamValue::Vec2(v) = &mut p.value {
             let Some((w, h)) = (if k == "anchor" { source } else { Some(frame) }) else { continue };

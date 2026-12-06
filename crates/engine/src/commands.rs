@@ -1459,6 +1459,7 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         _ => None,
     }
     .unwrap_or((1920, 1080));
+    let point_source_size = if matches!(&pi.kind, ItemKind::Subclip { .. }) { s.project.source_size(item).unwrap_or_default() } else { src_size };
     // `None`: drawn in the pixels of the sequence it is placed in
     let src_par = s.project.source_par(item);
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
@@ -1476,7 +1477,7 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
             let mut v = p.make_track_item(item, TrackKind::Video, at, range, rate).ok_or_else(|| bad(label, "bad item"))?;
             v.link = link;
             for e in &mut v.effects {
-                resolve_auto_points(e, frame, src_size);
+                resolve_auto_points(e, frame, point_source_size);
             }
             // the picture's size at its display aspect, in sequence pixels
             let shown = filmcraft_project::conformed_size(src_size, src_par.unwrap_or(seq_par), seq_par);

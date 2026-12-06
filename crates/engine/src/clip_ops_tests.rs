@@ -382,10 +382,36 @@ fn unknown_video_dimensions_make_a_reopenable_sequence_from_clip() {
     let settings = &session.project.sequence(sequence).unwrap().settings;
     assert_eq!((settings.width, settings.height), (1920, 1080));
     assert!(settings.preset.contains("25"), "the preset must match the source's 25 fps rate: {}", settings.preset);
+    let motion = session.project.sequence(sequence).unwrap().video_tracks[0].items[0].effect("motion").unwrap();
+    let anchor = motion.param("anchor").unwrap().value.as_vec2().unwrap();
+    assert!(anchor.x.is_nan() && anchor.y.is_nan(), "an unknown source size must leave its anchor automatic: {anchor:?}");
+    let position = motion.param("position").unwrap().value.as_vec2().unwrap();
+    assert_eq!(position, filmcraft_geom::Vec2::new(960.0, 540.0));
+
+    let subclip = std::sync::Arc::make_mut(&mut session.project).add_item(
+        "Offline subclip",
+        Label::Iris,
+        ItemKind::Subclip { parent: item, range: filmcraft_time::TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), restrict_trims: false },
+        None,
+    );
+    let sub_result = session.execute("file.newSequenceFromClip", json!({"items": [subclip.0]})).unwrap();
+    let sub_sequence = ItemId(sub_result["sequence"].as_u64().unwrap());
+    let motion = session.project.sequence(sub_sequence).unwrap().video_tracks[0].items[0].effect("motion").unwrap();
+    let anchor = motion.param("anchor").unwrap().value.as_vec2().unwrap();
+    assert!(anchor.x.is_nan() && anchor.y.is_nan(), "a subclip of an unknown source must keep its anchor automatic: {anchor:?}");
+
     session.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
     let mut reopened = Session::default();
     reopened.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(reopened.project.sequence(sequence).map(|q| (q.settings.width, q.settings.height)), Some((1920, 1080)));
+
+    let movie = d.join("resolved.mov");
+    crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 160, 90, 12);
+    reopened.execute("media.relink", json!({"item": item.0, "path": movie, "force": true, "relinkOthers": false})).unwrap();
+    for id in [sequence, sub_sequence] {
+        let motion = reopened.project.sequence(id).unwrap().video_tracks[0].items[0].effect("motion").unwrap();
+        assert_eq!(motion.param("anchor").unwrap().value.as_vec2().unwrap(), filmcraft_geom::Vec2::new(80.0, 45.0));
+    }
     std::fs::remove_dir_all(d).unwrap();
 }
 
