@@ -1049,6 +1049,35 @@ fn insta360_resolution_window_survives_frame_reevaluation() {
     assert_ne!(o.get(1500, 900), [0.0, 0.0, 0.0, 1.0].as_slice(), "inside the band the view shows");
 }
 
+/// The Projection and Resolution steps must follow a keyframed choice, not just the static
+/// value: `effects.setParam` and `effects.addKeyframe` both reach keyframed Choices, so a
+/// frame after a stepped change must render the new choice. Each keyframed frame is compared
+/// with the same effect at that choice statically - a fix that only reads `cx.t` while the
+/// keyframe's timeline interpolation is broken (or reversed) will still not match here.
+#[test]
+fn insta360_stepped_choices_follow_their_keyframes() {
+    let eq = picture(64, 36);
+    let (t_before, t_after) = (Tick::from_seconds_f64(1.0), Tick::from_seconds_f64(3.0));
+    for id in ["projection", "resolution"] {
+        let (a, b) = match id {
+            "projection" => (0u32, 1u32),
+            _ => (0u32, 2u32),
+        };
+        let mut keyed = inst("vr_insta360_reframe");
+        let p = keyed.params.get_mut(id).unwrap();
+        p.value = ParamValue::Choice(a);
+        p.put_keyframe(Tick::ZERO, ParamValue::Choice(a));
+        p.put_keyframe(Tick::from_seconds_f64(2.0), ParamValue::Choice(b));
+        for (t, want) in [(t_before, a), (t_after, b)] {
+            let got = run("vr_insta360_reframe", &keyed, &eq, &FxCtx { t, ..cx() });
+            let mut st = inst("vr_insta360_reframe");
+            set(&mut st, id, ParamValue::Choice(want));
+            let exp = run("vr_insta360_reframe", &st, &eq, &FxCtx { t, ..cx() });
+            assert_eq!(got.px, exp.px, "{id} keyframed to step {want}: the frame at {t:?} differs from the same choice set statically");
+        }
+    }
+}
+
 #[test]
 fn vr_rotate_sphere_pans_exactly() {
     let img = picture(64, 32);

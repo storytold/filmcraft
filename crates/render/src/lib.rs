@@ -687,15 +687,42 @@ pub(crate) fn item_layer_ex(
         Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
-    let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
-    // layer px → source px → sequence px → output px
-    let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
     // Effect sizes scale with the picture actually decoded over the width the project stored for the
     // media; a stored width far off the file's (a damaged or crafted project) must not blow them up.
+    let raw_px_scale = layer.w as f32 / src_size.0.max(1) as f32;
+    // layer px → source px → sequence px → output px
+    let mut m = Affine::scale(opts.scale as f64, opts.scale as f64)
+        .then_apply(&motion)
+        .then_apply(&Affine::scale(1.0 / raw_px_scale as f64, 1.0 / raw_px_scale as f64));
+    // The Sphere Reframe draws a window measured in SEQUENCE pixels (its Resolution choices), which
+    // can be wider or taller than the clip's own placement rectangle: a 1920x960 equirect framed at
+    // 1080P in a 1920x1080 sequence must still fill the 60 rows above and below, not leave them for
+    // a lower track to show through. Grow the working image to the output canvas before effects
+    // run so the projection reaches every output pixel; keep the pre-growth picture as the sphere
+    // the effect samples lon/lat from. The identity placement at the end is exactly what the grown
+    // layer wants: its pixels *are* output pixels.
+    let mut sphere: Option<Image> = None;
+    let needs_growth = (layer.w, layer.h) != (w, h) || !identity_placement(&m);
+    let sphere_size = (layer.w, layer.h);
+    if opts.effects
+        && needs_growth
+        && item
+            .effects
+            .iter()
+            .filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e))
+            .any(|e| crate::vfx::needs_output_canvas(&e.effect))
+    {
+        let to_canvas = m;
+        let pre = std::mem::replace(&mut layer, Image::new(0, 0));
+        layer = pre.transformed(w, h, &to_canvas);
+        sphere = Some(pre);
+        m = Affine::IDENTITY;
+    }
+    let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
     let mask_scale = px_scale;
     let px_scale = px_scale.min(MAX_EFFECT_PX_SCALE);
     if opts.effects {
-        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (layer.w, layer.h), layer_to_output: m, tc };
+        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: sphere_size, layer_to_output: m, tc, sphere };
         let cx = effects::FxCtx {
             t: mt,
             px_scale,

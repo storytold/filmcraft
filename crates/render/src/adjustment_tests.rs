@@ -403,6 +403,7 @@ fn media_time_counts_frames_at_the_source_rate() {
         layer_size: (320, 180),
         layer_to_output: Affine::IDENTITY,
         tc: "",
+        sphere: None,
     };
     assert_eq!(env.media_time(TimeDisplay::Frames).as_deref(), Some("30"));
     assert_eq!(env.media_time(TimeDisplay::Feet35).as_deref(), Some("1+14"));
@@ -467,6 +468,55 @@ fn reframe_on_an_adjustment_layer_frames_in_sequence_pixels() {
 
 fn set(s: &mut Scene, c: ClipId, effect: &str, param: &str, v: ParamValue) {
     clip(s, c).effect_mut(effect).unwrap().params.get_mut(param).unwrap().value = v;
+}
+
+/// A Sphere Reframe's Resolution choice names a window measured in **sequence** pixels, so it
+/// can be larger than the rectangle the clip's own placement covers: a 320 x 160 equirect at its
+/// default centred position in a 320 x 180 sequence leaves output rows 0..10 and 170..180 outside
+/// the source layer even though they fall inside the reframed 1080P 16 : 9 window (which
+/// aspect-fits to the whole frame). The working image is grown to an output-sized canvas for such
+/// effects, so the layer, not a lower track, owns every pixel in the chosen window; before the
+/// grow the compositor dropped the extra rows, and the red underneath showed through.
+#[test]
+fn reframe_on_a_clip_fills_rows_beyond_its_source_layer() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let green =
+        media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, 320, 160, R, Tick(10 * TICKS_PER_SECOND)));
+    let c = place(&mut s.p, s.seq, 1, green);
+    // Default centred placement (not fit-to-frame): the 320x160 layer sits at rows 10..170 of the
+    // 320x180 sequence, so the top and bottom ten are outside the layer but inside the window.
+    clip(&mut s, c).scale_to_frame = false;
+    fx(&mut s, c, "vr_insta360_reframe");
+    let img = render(&s);
+    let green_at = |x: usize, y: usize| {
+        let p = img.get(x, y);
+        p[3] > 0.99 && p[1] > 0.5 && p[0] < 0.5
+    };
+    assert!(green_at(160, 100), "the layer's own rows carry the reframed view: {:?}", img.get(160, 100));
+    assert!(green_at(160, 2), "the window's top row does too (it lies outside the source layer): {:?}", img.get(160, 2));
+    assert!(green_at(160, 178), "so does its bottom row: {:?}", img.get(160, 178));
+    // A letterboxed strip - the 4K choice in a 200x200 sequence fits 200x112 centred vertically -
+    // still owns the full sequence canvas: nothing above or below its window stays a lower
+    // track's colour.
+    let mut s2 = scene(2);
+    s2.p.sequence_mut(s2.seq).unwrap().settings.width = 200;
+    s2.p.sequence_mut(s2.seq).unwrap().settings.height = 200;
+    let red = matte(&mut s2.p, &mut s2.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s2.p, s2.seq, 0, red);
+    // A 2:1 sphere that fits inside the 400x200 sequence canvas so the aspect-fit pillarbox lies
+    // above and below, not to the sides.
+    let green =
+        media(&mut s2.p, &mut s2.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, 400, 200, R, Tick(10 * TICKS_PER_SECOND)));
+    let c = place(&mut s2.p, s2.seq, 1, green);
+    clip(&mut s2, c).scale_to_frame = false;
+    fx(&mut s2, c, "vr_insta360_reframe");
+    // 4K 16:9 (3840x2160): fits inside 200x200 → 200x112.5 pillarboxed band at the sequence's
+    // centre, so rows 0..43 are outside the window and the effect must paint black, not red.
+    set(&mut s2, c, "vr_insta360_reframe", "resolution", ParamValue::Choice(6));
+    let img2 = render(&s2);
+    assert!(img2.get(100, 5)[3] > 0.99 && img2.get(100, 5)[0] < 0.05, "outside the aspect-fit window: letterboxed, not show-through: {:?}", img2.get(100, 5));
 }
 
 /// The largest channel difference between two images of the same size.

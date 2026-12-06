@@ -10,7 +10,7 @@ use std::f64::consts::{PI, TAU};
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use super::{Affine, FxCtx, Image, Vec2, add_light, blend_simple, bv, chv, cv, fbm, fv, hash01, highlights, lerp3, lin, luma, smoothstep};
+use super::{Affine, FxCtx, Image, Vec2, add_light, blend_simple, bv, chv, chv_at, cv, fbm, fv, hash01, highlights, lerp3, lin, luma, smoothstep};
 
 type V3 = [f64; 3];
 
@@ -470,7 +470,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             // The vendor plugin's Distortion Control sweeps its Projection mode's range, No Distortion
             // rectilinear→half and Distortion half→full, so it works in both.
             let d = fix(fv(e, "distortion", cx) as f64, 0.95).clamp(0.0, 1.0);
-            let b = if chv(e, "projection") == 1 { 0.5 + 0.5 * d } else { 0.5 * d };
+            let b = if chv_at(e, "projection", cx) == 1 { 0.5 + 0.5 * d } else { 0.5 * d };
             // The chosen frame shape as (width, height) pixels; None (an unknown index) fills the
             // frame. The Resolution choices name a real size in SEQUENCE pixels, not only an
             // aspect and not in the clip's working pixels: a 1080P choice cuts a 1920x1080 view
@@ -478,7 +478,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             // runs at (the same view measured on the layer would shrink or stretch with it), and
             // a shape larger than the sequence scales to the same aspect inside it rather than
             // cropping.
-            let shape = INSTA360_SHAPES.get(chv(e, "resolution") as usize).copied().flatten();
+            let shape = INSTA360_SHAPES.get(chv_at(e, "resolution", cx) as usize).copied().flatten();
             let (sw, sh) = match cx.env.map(|env| env.sequence_size()).or(cx.seq_size) {
                 Some((a, b)) => (a.max(1) as f64, b.max(1) as f64),
                 None => (img.w.max(1) as f64, img.h.max(1) as f64),
@@ -506,8 +506,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             };
             let half = (deg / 2.0).to_radians();
             let th = half.tan();
+            // With a grown canvas the working image covers the whole output rectangle, but the
+            // sphere to sample lon/lat from is the clip's own pre-growth picture; without one the
+            // working image *is* the sphere (isolated tests, adjustment layers).
+            let src: Image = cx.env.and_then(|env| env.sphere_source()).cloned().unwrap_or_else(|| img.clone());
             per_view_at(img, layout, |v, vx, vy| {
-                let src = v.clone();
                 let w = v.w.max(1);
                 v.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
                     for x in 0..w {
