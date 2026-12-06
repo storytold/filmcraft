@@ -113,7 +113,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         // 1. source patch (absent when unpatched)
         let patched = if r.kind == TrackKind::Video { tg.video_dest == Some(r.track) } else { tg.audio_dest == Some(r.track) };
         let pr = btn_rect(13.0);
-        app.auto.add(&format!("timeline.track.{label}.sourcePatch"), pr, "Source patch");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.sourcePatch"), pr, visible, "Source patch");
         if patch_button(
             ui,
             PatchButton {
@@ -158,7 +158,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         // 3. target
         let targeted = tg.targeted.contains(&r.track);
         let trr = btn_rect(61.0);
-        app.auto.add(&format!("timeline.track.{label}.target"), trr, "Toggle track targeting");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.target"), trr, visible, "Toggle track targeting");
         if patch_button(
             ui,
             PatchButton {
@@ -234,7 +234,7 @@ fn header_line_buttons(
     let sr = small(x, upper_y);
     let sresp =
         crate::widgets::icon_toggle_clipped(ui, sr, visible, Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim));
-    app.auto.add(&format!("timeline.track.{label}.syncLock"), sr, "Toggle Sync Lock");
+    add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.syncLock"), sr, visible, "Toggle Sync Lock");
     if sresp.clicked() {
         actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "syncLock": !tr.sync_lock})));
     }
@@ -251,7 +251,7 @@ fn header_line_buttons(
             egui::Id::unique(("enabled", r.track.0)),
             Some(t.text_dim),
         );
-        app.auto.add(&format!("timeline.track.{label}.enabled"), er, "Toggle Track Output");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.enabled"), er, visible, "Toggle Track Output");
         if eresp.clicked() {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "enabled": !tr.enabled})));
         }
@@ -267,14 +267,14 @@ fn header_line_buttons(
             t,
             egui::Id::unique(("mute", r.track.0)),
         );
-        app.auto.add(&format!("timeline.track.{label}.muted"), mr, "Mute Track");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.muted"), mr, visible, "Mute Track");
         if mresp.clicked() {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "muted": !tr.muted})));
         }
         let s2 = Rect::from_center_size(pos2(hrect.min.x + x + 20.0, upper_y), vec2(14.0, 14.0));
         let so =
             crate::widgets::letter_toggle_clipped(ui, s2, visible, "S", tr.solo, Color32::from_rgb(0xf0, 0xf0, 0x4f), t, egui::Id::unique(("solo", r.track.0)));
-        app.auto.add(&format!("timeline.track.{label}.solo"), s2, "Solo Track");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.solo"), s2, visible, "Solo Track");
         if so.clicked() {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "solo": !tr.solo})));
         }
