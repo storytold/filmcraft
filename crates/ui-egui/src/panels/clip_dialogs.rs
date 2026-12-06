@@ -114,6 +114,9 @@ fn rename_target(app: &FilmcraftApp) -> Option<Value> {
 
 /// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
 pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if app.engine_call {
+        return None;
+    }
     // Open Recent, the Home screen and a dropped project file ask before replacing unsaved
     // changes; File ▸ Open without a path picks the file first (see `ask_before_open`)
     if id == "file.open" {
@@ -130,7 +133,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     }
     // Save All on a never-saved project asks where to save, like Save
     if id == "file.saveAll" && app.session.path.is_none() {
-        return Some(app.file_dialog("file.save", params));
+        return Some(app.file_dialog(None, "file.save", params));
     }
     if (id == "file.closeProject" && !app.session.has_unsaved_changes()) || id == "app.quit" {
         return None;
@@ -393,6 +396,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let can_save = app.session.path.is_some() || crate::native_dialogs::FileDialog::SaveProject { name: String::new() }.available(&app.hooks);
     // the title is translated; the window keeps one id whatever the interface language
     let id = egui::Id::unique(("clip-dialog", pre));
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Tooltip, id));
     egui::Window::new(title).id(id).order(egui::Order::Tooltip).collapsible(false).resizable(false).default_width(360.0).centered(ctx).show(ctx, |ui| {
         let p = &mut d.params;
         let mut valid = true;
@@ -809,6 +813,9 @@ fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) 
     // the chosen one has loaded (which leaves the session as clean as closing does), so a file
     // that fails to open keeps the current project and its changes.
     let close = command == "file.closeProject" || (command == "app.quit" && app.session.is_dirty());
+    if close || command == "file.open" {
+        crate::panels::timeline::flush_pending_zoombar_view_change_before_document_replacement(app, ctx);
+    }
     if close && let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
         app.ui.status = e.to_string();
     }
