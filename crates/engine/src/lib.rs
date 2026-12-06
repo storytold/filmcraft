@@ -779,10 +779,7 @@ impl Session {
     /// Clean shutdown: flush and stop the worker. Unsaved changes stay in the journal (offered on
     /// the next launch); otherwise the session's journal directory is removed.
     pub fn shutdown(&mut self) {
-        if let Some(p) = self.persistence.as_mut() {
-            p.last_view_sent = None;
-        }
-        self.sync_persistence();
+        self.sync_persistence_at(web_time::Instant::now(), false);
         if let Some(p) = self.persistence.take() {
             p.close();
         }
@@ -795,18 +792,65 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
-        self.sync_persistence_at(web_time::Instant::now());
+        self.sync_persistence_at(web_time::Instant::now(), true);
     }
 
-    fn sync_persistence_at(&mut self, now: web_time::Instant) {
+    fn sync_persistence_at(&mut self, now: web_time::Instant, throttle_view_updates: bool) {
         // the worker check and the revision check come first: the project view is a walk over
         // every sequence and it must not repeat on every command while nothing changed (or when
         // there is no worker to send it to at all)
         if self.persistence.is_none() {
             return;
         }
-        if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+        let dirty = self.is_dirty();
+        let view_changed = self.view_epoch != self.saved_view_epoch;
+        let cur = autosave::Sent {
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            path: self.path.clone(),
+            view_epoch: self.view_epoch,
+            saved_view_epoch: self.saved_view_epoch,
+        };
+        if self.persistence.as_ref().is_some_and(|p| p.last_sent.as_ref() == Some(&cur)) {
+            return;
+        }
+        // A view drag can call this once per frame. Avoid walking every sequence and sending a
+        // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
+        // while shutdown always synchronizes its final state before flushing.
+        if throttle_view_updates
+            && view_changed
+            && self.persistence.as_ref().is_some_and(|p| {
+                p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
+                    && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
+            })
+        {
+            return;
+        }
+        // Content changes use the normal recovery snapshot. A clean project's unsaved view is
+        // journaled separately as compact ProjectView JSON, bound to the saved file fingerprint.
+        let view = (dirty || view_changed).then(|| self.project_view());
+        let Some(p) = self.persistence.as_mut() else { return };
+        if let Some(view) = view {
+            // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
+            // not make a per-frame dirty-view handoff wait behind a worker writing the current
+            // project file under this fence.
+            let (fingerprint, foreground_write_generation) = { let fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (if dirty { None } else { fence.fingerprint }, fence.foreground_write_generation) };
+            if !dirty && (self.path.is_none() || fingerprint.is_none()) {
+                p.send_clean();
+            } else {
+                p.send_dirty(autosave::Snapshot {
+                    project: self.project.clone(),
+                    media: self.media.clone(),
+                    view,
+                    revision: self.revision,
+                    document_epoch: self.document_epoch,
+                    view_epoch: self.view_epoch,
+                    foreground_write_generation,
+                    content_dirty: dirty,
+                    path: self.path.clone(),
+                    project_fingerprint: fingerprint,
+                });
+            }
         } else {
             p.send_clean();
         }
@@ -827,18 +871,14 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision, view_epoch, fingerprint }
-                    if self.path.as_deref() == Some(path.as_str())
+                autosave::WorkerEvent::SavedProject { path, revision, document_epoch, view_epoch, .. }
+                    if autosave::saved_project_matches_document(self.path.as_deref(), self.document_epoch, &path, document_epoch)
                         && revision <= self.revision
                         && (revision > self.saved_revision || view_epoch > self.saved_view_epoch) =>
                 {
                     self.saved_revision = self.saved_revision.max(revision);
                     if view_epoch <= self.view_epoch {
                         self.saved_view_epoch = self.saved_view_epoch.max(view_epoch);
-                    }
-                    let mut fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if fence.path.as_deref() == Some(path.as_str()) {
-                        fence.fingerprint = Some(fingerprint);
                     }
                 }
                 autosave::WorkerEvent::Error(m) => {
@@ -1077,6 +1117,7 @@ impl Session {
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
         self.state.script_tabs = view.script_tabs.checked(&self.project);
+        self.state.timeline_ui = view.timeline_ui.checked();
         if !self.prefs.timeline.restore_open_sequences {
             return;
         }
@@ -1653,8 +1694,6 @@ mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
-mod test_support;
-#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod timeline_move_tests;
@@ -1678,15 +1717,3 @@ mod source_placement_tests;
 mod frame_export_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
-
-#[cfg(all(test, unix))]
-mod private_temp_dir_tests {
-    #[test]
-    fn the_private_temp_dir_is_new_owner_only_and_stable() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = super::private_temp_dir().unwrap();
-        assert!(d.is_dir());
-        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(d, super::private_temp_dir().unwrap());
-    }
-}

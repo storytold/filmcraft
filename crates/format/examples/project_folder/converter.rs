@@ -1,6 +1,6 @@
 //! Developer-only project-folder conversion. See docs/project-files.md.
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
+use filmcraft_format::{MAX_PROJECT_FILE_BYTES, atomic_write_new};
 use filmcraft_media::reader::read_regular_file_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,8 +12,6 @@ use std::path::Path;
 
 #[path = "paths.rs"]
 mod paths;
-#[path = "recovery.rs"]
-pub(super) mod recovery;
 #[path = "revisions.rs"]
 pub(super) mod revisions;
 
@@ -53,15 +51,10 @@ fn is_digest(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn check_hash(hash: &str) -> io::Result<()> {
+fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
     if !is_digest(hash) {
         return Err(invalid("invalid SHA-256 digest"));
     }
-    Ok(())
-}
-
-fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
-    check_hash(hash)?;
     let bytes = read_member(&folder.join(hash), *remaining)?;
     if digest(&bytes) != hash {
         return Err(invalid("SHA-256 mismatch"));
@@ -81,7 +74,7 @@ fn load_group(folder: &Path, kind: &str, entries: &[(u64, String)], budget: &mut
     Ok(group)
 }
 
-fn check_manifest(manifest: &Manifest) -> io::Result<()> {
+fn assemble(folder: &Path, manifest: &Manifest, destination: &Path) -> io::Result<Vec<u8>> {
     if manifest.format != FORMAT || !matches!((manifest.layout, &manifest.revision), (1, None) | (2, Some(_))) {
         return Err(invalid(format!("unsupported project folder format {:?}, layout {}", manifest.format, manifest.layout)));
     }
@@ -91,34 +84,16 @@ fn check_manifest(manifest: &Manifest) -> io::Result<()> {
     if manifest.bins.len().saturating_add(manifest.items.len()) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
     }
-    Ok(())
-}
-
-fn read_records(folder: &Path, manifest: &Manifest) -> io::Result<ProjectRecords> {
-    check_manifest(manifest)?;
-    let mut budget = MAX_PROJECT_BYTES;
+    let mut budget = MAX_PROJECT_FILE_BYTES;
     let envelope = load_payload(folder, &manifest.envelope, &mut budget).map_err(|e| invalid(format!("project metadata: {e}")))?;
     let bins = load_group(folder, "bin", &manifest.bins, &mut budget)?;
     let items = load_group(folder, "item", &manifest.items, &mut budget)?;
-    Ok(ProjectRecords { envelope, bins, items })
-}
-
-fn assemble(folder: &Path, manifest: &Manifest, destination: &Path) -> io::Result<Vec<u8>> {
-    encode_at(folder, read_records(folder, manifest)?, destination)
-}
-
-fn encode_at(folder: &Path, records: ProjectRecords, destination: &Path) -> io::Result<Vec<u8>> {
-    Ok(decode_at(folder, records, destination)?.0)
-}
-
-/// The standard document for `records` at `destination`, and the project the ordinary reader
-/// makes of it (with its repairs, such as a raised `next_id`).
-fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<(Vec<u8>, filmcraft_project::Project)> {
+    let mut records = ProjectRecords { envelope, bins, items };
     paths::rebase(&mut records, &folder.join(ROOT), destination)?;
     let document = records.into_document().map_err(invalid)?;
     let bytes = serde_json::to_vec(&document)?;
-    let project = filmcraft_format::decode(&bytes).map_err(invalid)?.project;
-    Ok((bytes, project))
+    filmcraft_format::decode(&bytes).map_err(invalid)?;
+    Ok(bytes)
 }
 
 fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {
@@ -136,7 +111,7 @@ fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, 
 
 pub(super) fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> {
     let mut records = {
-        let bytes = read_regular_file_bounded(source, MAX_PROJECT_BYTES)?;
+        let bytes = read_regular_file_bounded(source, MAX_PROJECT_FILE_BYTES)?;
         filmcraft_format::decode(&bytes).map_err(invalid)?;
         ProjectRecords::split(&bytes).map_err(invalid)?
     };

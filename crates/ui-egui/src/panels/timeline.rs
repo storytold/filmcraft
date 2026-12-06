@@ -469,7 +469,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         rows.push(Row { track: tr.id, kind: TrackKind::Audio, index: i, rect, lane: app.ui.timeline.track_lanes.contains_key(&tr.id.0) });
     }
     let (v_scroll, a_scroll) = (app.ui.timeline.v_scroll, app.ui.timeline.a_scroll);
-    let layout = Layout { content, ruler, rows: rows.clone(), pps, scroll, split_y, v_scroll, a_scroll };
+    let layout = Layout { content, ruler, video_top: video_area.min.y, rows: rows.clone(), pps, scroll, split_y, v_scroll, a_scroll };
     app.tl.layout = Some(layout.clone());
 
     // ---- backgrounds
@@ -951,7 +951,6 @@ fn animate_track_sliders(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// with animations off, #2325), follows the playhead while playing, brings it into view after a
 /// jump while stopped, and keeps the view inside the sequence's extent.
 fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_id: ItemId, seq: &Sequence) {
-    app.tl.playback_auto_scroll = None;
     let dt = ctx.input(|i| i.stable_dt).min(0.05) as f64;
     let empty = seq.duration().seconds() <= 0.0;
     let extent_s = timeline_extent(seq.duration().seconds()).max(1.0);
@@ -1519,6 +1518,7 @@ mod waveform_drag_anchor_tests {
         Layout {
             content: Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 400.0)),
             ruler: Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 20.0)),
+            video_top: 0.0,
             rows: Vec::new(),
             pps: 100.0,
             scroll: 0.0,
@@ -1625,6 +1625,10 @@ mod reveal_tests {
         animate_view(&mut app, &egui::Context::default(), Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 300.0)), sequence, &seq);
 
         assert!(app.ui.timeline.target_scroll > 0.0, "the stopped playhead is still revealed");
+        assert_eq!(app.tl.playback_auto_scroll, Some((sequence, app.ui.timeline.target_scroll)));
+        // A UI pass may be discarded after drawing the Timeline. The next draw must not erase
+        // the automatic-scroll tag before the frame's view synchronization consumes it.
+        animate_view(&mut app, &egui::Context::default(), Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 300.0)), sequence, &seq);
         assert_eq!(app.tl.playback_auto_scroll, Some((sequence, app.ui.timeline.target_scroll)));
         app.sync_timeline_view();
         assert_eq!(app.session.view_epoch, app.session.saved_view_epoch, "the automatic reveal does not make the project view-dirty");
@@ -1743,6 +1747,7 @@ mod new_track_tests {
         let layout = Layout {
             content: Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 500.0)),
             ruler: Rect::from_min_max(pos2(0.0, -20.0), pos2(800.0, 0.0)),
+            video_top: 0.0,
             rows: vec![row(TrackKind::Video, &seq.video_tracks[0], 150.0), row(TrackKind::Audio, &seq.audio_tracks[0], 205.0)],
             pps: 100.0,
             scroll: 0.0,
@@ -1785,6 +1790,7 @@ mod new_track_tests {
         let layout = Layout {
             content,
             ruler: Rect::from_min_max(pos2(0.0, 60.0), pos2(1000.0, 100.0)),
+            video_top: content.min.y,
             rows: vec![
                 // V1 scrolled 40 px: it reaches 40 px below the divider
                 row(1, TrackKind::Video, 240.0, 340.0),
@@ -1838,6 +1844,7 @@ mod new_track_tests {
         let layout = Layout {
             content: Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 500.0)),
             ruler: Rect::from_min_max(pos2(0.0, -20.0), pos2(800.0, 0.0)),
+            video_top: 0.0,
             rows,
             pps: 100.0,
             scroll: 0.0,

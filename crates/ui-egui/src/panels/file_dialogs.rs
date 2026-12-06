@@ -18,23 +18,11 @@ pub struct FileDialogState {
     pub recovery_choice: usize,
     pub recovery_content_checked: HashSet<String>,
     pub recovery_content_changed: HashSet<String>,
+    pub recovery_content_unavailable: HashSet<String>,
     pub recovery_content_pending: HashSet<String>,
     recovery_confirmation_id: Option<String>,
     recovery_confirmation_key: Option<String>,
     recovery_content_confirmed: HashSet<String>,
-}
-
-fn clear_recovery_confirmation(state: &mut FileDialogState) {
-    if let Some(key) = state.recovery_confirmation_key.take() {
-        state.recovery_content_confirmed.remove(&key);
-    }
-    state.recovery_confirmation_id = None;
-}
-
-fn recovery_dialog_open_after_frame(state: &mut FileDialogState, requested_open: bool, has_candidates: bool) -> bool {
-    let keep_open = requested_open && has_candidates;
-    if !keep_open { clear_recovery_confirmation(state); }
-    keep_open
 }
 
 fn recovery_check_results_key() -> egui::Id {
@@ -62,8 +50,13 @@ pub(crate) fn button(app: &mut FilmcraftApp, ui: &mut Ui, id: &str, label: &str,
     r.clicked()
 }
 
-fn recovery_content_changed(candidate: &filmcraft_engine::autosave::RecoveryCandidate) -> bool {
-    candidate.meta.project_path.as_deref().is_some_and(|path| !path.is_empty() && filmcraft_engine::autosave::view_recovery_project_changed(candidate))
+fn recovery_content_changed(candidate: &filmcraft_engine::autosave::RecoveryCandidate) -> Option<bool> {
+    use filmcraft_engine::autosave::ViewRecoveryProjectStatus;
+    match filmcraft_engine::autosave::view_recovery_project_status(candidate) {
+        ViewRecoveryProjectStatus::Unchanged => Some(false),
+        ViewRecoveryProjectStatus::Changed => Some(true),
+        ViewRecoveryProjectStatus::Unavailable => None,
+    }
 }
 
 fn recovery_cache_key(candidate: &filmcraft_engine::autosave::RecoveryCandidate) -> String {
@@ -81,12 +74,12 @@ fn recovery_check_can_start(cache_key: &str, selected_key: Option<&str>, selecte
     pending.is_empty() && (!selected_waiting || selected_key == Some(cache_key))
 }
 
-fn recovery_check_result(check: impl FnOnce() -> bool) -> bool {
+fn recovery_check_result(check: impl FnOnce() -> Option<bool>) -> Option<bool> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
         Ok(changed) => changed,
         Err(_) => {
             log::error!("recovery project content comparison panicked; requiring confirmation");
-            true
+            Some(true)
         }
     }
 }
@@ -94,15 +87,21 @@ fn recovery_check_result(check: impl FnOnce() -> bool) -> bool {
 fn retire_completed_recovery_checks(state: &mut FileDialogState, ctx: &egui::Context) {
     let completed = ctx.data_mut(|data| {
         let key = recovery_check_results_key();
-        let results = data.get_temp::<HashMap<String, bool>>(key).unwrap_or_default();
-        data.insert_temp(key, HashMap::<String, bool>::new());
+        let results = data.get_temp::<HashMap<String, Option<bool>>>(key).unwrap_or_default();
+        data.insert_temp(key, HashMap::<String, Option<bool>>::new());
         results
     });
     for (key, changed) in completed {
         state.recovery_content_pending.remove(&key);
         state.recovery_content_checked.insert(key.clone());
-        if changed {
-            state.recovery_content_changed.insert(key);
+        match changed {
+            Some(true) => {
+                state.recovery_content_changed.insert(key);
+            }
+            Some(false) => {}
+            None => {
+                state.recovery_content_unavailable.insert(key);
+            }
         }
     }
 }
@@ -112,7 +111,6 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     let list = app.session.execute("file.recoveryList", json!({})).unwrap_or_default();
     let mut items = list.as_array().cloned().unwrap_or_default();
     if items.is_empty() {
-        clear_recovery_confirmation(&mut app.file_dialogs);
         return false;
     }
     let candidates = app.session.recovery_candidates().to_vec();
@@ -128,17 +126,31 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     // changing during a check gives it a new key; leaving the old key pending would block every
     // later serial check.
     retire_completed_recovery_checks(&mut app.file_dialogs, ctx);
+    items.retain(|item| {
+        if !is_view_only(item) {
+            return true;
+        }
+        let Some(id) = item["id"].as_str() else { return true };
+        let Some(candidate) = candidates.iter().find(|candidate| candidate.id == id) else { return true };
+        !app.file_dialogs.recovery_content_unavailable.contains(&recovery_cache_key(candidate))
+    });
+    if items.is_empty() {
+        return false;
+    }
     if let Some(id) = app.file_dialogs.recovery_confirmation_id.clone()
         && let Some(candidate) = candidates.iter().find(|candidate| candidate.id == id)
     {
         let key = recovery_cache_key(candidate);
         if app.file_dialogs.recovery_confirmation_key.as_deref() != Some(key.as_str()) {
-            clear_recovery_confirmation(&mut app.file_dialogs);
+            app.file_dialogs.recovery_confirmation_id = None;
+            app.file_dialogs.recovery_confirmation_key = None;
         } else if app.file_dialogs.recovery_content_checked.contains(&key) && !app.file_dialogs.recovery_content_pending.contains(&key) {
             let changed = app.file_dialogs.recovery_content_changed.contains(&key);
+            let unavailable = app.file_dialogs.recovery_content_unavailable.contains(&key);
             let confirmed = app.file_dialogs.recovery_content_confirmed.remove(&key);
-            clear_recovery_confirmation(&mut app.file_dialogs);
-            if !changed || confirmed {
+            app.file_dialogs.recovery_confirmation_id = None;
+            app.file_dialogs.recovery_confirmation_key = None;
+            if !unavailable && (!changed || confirmed) {
                 match app.session.execute("file.recover", json!({ "id": id })) {
                     Ok(_) => return false,
                     Err(e) => app.ui.status = e.to_string(),
@@ -164,7 +176,7 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                 let changed = recovery_check_result(|| recovery_content_changed(&candidate));
                 thread_ctx.data_mut(|data| {
                     let key = recovery_check_results_key();
-                    let mut results = data.get_temp::<HashMap<String, bool>>(key).unwrap_or_default();
+                    let mut results = data.get_temp::<HashMap<String, Option<bool>>>(key).unwrap_or_default();
                     results.insert(thread_key, changed);
                     data.insert_temp(key, results);
                 });
@@ -177,7 +189,6 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
             }
         }
         if app.file_dialogs.recovery_content_changed.contains(&cache_key) {
-            item["dirty"] = json!(true);
             item["contentChanged"] = json!(true);
         }
         if app.file_dialogs.recovery_content_pending.contains(&cache_key) {
@@ -280,7 +291,7 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                                     let changed = recovery_check_result(|| recovery_content_changed(&candidate));
                                     thread_ctx.data_mut(|data| {
                                         let result_key = recovery_check_results_key();
-                                        let mut results = data.get_temp::<HashMap<String, bool>>(result_key).unwrap_or_default();
+                                        let mut results = data.get_temp::<HashMap<String, Option<bool>>>(result_key).unwrap_or_default();
                                         results.insert(thread_key, changed);
                                         data.insert_temp(result_key, results);
                                     });
@@ -309,7 +320,7 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         });
     });
     app.file_dialogs.recovery_choice = choice;
-    recovery_dialog_open_after_frame(&mut app.file_dialogs, open, !app.session.recovery_candidates().is_empty())
+    open && !app.session.recovery_candidates().is_empty()
 }
 
 pub fn show_revert(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
@@ -339,7 +350,8 @@ pub fn show_revert(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         });
     });
     // (the modal's own close also fires on Escape: not while a drag is being cancelled, #580)
-    open && (!r.should_close() || ctx.input(|i| i.pointer.any_down()))
+    // The runtime takes Escape from egui as the window's cancel, so the modal does not see it.
+    open && (!(r.should_close() || crate::framework::escape_pressed(ctx)) || ctx.input(|i| i.pointer.any_down()))
 }
 
 /// "“cut.fcproj” already exists in “edits”. Do you want to replace it?" for a save dialog's answer
@@ -371,7 +383,7 @@ pub fn show_overwrite(app: &mut FilmcraftApp, ctx: &egui::Context) {
         });
     });
     // (the modal's own close also fires on Escape: not while a drag is being cancelled, #580)
-    if answer.is_none() && r.should_close() && !ctx.input(|i| i.pointer.any_down()) {
+    if answer.is_none() && (r.should_close() || crate::framework::escape_pressed(ctx)) && !ctx.input(|i| i.pointer.any_down()) {
         answer = Some(false);
     }
     if let Some(replace) = answer {
@@ -391,7 +403,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context, d: Dialog) -> Option<bo
 
 #[cfg(test)]
 mod recovery_revalidation_tests {
-    use super::{FileDialogState, recovery_check_can_start, recovery_check_results_key, retire_completed_recovery_checks};
+    use super::{FileDialogState, is_view_only, recovery_check_can_start, recovery_check_results_key, retire_completed_recovery_checks};
     use std::collections::HashMap;
 
     #[test]
@@ -411,7 +423,7 @@ mod recovery_revalidation_tests {
         let old_key = "candidate:old-generation".to_string();
         let mut state = FileDialogState::default();
         state.recovery_content_pending.insert(old_key.clone());
-        ctx.data_mut(|data| data.insert_temp(recovery_check_results_key(), HashMap::from([(old_key.clone(), true)])));
+        ctx.data_mut(|data| data.insert_temp(recovery_check_results_key(), HashMap::from([(old_key.clone(), Some(true))])));
 
         retire_completed_recovery_checks(&mut state, &ctx);
 
@@ -423,22 +435,30 @@ mod recovery_revalidation_tests {
 
     #[test]
     fn recovery_content_check_panic_requires_confirmation_instead_of_sticking_pending() {
-        assert!(super::recovery_check_result(|| panic!("synthetic comparison failure")));
-        assert!(!super::recovery_check_result(|| false));
+        let _guard = crate::crash::PANIC_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(super::recovery_check_result(|| panic!("synthetic comparison failure")), Some(true));
+        assert_eq!(super::recovery_check_result(|| Some(false)), Some(false));
     }
 
     #[test]
-    fn closing_recovery_revokes_pending_confirmation() {
-        let key = "candidate:generation".to_string();
-        let mut state = FileDialogState {
-            recovery_confirmation_id: Some("candidate".to_string()),
-            recovery_confirmation_key: Some(key.clone()),
-            recovery_content_confirmed: std::collections::HashSet::from([key.clone()]),
-            ..FileDialogState::default()
-        };
-        assert!(!super::recovery_dialog_open_after_frame(&mut state, false, true));
-        assert!(state.recovery_confirmation_id.is_none());
-        assert!(state.recovery_confirmation_key.is_none());
-        assert!(!state.recovery_content_confirmed.contains(&key));
+    fn unavailable_recovery_base_is_retired_without_becoming_a_content_mismatch() {
+        let ctx = egui::Context::default();
+        let key = "candidate:unavailable-base".to_string();
+        let mut state = FileDialogState::default();
+        state.recovery_content_pending.insert(key.clone());
+        ctx.data_mut(|data| data.insert_temp(recovery_check_results_key(), HashMap::from([(key.clone(), None::<bool>)])));
+
+        retire_completed_recovery_checks(&mut state, &ctx);
+
+        assert!(state.recovery_content_checked.contains(&key));
+        assert!(state.recovery_content_unavailable.contains(&key));
+        assert!(!state.recovery_content_changed.contains(&key));
+        assert!(!state.recovery_content_pending.contains(&key));
+    }
+
+    #[test]
+    fn changed_content_warning_keeps_a_view_only_candidate_on_the_confirmation_path() {
+        let item = serde_json::json!({"dirty": false, "viewDirty": true, "contentChanged": true});
+        assert!(is_view_only(&item));
     }
 }
