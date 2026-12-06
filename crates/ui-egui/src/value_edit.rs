@@ -8,15 +8,19 @@ use crate::FilmcraftApp;
 /// Runs one edit event of a value gesture through `command`. Begin records `session.undo_mark()`
 /// and runs the command with `begin: true, merge: merge_key`; Update runs it with
 /// `merge: merge_key`; Commit forgets the mark; Cancel (Escape) reverts to the mark with no undo
-/// step. A `Set` is a step of its own: the command runs once, unmerged.
+/// step. A `Set` is a step of its own: the command runs once, unmerged. So is a Commit whose
+/// gesture this never began (a caller that passes on only the committed value, as a text field
+/// submitted with Enter): its value is the edit, where a begun gesture's commit only ends it.
 ///
 /// `params` carries no `merge` or `begin` key; the gesture owns both.
 pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
+    let commit_only = matches!(event, EditEvent::Commit { id, .. } if !app.edit_marks.contains_key(id));
     track(app, event);
     let (merge, begin) = match event {
         EditEvent::Begin { .. } => (true, true),
         EditEvent::Update { .. } => (true, false),
         EditEvent::Set { .. } => (false, false),
+        EditEvent::Commit { .. } if commit_only => (false, false),
         _ => return Ok(Value::Null),
     };
     let Value::Object(mut params) = params else {
@@ -90,6 +94,20 @@ mod tests {
     fn set(app: &mut FilmcraftApp, clip: u64, event: &EditEvent<f64>, value: f64, merge_key: &str) {
         let params = json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": value});
         run(app, event, "effects.setParam", params, merge_key).unwrap();
+    }
+
+    /// A commit that comes alone (a text field passes on only its submitted value) is the edit, one undo step; the
+    /// commit of a gesture that began runs nothing more.
+    #[test]
+    fn a_commit_without_its_begin_is_the_edit() {
+        let (mut app, clip) = demo();
+        let base = app.session.history.undo.len();
+        set(&mut app, clip, &commit(7, 42.0), 42.0, "opacity");
+        assert_eq!(opacity(&app, clip), 42.0);
+        assert_eq!(app.session.history.undo.len(), base + 1);
+        set(&mut app, clip, &begin(8), 30.0, "opacity");
+        set(&mut app, clip, &commit(8, 30.0), 30.0, "opacity");
+        assert_eq!(app.session.history.undo.len(), base + 2, "a begun gesture's commit adds no second step");
     }
 
     /// An undo step per gesture, not per update: the engine merges by key, and only the gesture's
