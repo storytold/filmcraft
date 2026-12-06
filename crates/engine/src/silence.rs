@@ -74,8 +74,7 @@ impl SilenceAnalysis {
         }
         let track = if let Some(value) = p.get("track") {
             let id = value.as_str().and_then(|v| v.parse::<u64>().ok()).or_else(|| value.as_u64());
-            q.audio_tracks.iter().find(|t| Some(t.id.0) == id)
-                .ok_or_else(|| bad("audio.removeSilence", "choose an existing audio track"))?
+            q.audio_tracks.iter().find(|t| Some(t.id.0) == id).ok_or_else(|| bad("audio.removeSilence", "choose an existing audio track"))?
         } else {
             let mut tracks = q.audio_tracks.iter().filter(|t| !t.muted && t.items.iter().any(|c| c.enabled));
             let track = tracks.next().ok_or_else(|| bad("audio.removeSilence", "no unmuted audio track with enabled clips"))?;
@@ -88,7 +87,10 @@ impl SilenceAnalysis {
             return Err(EngineError::Other(format!("Audio track {} is muted; unmute it or choose another track", track.name)));
         }
         if track.items.iter().any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
-            return Err(EngineError::Other(format!("Audio track {} contains speed-changed or reversed clips; restore normal playback or choose another track", track.name)));
+            return Err(EngineError::Other(format!(
+                "Audio track {} contains speed-changed or reversed clips; restore normal playback or choose another track",
+                track.name
+            )));
         }
         let width = filmcraft_render::mixer::width_of(track.channels);
         let clips: Vec<_> = track.items.iter().filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).map(|c| (c.clone(), width)).collect();
@@ -101,10 +103,12 @@ impl SilenceAnalysis {
         let mut ranges = Vec::new();
         for (clip, width) in &clips {
             check_cancel(cancel)?;
-            let source = self
-                .media
-                .analysis_source(&self.project, clip.item, &*self.services)
-                .map_err(|e| EngineError::Other(format!("Cannot analyze clip '{}' on audio track '{}': {e}. Check that the original media is available and linked.", clip.name, track.name)))?;
+            let source = self.media.analysis_source(&self.project, clip.item, &*self.services).map_err(|e| {
+                EngineError::Other(format!(
+                    "Cannot analyze clip '{}' on audio track '{}': {e}. Check that the original media is available and linked.",
+                    clip.name, track.name
+                ))
+            })?;
             let sr = source
                 .info()
                 .audio_streams

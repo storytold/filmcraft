@@ -411,7 +411,10 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str, bin: Option<Option<u64>
                 let first = eligible.next()?;
                 eligible.next().is_none().then_some(first.id)
             });
-            (json!({"track": track.map(|id| id.0.to_string()).unwrap_or_default(), "thresholdDb": -40.0, "minSeconds": 0.7, "paddingSeconds": 0.12}), Value::Null)
+            (
+                json!({"track": track.map(|id| id.0.to_string()).unwrap_or_default(), "thresholdDb": -40.0, "minSeconds": 0.7, "paddingSeconds": 0.12}),
+                Value::Null,
+            )
         }
         "sequence.transcribe" => {
             let tracks: Vec<String> = s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect()).unwrap_or_default();
