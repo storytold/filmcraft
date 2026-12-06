@@ -114,7 +114,7 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         rows.splice(at + 1..at + 1, sub);
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
-    // plain commands whose check state is the command's (`command_states`).
+    // plain commands whose check state is the command's (`menus::state_of`: open or not).
     for p in PanelKind::ALL {
         let label = menus::panel_menu_label(p);
         rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));

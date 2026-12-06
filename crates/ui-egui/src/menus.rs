@@ -153,6 +153,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("script.recordMarks", "Record Lined Script Marks", [], None),
     uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
     uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
+    uic!("script.applyCandleColor", "Apply Candle Color", [], None),
     uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
     uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
@@ -281,6 +282,19 @@ pub fn invoke_with_paste(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     route(app, ctx, id, params, pasted)
+}
+
+/// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
+/// Copy. Select All and Paste have their own routes.
+fn text_field_chord(id: &str) -> Option<craft::keymap::Chord> {
+    use craft::keymap::{Chord, Key, Mods};
+    Some(match id {
+        "edit.undo" => Chord::new(Mods::CMD, Key::Z),
+        "edit.redo" => Chord::new(Mods { shift: true, ..Mods::CMD }, Key::Z),
+        "edit.cut" => Chord::new(Mods::CMD, Key::X),
+        "edit.copy" => Chord::new(Mods::CMD, Key::C),
+        _ => return None,
+    })
 }
 
 /// Export owns the transport even if Source had focus before changing workspaces.
@@ -422,6 +436,8 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "timeline.videoNames" => Some(timeline.show_video_names),
         "timeline.audioNames" => Some(timeline.show_audio_names),
         _ if id.starts_with("view.") => crate::panels::monitor_view::checked(app, id).or(crate::panels::menu_commands::checked(app, id)),
+        // Window ▸ <panel>: checked while the panel is open
+        _ if id.starts_with("window.panel.") => id.strip_prefix("window.panel.").and_then(PanelKind::from_name).map(|p| app.ui.dock.contains(&p)),
         _ => None,
     };
     let enabled = match id {
@@ -571,11 +587,26 @@ fn route(
     if id == "script.toggleOffscreen" {
         return crate::panels::script::toggle_offscreen_selection(app);
     }
+    if id == "script.applyCandleColor" {
+        return crate::panels::script::apply_candle_color(app);
+    }
     if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) && !ctx.text_edit_focused() {
         return crate::panels::script::delete_selection(app);
     }
     if matches!(id, "script.thumbnailBack" | "script.thumbnailForward") {
         return crate::panels::script::shuttle_thumbnail(app, ctx, if id == "script.thumbnailBack" { -1 } else { 1 });
+    }
+    // Undo, Redo, Cut and Copy while a text field holds the keyboard edit the field, as its own keys do: the menu's
+    // click and an automation client's invoke reach the field, not the panel or project behind it. An explicit
+    // `engine.execute` keeps the engine's.
+    if !app.engine_call
+        && ctx.text_edit_focused()
+        && let Some(chord) = text_field_chord(id)
+    {
+        let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+        host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
+        ctx.request_repaint();
+        return Ok(Value::Null);
     }
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
         return crate::panels::script::undo_text_paste(app);
@@ -585,17 +616,10 @@ fn route(
         return crate::panels::script::execute(app, id, params);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
-        // An open row or label editor copies and pastes its own text: the menu's click and an automation client's
-        // invoke reach the field, not the panel behind it. Copy is its ⌘C. Paste is the framework's edit command,
+        // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
+        // an automation client's invoke reach the field, not the panel behind it. Paste is the framework's edit command,
         // which asks the platform for the clipboard and hands the field its content; a ⌘V press alone carries none.
         // A paste the board gives back with content (no field took it) pastes below.
-        if ctx.text_edit_focused() && id == "edit.copy" {
-            let host = craft::ui::runtime::windows::WindowHost::of(ctx);
-            let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::C);
-            host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
-            ctx.request_repaint();
-            return Ok(Value::Null);
-        }
         if ctx.text_edit_focused() && pasted.is_none() {
             use craft::ui::runtime::commands::{EditCommands, FireSource, fire};
             if !fire(ctx, EditCommands::Paste, FireSource::Menu) {
