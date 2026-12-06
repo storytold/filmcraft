@@ -157,8 +157,50 @@ fn the_open_question_over_an_empty_sequence_settles() {
     for _ in 0..6 {
         crate::support::step_repaint(&mut d.harness);
         asked.push(d.harness.output().platform_output.request_discard_reasons.iter().map(|c| c.reason.to_string()).collect::<Vec<_>>());
+        // the question is still open over the still empty sequence in every sampled frame
+        assert!(d.dialog(), "the question closed while sampling");
+        assert_eq!(d.clips(), 0);
     }
     assert!(asked.iter().all(Vec::is_empty), "frames still asking for a rerun: {asked:?}");
+}
+
+/// An answer applies only to the clip and sequence the question showed: when the active sequence
+/// changes while it is open, the answer makes no edit and says why.
+#[test]
+fn an_answer_after_the_sequence_changed_makes_no_edit() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.exec("source.open", json!({"item": movie}));
+    d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
+    d.frames(2);
+    assert!(d.dialog());
+    let asked = d.app().session.state.active_sequence;
+    d.exec("file.newSequence", json!({"name": "Other", "width": 1280, "height": 720, "fps": 25}));
+    d.frames(2);
+    assert_ne!(d.app().session.state.active_sequence, asked, "another sequence is active");
+    d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
+    d.frames(3);
+    assert!(!d.dialog());
+    assert_eq!((d.settings(), d.clips()), (SEQUENCE, 0), "the new sequence neither took the clip nor its settings");
+    let session = &d.app().session;
+    let first = asked.and_then(|id| session.project.sequence(id)).unwrap();
+    assert_eq!(first.all_tracks().map(|t| t.items.len()).sum::<usize>(), 0, "nor did the sequence the question was about");
+    assert!(d.app().ui.status.contains("Clip Mismatch"), "status: {}", d.app().ui.status);
+
+    // the source clip changed: no edit either
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.exec("source.open", json!({"item": movie}));
+    d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
+    d.frames(2);
+    assert!(d.dialog());
+    let session = &d.app().session;
+    let other = session.project.items.keys().find(|id| id.0 != movie && filmcraft_engine::commands::clip_mismatch(session, **id).is_some());
+    let other = other.expect("another clip that does not match the sequence").0;
+    d.exec("source.open", json!({"item": other}));
+    d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
+    d.frames(3);
+    assert_eq!((d.settings(), d.clips()), (SEQUENCE, 0));
 }
 
 #[test]
