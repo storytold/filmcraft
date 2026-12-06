@@ -64,6 +64,7 @@ pub mod source_monitor;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
+pub mod transcript_search;
 pub mod trim;
 pub mod voiceover;
 

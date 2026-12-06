@@ -129,6 +129,7 @@ impl FilmcraftApp {
             graphics_notice: None,
             tl: Default::default(),
             transcript_cache: Default::default(),
+            media_search: Default::default(),
             command_inbox: None,
             v_down: false,
             stale_clipboard_media: None,
