@@ -35,7 +35,7 @@ commands with your shell's `PATH`.
 **The open window.** The client starts plain `filmcraft-cli mcp`; its configuration holds no port
 and no token.
 
-1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents connect (MCP)* (off by
+1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents use this window* (off by
    default; Allow Agent Control stays on). The open app then serves its agent link (below) at once,
    without a restart, and the page says the port agents can connect on. Control Port picks the port;
    0 is any free one, published for `mcp` to find.
@@ -67,7 +67,7 @@ those files.
 
 ### Agents in the open window
 
-- Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents connect (MCP)*
+- Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents use this window*
   (`integrations.connectAgents`, off by default; a preferences file with a Control Port saved and no
   `connectAgents` loads with it on). Allow Agent Control off keeps agents out either way. With the
   suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead (its Settings › AI agents ›

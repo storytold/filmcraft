@@ -849,10 +849,10 @@ fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) {
         // default, as PhotoCraft's); the shared page below then shows Allow Agent Control and Control
         // Port. This checkbox, a line on what it does and where the link stands come first.
         let key = "integrations.connectAgents";
-        let label = "Let AI agents connect (MCP)";
+        let label = "Let AI agents use this window";
         let mut on = get(&d.values, key).as_bool().unwrap_or(false);
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        let r = ui.checkbox(&mut on, RichText::new(tl!("Let AI agents connect (MCP)")).size(12.5));
+        let r = ui.checkbox(&mut on, RichText::new(tl!("Let AI agents use this window")).size(12.5));
         app.auto.add(&format!("settings.{key}"), r.rect, label);
         if r.changed() {
             put(&mut d.values, key, json!(on));
@@ -1105,7 +1105,7 @@ mod tests {
     use crate::theme::ThemeKind;
 
     /// An agent can't let itself in: a request over the agent link or `--control` (both run through
-    /// `control::handle`) that sets Let AI agents connect (MCP) or the Control Port, by command or in
+    /// `control::handle`) that sets Let AI agents use this window or the Control Port, by command or in
     /// the open dialog, is refused, and nothing changes.
     #[test]
     fn an_agent_request_cannot_turn_its_own_consent_on() {

@@ -223,7 +223,7 @@ Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. The dialog (Edit ▸ Keyboard Shortcu
 
 ## Agents in the open window
 
-While agents may use FilmCraft (Settings › AI Integrations › Let AI agents connect (MCP),
+While agents may use FilmCraft (Settings › AI Integrations › Let AI agents use this window,
 `integrations.connectAgents`; with the suite's `AI-MCP` flag the ArtCraft Launcher's switch
 instead), the app runs a second server for them (`craft_automation::agents::AgentLink`), separate
 from `--control`: loopback only, on Settings › AI Integrations › Control Port (0 picks a free one), with the token in `agent-token`
