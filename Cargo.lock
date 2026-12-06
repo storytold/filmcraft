@@ -2177,7 +2177,7 @@ dependencies = [
 [[package]]
 name = "craft-wingman"
 version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=c29dcc6a3aabc6c847a8936313992c10d1e55243#c29dcc6a3aabc6c847a8936313992c10d1e55243"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=b05483da1d68e22bc0462163dfb6b9598fefe11d#b05483da1d68e22bc0462163dfb6b9598fefe11d"
 dependencies = [
  "base64 0.22.1",
  "craft-wingman-hosts",
@@ -2203,13 +2203,14 @@ dependencies = [
 [[package]]
 name = "craft-wingman-hosts"
 version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=c29dcc6a3aabc6c847a8936313992c10d1e55243#c29dcc6a3aabc6c847a8936313992c10d1e55243"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=b05483da1d68e22bc0462163dfb6b9598fefe11d#b05483da1d68e22bc0462163dfb6b9598fefe11d"
 
 [[package]]
 name = "craft-wingman-source"
 version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=c29dcc6a3aabc6c847a8936313992c10d1e55243#c29dcc6a3aabc6c847a8936313992c10d1e55243"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=b05483da1d68e22bc0462163dfb6b9598fefe11d#b05483da1d68e22bc0462163dfb6b9598fefe11d"
 dependencies = [
+ "craft-wingman-hosts",
  "junction",
  "sha2 0.11.3",
 ]
