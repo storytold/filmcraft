@@ -8,13 +8,78 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
     D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
 };
-use windows::Win32::Media::MediaFoundation::{MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90};
+use windows::Win32::Media::MediaFoundation::{
+    MF_MT_MPEG2_PROFILE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MFNominalRange, MFVideoFormat_AV1,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90, MFVideoPrimaries, MFVideoTransferFunction, MFVideoTransferMatrix,
+};
 use windows::core::GUID;
 
 use super::gpu::SurfaceFormat;
 use super::mft::{Attr, Spec};
 use crate::annexb::to_annex_b;
 use crate::biplanar::Geometry;
+use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
+
+/// Convert filmcraft_color::Transfer to Media Foundation MFVideoTransferFunction.
+fn mf_transfer(t: Transfer) -> MFVideoTransferFunction {
+    use filmcraft_color::Transfer::*;
+    use windows::Win32::Media::MediaFoundation::{
+        MFVideoTransFunc_10, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransFunc_sRGB,
+    };
+    match t {
+        Bt709 => MFVideoTransFunc_709,
+        Srgb => MFVideoTransFunc_sRGB,
+        Linear => MFVideoTransFunc_10,
+        Pq => MFVideoTransFunc_2084,
+        Hlg => MFVideoTransFunc_HLG,
+    }
+}
+
+/// Convert filmcraft_color::Primaries to Media Foundation MFVideoPrimaries.
+/// `windows-rs` 0.62 has no Display P3 (D65) enumerator, so `P3D65` is omitted.
+fn mf_primaries(p: Primaries) -> Option<MFVideoPrimaries> {
+    use filmcraft_color::Primaries::*;
+    use windows::Win32::Media::MediaFoundation::{MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoPrimaries_SMPTE170M};
+    match p {
+        Bt709 => Some(MFVideoPrimaries_BT709),
+        Bt601_625 => Some(MFVideoPrimaries_BT470_2_SysBG),
+        Bt601_525 => Some(MFVideoPrimaries_SMPTE170M),
+        Bt2020 => Some(MFVideoPrimaries_BT2020),
+        P3D65 => None,
+    }
+}
+
+/// Convert filmcraft_color::Matrix to Media Foundation MFVideoTransferMatrix.
+fn mf_matrix(m: Matrix) -> MFVideoTransferMatrix {
+    use filmcraft_color::Matrix::*;
+    use windows::Win32::Media::MediaFoundation::{MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10};
+    match m {
+        Bt601 => MFVideoTransferMatrix_BT601,
+        Bt709 => MFVideoTransferMatrix_BT709,
+        Bt2020Ncl => MFVideoTransferMatrix_BT2020_10,
+    }
+}
+
+/// Convert filmcraft_color::Range to Media Foundation MFNominalRange.
+fn mf_nominal_range(r: Range) -> MFNominalRange {
+    use windows::Win32::Media::MediaFoundation::{MFNominalRange_0_255, MFNominalRange_16_235};
+    match r {
+        Range::Limited => MFNominalRange_16_235,
+        Range::Full => MFNominalRange_0_255,
+    }
+}
+
+/// Build the color metadata attributes for the Media Foundation input type.
+fn color_attrs(color: &ColorInfo) -> Vec<(GUID, Attr)> {
+    let mut attrs = Vec::with_capacity(4);
+    if let Some(p) = mf_primaries(color.primaries) {
+        attrs.push((MF_MT_VIDEO_PRIMARIES, Attr::U32(p.0 as u32)));
+    }
+    attrs.push((MF_MT_TRANSFER_FUNCTION, Attr::U32(mf_transfer(color.transfer).0 as u32)));
+    attrs.push((MF_MT_YUV_MATRIX, Attr::U32(mf_matrix(color.matrix).0 as u32)));
+    attrs.push((MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(mf_nominal_range(color.range).0 as u32)));
+    attrs
+}
 
 /// Largest picture the backend takes (as the VideoToolbox one).
 pub const MAX_SIDE: u32 = 8192;
@@ -136,38 +201,45 @@ impl Stream {
         match self {
             Self::Nal(info) => {
                 let (_, _, w, h) = info.crop;
+                let mut base_attrs = color_attrs(&info.color);
                 match info.codec {
-                    NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: Vec::new() },
-                    NalCodec::Hevc => Spec {
-                        subtype: MFVideoFormat_HEVC,
-                        label: "HEVC",
-                        missing: " (the HEVC Video Extensions are not installed)",
-                        size: (w, h),
-                        format,
+                    NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: base_attrs },
+                    NalCodec::Hevc => {
                         // the HEVC decoder lists P010 output only when told the stream is Main 10
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
-                        attrs: vec![(MF_MT_MPEG2_PROFILE, Attr::U32(if format == SurfaceFormat::P010 { 2 } else { 1 }))],
+                        base_attrs.push((MF_MT_MPEG2_PROFILE, Attr::U32(if format == SurfaceFormat::P010 { 2 } else { 1 })));
+                        Spec {
+                            subtype: MFVideoFormat_HEVC,
+                            label: "HEVC",
+                            missing: " (the HEVC Video Extensions are not installed)",
+                            size: (w, h),
+                            format,
+                            attrs: base_attrs,
+                        }
+                    }
+                }
+            }
+            Self::Frame(info) => {
+                let base_attrs = color_attrs(&info.color.unwrap_or(filmcraft_color::ColorInfo::REC709));
+                match info.codec {
+                    FrameCodec::Vp9 => Spec {
+                        subtype: MFVideoFormat_VP90,
+                        label: "VP9",
+                        missing: " (the VP9 Video Extensions are not installed)",
+                        size: info.size,
+                        format,
+                        attrs: base_attrs,
+                    },
+                    FrameCodec::Av1 => Spec {
+                        subtype: MFVideoFormat_AV1,
+                        label: "AV1",
+                        missing: " (the AV1 Video Extension is not installed)",
+                        size: info.size,
+                        format,
+                        attrs: base_attrs,
                     },
                 }
             }
-            Self::Frame(info) => match info.codec {
-                FrameCodec::Vp9 => Spec {
-                    subtype: MFVideoFormat_VP90,
-                    label: "VP9",
-                    missing: " (the VP9 Video Extensions are not installed)",
-                    size: info.size,
-                    format,
-                    attrs: Vec::new(),
-                },
-                FrameCodec::Av1 => Spec {
-                    subtype: MFVideoFormat_AV1,
-                    label: "AV1",
-                    missing: " (the AV1 Video Extension is not installed)",
-                    size: info.size,
-                    format,
-                    attrs: Vec::new(),
-                },
-            },
         }
     }
 
@@ -340,5 +412,116 @@ mod tests {
             i.size = size;
             assert!(plan_frame(&i).is_err(), "{size:?}");
         }
+    }
+
+    #[test]
+    fn color_attrs_maps_all_color_spaces_and_omits_p3d65_primaries() {
+        use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
+        use windows::Win32::Media::MediaFoundation::{
+            MFNominalRange_0_255, MFNominalRange_16_235, MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020,
+            MFVideoPrimaries_SMPTE170M, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransFunc_sRGB, MFVideoTransferMatrix_BT601,
+            MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
+        };
+        let cases = [
+            (
+                ColorInfo::REC709,
+                Some(MFVideoPrimaries_BT709.0 as u32),
+                MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT709.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt2020, transfer: Transfer::Pq, matrix: Matrix::Bt2020Ncl, range: Range::Limited },
+                Some(MFVideoPrimaries_BT2020.0 as u32),
+                MFVideoTransFunc_2084.0 as u32,
+                MFVideoTransferMatrix_BT2020_10.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt2020, transfer: Transfer::Hlg, matrix: Matrix::Bt2020Ncl, range: Range::Limited },
+                Some(MFVideoPrimaries_BT2020.0 as u32),
+                MFVideoTransFunc_HLG.0 as u32,
+                MFVideoTransferMatrix_BT2020_10.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt601_525, transfer: Transfer::Bt709, matrix: Matrix::Bt601, range: Range::Limited },
+                Some(MFVideoPrimaries_SMPTE170M.0 as u32),
+                MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT601.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt601_625, transfer: Transfer::Bt709, matrix: Matrix::Bt601, range: Range::Full },
+                Some(MFVideoPrimaries_BT470_2_SysBG.0 as u32),
+                MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT601.0 as u32,
+                MFNominalRange_0_255.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::P3D65, transfer: Transfer::Srgb, matrix: Matrix::Bt709, range: Range::Full },
+                None,
+                MFVideoTransFunc_sRGB.0 as u32,
+                MFVideoTransferMatrix_BT709.0 as u32,
+                MFNominalRange_0_255.0 as u32,
+            ),
+        ];
+        for (color, exp_prim, exp_tr, exp_mat, exp_rng) in cases {
+            let attrs = color_attrs(&color);
+            let prim = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES).map(|(_, v)| v);
+            assert_eq!(prim, exp_prim.map(Attr::U32).as_ref(), "{color:?}");
+            assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION), Some(&(MF_MT_TRANSFER_FUNCTION, Attr::U32(exp_tr))), "{color:?}");
+            assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_YUV_MATRIX), Some(&(MF_MT_YUV_MATRIX, Attr::U32(exp_mat))), "{color:?}");
+            assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE), Some(&(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(exp_rng))), "{color:?}");
+        }
+    }
+
+    #[test]
+    fn spec_includes_color_attrs_for_nal_streams() {
+        let info = nal(NalCodec::H264, 100, 8, 1);
+        let stream: Stream = info.into();
+        let spec = stream.spec(SurfaceFormat::Nv12);
+        // Should have 4 color attributes (H.264 omits MPEG2_PROFILE so MFT parses SPS)
+        assert_eq!(spec.attrs.len(), 4);
+        assert!(!spec.attrs.iter().any(|(k, _)| *k == MF_MT_MPEG2_PROFILE));
+    }
+
+    #[test]
+    fn spec_includes_color_attrs_for_hevc_streams() {
+        let info = nal(NalCodec::Hevc, 2, 10, 1);
+        let stream: Stream = info.into();
+        let spec = stream.spec(SurfaceFormat::P010);
+        // Should have 5 attributes: 4 color + 1 MPEG2_PROFILE
+        assert_eq!(spec.attrs.len(), 5);
+        // Check MPEG2_PROFILE for HEVC Main 10 is 2
+        let mpeg2 = spec.attrs.iter().find(|(k, _)| *k == MF_MT_MPEG2_PROFILE).unwrap();
+        assert_eq!(mpeg2, &(MF_MT_MPEG2_PROFILE, Attr::U32(2)));
+    }
+
+    #[test]
+    fn spec_includes_color_attrs_for_frame_streams() {
+        let info = frame(FrameCodec::Vp9, 0, 8, (1, 1));
+        let stream: Stream = info.into();
+        let spec = stream.spec(SurfaceFormat::Nv12);
+        // Should have 4 color attributes
+        assert_eq!(spec.attrs.len(), 4);
+        // Check all 4 color attributes present
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES));
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION));
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_YUV_MATRIX));
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE));
+    }
+
+    #[test]
+    fn spec_includes_color_attrs_for_av1_streams() {
+        let info = frame(FrameCodec::Av1, 0, 10, (1, 1));
+        let stream: Stream = info.into();
+        let spec = stream.spec(SurfaceFormat::P010);
+        // Should have 4 color attributes
+        assert_eq!(spec.attrs.len(), 4);
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES));
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION));
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_YUV_MATRIX));
+        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE));
     }
 }

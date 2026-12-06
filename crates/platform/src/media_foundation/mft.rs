@@ -190,6 +190,7 @@ pub enum Poll {
 }
 
 /// An attribute of the decoder's input media type.
+#[derive(Debug, PartialEq)]
 pub enum Attr {
     U32(u32),
     Blob(Vec<u8>),
@@ -275,7 +276,24 @@ impl Mft {
                 }
                 .map_err(|e| e.to_string())?;
             }
-            mft.transform.SetInputType(0, &input, 0).map_err(|e| format!("{}: does not take this stream: {e}", mft.name))?;
+            if let Err(first_err) = mft.transform.SetInputType(0, &input, 0) {
+                let color_guids = [
+                    windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_PRIMARIES,
+                    windows::Win32::Media::MediaFoundation::MF_MT_TRANSFER_FUNCTION,
+                    windows::Win32::Media::MediaFoundation::MF_MT_YUV_MATRIX,
+                    windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_NOMINAL_RANGE,
+                ];
+                let had_color = spec.attrs.iter().any(|(k, _)| color_guids.contains(k));
+                if had_color {
+                    for g in &color_guids {
+                        let _ = input.DeleteItem(g);
+                    }
+                    mft.transform.SetInputType(0, &input, 0).map_err(|_| format!("{}: does not take this stream: {first_err}", mft.name))?;
+                    log::debug!("{}: SetInputType rejected color hint attributes ({first_err}); continuing without them", mft.name);
+                } else {
+                    return Err(format!("{}: does not take this stream: {first_err}", mft.name));
+                }
+            }
         }
         mft.select_output()?;
         // SAFETY: plain COM calls on live interfaces.
