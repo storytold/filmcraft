@@ -219,6 +219,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(ValueMark::Fill);
     // FilmCraft's panels, windows and wells take the theme's colours: egui's own style follows the theme.
     env.values.set(craft::ui::runtime::egui::style::EguiStyle::Theme);
+    // A focused part takes Delete only when it declares it, so Delete after a click on a timeline clip stays the app's command.
+    env.values.set(craft::ui::runtime::focus::DeleteRouting::Declared);
     // Production's section headers were one wide button a control high: the whole row took the hover fill.
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
