@@ -837,7 +837,12 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
         return;
     }
     let Some(clip) = clip.as_object_mut() else { return };
-    let Some(metadata) = clip.entry("metadata").or_insert_with(|| json!({})).as_object_mut() else { return };
+    // Some exporters write an empty metadata map as null.
+    let metadata = clip.entry("metadata").or_insert(serde_json::Value::Null);
+    if metadata.is_null() {
+        *metadata = json!({});
+    }
+    let Some(metadata) = metadata.as_object_mut() else { return };
     let filmcraft = metadata.entry("filmcraft").or_insert(serde_json::Value::Null);
     if filmcraft.is_null() {
         *filmcraft = json!({});
@@ -1393,12 +1398,20 @@ mod tests {
             assert!(!clip.effect("opacity").unwrap().enabled);
             assert_eq!(clip.effects.iter().filter(|e| e.effect == "opacity").count(), 1);
         }
+        // a clip whose metadata map is written as null keeps its named effects too
+        let mut clip = json!({"metadata": null, "effects": [{"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur", "enabled": false}]});
+        super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut crate::Report::default());
+        let effects = clip.pointer("/metadata/filmcraft/effects").and_then(serde_json::Value::as_array).expect("imported effects");
+        assert!(effects.iter().any(|e| e["effect"] == "gaussian_blur" && e["enabled"] == false));
     }
 
     #[test]
     fn otio_import_reads_bananav_v1_audio_gain_and_keeps_native_values() {
         use serde_json::json;
-        let (half, _) = import_external_otio(1, "Audio", json!(0.5), json!([]), json!({}));
+        // an unsupported effect next to a BananaV gain is still reported
+        let unknown = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"}]);
+        let (half, report) = import_external_otio(1, "Audio", json!(0.5), unknown, json!({}));
+        assert!(report.entries.iter().any(|e| e.message.contains("Unknown plugin")));
         assert_eq!(half.gain_db, 20.0 * 0.5_f64.log10());
         let (silent, _) = import_external_otio(1, "Audio", json!(0.0), json!([]), json!({}));
         assert_eq!(silent.gain_db, film::mixer::FADER_MIN_DB);
