@@ -169,6 +169,11 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   picture; creating the session does not tell) gets that CPU conversion into NV12 instead, exactly
   like the built-in encoder's (BT.709, limited range), and the stream starts over from its first
   frame; `encode_rgba` returns the copy's time, which goes into `perf.stats` `export.stages.convertMs`.
+  So does a VideoToolbox that converts otherwise than that: before each export,
+  `VtEncoder::rgb_conversion_check` converts one picture of the export's size and compares its luma
+  with the CPU conversion. On a Mac without the hardware scaler (a virtual Mac, such as a hosted CI
+  runner) VideoToolbox converts pictures from about 240×240 up in software and truncates luma, half a
+  code dark on average and about 9 dB of luma PSNR below the CPU conversion (#4322).
 - **No B-frames.** On real 1080p footage the quality is the same with and without them (±0.3 dB at
   equal bitrate) and the bitrate lands closer to the target without them, so frame reordering is
   off: compressed frames come out in presentation order, with no composition offsets or edit list.

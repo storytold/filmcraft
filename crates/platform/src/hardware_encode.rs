@@ -161,8 +161,10 @@ pub fn videotoolbox_encoder_factory(
 /// The session for `config`: one that takes the export's RGBA pictures as they are, so that
 /// VideoToolbox converts them to 4:2:0 and the encode thread only copies (the CPU conversion ran
 /// there before, where it competed with the render of the next frames for the thread pool and took
-/// longer than the hardware encode itself); when that cannot be created, the planar session with
-/// the CPU conversion. `rgba` stands for [`VtEncoder::with_rgba_input`] so tests can refuse it.
+/// longer than the hardware encode itself); when that cannot be created, or VideoToolbox converts
+/// otherwise than the CPU here ([`VtEncoder::rgb_conversion_check`]), the planar session with the
+/// CPU conversion. `rgba` stands for that check and [`VtEncoder::with_rgba_input`] so tests can
+/// refuse it.
 fn open_with(config: VtConfig, rgba: impl FnOnce(VtConfig) -> Result<VtEncoder, String>) -> Result<VtEncoder, String> {
     rgba(config.clone()).or_else(|why| {
         log::info!("VideoToolbox RGBA input declined ({why}): converting to 4:2:0 on the CPU");
@@ -194,7 +196,10 @@ pub struct HardwareEncoder {
 impl HardwareEncoder {
     /// The encoder for `config` (see [`open_with`]), or why there is none.
     pub fn open(config: VtConfig) -> Result<Self, String> {
-        Ok(Self::around(open_with(config, VtEncoder::with_rgba_input)?))
+        Ok(Self::around(open_with(config, |c| {
+            let (w, h) = (c.width, c.height);
+            VtEncoder::with_rgba_input(c).and_then(|enc| VtEncoder::rgb_conversion_check(w, h).map(|()| enc))
+        })?))
     }
 
     fn around(vt: VtEncoder) -> Self {

@@ -17,7 +17,8 @@
 //! encoder waiting. On the planar path ([`VtEncoder::new`], [`VtEncoder::encode`]) pictures go in as
 //! 8-bit 4:2:0 (NV12) pixel buffers filled from planar BT.709 limited-range Y'CbCr, the layout of
 //! `filmcraft_export::rgba_to_yuv420_8`, so the colours match the built-in encoder's; it is the
-//! fallback for a VideoToolbox that does not take RGB input. VideoToolbox encodes asynchronously;
+//! fallback for a VideoToolbox that does not take RGB input, and for one that converts it otherwise
+//! than the planar path ([`VtEncoder::rgb_conversion_check`]). VideoToolbox encodes asynchronously;
 //! its output callback (on a VideoToolbox thread) copies each compressed frame (length-prefixed NAL
 //! units) into a queue that [`VtEncoder::encode_picture`] and [`VtEncoder::flush`] drain.
 //!
@@ -44,19 +45,24 @@ use objc2_core_video::{
     kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
 };
 use objc2_video_toolbox::{
-    VTCompressionSession, VTEncodeInfoFlags, VTSessionCopyProperty, VTSessionSetProperty, kVTCompressionPropertyKey_AllowFrameReordering,
-    kVTCompressionPropertyKey_AllowOpenGOP, kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_ColorPrimaries,
-    kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_TransferFunction,
-    kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, kVTCompressionPropertyKey_YCbCrMatrix, kVTProfileLevel_H264_Baseline_AutoLevel,
-    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_H264_Main_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+    VTCompressionSession, VTEncodeInfoFlags, VTPixelTransferSession, VTSessionCopyProperty, VTSessionSetProperty,
+    kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AllowOpenGOP, kVTCompressionPropertyKey_AverageBitRate,
+    kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, kVTCompressionPropertyKey_YCbCrMatrix,
+    kVTPixelTransferPropertyKey_DestinationColorPrimaries, kVTPixelTransferPropertyKey_DestinationTransferFunction,
+    kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kVTProfileLevel_H264_Baseline_AutoLevel, kVTProfileLevel_H264_High_AutoLevel,
+    kVTProfileLevel_H264_Main_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
 /// The pixel format of the planar input path: biplanar Y + interleaved CbCr, video range.
 const NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
 /// The pixel format of the RGB input path: 8-bit B, G, R, A bytes (`kCVPixelFormatType_32BGRA`).
 const BGRA_8: u32 = u32::from_be_bytes(*b"BGRA");
+/// The largest mean luma error, in 8-bit codes, that VideoToolbox's RGB to 4:2:0 conversion may
+/// have against the planar path's rounding ([`VtEncoder::rgb_conversion_check`]). A converter that
+/// rounds is within a few hundredths of a code; one that truncates is about half a code low.
+const MAX_LUMA_BIAS: f64 = 0.25;
 /// Largest compressed frame accepted from the callback (a sanity cap on a size we do not control).
 const MAX_FRAME_BYTES: usize = 256 << 20;
 /// Largest picture the hardware encoder is asked for.
@@ -425,6 +431,18 @@ fn fill_bgra(pb: &CVImageBuffer, w: usize, h: usize, rgba: &[u8]) -> Result<(), 
     if rgba.len() < row_bytes.checked_mul(h).ok_or("picture size overflows")? {
         return Err("the RGBA picture is smaller than its size".into());
     }
+    let mut src = rgba.chunks_exact(row_bytes);
+    write_bgra_rows(pb, w, h, |_, row| {
+        let Some(src) = src.next() else { return };
+        for (d, s) in row.iter_mut().zip(src.as_chunks::<4>().0) {
+            *d = [s[2], s[1], s[0], s[3]];
+        }
+    })
+}
+
+/// Lock a BGRA buffer and hand `write` each of its first `h` rows (`w` pixels) in turn, top down.
+fn write_bgra_rows(pb: &CVImageBuffer, w: usize, h: usize, mut write: impl FnMut(usize, &mut [[u8; 4]])) -> Result<(), String> {
+    let row_bytes = w.checked_mul(4).ok_or("picture width overflows")?;
     // SAFETY: `pb` is a valid pixel buffer (the caller holds it retained).
     if unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags(0)) } != 0 {
         return Err("cannot lock the input buffer".into());
@@ -440,13 +458,110 @@ fn fill_bgra(pb: &CVImageBuffer, w: usize, h: usize, rgba: &[u8]) -> Result<(), 
     // only used before it is dropped; CoreVideo maps `bytes_per_row * height` bytes from the base,
     // of which `len` covers the `h` rows written.
     let dst = unsafe { std::slice::from_raw_parts_mut(base, len) };
-    for (row, src) in dst.chunks_mut(stride).zip(rgba.chunks_exact(row_bytes)).take(h) {
-        for (d, s) in row[..row_bytes].as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-            *d = [s[2], s[1], s[0], s[3]];
-        }
+    for (y, row) in dst.chunks_mut(stride).take(h).enumerate() {
+        write(y, row[..row_bytes].as_chunks_mut::<4>().0);
     }
     drop(lock);
     Ok(())
+}
+
+/// Tag an RGB buffer with BT.709 primaries and transfer, like the stream, so VideoToolbox applies no
+/// transfer conversion: only the BT.709 matrix to limited-range 4:2:0, as the planar path does on the CPU.
+fn tag_bt709(buffer: &CVImageBuffer) {
+    // SAFETY: reading immutable framework constants.
+    let (primaries_key, transfer_key, primaries, transfer): (&CFString, &CFString, &CFString, &CFString) = unsafe {
+        (
+            kCVImageBufferColorPrimariesKey,
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+        )
+    };
+    // SAFETY: `buffer` is a valid pixel buffer the caller holds retained; the keys are framework
+    // constants and the values the CFStrings CoreVideo documents for them.
+    unsafe {
+        buffer.set_attachment(primaries_key, primaries.as_ref(), CVAttachmentMode::ShouldPropagate);
+        buffer.set_attachment(transfer_key, transfer.as_ref(), CVAttachmentMode::ShouldPropagate);
+    }
+}
+
+/// A `w`×`h` pixel buffer of `format`, IOSurface-backed like the encoder's input buffers.
+fn pixel_buffer(w: usize, h: usize, format: u32) -> Result<CFRetained<CVImageBuffer>, String> {
+    let io = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
+    // SAFETY: reading an immutable framework constant.
+    let io_key: &CFString = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
+    let attrs = CFDictionary::<CFString, CFType>::from_slices(&[io_key], &[io.as_ref()]);
+    let mut raw: *mut CVImageBuffer = std::ptr::null_mut();
+    // SAFETY: `attrs` is a valid dictionary of CF types and `raw` a valid out-pointer.
+    let status = unsafe { CVPixelBufferCreate(None, w, h, format, Some(attrs.as_ref()), NonNull::from(&mut raw)) };
+    let raw = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| format!("cannot allocate a pixel buffer ({status})"))?;
+    // SAFETY: `CVPixelBufferCreate` returns the buffer retained (+1).
+    Ok(unsafe { CFRetained::from_raw(raw) })
+}
+
+/// The colour of pixel `i` of the conversion check's picture: each channel steps through all 256
+/// levels at its own stride, so neighbouring pixels differ in every channel. (A 16-level cube,
+/// multiples of 17 only, converts exactly even where #4322's software conversion is off.)
+fn check_colour(i: usize) -> [u8; 3] {
+    [((i * 37 + 11) % 256) as u8, ((i * 101 + 53) % 256) as u8, ((i * 197 + 7) % 256) as u8]
+}
+
+/// The BT.709 limited-range luma of an 8-bit RGB colour, before rounding: the planar path's formula.
+fn bt709_luma([r, g, b]: [u8; 3]) -> f64 {
+    16.0 + 219.0 * (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
+}
+
+/// The mean luma error, in 8-bit codes, of VideoToolbox's conversion of a `w`×`h` check picture
+/// ([`check_colour`]) from a `32BGRA` buffer tagged like the encoder's input to video-range NV12
+/// with the BT.709 matrix, against the planar path's rounding. Negative is darker. The picture has
+/// the export's size because VideoToolbox picks its conversion by size: without a hardware scaler
+/// it rounded pictures up to 200×200 but truncated from 240×240 up (#4322).
+fn rgb_conversion_luma_bias(w: usize, h: usize) -> Result<f64, String> {
+    let n = w.checked_mul(h).filter(|&n| n > 0).ok_or("empty check picture")?;
+    let src = pixel_buffer(w, h, BGRA_8)?;
+    write_bgra_rows(&src, w, h, |y, row| {
+        for (x, d) in row.iter_mut().enumerate() {
+            let [r, g, b] = check_colour(y * w + x);
+            *d = [b, g, r, 255];
+        }
+    })?;
+    tag_bt709(&src);
+    let dst = pixel_buffer(w, h, NV12_VIDEO)?;
+    let mut out: *mut VTPixelTransferSession = std::ptr::null_mut();
+    // SAFETY: `out` is a valid out-pointer.
+    require(unsafe { VTPixelTransferSession::create(None, NonNull::from(&mut out)) }, "to create a pixel transfer session")?;
+    let out = NonNull::new(out).ok_or("VTPixelTransferSessionCreate returned no session")?;
+    // SAFETY: a created session is returned retained (+1); `CFRetained` takes that reference over.
+    let session = unsafe { CFRetained::from_raw(out) };
+    // SAFETY: reading immutable framework constants.
+    let properties: [(&CFString, &CFString); 3] = unsafe {
+        [
+            (kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
+            (kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2),
+            (kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2),
+        ]
+    };
+    let converted = properties
+        .into_iter()
+        // SAFETY: the session is valid; keys and values are framework constants.
+        .try_for_each(|(key, value)| require(unsafe { VTSessionSetProperty(session.as_ref(), key, Some(value.as_ref())) }, "to set the conversion's colour"))
+        // SAFETY: the session and both buffers are valid and of the sizes and formats created above.
+        .and_then(|()| require(unsafe { session.transfer_image(&src, &dst) }, "to convert the check picture"));
+    // SAFETY: the session is valid; invalidating it before its last release is what VideoToolbox asks.
+    unsafe { session.invalidate() };
+    converted?;
+    // SAFETY: `dst` is a valid pixel buffer we hold retained.
+    if unsafe { CVPixelBufferLockBaseAddress(&dst, CVPixelBufferLockFlags(0)) } != 0 {
+        return Err("cannot lock the converted check picture".into());
+    }
+    let mut lock = Locked(&dst);
+    let (luma, stride, width, height) = plane_mut(&dst, &mut lock, 0)?;
+    if width < w || height < h || stride < w {
+        return Err("the converted check picture is smaller than the check picture".into());
+    }
+    let error: f64 = luma.chunks(stride).take(h).flat_map(|row| &row[..w]).enumerate().map(|(i, &y)| f64::from(y) - bt709_luma(check_colour(i)).round()).sum();
+    drop(lock);
+    Ok(error / n as f64)
 }
 
 /// A hardware H.264 or HEVC encoder: feed pictures, collect compressed frames (in presentation
@@ -516,6 +631,21 @@ impl VtEncoder {
     /// `hardware_encode` replaces a session that refuses it with a planar one ([`VtEncoder::new`]).
     pub fn with_rgba_input(config: VtConfig) -> Result<VtEncoder, String> {
         Self::with_input(config, VtInput::Bgra)
+    }
+
+    /// Whether VideoToolbox converts `width`×`height` RGB pictures to 4:2:0 like the planar path, so
+    /// that the RGB path ([`VtEncoder::with_rgba_input`]) encodes the same pictures; else why not.
+    /// Measured on one picture of that size, since VideoToolbox picks its conversion by size: a Mac's
+    /// hardware scaler rounds like the planar path, but without one (a virtual Mac, such as a hosted
+    /// CI runner) VideoToolbox converts larger pictures in software and truncates luma, about half
+    /// a code dark on average, which costs about 9 dB of luma PSNR against the planar path (#4322).
+    /// `hardware_encode` takes the planar path where this fails.
+    pub fn rgb_conversion_check(width: u32, height: u32) -> Result<(), String> {
+        let bias = rgb_conversion_luma_bias(width as usize, height as usize)?;
+        if bias.abs() > MAX_LUMA_BIAS {
+            return Err(format!("VideoToolbox's RGB conversion is {bias:+.2} codes off in luma on average"));
+        }
+        Ok(())
     }
 
     fn with_input(config: VtConfig, input: VtInput) -> Result<VtEncoder, String> {
@@ -732,21 +862,7 @@ impl VtEncoder {
         let t = std::time::Instant::now();
         let buffer = self.new_buffer()?;
         fill_bgra(&buffer, self.config.width as usize, self.config.height as usize, rgba)?;
-        // SAFETY: reading immutable framework constants.
-        let (primaries_key, transfer_key, primaries, transfer): (&CFString, &CFString, &CFString, &CFString) = unsafe {
-            (
-                kCVImageBufferColorPrimariesKey,
-                kCVImageBufferTransferFunctionKey,
-                kCVImageBufferColorPrimaries_ITU_R_709_2,
-                kCVImageBufferTransferFunction_ITU_R_709_2,
-            )
-        };
-        // SAFETY: `buffer` is a valid pixel buffer we hold retained; the keys are framework
-        // constants and the values the CFStrings CoreVideo documents for them.
-        unsafe {
-            buffer.set_attachment(primaries_key, primaries.as_ref(), CVAttachmentMode::ShouldPropagate);
-            buffer.set_attachment(transfer_key, transfer.as_ref(), CVAttachmentMode::ShouldPropagate);
-        }
+        tag_bt709(&buffer);
         let copied = t.elapsed();
         Ok((self.encode_picture(index, &buffer)?, copied))
     }

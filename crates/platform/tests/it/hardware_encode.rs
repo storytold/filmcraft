@@ -135,7 +135,8 @@ fn entry_of(vt: &VtEncoder) -> SampleEntry {
 /// plane of both decodes is within a few codes of our conversion of the source. A swapped channel,
 /// a full-range conversion, another matrix or a transfer-function conversion would be tens of codes
 /// off in some plane. The hardware output differs between the two paths by rate control and chroma
-/// filtering only, so the quality is compared, not the bytes.
+/// filtering only, so the quality is compared, not the bytes. Where VideoToolbox converts otherwise
+/// (in software on a virtual Mac, #4322), the conversion check says so and exports take the planar path.
 #[test]
 fn rgba_pictures_encode_like_the_cpu_conversion() {
     let cfg = config_for(W, H, FPS, &hardware_settings()).expect("a hardware configuration");
@@ -195,10 +196,13 @@ fn rgba_pictures_encode_like_the_cpu_conversion() {
         assert!(worst[c] > 30.0, "plane {c}: worst PSNR {:.1} dB against our conversion", worst[c]);
         assert!(apart[c] < 2.0, "plane {c}: the paths are {:.2} codes apart on average", apart[c]);
     }
-    assert!(gap[0] < 3.0, "luma {:.1} dB below the planar path", gap[0]);
+    // The RGB path is within 3 dB of the planar path exactly where the check lets exports use it.
+    let check = VtEncoder::rgb_conversion_check(W, H);
+    assert_eq!(gap[0] < 3.0, check.is_ok(), "luma {:.1} dB below the planar path; conversion check: {check:?}", gap[0]);
 }
 
-/// The adapter the factory registers prefers RGB input; the pictures it writes decode at the same quality.
+/// The adapter the factory registers prefers RGB input where VideoToolbox converts like the CPU; the
+/// pictures it writes decode at the same quality either way.
 #[test]
 fn the_encoder_takes_rgba_pictures_where_videotoolbox_converts() {
     let cfg = config_for(W, H, FPS, &hardware_settings()).expect("a hardware configuration");
@@ -206,7 +210,8 @@ fn the_encoder_takes_rgba_pictures_where_videotoolbox_converts() {
         eprintln!("SKIPPED: no VideoToolbox hardware H.264 encoder");
         return;
     };
-    assert!(enc.takes_rgba(), "the RGB session is tried first");
+    let check = VtEncoder::rgb_conversion_check(W, H);
+    assert_eq!(enc.takes_rgba(), check.is_ok(), "the RGB session is used where the conversion check passes ({check:?})");
     let mut enc: Box<dyn VideoEncoder> = Box::new(enc);
     let n = 20u64;
     let packets = encode_all(&mut enc, n);
