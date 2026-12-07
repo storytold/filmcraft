@@ -308,6 +308,17 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// Edit ▸ Copy, Cut and Paste while Effect Controls has focus act on its effects. A Copy or Cut there also marks the
+/// media on the OS clipboard as stale and puts the effects' names there, as a clip copy does.
+fn route_effect_controls(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let r = crate::panels::effect_controls::route(app, id, params)?;
+    if r.is_ok() && matches!(id, "edit.copy" | "edit.cut") {
+        remember_stale_clipboard_media(app);
+        put_clip_names_on_system_clipboard(app, ctx);
+    }
+    Some(r)
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
@@ -524,6 +535,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         return Ok(json!({"tool": tool}));
     }
     if let Some(r) = crate::panels::keyboard::route(app, ctx, id, &params) {
+        return r;
+    }
+    if let Some(r) = route_effect_controls(app, ctx, id, &params) {
         return r;
     }
     if !targets_source(app, &params)
@@ -899,7 +913,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         crate::panels::timeline::reveal_playhead(app, ctx);
     }
     let filled_clipboard = match id {
-        "edit.copy" | "edit.cut" => r.is_ok(),
+        // effects.copy / effects.cut as direct commands (Edit ▸ Copy and Cut over Effect Controls
+        // come in as edit.copy / edit.cut and reach the same commands)
+        "edit.copy" | "edit.cut" | "effects.copy" | "effects.cut" => r.is_ok(),
         // over a range with no clips on the targeted tracks they leave the clipboard (and the OS one) as it was
         "sequence.lift" | "sequence.extract" => r.as_ref().is_ok_and(|v| v["copied"].as_u64().is_some_and(|n| n > 0)),
         _ => false,
@@ -1074,9 +1090,10 @@ fn clipboard_media_key(media: &crate::ClipboardMedia) -> String {
 /// Copied clips live in the session, but on Windows and Linux Ctrl+V only reaches the app when the
 /// system clipboard holds text (an empty clipboard sends no paste at all, #199). Put the copied
 /// clip names there, like other editors put their own data on the clipboard, so Ctrl+V pastes the
-/// clips right after a copy.
+/// clips right after a copy. Copied effects put their names there for the same reason.
 fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
-    let names: Vec<&str> = app.session.state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).collect();
+    let effects = app.session.state.effect_clipboard.iter().flat_map(|c| c.effects.iter()).map(|e| e.def().map_or(e.effect.as_str(), |d| d.name));
+    let names: Vec<&str> = app.session.state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).chain(effects).collect();
     if names.is_empty() {
         return;
     }
