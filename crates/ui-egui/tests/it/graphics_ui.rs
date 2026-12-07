@@ -6,8 +6,8 @@
 //! window or an unlocked screen) and writes PNGs there for review.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_panel, save_shot, shots_dir, with_shots};
-use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::{Live, Role};
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -610,6 +610,196 @@ fn the_text_panels_graphics_tab_lists_and_edits_graphic_text() {
     assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo0 + 1, "one undo step");
     assert_eq!(rows(&mut d), ["Night Drive", "Closing credits"]);
     d.shot("text-panel-graphics");
+}
+
+#[test]
+fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let mut clips = Vec::new();
+    for i in 0..24 {
+        d.exec("playhead.set", json!({"seconds": i}));
+        let title = d.exec("graphics.newText", json!({"text": format!("Title {i}"), "seconds": 0.5}));
+        clips.push(title["clip"].as_u64().unwrap());
+    }
+    let (first, last) = (clips[0], clips[23]);
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    d.exec("graphics.selectLayer", json!({"clip": first, "layers": []}));
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    d.frames(30);
+
+    let panel = d.rect("panel.Text");
+    let search = d.rect("text.graphics.search");
+    let (top, bottom) = (search[1] + search[3], panel[1] + panel[3]);
+    let last_row = format!("text.graphics.{last}.0.row");
+    let center = |d: &mut Driver| {
+        let row = d.rect(&last_row);
+        row[1] + row[3] / 2.0
+    };
+    assert!(center(&mut d) > bottom, "the last title starts below the list");
+
+    let (label, track) = {
+        let q = d.app().session.active_sequence().unwrap();
+        let (track, clip) = q.find_item(filmcraft_project::ClipId(last)).unwrap();
+        let index = q.video_tracks.iter().position(|t| t.id == track).unwrap() + 1;
+        let timecode = filmcraft_time::format_time(clip.start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+        (timecode, index)
+    };
+    let announcement = format!("Selected graphic on V{track} at {label}");
+    let playhead = d.app().session.playhead();
+    let focus = d.harness.ctx.memory(|m| m.focused());
+    d.exec("timeline.select", json!({"clips": [last], "add": true}));
+    let status = d.harness.get_by_role_and_label(Role::Status, announcement.as_str());
+    assert_eq!(status.accesskit_node().live(), Live::Polite);
+    let announced = |d: &Driver| d.harness.query_all_by_label_contains(announcement.as_str()).any(|n| n.accesskit_node().role() == Role::Status);
+    d.frames(1);
+    assert!(!announced(&d), "announce the selection only once");
+    d.frames(30);
+    assert!((top..bottom).contains(&center(&mut d)), "selection brings the last title into view");
+    assert_eq!(d.app().session.playhead(), playhead);
+    assert_eq!(d.harness.ctx.memory(|m| m.focused()), focus, "following leaves keyboard focus alone");
+    assert!(d.app().session.state.graphic_layers.is_empty(), "following a clip does not select a layer");
+    let goto = d.harness.get_by_role_and_label(Role::Button, label.as_str());
+    assert_eq!(goto.accesskit_node().is_selected(), Some(true));
+    assert!(!goto.is_focused(), "following timeline selection leaves keyboard focus alone");
+
+    d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
+    d.frames(30);
+    assert!(center(&mut d) > bottom, "manual scrolling stays put while selection is unchanged");
+    assert!(!announced(&d), "manual scrolling does not announce again");
+
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": [last]}));
+    assert!(announced(&d), "selecting the clip again after a deselection announces it again");
+    d.frames(30);
+    assert!((top..bottom).contains(&center(&mut d)), "and brings it into view again");
+}
+
+/// The announcement the Graphics list makes when it follows `clip`.
+fn follow_announcement(d: &mut Driver, clip: u64) -> String {
+    let q = d.app().session.active_sequence().unwrap();
+    let (track, item) = q.find_item(filmcraft_project::ClipId(clip)).unwrap();
+    let index = q.video_tracks.iter().position(|t| t.id == track).unwrap() + 1;
+    let timecode = filmcraft_time::format_time(item.start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+    format!("Selected graphic on V{index} at {timecode}")
+}
+
+/// Lets go of the focused field, as leaving it with the mouse or Tab does.
+fn release_focus(d: &mut Driver) {
+    let focused = d.harness.ctx.memory(|m| m.focused()).expect("a field has the keyboard");
+    d.harness.ctx.memory_mut(|m| m.surrender_focus(focused));
+    assert_eq!(d.harness.ctx.memory(|m| m.focused()), None, "the field let go");
+}
+
+/// Looks at the live region now and after each of `frames` frames, and says for each of `texts`
+/// whether it was announced in any of those looks (an announcement lasts one frame).
+fn announced_within(d: &mut Driver, texts: &[&str], frames: usize) -> Vec<bool> {
+    let mut seen = vec![false; texts.len()];
+    for i in 0..=frames {
+        if i > 0 {
+            d.frames(1);
+        }
+        for (hit, text) in seen.iter_mut().zip(texts) {
+            *hit |= d.harness.query_all_by_label_contains(text).any(|n| n.accesskit_node().role() == Role::Status);
+        }
+    }
+    seen
+}
+
+/// Twenty-four one-line titles on the demo sequence with the Graphics tab open and the first selected.
+fn many_titles(d: &mut Driver) -> Vec<u64> {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let mut clips = Vec::new();
+    for i in 0..24 {
+        d.exec("playhead.set", json!({"seconds": i}));
+        clips.push(d.exec("graphics.newText", json!({"text": format!("Title {i}"), "seconds": 0.5}))["clip"].as_u64().unwrap());
+    }
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    d.exec("graphics.selectLayer", json!({"clip": clips[0], "layers": []}));
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    d.frames(30);
+    clips
+}
+
+#[test]
+fn graphics_list_follows_the_newest_selection_while_an_earlier_reveal_waits() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let (earlier, newest) = (clips[5], clips[23]);
+    // a text field holds the keyboard, so the reveal has to wait
+    d.ok("ui.click", json!({"id": "text.graphics.search"}));
+    d.ok("ui.type", json!({"text": "Title"}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": [earlier], "add": true}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": [newest], "add": true}));
+    let (earlier_text, newest_text) = (follow_announcement(&mut d, earlier), follow_announcement(&mut d, newest));
+    assert_eq!(announced_within(&mut d, &[&earlier_text, &newest_text], 3), [false, false], "nothing is announced while the search field has the keyboard");
+    release_focus(&mut d);
+    let seen = announced_within(&mut d, &[&earlier_text, &newest_text], 5);
+    d.frames(30);
+    assert_eq!(seen, [false, true], "only the newest selection is announced once the field lets go");
+    let (search, panel) = (d.rect("text.graphics.search"), d.rect("panel.Text"));
+    let row = d.rect(&format!("text.graphics.{newest}.0.row"));
+    assert!(((search[1] + search[3])..(panel[1] + panel[3])).contains(&(row[1] + row[3] / 2.0)), "the newest title is in view");
+}
+
+#[test]
+fn graphics_list_does_not_follow_a_row_chosen_by_editing_it() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let (panel, search) = (d.rect("panel.Text"), d.rect("text.graphics.search"));
+    let (top, bottom) = (search[1] + search[3], panel[1] + panel[3]);
+    let edited = clips[3];
+    let edited_row = format!("text.graphics.{edited}.0.row");
+    let center = |d: &mut Driver| {
+        let row = d.rect(&edited_row);
+        row[1] + row[3] / 2.0
+    };
+    d.ok("ui.click", json!({"id": format!("text.graphics.{edited}.0.text")}));
+    d.frames(5);
+    assert_eq!(d.app().session.state.selection, vec![filmcraft_project::ClipId(edited)], "focusing the text selects its clip");
+    d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": -2000.0}));
+    d.frames(10);
+    assert!(center(&mut d) < top, "the edited row scrolled out above the list");
+    let text = follow_announcement(&mut d, edited);
+    release_focus(&mut d);
+    assert_eq!(announced_within(&mut d, &[&text], 5), [false], "leaving the edited row does not announce it");
+    d.frames(30);
+    assert!(center(&mut d) < top, "leaving the edited row does not scroll back to it");
+}
+
+#[test]
+fn graphics_list_distinguishes_the_explicitly_selected_text_layer() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text": "First layer"}))["clip"].as_u64().unwrap();
+    let second = d.exec("graphics.newText", json!({"clip": clip, "text": "Second layer"}))["layer"].as_u64().unwrap();
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+
+    let label = {
+        let q = d.app().session.active_sequence().unwrap();
+        let start = q.find_item(filmcraft_project::ClipId(clip)).unwrap().1.start;
+        filmcraft_time::format_time(start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000)
+    };
+    let selected = |d: &mut Driver, layer| {
+        let r = d.rect(&format!("text.graphics.{clip}.{layer}.goto"));
+        d.harness
+            .query_all_by_label(label.as_str())
+            .find(|node| node.accesskit_node().role() == Role::Button && (r[1]..r[1] + r[3]).contains(&f64::from(node.rect().center().y)))
+            .expect("the layer's timecode button")
+            .accesskit_node()
+            .is_selected()
+    };
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [second]}));
+    d.frames(3);
+    assert_eq!(selected(&mut d, 0), Some(false));
+    assert_eq!(selected(&mut d, second), Some(true));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
+    d.frames(3);
+    assert_eq!(selected(&mut d, 0), Some(true));
+    assert_eq!(selected(&mut d, second), Some(true));
 }
 
 /// Keyframed text: the Graphics tab shows a clip's text at the clip's start when the playhead is
