@@ -293,7 +293,10 @@ pub fn pointer_drag_path<D: Drive>(d: &mut D, at: egui::Pos2, path: &[f32], rest
         d.frames(1);
     }
     if escape {
-        push(d, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        // pressed and let go, as a user's tap is: a key left down makes the next Escape press a repeat
+        for pressed in [true, false] {
+            push(d, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+        }
         d.frames(1);
     }
     d.frames(rest);

@@ -166,10 +166,6 @@ fn caption_style_drags_commit_once_on_release() {
         let undo = |d: &mut Driver| d.app().session.history.undo.len();
         let [x, y, w, h] = d.expect_rect(id);
         let at = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
-        // The last field's drag left it with the keyboard focus, and Escape first takes that focus away: press it
-        // once here, as a user would see the focus ring go, so the Escape below is the drag's.
-        d.ok("ui.key", json!({"key": "Escape"}));
-        d.frames(2);
         let (before, steps) = (value(&mut d), undo(&mut d));
         // a drag that comes back to where it started changes nothing
         pointer_drag_path(&mut d, at, &[20.0, 45.0, 20.0, 0.0], 2, false);
@@ -189,4 +185,30 @@ fn caption_style_drags_commit_once_on_release() {
         let direct = value(&mut d) - committed;
         assert!((dragged - direct).abs() < dragged * 0.1, "{key}: the drag commits {dragged}, a direct move to its end changes the value by {direct}");
     }
+}
+
+/// A user scrubs one style field, then drags another back to its start and drags it again, pressing Escape mid-drag:
+/// the drag is cancelled, as main's egui fields did (#5479), although the field scrubbed first has the keyboard focus.
+#[test]
+fn escape_cancels_a_scrub_after_another_field_was_scrubbed() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}));
+    d.click("text.tab.Captions");
+    d.click("text.captions.style.outline");
+    d.frames(3);
+    let at = |d: &mut Driver, id: &str| {
+        let [x, y, w, h] = d.expect_rect(id);
+        egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32)
+    };
+    let size = at(&mut d, "text.captions.style.size");
+    pointer_drag_path(&mut d, size, &[20.0, 45.0], 3, false);
+    let before = (d.track(track)["style"]["outline"].as_f64(), d.app().session.history.undo.len());
+    let outline = at(&mut d, "text.captions.style.outlineWidth");
+    pointer_drag_path(&mut d, outline, &[20.0, 45.0, 20.0, 0.0], 2, false);
+    assert_eq!((d.track(track)["style"]["outline"].as_f64(), d.app().session.history.undo.len()), before, "a drag back to its start is no edit");
+    pointer_drag_path(&mut d, outline, &[20.0, 45.0], 2, true);
+    let after = (d.track(track)["style"]["outline"].as_f64(), d.app().session.history.undo.len());
+    assert_eq!(after, before, "Escape cancels the outline drag after a size scrub");
 }
