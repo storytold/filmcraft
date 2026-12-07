@@ -785,22 +785,23 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
     let filmcraft = clip.pointer("/metadata/filmcraft");
     let own_effects = filmcraft.is_some_and(|m| m.get("effects").is_some());
     let mut effects = None;
+    let mut unmatched = Vec::new();
     if !own_effects {
         let eligible_kind = if audio { EffectKind::Audio } else { EffectKind::Video };
         let mut named = Vec::new();
-        let mut unmatched = Vec::new();
         for effect in clip.get("effects").and_then(Value::as_array).into_iter().flatten() {
             let schema = effect.get("OTIO_SCHEMA").and_then(Value::as_str).unwrap_or("");
-            if schema.starts_with("LinearTimeWarp.") || schema.starts_with("FreezeFrame.") {
+            // The shared reader matches the schema name without its version suffix.
+            if matches!(schema.split('.').next(), Some("LinearTimeWarp" | "FreezeFrame")) {
                 continue;
             }
             let name = effect.get("effect_name").and_then(Value::as_str).unwrap_or("effect");
             if schema == "Effect.1"
-                && let Some(def) = film::effect::find_effect_by_name(name).filter(|def| def.kind == eligible_kind)
+                && let Some(def) = find_effect_of_kind(name, eligible_kind)
             {
                 named.push((def, effect.get("enabled").and_then(Value::as_bool).unwrap_or(true)));
             } else {
-                unmatched.push(name);
+                unmatched.push(name.to_owned());
             }
         }
 
@@ -823,12 +824,7 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
                     list.push(instance);
                 }
             }
-            if let Ok(value) = serde_json::to_value(list) {
-                for name in unmatched {
-                    report.warn(format!("OTIO effect \"{name}\" is not supported"));
-                }
-                effects = Some(value);
-            }
+            effects = serde_json::to_value(list).ok();
         }
     }
 
@@ -836,25 +832,47 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
     if effects.is_none() && gain.is_none() {
         return;
     }
-    let Some(clip) = clip.as_object_mut() else { return };
-    // Some exporters write an empty metadata map as null.
-    let metadata = clip.entry("metadata").or_insert(serde_json::Value::Null);
-    if metadata.is_null() {
-        *metadata = json!({});
-    }
-    let Some(metadata) = metadata.as_object_mut() else { return };
-    let filmcraft = metadata.entry("filmcraft").or_insert(serde_json::Value::Null);
-    if filmcraft.is_null() {
-        *filmcraft = json!({});
-    }
-    let Some(filmcraft) = filmcraft.as_object_mut() else { return };
+    let Some(filmcraft) = otio_filmcraft_metadata(clip) else {
+        // The shared reader reports every unsupported effect itself when nothing is written here.
+        report.warn("OTIO clip metadata is not an object; the imported effects and level could not be kept");
+        return;
+    };
     if let Some(effects) = effects {
+        // This step writes the effect list, so the shared reader stays quiet about unsupported effects.
+        for name in unmatched {
+            report.warn(format!("OTIO effect \"{name}\" is not supported"));
+        }
         filmcraft.insert("effects".into(), effects);
     }
     if let Some(level) = gain {
         let db = (20.0 * level.log10()).max(film::mixer::FADER_MIN_DB);
         filmcraft.insert("gain_db".into(), json!(db));
     }
+}
+
+/// The named effect of one track kind. "Invert" and "Volume" exist for both video and audio, so
+/// the first global match may belong to the other kind.
+fn find_effect_of_kind(name: &str, kind: film::effect::EffectKind) -> Option<&'static film::effect::EffectDef> {
+    film::effect::effect_defs()
+        .iter()
+        .find(|def| def.kind == kind && (def.id.eq_ignore_ascii_case(name) || def.name.eq_ignore_ascii_case(name)))
+        .or_else(|| film::effect::find_effect_by_name(name).filter(|def| def.kind == kind))
+}
+
+/// The clip's `metadata.filmcraft` object. A `null` map or namespace becomes an empty object, as some
+/// exporters write an empty metadata map as null. `None` when either holds another kind of value.
+fn otio_filmcraft_metadata(clip: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    use serde_json::{Value, json};
+
+    let metadata = clip.as_object_mut()?.entry("metadata").or_insert(Value::Null);
+    if metadata.is_null() {
+        *metadata = json!({});
+    }
+    let filmcraft = metadata.as_object_mut()?.entry("filmcraft").or_insert(Value::Null);
+    if filmcraft.is_null() {
+        *filmcraft = json!({});
+    }
+    filmcraft.as_object_mut()
 }
 
 pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
@@ -1427,6 +1445,76 @@ mod tests {
         own_effects.iter_mut().find(|e| e.effect == "opacity").unwrap().param_mut("opacity").unwrap().value = film::ParamValue::Float(75.0);
         let (native, _) = import_external_otio(1, "Video", json!(0.5), json!([]), json!({"effects": own_effects}));
         assert_eq!(native.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 75.0);
+    }
+
+    #[test]
+    fn otio_import_resolves_shared_effect_names_within_the_track_kind() {
+        use serde_json::json;
+        let invert = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Invert"}]);
+        let (audio, report) = import_external_otio(0, "Audio", json!(null), invert.clone(), json!({}));
+        assert!(audio.effect("invert_a").is_some());
+        assert!(audio.effect("invert").is_none());
+        assert!(!report.entries.iter().any(|e| e.message.contains("Invert")));
+        let (video, report) = import_external_otio(0, "Video", json!(null), invert, json!({}));
+        assert!(video.effect("invert").is_some());
+        assert!(video.effect("invert_a").is_none());
+        assert!(!report.entries.iter().any(|e| e.message.contains("Invert")));
+        // a video-only name on an audio clip stays unsupported
+        let (audio, report) = import_external_otio(0, "Audio", json!(null), json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"}]), json!({}));
+        assert!(audio.effect("gaussian_blur").is_none());
+        assert!(report.entries.iter().any(|e| e.message.contains("Gaussian Blur")));
+    }
+
+    #[test]
+    fn otio_import_accepts_unversioned_time_warp_schemas_next_to_named_effects() {
+        use serde_json::json;
+        let (clip, report) = import_external_otio(
+            0,
+            "Video",
+            json!(null),
+            json!([
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"},
+                {"OTIO_SCHEMA": "LinearTimeWarp", "time_scalar": 2.0}
+            ]),
+            json!({}),
+        );
+        assert!(clip.effect("gaussian_blur").is_some());
+        assert_eq!(clip.speed, 2.0);
+        assert!(!report.entries.iter().any(|e| e.message.contains("not supported")));
+        let (clip, report) = import_external_otio(
+            0,
+            "Video",
+            json!(null),
+            json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Opacity"}, {"OTIO_SCHEMA": "FreezeFrame"}]),
+            json!({}),
+        );
+        assert!(clip.frame_hold.is_some());
+        assert!(!report.entries.iter().any(|e| e.message.contains("not supported")));
+    }
+
+    #[test]
+    fn otio_import_reports_clip_metadata_that_cannot_hold_imported_effects() {
+        use serde_json::json;
+        let effects = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"}, {"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"}]);
+        let times = |report: &crate::Report, text: &str| report.entries.iter().filter(|e| e.message.contains(text)).map(|e| e.count).sum::<u32>();
+        for metadata in [json!("text"), json!([1])] {
+            let mut clip = json!({"OTIO_SCHEMA": "Clip.2", "metadata": metadata, "effects": effects});
+            let mut report = crate::Report::default();
+            super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut report);
+            assert_eq!(times(&report, "could not be kept"), 1);
+            assert_eq!(times(&report, "Unknown plugin"), 0);
+        }
+        // the same for a FilmCraft namespace that is not an object
+        let mut clip = json!({"OTIO_SCHEMA": "Clip.2", "metadata": {"filmcraft": "text"}, "effects": effects});
+        let mut report = crate::Report::default();
+        super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut report);
+        assert_eq!(times(&report, "could not be kept"), 1);
+        // a clip that keeps its effects reports nothing as lost
+        let mut clip = json!({"OTIO_SCHEMA": "Clip.2", "metadata": null, "effects": effects});
+        let mut report = crate::Report::default();
+        super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut report);
+        assert_eq!(times(&report, "could not be kept"), 0);
+        assert_eq!(times(&report, "Unknown plugin"), 1);
     }
 
     #[test]
