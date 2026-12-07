@@ -6,7 +6,7 @@ use filmcraft_audio_dsp::LoudnessMeter;
 use filmcraft_audio_dsp::loudness::LoudnessSummary;
 use filmcraft_project::{ClipId, Project, Sequence, TrackId, TrackItem};
 use filmcraft_render::SourceProvider;
-use filmcraft_time::TimeRange;
+use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::commands::{bad, track_p_in};
@@ -37,6 +37,11 @@ pub(crate) fn measure(s: &Session, p: &Value) -> Result<Value> {
     };
     let (range, _) = export_tools::range_param(s, &s.project, id, Some(&json!(mode)), &bounds, CMD)?;
     let range = range.ok_or_else(|| bad(CMD, "give a start and an end for a custom range"))?;
+    // A range is valid up to `Tick::MAX` (about 105 days), and the mix and track meters walk it
+    // second by second. Nothing is audible past the end of the sequence, so measure only the part
+    // inside it, the way a clip's subrange measures only its overlap with the clip.
+    let frame = seq.settings.frame_rate.frame_duration();
+    let inside = intersect(range, TimeRange::from_bounds(Tick::ZERO, seq.duration().max(frame)));
     let provider = if of == "clips" {
         // Match Auto-Match's source choice, including audio from enabled proxies.
         s.media.provider(s.project.clone(), s.services.clone())
@@ -46,8 +51,9 @@ pub(crate) fn measure(s: &Session, p: &Value) -> Result<Value> {
     let provider = provider.recording();
     let mut result = match of {
         "mix" => {
-            let summary = filmcraft_export::measure_mix_loudness(s.project.clone(), id, range, &provider).map_err(|e| bad(CMD, e.to_string()))?;
-            report(Some(range), Some(summary))
+            let summary =
+                inside.map(|r| filmcraft_export::measure_mix_loudness(s.project.clone(), id, r, &provider).map_err(|e| bad(CMD, e.to_string()))).transpose()?;
+            report(inside, summary)
         }
         "track" => {
             let target = p.get("track").filter(|v| !v.is_null()).ok_or_else(|| bad(CMD, "give an audio track id or name like A1"))?;
@@ -55,8 +61,8 @@ pub(crate) fn measure(s: &Session, p: &Value) -> Result<Value> {
             if !seq.audio_tracks.iter().any(|t| t.id == track) {
                 return Err(bad(CMD, "track must name an audio track"));
             }
-            let summary = track_summary(&s.project, seq, track, range, &provider);
-            let mut result = report(Some(range), summary);
+            let summary = inside.and_then(|r| track_summary(&s.project, seq, track, r, &provider));
+            let mut result = report(inside, summary);
             result["track"] = json!(track.0);
             result
         }
@@ -108,8 +114,13 @@ fn clip_targets<'a>(seq: &'a Sequence, p: &Value, selection: &[ClipId]) -> Resul
 }
 
 fn overlap(clip: &TrackItem, range: TimeRange) -> Option<TimeRange> {
-    let start = clip.start.max(range.start);
-    let end = clip.end().min(range.end());
+    intersect(TimeRange::from_bounds(clip.start, clip.end()), range)
+}
+
+/// The part of `a` that lies inside `b`, or `None` when they share no time.
+fn intersect(a: TimeRange, b: TimeRange) -> Option<TimeRange> {
+    let start = a.start.max(b.start);
+    let end = a.end().min(b.end());
     (end > start).then(|| TimeRange::from_bounds(start, end))
 }
 

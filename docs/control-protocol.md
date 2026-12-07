@@ -146,8 +146,9 @@ using Auto-Match's clip signal before Volume, including active proxies. Mono cli
 When `range`, `startSeconds` and `endSeconds` are omitted, the range is `entire`. Supplying
 either seconds field without `range` selects `custom`, which requires both seconds fields.
 `range` also accepts `inOut` and `workArea`. For a clip, a subrange measures only its overlap
-with the clip. Results include `start` / `end` in timeline ticks, `seconds`, and nulls for
-unavailable measurements. `loudnessRangeLu` is null when no complete three-second window passes
+with the clip; for the mix and a track, only the part inside the sequence, so a range that starts
+after the sequence ends reads as zero seconds with null measurements. Results include `start` /
+`end` in timeline ticks, `seconds`, and nulls for unavailable measurements. `loudnessRangeLu` is null when no complete three-second window passes
 the loudness range gates. `offlineMedia` includes any used source whose audio could not be read.
 
 Project files, auto-save, crash recovery and preferences commands (`file.recover`, `prefs.set`, …) and their

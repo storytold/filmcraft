@@ -277,9 +277,37 @@ fn loudness_rejects_invalid_inputs() {
         json!({"startSeconds":1.0}),
         json!({"endSeconds":1.0}),
         json!({"range":"custom", "startSeconds":-1.0, "endSeconds":1.0}),
-        json!({"range":"custom", "startSeconds":0, "endSeconds":1e60}),
     ] {
         assert!(s.execute(QUERY, params.clone()).is_err(), "accepted {params}");
+    }
+}
+
+/// A range may run to the largest time the project accepts (`Tick::MAX`, about 105 days, so 9e6 seconds
+/// is valid). The mix and track meters walk the range second by second, so a range far past the
+/// sequence must be cut to the part inside it. Without that, such a call never returned.
+#[test]
+fn loudness_measures_only_the_part_of_a_range_inside_the_sequence() {
+    let mut s = session("Stereo", "Standard");
+    place(&mut s, &tone(1), 1, "A1");
+    s.execute("sequence.setWorkArea", json!({"start": Tick::from_seconds_f64(1.0).0, "end": Tick::MAX.0})).unwrap();
+    let ranges = [json!({"startSeconds":0, "endSeconds":9e6}), json!({"range":"workArea"})];
+    for of in ["mix", "track"] {
+        let entire = s.execute(QUERY, json!({"of":of, "track":"A1"})).unwrap();
+        assert_eq!(entire["seconds"], 4.0);
+        let from_one = s.execute(QUERY, json!({"of":of, "track":"A1", "startSeconds":1, "endSeconds":4})).unwrap();
+        for (range, expected) in ranges.iter().zip([&entire, &from_one]) {
+            let mut params = json!({"of":of, "track":"A1"});
+            params.as_object_mut().unwrap().extend(range.as_object().unwrap().clone());
+            let far = s.execute(QUERY, params).unwrap();
+            for key in ["start", "end", "seconds", "integratedLufs", "truePeakDbtp"] {
+                assert_eq!(far[key], expected[key], "{of} {range}: {key}");
+            }
+        }
+        let after = s.execute(QUERY, json!({"of":of, "track":"A1", "startSeconds":5, "endSeconds":9e6})).unwrap();
+        assert_eq!(after["seconds"], 0.0, "{of}: nothing past the end of the sequence is measured");
+        for key in ["start", "end", "integratedLufs", "truePeakDbtp"] {
+            assert_eq!(after[key], Value::Null, "{of}: {key} past the end of the sequence");
+        }
     }
 }
 
