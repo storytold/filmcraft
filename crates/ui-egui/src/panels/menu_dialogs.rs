@@ -15,9 +15,11 @@
 //! Automation ids (`<p>` = the dialog prefix, `<key>` = a parameter): `<p>.ok`, `<p>.cancel` and
 //! `<p>.<key>` for each control; radio buttons `<p>.<key>.<value>`; Find rows
 //! `find.row.<n>.column|operator|text`; Project Settings tabs `projectSettings.tab.<general|scratchDisks|ingest>`,
-//! scratch rows `projectSettings.scratch.<key>` / `.browse` / `.same`.
+//! scratch rows `projectSettings.scratch.<key>` / `.browse` / `.same`. The Color Matte dialogs add
+//! `<p>.eyedropper` and, while picking, `<p>.pickCenter`.
 
 use crate::widgets::CenteredDialog as _;
+use craft_ui::contract::{Politeness, announce};
 use egui::{Align2, RichText};
 use filmcraft_project::{FindOp, find::COLUMNS};
 use serde::{Deserialize, Serialize};
@@ -621,6 +623,22 @@ fn clear_matte_pick(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     true
 }
 
+/// Ends an armed Color Matte pick because the Program picture can no longer be sampled (or the
+/// dialog or document it belonged to is gone). An open dialog gets the reason as a live-region
+/// announcement and its Eyedropper button takes the focus back, when it is enabled.
+pub(super) fn cancel_matte_pick(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if !clear_matte_pick(app, ctx) || app.ui.extras.dialog.is_none() {
+        return;
+    }
+    app.ui.extras.matte_pick_finished = true;
+    let program_hidden = !app.ui.dock.is_visible(PanelKind::Program) || matte_program_hidden_by_maximize(app);
+    let reason = matte_picture_unavailable(app).or_else(|| program_hidden.then(|| tl!("Show the Program picture to sample a color.")));
+    match reason {
+        Some(reason) => announce(ctx, tlf!("Color picking stopped. {reason}", reason), Politeness::Polite),
+        None => announce(ctx, tl!("Color picking stopped."), Politeness::Polite),
+    }
+}
+
 fn matte_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, command: &str) {
     let active = matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. }));
     let unavailable = matte_picture_unavailable(app);
@@ -628,7 +646,7 @@ fn matte_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, command: &
         let label = tl!("Eyedropper");
         let button = ui.add_enabled(unavailable.is_none(), egui::Button::selectable(active, label));
         app.auto.add_response(&format!("{pre}.eyedropper"), &button, label);
-        if std::mem::take(&mut app.ui.extras.matte_pick_finished) {
+        if std::mem::take(&mut app.ui.extras.matte_pick_finished) && unavailable.is_none() {
             button.request_focus();
         }
         if button.clicked() {
@@ -664,7 +682,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if let Some(Eyedropper::Matte { command, document_epoch, .. }) = &app.ui.eyedropper
         && !matte_pick_is_current(app, command, *document_epoch)
     {
-        clear_matte_pick(app, ctx);
+        cancel_matte_pick(app, ctx);
     }
     let Some(mut d) = app.ui.extras.dialog.clone() else { return };
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("menu-dialog-before-drag"), &mut d);

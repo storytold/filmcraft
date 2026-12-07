@@ -350,11 +350,34 @@ fn color_matte_eyedropper_stops_when_the_trim_monitor_replaces_program() {
     d.exec("trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "trim"}));
     assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
     assert!(d.harness.query_by_label("Clear the edit point selection to sample a color.").is_some());
+    let announcement = "Color picking stopped. Clear the edit point selection to sample a color.";
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement).accesskit_node().live(), Live::Polite);
     assert!(!d.has("colorMatte.pickCenter"));
 
     d.exec("trim.clear", json!({}));
     assert!(!d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
     assert!(!d.has("colorMatte.pickCenter"), "returning to Program leaves the picker disarmed");
+}
+
+#[test]
+fn color_matte_eyedropper_announces_when_a_maximized_panel_hides_program() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.ok("ui.set", json!({"focused": "Project"}));
+    // an announcement lives in the frame that makes it: look right away, then after one more frame
+    d.menu_settle("window.maximizeFrame", 0);
+    let announcement = "Color picking stopped. Show the Program picture to sample a color.";
+    if d.harness.query_by_role_and_label(Role::Status, announcement).is_none() {
+        d.frames(1);
+    }
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement).accesskit_node().live(), Live::Polite);
+    assert!(!d.has("colorMatte.pickCenter"), "the pick ended");
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused(), "an enabled Eyedropper takes the focus back");
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
