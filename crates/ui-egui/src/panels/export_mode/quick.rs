@@ -20,15 +20,25 @@ fn quick_presets(app: &FilmcraftApp) -> Vec<String> {
 
 /// The Quick Export path for the preset's extension `ext`, or None when `path` already fits. No
 /// folder means the default one and no file name the sequence's; another format's extension is
-/// swapped and any other kept, so a typed or chosen name survives a preset change.
-fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> Option<String> {
+/// swapped and any other kept, so a typed or chosen name survives a preset change. A name made
+/// here (the sequence's, or a typed one with its extension swapped) is skipped when the preset's
+/// export of `seq` would write project media; a name that already fits is the user's, and the
+/// export refuses it.
+fn quick_file(
+    app: &FilmcraftApp,
+    seq: filmcraft_project::ItemId,
+    settings: Option<&filmcraft_export::ExportSettings>,
+    path: &str,
+    seq_name: &str,
+    ext: &str,
+) -> filmcraft_engine::Result<Option<String>> {
     let p = std::path::Path::new(path);
     let folder = path.ends_with(['/', '\\']);
     let dir = if folder { Some(p) } else { p.parent() }.filter(|d| !d.as_os_str().is_empty());
     let name = if folder { None } else { p.file_name().and_then(std::ffi::OsStr::to_str) }.filter(|n| !n.trim().is_empty());
     let cur = name.and_then(|n| std::path::Path::new(n).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("");
     if dir.is_some() && name.is_some() && cur.eq_ignore_ascii_case(ext) {
-        return None;
+        return Ok(None);
     }
     let file = match name {
         // Sequence names come from the project, not from this Quick Export interaction. Keep
@@ -41,7 +51,12 @@ fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> Opti
         Some(n) => format!("{n}.{ext}"),
     };
     let dir = dir.map(std::path::Path::to_path_buf).unwrap_or_else(|| filmcraft_engine::export_tools::default_export_dir(&app.session));
-    Some(dir.join(file).to_string_lossy().to_string())
+    let output = dir.join(file).to_string_lossy().into_owned();
+    if name.is_none() || (!cur.is_empty() && !cur.eq_ignore_ascii_case(ext)) {
+        let default = filmcraft_export::ExportSettings::default();
+        return filmcraft_engine::export_tools::suggested_export_path(&app.session, seq, settings.unwrap_or(&default), output).map(Some);
+    }
+    Ok(Some(output))
 }
 
 /// The Quick Export popup under the header button at `anchor`.
@@ -62,15 +77,21 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
     let ext = preset.as_ref().map(|p| p.settings.extension()).unwrap_or("mp4");
     let format = preset.as_ref().map(|p| p.settings.format.label()).unwrap_or("MP4");
     let seq_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
-    if let Some(p) = quick_file(app, &app.ui.export.quick_path, &seq_name, ext) {
-        app.ui.export.quick_path = p;
+    match quick_file(app, seq, preset.as_ref().map(|p| &p.settings), &app.ui.export.quick_path, &seq_name, ext) {
+        Ok(Some(p)) => app.ui.export.quick_path = p,
+        Ok(None) => {}
+        Err(e) => {
+            app.ui.status = e.to_string();
+            app.ui.export.quick_open = false;
+            return;
+        }
     }
     let path = std::path::Path::new(&app.ui.export.quick_path);
     let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let folder = path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     let est = app
         .session
-        .execute("export.resolve", json!({"preset": app.ui.export.quick_preset}))
+        .execute("export.resolve", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path}))
         .ok()
         .and_then(|v| v["summary"]["estimated_size"].as_str().map(str::to_string));
     let presets = quick_presets(app);
