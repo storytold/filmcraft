@@ -223,9 +223,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         // inside the panel's own.
         Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {
             if sequence.is_some() {
-                // In a narrow window the form gives way, cut at the pane's edge, so the preview keeps its column, as
-                // production's did.
-                Stack::new().pad(Pad::Control).fill_width().scroll(craft::ui::contract::Scroll::horizontal()).show(ui, |ui, _| settings_column(app, ui));
+                Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| settings_column(app, ui));
             } else {
                 super::empty_state(tl!("Open a sequence to export")).show(ui);
             }

@@ -372,17 +372,16 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 });
             }
             {
-                section(ui, &mut ex.open_sections, "effects", tl!("Effects"), |ui| {
-                    // Production's effect switches (Image Overlay, Video Limiter…) stood at the form's start, not under
-                    // the controls as its Export Audio box did.
-                    craft::ui::runtime::env::with_env(
-                        ui,
-                        |overrides| {
-                            overrides.values.set(UncaptionedRows::Start);
-                        },
-                        |ui| effects_section(ui, s),
-                    );
-                });
+                // Production's effect switches (Image Overlay, Video Limiter…) stood at the form's start, not under the
+                // controls as its Export Audio box did.
+                let open = &mut ex.open_sections;
+                craft::ui::runtime::env::with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(UncaptionedRows::Start);
+                    },
+                    |ui| section(ui, open, "effects", tl!("Effects"), |ui| effects_section(ui, s)),
+                );
             }
             if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
                 section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
