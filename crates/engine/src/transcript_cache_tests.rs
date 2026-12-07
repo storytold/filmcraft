@@ -233,6 +233,12 @@ fn a_transcript_made_from_proxy_audio_is_not_cached() {
     s.execute("media.toggleProxies", json!({"enabled": false})).unwrap();
     generate(&mut s, item, json!({}));
     assert_eq!(entries(&cache).len(), 1);
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (3, json!([])));
+    s.execute("media.toggleProxies", json!({"enabled": false})).unwrap();
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (3, json!([item.0])));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

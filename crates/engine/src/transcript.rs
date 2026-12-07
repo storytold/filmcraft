@@ -206,10 +206,9 @@ fn current_identity(s: &Session, item: ItemId) -> Option<filmcraft_project::Medi
     (m.identity == Some(identity)).then_some(identity)
 }
 
-/// Whether a transcript made now may be stored: not when its audio may come from a proxy, which
-/// can sound different from the file the entry is keyed by (reading entries made from the
-/// original is fine).
-fn may_store(s: &Session, item: ItemId) -> bool {
+/// Whether the active audio source can use the original file's transcript cache. An attached
+/// proxy can have different audio, so neither reuse nor populate that cache while proxies are on.
+fn may_use_cache(s: &Session, item: ItemId) -> bool {
     !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some()))
 }
 
@@ -252,7 +251,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut skipped = Vec::new();
     let mut cached = Vec::new();
     for item in items {
-        let key = cache.as_ref().and_then(|_| cache_key(s, item, &model, &opts));
+        let key = cache.as_ref().filter(|_| may_use_cache(s, item)).and_then(|_| cache_key(s, item, &model, &opts));
         if let (Some(dir), Some(key)) = (&cache, &key)
             && let Some(tr) = crate::transcript_cache::load(dir, key)
         {
@@ -281,7 +280,6 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         // every byte).
         if let (Some(dir), Some(key)) = (&cache, &key)
             && audio.from_file
-            && may_store(s, item)
             && current_identity(s, item) == Some(key.identity)
             && let Err(e) = crate::transcript_cache::store(dir, key, &tr)
         {
