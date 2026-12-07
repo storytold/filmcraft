@@ -413,7 +413,8 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         let hovered = app.ui.project_panel.hover.filter(|h| h.item == id.0);
         let params = hovered.map_or_else(|| json!({}), |h| json!({"item": id.0, "time": h.time}));
         nodes.push(on_items(&one, "clip.setPosterFrame", params, "Set Poster Frame", k("setPosterFrame")));
-        nodes.push(row("clip.interpretFootage", json!({"items": targets}), "Interpret Footage…", k("interpretFootage")));
+        // The menu acts on what it was opened on, selected or not (a subclip stands for its master clip).
+        nodes.push(on_items(targets, "clip.interpretFootage", json!({"items": targets}), "Interpret Footage…", k("interpretFootage")));
     }
     match kind {
         ItemKind::Media(_) => nodes.push(on_items(&one, "clip.makeSubclip", json!({}), "Make Subclip…", k("makeSubclip"))),
@@ -442,7 +443,7 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::submenu(I18N.t(lang(), "Proxy").to_string(), proxy).keyed(k("proxy")));
     }
     nodes.push(Node::Separator);
-    nodes.push(row("project.delete", json!({"items": targets}), "Clear", k("clear")));
+    nodes.push(on_items(targets, "project.delete", json!({"items": targets}), "Clear", k("clear")));
     nodes
 }
 
