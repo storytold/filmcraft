@@ -68,7 +68,8 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   so machines without NVIDIA still start. Windows uses a Direct3D 11 device; Linux retains a primary
   CUDA context through the runtime-loaded `libcuda.so.1`, released after the encoder is destroyed.
   No SDK, CUDA toolkit or NVIDIA binaries are bundled or required at build time. 8-bit pictures go
-  in as the export's RGBA (ABGR input buffers, a ring of eight) and NVENC converts them to BT.709
+  in as the export's RGBA (ABGR input buffers, a ring of eight; on 64-bit Linux a matching GPU-rendered
+  SDR export copies the finished picture from GPU memory instead, `FILMCRAFT_NVENC_GPU_INPUT=off` turns that off) and NVENC converts them to BT.709
   limited 4:2:0 on the GPU, with the same codes as the software encoder's own conversion; a driver
   that refuses RGB input gets that CPU conversion into NV12 instead. The conversion used to run on
   the encode thread, where it competed with the render of the next frames for the thread pool and

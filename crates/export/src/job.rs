@@ -732,7 +732,7 @@ impl Exporter {
 }
 
 #[cfg(test)]
-pub(crate) use tests::a_resident_picture_reads_back_only_when_the_encoder_declines_it;
+pub(crate) use tests::{a_frame_the_renderer_already_drew_on_the_cpu_is_not_rendered_again, a_resident_picture_reads_back_only_when_the_encoder_declines_it};
 
 #[cfg(test)]
 mod tests {
@@ -825,6 +825,76 @@ mod tests {
         let frame = Frame::Resident(Box::new(Picture { pixels: None, readbacks: readbacks.clone() }));
         job.encode(frame, job.f0 + 3, &sources).unwrap();
         assert_eq!(readbacks.load(Ordering::Relaxed), 2);
+    }
+
+    /// A renderer whose plan fell back to one CPU image hands that picture over with its decline,
+    /// and the export uses it: the frame is drawn once, not again by the host path.
+    pub(crate) fn a_frame_the_renderer_already_drew_on_the_cpu_is_not_rendered_again() {
+        use std::sync::atomic::AtomicUsize;
+
+        use filmcraft_time::Tick;
+
+        static HANDED_OVER: AtomicUsize = AtomicUsize::new(0);
+        static DRAWN_AGAIN: AtomicUsize = AtomicUsize::new(0);
+        const PIXEL: [u8; 4] = [19, 53, 221, 255];
+
+        struct PlansOneImage;
+        impl crate::FrameRenderer for PlansOneImage {
+            fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+                filmcraft_render::plan::DeviceCaps::ALL
+            }
+
+            fn render(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<filmcraft_render::Image> {
+                DRAWN_AGAIN.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+
+            fn render_rgba8(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<(usize, usize, Vec<u8>)> {
+                DRAWN_AGAIN.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+
+            fn render_gpu_rgba8(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<crate::GpuRgba8Render> {
+                HANDED_OVER.fetch_add(1, Ordering::Relaxed);
+                Some(crate::GpuRgba8Render::Host(320, 180, PIXEL.repeat(320 * 180)))
+            }
+        }
+
+        let (project, seq, sources) = crate::tests::project();
+        crate::reset_frame_renderers_for_tests();
+        crate::register_frame_renderer(|| Some(Box::new(PlansOneImage)));
+        let settings = ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Auto, ..Default::default() };
+        let job = Exporter::new(project, seq, &settings, &Progress::default()).unwrap();
+        match job.pipe.frame_for_encoder(job.f0 + 3, &sources, true) {
+            Frame::Pixels(rgba, hdr) => {
+                assert_eq!(rgba, PIXEL.repeat(320 * 180), "the renderer's picture is the one encoded");
+                assert!(hdr.is_empty());
+            }
+            Frame::Resident(_) => panic!("a CPU picture is not resident"),
+        }
+        assert_eq!(HANDED_OVER.load(Ordering::Relaxed), 1);
+        assert_eq!(DRAWN_AGAIN.load(Ordering::Relaxed), 0, "the host path must not render the frame again");
     }
 
     const MIB: u64 = 1 << 20;

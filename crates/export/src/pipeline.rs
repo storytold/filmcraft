@@ -14,7 +14,7 @@ use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
 use crate::{
-    ExportError, ExportSettings, FrameRenderer, GpuRendering, GpuRgba8Frame, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
+    ExportError, ExportSettings, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
     take_frame_renderer,
 };
 
@@ -306,8 +306,15 @@ impl Pipeline {
                     r.render_gpu_rgba8(&self.project, self.seq, t, self.opts, sources)
                 })
                 .flatten();
-            if let Some(frame) = frame.filter(|frame| frame.dimensions() == (self.w, self.h)) {
-                return Frame::Resident(frame);
+            match frame {
+                Some(GpuRgba8Render::Resident(frame)) if frame.dimensions() == (self.w, self.h) => return Frame::Resident(frame),
+                // already rendered on the CPU while planning: use it, do not render it again
+                Some(GpuRgba8Render::Host(w, h, rgba)) => {
+                    if let Some(rgba) = self.direct_rgba8(Some((w, h, rgba))) {
+                        return Frame::Pixels(rgba, Vec::new());
+                    }
+                }
+                _ => {}
             }
         }
         let (rgba, hdr) = self.pixels(t, sources, pool);
@@ -337,13 +344,7 @@ impl Pipeline {
                     r.render_rgba8(&self.project, self.seq, t, self.opts, sources)
                 })
                 .flatten();
-            let (w, h) = (self.w as usize, self.h as usize);
-            if let Some((_, _, mut rgba)) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4)) {
-                note_gpu_frame();
-                let lim = &self.effects.video_limiter;
-                if lim.enabled {
-                    limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
-                }
+            if let Some(rgba) = self.direct_rgba8(got) {
                 return (rgba, Vec::new());
             }
             // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
@@ -374,6 +375,19 @@ impl Pipeline {
             }
         };
         self.finish(img, t)
+    }
+
+    /// The 8-bit picture a renderer returned for an export that does nothing else to it, if it has
+    /// the output size: counted as a GPU frame and limited to the video-limiter range.
+    fn direct_rgba8(&self, got: Option<(usize, usize, Vec<u8>)>) -> Option<Vec<u8>> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let (_, _, mut rgba) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4))?;
+        note_gpu_frame();
+        let lim = &self.effects.video_limiter;
+        if lim.enabled {
+            limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
+        }
+        Some(rgba)
     }
 
     /// The rest of [`frame`](Self::frame) for a rendered picture: fitted into the output frame,

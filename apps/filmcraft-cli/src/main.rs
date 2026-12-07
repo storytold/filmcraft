@@ -304,9 +304,13 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
         t: filmcraft_time::Tick,
         opts: filmcraft_render::RenderOptions,
         sources: &dyn filmcraft_render::SourceProvider,
-    ) -> Option<Box<dyn filmcraft_export::GpuRgba8Frame>> {
-        let (device, queue, texture) = self.0.render_gpu_rgba8(project, seq, t, opts, sources)?;
-        Some(Box::new(NvencFrame(filmcraft_platform::nvenc::gpu::Frame { device, queue, texture })))
+    ) -> Option<filmcraft_export::GpuRgba8Render> {
+        Some(match self.0.render_gpu_rgba8(project, seq, t, opts, sources)? {
+            filmcraft_gpu::ExportPicture::Resident { device, queue, texture } => {
+                filmcraft_export::GpuRgba8Render::Resident(Box::new(NvencFrame(filmcraft_platform::nvenc::gpu::Frame { device, queue, texture })))
+            }
+            filmcraft_gpu::ExportPicture::Host(w, h, rgba) => filmcraft_export::GpuRgba8Render::Host(w, h, rgba),
+        })
     }
 }
 

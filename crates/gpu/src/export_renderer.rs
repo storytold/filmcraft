@@ -88,6 +88,15 @@ fn device_failed() -> bool {
     DEVICE_FAILED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// What [`ExportRenderer::render_gpu_rgba8`] hands back for one frame.
+pub enum ExportPicture {
+    /// The finished picture as its own RGBA8 texture on the export device.
+    Resident { device: wgpu::Device, queue: wgpu::Queue, texture: wgpu::Texture },
+    /// A frame the planner rendered on the CPU as one image, already as opaque 8-bit sRGB RGBA
+    /// (`width`, `height`, pixels), so the caller does not render it a second time.
+    Host(usize, usize, Vec<u8>),
+}
+
 pub struct ExportRenderer {
     _instance: wgpu::Instance,
     device: wgpu::Device,
@@ -218,21 +227,17 @@ impl ExportRenderer {
 
     /// Resolve an eligible SDR frame into its own RGBA8 texture without mapping it to the CPU.
     /// The resolve is submitted before returning. Later work on `queue` can consume the texture
-    /// in submission order, even while the renderer starts the next frame.
-    pub fn render_gpu_rgba8(
-        &mut self,
-        project: &Project,
-        seq: ItemId,
-        t: Tick,
-        opts: RenderOptions,
-        sources: &dyn SourceProvider,
-    ) -> Option<(wgpu::Device, wgpu::Queue, wgpu::Texture)> {
+    /// in submission order, even while the renderer starts the next frame. A frame the planner
+    /// already rendered on the CPU (a plan that fell back to one image) comes back as that
+    /// picture's host pixels, the same bytes [`render_rgba8`](Self::render_rgba8) gives, so the
+    /// frame is not rendered twice.
+    pub fn render_gpu_rgba8(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<ExportPicture> {
         if !self.shared_with_encoder || device_failed() {
             return None;
         }
         let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
-        if matches!(&plan, FramePlan::Image(_)) {
-            return None;
+        if let FramePlan::Image(img) = &plan {
+            return Some(ExportPicture::Host(img.w, img.h, img.over_black_rgba8()));
         }
         let prep = prepare_with(&plan, self.compositor.uploads_raw_16bit());
         let texture = self.compositor.render_export_rgba8_texture(&plan, Some(&prep))?;
@@ -240,7 +245,7 @@ impl ExportRenderer {
             return None;
         }
         timing::add_frame();
-        Some((self.device.clone(), self.queue.clone(), texture))
+        Some(ExportPicture::Resident { device: self.device.clone(), queue: self.queue.clone(), texture })
     }
 
     /// Read the earlier resolve, if the selected encoder declines the resident texture.
@@ -419,6 +424,34 @@ mod tests {
         let img = r.render(&p, seq, t, opts, &m).expect("the CPU image the frame was planned as");
         assert_eq!(img.px, cpu.px);
         assert_eq!((r.compositor.gpu_adjustments, r.compositor.cpu_adjustments), counts, "no adjustment step reached the compositor");
+    }
+
+    /// A frame planned as one CPU image comes back from `render_gpu_rgba8` as its host pixels (what
+    /// `render_rgba8` returns), so the export that asked does not render it a second time.
+    #[test]
+    fn a_cpu_planned_frame_comes_back_as_host_pixels_from_the_resident_route() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu export cpu plan): no adapter");
+            return;
+        };
+        let (p, seq, m) = project(false);
+        let mut p = Arc::unwrap_or_clone(p);
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate, duration: rate.tick_of(24) }, None);
+        let mut ti = p.make_track_item(a, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.param_mut("brightness").unwrap().value = filmcraft_project::ParamValue::Float(25.0);
+        ti.effects.insert(0, e);
+        p.sequence_mut(seq).unwrap().video_tracks[1].items.push(ti);
+        // no effect stage: the planner draws the whole frame on the CPU
+        r.compositor.fx = None;
+        r.shared_with_encoder = true;
+        let (t, opts) = (Tick::ZERO, RenderOptions::default());
+        let expected = filmcraft_render::render_sequence(&p, seq, t, opts, &m).over_black_rgba8();
+        let Some(ExportPicture::Host(w, h, rgba)) = r.render_gpu_rgba8(&p, seq, t, opts, &m) else {
+            panic!("the CPU image the frame was planned as");
+        };
+        assert_eq!((w, h, rgba), (320, 180, expected));
     }
 
     /// `g` as a media item of `p`, its source in `m`.

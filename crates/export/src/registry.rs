@@ -39,6 +39,16 @@ pub trait GpuRgba8Frame: Send {
     fn read_rgba8(&self) -> Option<Vec<u8>>;
 }
 
+/// What [`FrameRenderer::render_gpu_rgba8`] returns for one frame.
+pub enum GpuRgba8Render {
+    /// The finished picture on the rendering device.
+    Resident(Box<dyn GpuRgba8Frame>),
+    /// The renderer already had this frame as one CPU image: opaque sRGB RGBA8 as
+    /// `(width, height, pixels)`, the bytes [`FrameRenderer::render_rgba8`] would return. The export
+    /// uses them instead of rendering the frame again.
+    Host(usize, usize, Vec<u8>),
+}
+
 pub trait VideoEncoder: Send {
     /// MP4/MOV sample entry (codec config) — may only be complete after the first frame.
     fn sample_entry(&self) -> SampleEntry;
@@ -168,7 +178,9 @@ pub trait FrameRenderer: Send {
     }
 
     /// Return the finished RGBA8 picture on the rendering device when this renderer supports
-    /// passing it to a hardware encoder. `None` keeps the standard export rendering route.
+    /// passing it to a hardware encoder. A frame the renderer had to render on the CPU anyway comes
+    /// back as [`GpuRgba8Render::Host`]. `None` keeps the standard export rendering route, and only
+    /// then may the export render the frame again.
     fn render_gpu_rgba8(
         &mut self,
         _project: &Project,
@@ -176,7 +188,7 @@ pub trait FrameRenderer: Send {
         _t: Tick,
         _opts: filmcraft_render::RenderOptions,
         _sources: &dyn SourceProvider,
-    ) -> Option<Box<dyn GpuRgba8Frame>> {
+    ) -> Option<GpuRgba8Render> {
         None
     }
 }
