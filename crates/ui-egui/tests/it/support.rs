@@ -226,6 +226,30 @@ pub fn pointer_drag_by<D: Drive>(d: &mut D, at: egui::Pos2, dx: f32, dy: f32, st
     d.frames(settle);
 }
 
+/// Press at `at` and move to each x offset of `path` from there (a frame each). Then press Escape when `escape`, keep
+/// the pointer still for `rest` frames, release, and run 3 frames.
+pub fn pointer_drag_path<D: Drive>(d: &mut D, at: egui::Pos2, path: &[f32], rest: usize, escape: bool) {
+    let push = |d: &mut D, e: egui::Event| d.parts().0.input_mut().events.push(e);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(d, egui::Event::PointerMoved(at));
+    d.frames(1);
+    push(d, button(at, true));
+    d.frames(1);
+    let mut p = at;
+    for dx in path {
+        p = egui::pos2(at.x + dx, at.y);
+        push(d, egui::Event::PointerMoved(p));
+        d.frames(1);
+    }
+    if escape {
+        push(d, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        d.frames(1);
+    }
+    d.frames(rest);
+    push(d, button(p, false));
+    d.frames(3);
+}
+
 /// Press at `from`, move to `to` in `steps` even steps (a frame each), release, and run 2 frames.
 pub fn pointer_drag<D: Drive>(d: &mut D, from: egui::Pos2, to: egui::Pos2, steps: usize) {
     let push = |d: &mut D, e: egui::Event| d.parts().0.input_mut().events.push(e);
