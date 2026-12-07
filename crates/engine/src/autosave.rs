@@ -265,6 +265,9 @@ pub struct MediaPrefs {
     pub growing_refresh_seconds: u32,
     pub hardware_decoding: bool,
     pub prores_hardware_encoding: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
+    pub find_media: String,
 }
 
 impl Default for MediaPrefs {
@@ -289,6 +292,7 @@ impl Default for MediaPrefs {
             growing_refresh_seconds: 60,
             hardware_decoding: true,
             prores_hardware_encoding: true,
+            find_media: "relativeFirst".into(),
         }
     }
 }
