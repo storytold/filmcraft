@@ -961,18 +961,23 @@ fn show_color_dialog(ui: &mut Ui, picking: &mut Option<ColorPick>) -> Option<(St
     }
 }
 
+/// The alpha of the black Preferences lays over the window: egui's modal backdrop, which production's Preferences had.
+const PREFERENCES_SHADE: u8 = 100;
+
 /// Draw the window; returns whether it stays open.
 pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let Some(mut draft) = app.ui.settings.take() else { return false };
     let mut state = std::mem::take(&mut draft.window);
     state.selected = draft.page.clone();
     let mut model = SettingsModel::new(app, ui.ctx().clone(), draft);
-    // Production's Preferences stood Cancel and the accented OK at the end edge, round-ended 82 by 30 buttons.
+    // Production's Preferences stood Cancel and the accented OK at the end edge, round-ended 82 by 30 buttons, and
+    // dimmed the window behind it (black at 100), where FilmCraft's other dialogs leave it clear.
     let output = craft::ui::runtime::env::with_env(
         ui,
         |overrides| {
             overrides.values.set(craft::ui::sections::DialogFooterLook::End);
             overrides.values.set(craft::ui::sections::DialogButtonLook::Pill);
+            overrides.values.set(craft::ui::style::ModalBackdrop::Shade(PREFERENCES_SHADE));
         },
         |ui| {
             PreferencesWindow::new(Bind::bound(&mut state))
