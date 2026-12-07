@@ -197,6 +197,9 @@ fn from_channels(channels: shared::AudioChannels) -> film::AudioChannels {
         shared::AudioChannels::Stereo => film::AudioChannels::Stereo,
         shared::AudioChannels::Surround51 => film::AudioChannels::Surround51,
         shared::AudioChannels::Adaptive => film::AudioChannels::Adaptive,
+        // FilmCraft has no 7.1 track layout yet. Before the shared model learned it, a 7.1
+        // layout was unknown and the track kept the default, Stereo; keep that.
+        shared::AudioChannels::Surround71 => film::AudioChannels::Stereo,
     }
 }
 
@@ -1204,6 +1207,19 @@ mod tests {
             assert_eq!(converted.custom_color, expected);
             assert_eq!(converted.name, "marker");
         }
+    }
+    #[test]
+    fn an_otio_seven_one_audio_track_imports_as_an_unknown_layout_did() {
+        let track = |channels: &str| {
+            let meta = if channels.is_empty() { String::new() } else { format!(r#","metadata":{{"filmcraft":{{"channels":"{channels}"}}}}"#) };
+            let doc = format!(
+                r#"{{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{{"OTIO_SCHEMA":"Stack.1","children":[{{"OTIO_SCHEMA":"Track.1","kind":"Audio","children":[]{meta}}}]}}}}"#
+            );
+            let imported = import_otio(&doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+            imported.project.sequence(imported.sequences[0]).unwrap().audio_tracks[0].channels
+        };
+        assert_eq!(track("Surround71"), track(""), "a 7.1 track keeps the layout an unnamed one gets");
+        assert_eq!(track("Surround51"), film::AudioChannels::Surround51);
     }
     #[test]
     fn shared_reader_matches_legacy_plain_clip_timing() {

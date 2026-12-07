@@ -278,7 +278,9 @@ pub fn keyboard_taken(ctx: &Context) -> bool {
         return false;
     }
     match craft_ui::runtime::focus::focused_rec(ctx) {
-        Some(rec) => craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
+        // The runtime gives each of the app's own focusable widgets a stop of its own (`Stop::automatic`), which
+        // still reads its keys from egui, as it did when it had no stop.
+        Some(rec) => rec.stop.automatic() || craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
         None => true,
     }
 }
