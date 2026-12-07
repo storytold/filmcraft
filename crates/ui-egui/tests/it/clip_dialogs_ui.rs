@@ -379,7 +379,7 @@ fn the_clip_menu_label_choices_use_the_user_names() {
 }
 
 /// #5569: in a translated interface, a label name the user set is shown as typed even when it is
-/// a word the catalog translates, while a built-in name is still translated.
+/// a word the catalog translates, while a built-in name, or a built-in preset's, is still translated.
 #[test]
 fn the_clip_menu_shows_user_label_names_untranslated() {
     let mut d = Driver::demo();
@@ -398,6 +398,13 @@ fn the_clip_menu_shows_user_label_names_untranslated() {
     let built_in = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
     assert_eq!(built_in[0]["label"], json!(german.tr("Blue")), "a built-in name is translated: {built_in}");
     assert_ne!(built_in[0]["label"], json!("Blue"));
+    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    let blue = filmcraft_engine::settings::label_id(Label::Blue);
+    d.app().session.prefs.labels.colors.get_mut(&blue).unwrap().name = "Music".into();
+    d.frames(3);
+    let preset = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(preset[0]["label"], json!(german.tr("Music")), "a preset's name is translated: {preset}");
+    assert_ne!(preset[0]["label"], json!("Music"));
 }
 
 /// #1018: Scene Edit Detection… is in the clip's right-click menu and opens its dialog.
