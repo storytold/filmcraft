@@ -204,10 +204,11 @@ impl StackDialog for AddCustomColorDialog {
 }
 
 /// The look of production's plain egui modals (Add Custom Color, the Project Colors editor): a bold heading at the
-/// start over the body, with no title bar.
+/// start over the body, with no title bar, over the window dimmed behind it.
 pub(crate) fn plain_modal(overrides: &mut craft::ui::runtime::env::Overrides) {
     overrides.values.set(craft::ui::dialog::DialogHeaderLook::Ruled);
     overrides.values.set(craft::ui::dialog::DialogTitleAlign::Start);
+    overrides.values.set(craft::ui::style::ModalBackdrop::Shade(super::dialogs::MODAL_SHADE));
 }
 
 /// Open the Add Custom Color dialog for `for_`.

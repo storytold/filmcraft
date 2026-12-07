@@ -27,12 +27,25 @@ pub(crate) fn small_window(overrides: &mut craft::ui::runtime::env::Overrides) {
     overrides.values.set(craft::ui::dialog::PromptLook::Dialog);
 }
 
+/// The alpha of the black production's egui modals laid over the window behind them (egui's modal backdrop), where its
+/// windows left it clear.
+pub(crate) const MODAL_SHADE: u8 = 100;
+
+/// The hosted dialogs production showed as egui modals, which dimmed the window behind them: the revert and recovery
+/// questions, Clip Mismatch, Marker Properties and the Project Colors manager.
+const SHADED: &[&str] = &["revert", "recovery", "clipMismatch", "markerProperties", "palette"];
+
 /// Gives the main window's dialog host the looks of the dialogs that stand apart from the root's.
 fn dialog_looks(ctx: &egui::Context) {
     host(ctx).with(|host| {
         for key in END_FOOTERS {
             host.key_env(*key, |values| {
                 values.set(craft::ui::sections::DialogFooterLook::End);
+            });
+        }
+        for key in SHADED {
+            host.key_env(*key, |values| {
+                values.set(craft::ui::style::ModalBackdrop::Shade(MODAL_SHADE));
             });
         }
     });
