@@ -135,8 +135,8 @@ impl Coverage {
 /// Index of the word being spoken at `t` (the last word starting at or before `t` whose end is
 /// after `t`).
 pub fn word_at(words: &[SeqWord], t: Tick) -> Option<usize> {
-    let i = words.partition_point(|w| w.start <= t).checked_sub(1)?;
-    (t < words[i].end).then_some(i)
+    let n = words.partition_point(|w| w.start <= t);
+    words[..n].iter().rposition(|w| t < w.end)
 }
 
 /// Paragraphs (Text panel segments): runs of words split where the speaker changes or at a pause

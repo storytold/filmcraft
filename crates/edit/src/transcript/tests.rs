@@ -363,3 +363,22 @@ fn a_long_repeated_prefix_does_not_make_search_quadratic() {
     // (a quadratic search would need ~10^8 comparisons here; the result is the check, not a clock)
     assert!(search(&words, &query).is_empty());
 }
+
+#[test]
+fn word_at_returns_the_earlier_word_after_an_overlap_ends() {
+    let mut t = fixture();
+    t.words.truncate(3);
+    for (word, (start, end)) in t.words.iter_mut().zip([(0.2, 0.4), (1.0, 1.6), (2.04, 2.12)]) {
+        word.start = s(start);
+        word.end = s(end);
+    }
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 1.4, 0.4, 2.0));
+    q.audio_tracks[1].items.push(clip(101, 0.0, 1.8, 0.0));
+    // The long word's midpoint is before the A1 clip, so it survives track deduplication.
+    let w = sequence_words(&q, &Transcripts::from([(MEDIA, Arc::new(t))]), Some);
+    assert_eq!(w.iter().map(|word| word.track).collect::<Vec<_>>(), [1, 1, 0]);
+    assert_eq!(word_at(&w, s(1.48)), Some(2));
+    assert_eq!(word_at(&w, s(1.56)), Some(1));
+    assert_eq!(word_at(&w, s(1.6)), None);
+}
