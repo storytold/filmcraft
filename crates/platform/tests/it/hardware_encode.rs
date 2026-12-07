@@ -5,6 +5,9 @@
 //! must give errors and never crash. Tests that need a hardware encoder skip without one.
 #![cfg(target_os = "macos")]
 
+#[path = "apple_nv12_transfer.rs"]
+mod apple_nv12_transfer;
+
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -130,12 +133,44 @@ fn entry_of(vt: &VtEncoder) -> SampleEntry {
     SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(p.sps, p.pps, 4), W as u16, H as u16)
 }
 
-/// RGBA pictures handed to VideoToolbox as they are (`32BGRA`, VideoToolbox converting) encode the
-/// same pictures as the planar path (our own BT.709 limited-range conversion into NV12): every
-/// plane of both decodes is within a few codes of our conversion of the source. A swapped channel,
-/// a full-range conversion, another matrix or a transfer-function conversion would be tens of codes
-/// off in some plane. The hardware output differs between the two paths by rate control and chroma
-/// filtering only, so the quality is compared, not the bytes.
+/// Check native transfer against our exact BT.709 equations before H.264 can obscure errors.
+#[test]
+fn apple_nv12_transfer_matches_cpu_bt709_codes() {
+    let mut transfer = apple_nv12_transfer::Transfer::new();
+    let mut swatches = Vec::new();
+    let (w, h) = (W as usize, H as usize);
+    let colors = [[0, 0, 0, 255], [255, 255, 255, 255], [128, 128, 128, 255], [255, 0, 0, 255], [0, 255, 0, 255],
+        [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255]];
+    for x in 0..w {
+        swatches.extend_from_slice(&colors[x * colors.len() / w]);
+    }
+    let swatches = swatches.repeat(h);
+    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+    rgba_to_yuv420_8(&swatches, w, h, &mut y, &mut u, &mut v);
+    let native = transfer.convert(&swatches);
+    for (plane, cpu) in [&y, &u, &v].into_iter().enumerate() {
+        let (width, height) = if plane == 0 { (w, h) } else { (w / 2, h / 2) };
+        for swatch in 0..colors.len() {
+            // Sample the flat interior, not transition pixels where chroma siting differs.
+            let i = height / 2 * width + (2 * swatch + 1) * width / (2 * colors.len());
+            assert!(native[plane][i].abs_diff(cpu[i]) <= 1, "swatch {swatch}, plane {plane}: Apple {}, CPU {}", native[plane][i], cpu[i]);
+        }
+    }
+    let mut max_luma_error = 0;
+    for i in 0..24 {
+        let rgba = picture(i);
+        rgba_to_yuv420_8(&rgba, w, h, &mut y, &mut u, &mut v);
+        let [native_y, _, _] = transfer.convert(&rgba);
+        let error = native_y.iter().zip(&y).map(|(a, b)| a.abs_diff(*b)).max().expect("nonempty luma");
+        max_luma_error = max_luma_error.max(error);
+        assert!(error <= 1, "moving frame {i}: Apple and CPU luma differ by {error} codes");
+    }
+    eprintln!("Apple limited BT.709: eight swatches (all planes), moving luma max error {max_luma_error} code");
+}
+
+/// Compare hardware BGRA submission with an independently Apple-preconverted NV12 path.
+/// Both share the transfer quantization for the relative luma gate; the CPU-planar roundtrip
+/// remains an independent absolute quality and channel/range check on the BGRA result.
 #[test]
 fn rgba_pictures_encode_like_the_cpu_conversion() {
     let cfg = config_for(W, H, FPS, &hardware_settings()).expect("a hardware configuration");
@@ -143,59 +178,57 @@ fn rgba_pictures_encode_like_the_cpu_conversion() {
         eprintln!("SKIPPED: no VideoToolbox hardware H.264 encoder");
         return;
     };
-    let mut planar = VtEncoder::new(cfg).expect("the planar session opens where the RGB one does");
-    assert_eq!((rgb.input(), planar.input()), (VtInput::Bgra, VtInput::Nv12));
+    let mut cpu = VtEncoder::new(cfg.clone()).expect("the CPU-planar session opens where the RGB one does");
+    let mut native = VtEncoder::new(cfg).expect("the Apple-planar session opens where the RGB one does");
+    assert_eq!((rgb.input(), cpu.input(), native.input()), (VtInput::Bgra, VtInput::Nv12, VtInput::Nv12));
+    let mut transfer = apple_nv12_transfer::Transfer::new();
     let n = 24u64;
-    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
     let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
-    let mut copy = std::time::Duration::ZERO;
+    let mut native_luma = Vec::new();
     for i in 0..n {
         let px = picture(i);
         match rgb.encode_rgba(i, &px) {
-            Ok((packets, copied)) => {
-                a.extend(packets);
-                copy += copied;
-            }
+            Ok((packets, _)) => a.extend(packets),
             Err(why) => {
                 eprintln!("SKIPPED: this VideoToolbox does not take RGBA pictures ({why})");
                 return;
             }
         }
         rgba_to_yuv420_8(&px, W as usize, H as usize, &mut y, &mut u, &mut v);
-        b.extend(planar.encode(i, &y, &u, &v).expect("planar encode"));
+        b.extend(cpu.encode(i, &y, &u, &v).expect("CPU-planar encode"));
+        let [ny, nu, nv] = transfer.convert(&px);
+        c.extend(native.encode(i, &ny, &nu, &nv).expect("Apple-planar encode"));
+        native_luma.push(ny);
     }
-    a.extend(rgb.flush().expect("flush"));
-    b.extend(planar.flush().expect("flush"));
-    let a: Vec<EncodedPacket> = a.into_iter().map(|p| EncodedPacket { data: p.data, key: p.key, duration: 1, composition_offset: 0 }).collect();
-    let b: Vec<EncodedPacket> = b.into_iter().map(|p| EncodedPacket { data: p.data, key: p.key, duration: 1, composition_offset: 0 }).collect();
-    assert_eq!((a.len() as u64, b.len() as u64), (n, n));
-    let (da, db) = (decode_planes(&entry_of(&rgb), &a), decode_planes(&entry_of(&planar), &b));
-    assert_eq!((da.len() as u64, db.len() as u64), (n, n));
+    a.extend(rgb.flush().expect("BGRA flush"));
+    b.extend(cpu.flush().expect("CPU-planar flush"));
+    c.extend(native.flush().expect("Apple-planar flush"));
+    let decode = |vt: &VtEncoder, packets: Vec<filmcraft_platform::videotoolbox_encode::VtPacket>| {
+        assert_eq!(packets.len() as u64, n);
+        let packets: Vec<_> = packets.into_iter().map(|p| EncodedPacket { data: p.data, key: p.key, duration: 1, composition_offset: 0 }).collect();
+        let frames = decode_planes(&entry_of(vt), &packets);
+        assert_eq!(frames.len() as u64, n);
+        frames
+    };
+    let (da, db, dc) = (decode(&rgb, a), decode(&cpu, b), decode(&native, c));
     let mut worst = [99.0f64; 3];
-    let mut gap = [0.0f64; 3];
+    let mut gap = 0.0f64;
     let mut apart = [0.0f64; 3];
-    for i in 0..n as usize {
+    for (i, native_y) in native_luma.iter().enumerate() {
         rgba_to_yuv420_8(&picture(i as u64), W as usize, H as usize, &mut y, &mut u, &mut v);
-        for (c, reference) in [&y, &u, &v].into_iter().enumerate() {
-            let (pa, pb) = (psnr(&da[i][c], reference), psnr(&db[i][c], reference));
-            worst[c] = worst[c].min(pa);
-            gap[c] = gap[c].max(pb - pa);
-            apart[c] = apart[c].max(mean_abs_diff(&da[i][c], &db[i][c]));
+        for (plane, reference) in [&y, &u, &v].into_iter().enumerate() {
+            worst[plane] = worst[plane].min(psnr(&da[i][plane], reference));
+            apart[plane] = apart[plane].max(mean_abs_diff(&da[i][plane], &db[i][plane]));
         }
+        gap = gap.max(psnr(&dc[i][0], native_y) - psnr(&da[i][0], native_y));
     }
-    // The planar path's chroma is our conversion itself (2×2 average), so against that reference it
-    // scores near-perfectly where VideoToolbox's filtered chroma siting scores ~40 dB: the gap is
-    // reported, the bounds are the absolute ones. (M2 Max: Y/Cb/Cr 52 / 41 / 37 dB, paths 0.2 / 0.6 /
-    // 0.8 codes apart; a swapped channel or a range or matrix mistake is tens of codes.)
-    eprintln!(
-        "RGBA input: worst PSNR Y/Cb/Cr {worst:.1?} dB, at most {gap:.1?} dB under the planar path, mean |Δ| between the paths {apart:.2?} codes; copy {:.2} ms a frame",
-        copy.as_secs_f64() * 1000.0 / n as f64
-    );
+    eprintln!("RGBA input: worst PSNR Y/Cb/Cr {worst:.1?} dB against CPU BT.709, mean difference from CPU-planar decode {apart:.2?} codes, luma gap vs Apple-planar {gap:.2} dB");
     for c in 0..3 {
         assert!(worst[c] > 30.0, "plane {c}: worst PSNR {:.1} dB against our conversion", worst[c]);
         assert!(apart[c] < 2.0, "plane {c}: the paths are {:.2} codes apart on average", apart[c]);
     }
-    assert!(gap[0] < 3.0, "luma {:.1} dB below the planar path", gap[0]);
+    assert!(gap < 3.0, "luma {gap:.1} dB below the Apple-planar path");
 }
 
 /// The adapter the factory registers prefers RGB input; the pictures it writes decode at the same quality.
