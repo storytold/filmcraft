@@ -243,7 +243,7 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
         .and_then(|r| r.ok().map(filmcraft_codecs::hw::StreamInfo::Nal))
         .or_else(|| filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)?.ok().map(filmcraft_codecs::hw::StreamInfo::Frame))?;
     match videotoolbox::VtDecoder::new(info.clone()) {
-        Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info)))),
+        Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info).defer_vp9_baseline()))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();

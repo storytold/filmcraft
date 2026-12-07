@@ -579,7 +579,9 @@ pub struct VtDecoder {
 
 impl VtDecoder {
     /// A decoder for the stream, or why VideoToolbox does not take it (unsupported format, no
-    /// hardware decoder, session creation failed).
+    /// hardware decoder, session creation failed). NAL and AV1 streams create their session here;
+    /// VP9 defers session creation until the first key frame supplies its authoritative format and
+    /// colour (a WebM without `CodecPrivate` carries provisional defaults).
     pub fn new(info: StreamInfo) -> std::result::Result<Self, String> {
         if let StreamInfo::Nal(info) = &info {
             validate_reorder_depth(info.reorder)?;
@@ -592,11 +594,13 @@ impl VtDecoder {
         if !hw_ok {
             return Err("no hardware decoder".into());
         }
-        // A NAL stream's session is made now so unsupported streams are declined up front. A VP9 /
-        // AV1 key frame carries the stream's real picture format and colour (a WebM may default
-        // them), so that session is made when the first sample arrives.
+        // NAL and AV1 streams carry authoritative format parameters in their sample entry, so
+        // their session is created here to decline unsupported streams up front. A VP9 key frame
+        // carries the stream's real picture format and colour (a WebM may default them), so that
+        // session is made when the first sample arrives.
         let session = match &info {
             StreamInfo::Nal(_) => Some(Session::new(&info, layout.clone())?),
+            StreamInfo::Frame(f) if f.codec == FrameCodec::Av1 => Some(Session::new(&info, layout.clone())?),
             StreamInfo::Frame(_) => None,
         };
         let name = match &info {
