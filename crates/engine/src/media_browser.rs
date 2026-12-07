@@ -456,7 +456,7 @@ struct Folder {
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
 /// to `errors` rather than silently left out of the import.
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>) -> Option<Folder> {
+fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>, include_projects: bool) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
@@ -468,9 +468,11 @@ fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut us
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
-            folder.files.push(e.path);
+            if include_projects || !crate::project_import::is_project_file(&e.path) {
+                folder.files.push(e.path);
+            }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, include_projects)
         {
             folder.subs.push(sub);
         }
@@ -524,7 +526,7 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
 /// Premiere; the result then also lists the new `bins`. Import as Image Sequence takes the first
-/// file instead.
+/// file instead. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
     if paths.is_empty() {
@@ -532,6 +534,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
+    let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
@@ -540,15 +543,19 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     for path in paths {
         let is_dir = matches!(s.services.list_entries(&path), Some(Ok(_))) && kind_of(&path).is_none();
         if !is_dir {
-            files.push(path);
+            if include_projects || !crate::project_import::is_project_file(&path) {
+                files.push(path);
+            }
         } else if seq {
             // an image sequence: the folder's frames
             match list(&*s.services, &path, "all") {
-                Ok(entries) => files.extend(entries.into_iter().filter(|e| !e.is_dir).map(|e| e.path)),
+                Ok(entries) => files.extend(
+                    entries.into_iter().filter(|e| !e.is_dir && (include_projects || !crate::project_import::is_project_file(&e.path))).map(|e| e.path),
+                ),
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors) {
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, include_projects) {
                 Some(f) => folders.push(f),
                 None => empty.push(path),
             }
@@ -599,12 +606,22 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// The project item that already references a file.
+/// The project item that already references a file. Items loaded from a project file carry stored
+/// paths (relative to it), so the comparison is between the files they resolve to.
 pub fn item_for_path(s: &Session, path: &str) -> Option<ItemId> {
+    // A path that does not resolve on its own (on Windows, a rooted path without a drive) is
+    // compared as given, on both sides.
+    let file = |p: &str| crate::doc_path::resolve(p, None).unwrap_or_else(|_| p.to_string());
+    let path = file(path);
     s.project
         .items
         .values()
-        .find(|i| i.as_media().is_some_and(|m| matches!(&m.media, filmcraft_project::MediaRef::File { path: p } if p == path)))
+        .find(|i| {
+            i.as_media().is_some_and(|m| {
+                matches!(&m.media, filmcraft_project::MediaRef::File { path: p }
+                    if s.media.follow(p).ok().map(|f| file(&f)).as_deref() == Some(path.as_str()))
+            })
+        })
         .map(|i| i.id)
 }
 
@@ -792,7 +809,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
             settings,
         ),
-        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?}"#, import),
+        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true}"#, import),
         CommandSpec {
             id: "mediaBrowser.openInSource",
             label: "Open In Source Monitor",
