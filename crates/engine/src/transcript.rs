@@ -159,17 +159,33 @@ fn speech_err(e: SpeechError) -> EngineError {
 }
 
 
+/// Snapshot of a clip's transcript and media source when an async transcription starts.
+#[derive(Clone)]
+pub struct ItemBaseline {
+    pub item: ItemId,
+    pub transcript: Option<Arc<Transcript>>,
+    pub source: Option<Arc<dyn filmcraft_media::MediaSource>>,
+}
+
 /// A background transcription job whose finished transcripts are applied on the main thread.
 #[derive(Clone)]
 pub struct PendingTranscript {
     pub job: u64,
     pub epoch: u64,
-    pub baseline: Vec<(ItemId, Option<Arc<Transcript>>)>,
+    pub baseline: Vec<ItemBaseline>,
     pub results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>>,
 }
 
 fn transcript_unchanged(current: Option<&Arc<Transcript>>, baseline: Option<&Arc<Transcript>>) -> bool {
     match (current, baseline) {
+        (Some(cur), Some(prev)) => Arc::ptr_eq(cur, prev),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn source_unchanged(current: Option<Arc<dyn filmcraft_media::MediaSource>>, baseline: Option<&Arc<dyn filmcraft_media::MediaSource>>) -> bool {
+    match (current.as_ref(), baseline) {
         (Some(cur), Some(prev)) => Arc::ptr_eq(cur, prev),
         (None, None) => true,
         _ => false,
@@ -202,8 +218,10 @@ pub fn poll(s: &mut Session) {
             let unchanged: Vec<(ItemId, Transcript)> = done
                 .into_iter()
                 .filter(|(id, _)| {
-                    let base = baseline.iter().find(|(b_id, _)| b_id == id).and_then(|(_, tr)| tr.as_ref());
-                    transcript_unchanged(s.project.transcripts.get(id), base)
+                    baseline.iter().find(|b| b.item == *id).is_some_and(|b| {
+                        transcript_unchanged(s.project.transcripts.get(id), b.transcript.as_ref())
+                            && source_unchanged(s.source(*id), b.source.as_ref())
+                    })
                 })
                 .collect();
             if unchanged.is_empty() {
@@ -232,14 +250,14 @@ pub fn poll(s: &mut Session) {
     }
 }
 
-fn source_audio(src: &dyn filmcraft_media::MediaSource, dur: Tick) -> Option<Vec<f32>> {
+fn source_audio(src: &dyn filmcraft_media::MediaSource, dur: Tick) -> std::result::Result<Option<Vec<f32>>, String> {
     if !src.info().has_audio() {
-        return None;
+        return Ok(None);
     }
     let sr = filmcraft_speech::SAMPLE_RATE;
     let len = dur.to_units_floor(sr as i64).max(0) as usize;
-    let buf = src.audio(0, len, sr).ok()?;
-    Some(filmcraft_speech::downmix(&buf.channels))
+    let buf = src.audio(0, len, sr).map_err(|e| format!("audio decode failed: {e}"))?;
+    Ok(Some(filmcraft_speech::downmix(&buf.channels)))
 }
 
 enum TranscriberSource {
@@ -276,7 +294,11 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
         let Some(ItemKind::Media(m)) = s.project.item(item).map(|it| &it.kind) else { continue };
         let Some(src) = s.source(item) else { continue };
         if src.info().has_audio() {
-            baseline.push((item, s.project.transcripts.get(&item).cloned()));
+            baseline.push(ItemBaseline {
+                item,
+                transcript: s.project.transcripts.get(&item).cloned(),
+                source: Some(src.clone()),
+            });
             work.push((item, m.duration(), src));
         }
     }
@@ -313,7 +335,14 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
                 if prog.cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let Some(audio) = source_audio(src.as_ref(), dur) else { continue };
+                let audio = match source_audio(src.as_ref(), dur) {
+                    Ok(Some(a)) => a,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                };
                 let base = (idx as u64) * 1000;
                 let prog_cb = &prog;
                 let r = t.transcribe(&audio, &opts, &mut |frac, msg| {
