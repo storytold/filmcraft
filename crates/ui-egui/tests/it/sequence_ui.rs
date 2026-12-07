@@ -363,8 +363,15 @@ fn custom_marker_properties_preserve_presets_and_commit_once() {
     assert!(!d.ids("markerColor.hex").is_empty());
     d.click("markerColor.hex");
     d.ok("ui.key", json!({"key":"Cmd+A"}));
+    // Half-typed digits are no colour: the editor says what the field wants under it, as production's did.
+    assert!(d.ids("markerColor.hexNote").is_empty(), "no note while the field holds a colour");
+    d.ok("ui.type", json!({"text":"#FF8"}));
+    d.frames(2);
+    assert!(!d.ids("markerColor.hexNote").is_empty(), "the note shows under half-typed digits");
+    d.ok("ui.key", json!({"key":"Cmd+A"}));
     d.ok("ui.type", json!({"text":"#FF80C0"}));
     d.frames(2);
+    assert!(d.ids("markerColor.hexNote").is_empty(), "the note goes once the digits are a colour");
     assert_eq!(d.app().session.project.to_json(), before, "color preview is only a draft");
     d.snapshot("marker-color-picker", "markerColor.");
     d.click("markerColor.add");
