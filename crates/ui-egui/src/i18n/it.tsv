@@ -164,7 +164,6 @@
 	Go to Previous Caption Segment	Vai al segmento di sottotitolo precedente
 	Go to Previous Marker	Vai al marcatore precedente
 	Go to Split	Vai al taglio
-	Graphics and Titles	Grafica e titoli
 	Graphics…	Grafica…
 	Green	Verde
 	Group	Raggruppa
@@ -3582,6 +3581,23 @@
 	Edit Project Notes	Modifica note di progetto
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	Note per questo progetto: cose da fare, istruzioni, numeri di fotogramma… Salvate con il progetto.
 	Use Effect Shutter Angle	Usa l'angolo otturatore dell'effetto
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Bilanciamento del bianco
+	White balance:	Bilanciamento del bianco:
+	As Shot	Come ripreso
+	Temperature:	Temperatura:
+	Tint:	Tinta:
+	As shot: {temperature} K, tint {tint}	Come ripreso: {temperature} K, tinta {tint}
+	Exposure:	Esposizione:
+	 stops	 stop
+	Highlights: clipped (highlight recovery is not available yet)	Luci: tagliate (il recupero delle luci non è ancora disponibile)
+	Decode Quality	Qualità di decodifica
+	Demosaic:	Demosaicizzazione:
+	High (gradient-corrected)	Alta (correzione del gradiente)
+	Fast (bilinear)	Veloce (bilineare)
+	Output color space: scene-linear Rec. 709	Spazio colore di uscita: Rec. 709 lineare della scena
+	Reset to As Shot	Ripristina Come ripreso
+
 	Appearance Settings…	Impostazioni di aspetto…
 	Add to favorites	Aggiungi ai preferiti
 	Remove from favorites	Rimuovi dai preferiti
@@ -3621,6 +3637,7 @@
 	Open a sequence to search its graphics	Apri una sequenza per cercare nelle sue grafiche
 	No text graphics in this sequence. Add text with the Type tool.	Nessuna grafica con testo in questa sequenza. Aggiungi testo con lo strumento Testo.
 	No matching text.	Nessun testo corrispondente.
+	Set Playhead	Imposta indicatore di riproduzione
 	Enter a positive duration within the supported speed range.	Inserisci una durata positiva nell’intervallo di velocità supportato.
 	Show Video Names	Mostra nomi video
 	Show Audio Names	Mostra nomi audio
@@ -3711,9 +3728,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bit 4:2:0) alla dimensione della sequenza, qualità costante CRF 16, AAC 320 kbps; un master a 10 bit
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bit 4:2:0, ogni fotogramma è un fotogramma chiave), CRF 12, AAC 320 kbps; un intermedio facile da montare
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (quantizzatore costante)
+	Quantizer (QP)	Quantizzatore (QP)
+	Multipass	Multipass
+	Spatial AQ	AQ spaziale
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Abilita controllo velocità hardware a due passaggi / multipassaggio
+	Enable spatial adaptive quantization	Abilita quantizzazione adattiva spaziale
+	Enable lookahead frame analysis	Abilita analisi fotogrammi con lookahead
 	List Color Grading Presets	Elenca predefiniti di gradazione colore
 	Apply Color Grading Preset	Applica predefinito di gradazione colore
 	Color Grading Preset Thumbnails	Miniature dei predefiniti di gradazione colore
 	Toggle Color Grading Section	Attiva/disattiva sezione di gradazione colore
 	Color Grading Section	Sezione di gradazione colore
 	Read Video Scopes	Leggi oscilloscopi video
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passaggio, target 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passaggio, target 35 Mbps, AAC 320 kbps

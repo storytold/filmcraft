@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-09 · **Change:** minor (G10: uncompressed / PackBits YCbCr TIFF stills apply their Orientation tag) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-05 · **Change:** minor (G4: start-up fallbacks and pull-request CI brought up to date) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -19,7 +19,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
 | G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
 | G3 | 10-bit and 4:2:2 camera media needs hardware | codec | yes | 30–50 h |
-| G4 | Crashes at start-up, and no test CI on pull requests | stability | yes | 40–80 h |
+| G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
 | G6 | No real-world media corpus or workflow acceptance tests | measurement | yes | 40–70 h |
 | G7 | No measured parity tool in CI | measurement | no | 10–20 h |
@@ -79,7 +79,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Estimate:** H.264 High 10 + High 4:2:2 (chroma geometry, deblocking, transforms) 15–25 h;
   HEVC Main 4:2:2 10 (RExt subset) 15–25 h. Doc: [codec-parity.md](codec-parity.md).
 
-## G4. Crashes at start-up, and no test CI on pull requests
+## G4. Crashes at start-up, and no macOS test CI on pull requests
 
 - **Have:** a graphics start-up fallback (#820): after two starts in a row that died within 15 s
   of launch without painting (a driver crash in wgpu instance / device creation; hangs, later
@@ -87,34 +87,46 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   (Windows) or the integrated GPU (Linux, #2553), then a software adapter (WARP, lavapipe,
   llvmpipe) with CPU compositing, and keeps the mode that works; a start-up error wgpu reports
   moves on in the same process, and a wgpu panic before the app exists saves the next mode and
-  starts FilmCraft again in it, once. A fallback mode shows a notice with Use Default Graphics;
-  `--graphics default|dx12|low-power|software` picks a mode by hand. An explicit `WGPU_BACKEND`
-  stays in charge. On Windows, a GPU that Vulkan lists through two
+  starts FilmCraft again in it, once. A saved fallback that no longer works goes back to the
+  default, and when every mode fails the message lists each one with its error (#4616, #2581). On
+  Windows, each mode is first tested in a child process with a time limit, so a driver that hangs
+  moves on instead of leaving FilmCraft with no window (#4617, #1061), and Intel Gen 9 to Gen 11
+  graphics draw through DirectX 12 by default (#2139, #512). A fallback mode shows a notice with
+  Use Default Graphics; `--graphics default|dx12|low-power|software` picks a mode by hand. An
+  explicit `WGPU_BACKEND` stays in charge. On Windows, a GPU that Vulkan lists through two
   installed versions of one driver (GPUs on different driver packages) draws with the newer one
-  instead of dying inside the stale one (`filmcraft_gpu::adapter`).
-- **Missing:** a launch that never fails, and CI that runs the gates.
-- **Evidence:** open issues: macOS 12 Monterey aborts on a missing VideoToolbox symbol (#468,
-  #661, #655), Intel UHD graphics (`igvk64.dll`, #512), Windows 11 does not run or fails after setup
-  (#380, #582, #413, #477), crash on new project + import (#439), "it just keeps crashing" (#687).
-  `.github/workflows/` holds release, packaging lint, FreeBSD and Windows ARM64 builds; **none runs
-  `cargo test` or `cargo xtask ci` on a pull request**, so 243 PRs merged since 10-05 were gated by
-  contributors' local runs (main needed "green again after the batch merges" on 10-10).
-- **Impact:** a user who cannot start the app gets zero value; regressions land unnoticed.
-- **Done when:** weak-linked or runtime-loaded OS symbols on old macOS, ~~a software / safe-mode
-  start when the GPU adapter fails~~ (done, #820), a PR workflow running `cargo xtask ci`
-  on macOS, Windows and Linux, and a crash-report triage pass. **40–80 h.**
+  instead of dying inside the stale one (`filmcraft_gpu::adapter`). On macOS, the one OS symbol
+  newer than macOS 11 that was linked directly (`kVTCompressionPropertyKey_ConstantBitRate`) is
+  looked up at run time (#673, #661). Pull-request CI: `cargo xtask ci` on Linux for every pull
+  request (`ci.yml`), clippy and the tests of the crates with Windows-only code on Windows for pull
+  requests that touch them (`ci-windows.yml`, #4649), and with the `full-ci` label the unsigned
+  Nightly built and checked on all three platforms (`nightly-build.yml`).
+- **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
+  the crates with Windows-only code.
+- **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582), Intel HD
+  graphics (#2205), crash on new project + import (#439), "it just keeps crashing" (#687); the
+  Windows start-up reports date from before the fallbacks above, and several are waiting on their
+  reporters to retry. The macOS 12 VideoToolbox crash (#468) is fixed in 0.6.0, awaiting the
+  reporter. macOS code (VideoToolbox in `crates/platform`, AppKit and Metal through winit and wgpu)
+  is tested only on contributors' machines, and only the Linux gate runs every test.
+- **Impact:** a user who cannot start the app gets zero value; macOS-only regressions land
+  unnoticed.
+- **Done when:** ~~weak-linked or runtime-loaded OS symbols on old macOS~~ (done, #673), ~~a
+  software / safe-mode start when the GPU adapter fails~~ (done, #820), a PR workflow running the
+  tests on macOS, Windows and Linux (Linux done; Windows for the crates with Windows-only code,
+  #4649), and a crash-report triage pass. **40–80 h.**
 
 ## G5. Hardware acceleration is partial
 
 - **Have:** hardware decode on macOS (VideoToolbox H.264 / HEVC), Windows (Media Foundation /
   D3D11: H.264, HEVC, VP9, AV1) and Linux (VA-API and NVDEC: H.264, HEVC); hardware encode
   VideoToolbox H.264 / HEVC 8-bit, NVENC H.264 (Windows, Linux) and HEVC incl. Main 10 HDR
-  (Windows); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
+  (Windows), and AV1 Main 8-bit / Main 10 HDR (Windows only); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
   GPU export rendering (#421).
 - **Missing:** zero-copy decoded frames into wgpu (every frame is read back to the CPU and
   re-uploaded); VideoToolbox Main 10 / HDR HEVC encode and B-frames; ProRes hardware decode /
   encode on Apple silicon; Intel Quick Sync and AMD AMF encoders (and their 4:2:2 decode);
-  VA-API VP9 / AV1 and VA-API encode; HEVC encode on Linux; AV1 hardware encode; ~48 of Premiere's
+  VA-API VP9 / AV1 and VA-API encode; HEVC encode on Linux; ~48 of Premiere's
   ~82 accelerated effects (keys, masks, Color Grading curves / wheels / HSL, distortions, transitions);
   external video I/O (DeckLink / AJA, Mercury Transmit), control surfaces (EUCON / Mackie);
   a CPU fallback adapter renders everything on the CPU (#632).
@@ -197,8 +209,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   transform, enhanced coupling and the extra channels of 7.1 dependent substreams (played as the
   5.1 core), WMV / ASF, DV / DVCPRO / DV100, MPEG-4 Part 2, camera RAW (R3D
   incl. R3D NE, ARRIRAW, Sony RAW / X-OCN, Canon RAW, BRAW, ProRes RAW; #345, #383), JPEG 2000 /
-  JPEG XS MXF, the rest of CinemaDNG (lossy / JPEG XL DNG, MXF-wrapped, opcode lists, Raw
-  settings; DNG frames and folders import since #1065); stills: PSD layers (Merged Layers, Individual Layers, layers as a sequence) and PSB / CMYK / Lab / indexed / 32-bit / ZIP-compressed documents, EXR beyond scan-line RLE / ZIP / PXR24 (PIZ, B44, DWA,
+  JPEG XS MXF, the rest of CinemaDNG (lossy / JPEG XL DNG, opcode lists, highlight
+  recovery; DNG frames, folders and CinemaDNG MXF import, with Source Settings, since
+  #1065); stills: PSD layers (Merged Layers, Individual Layers, layers as a sequence) and PSB / CMYK / Lab / indexed / 32-bit / ZIP-compressed documents, EXR beyond scan-line RLE / ZIP / PXR24 (PIZ, B44, DWA,
   tiled, multi-part, deep), HEIF / HEIC,
   AI / EPS, and the rarer DPX layout, run-length encoding (Targa and DPX stills and sequences import
   since #821, packed 10/12-bit and Y'CbCr DPX since #841, deeper than 8 bits kept at 8); transparent
@@ -237,14 +250,15 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 ## G13. Delivery formats
 
-- **Missing:** AV1 export (software or hardware), MPEG-2 / DVD / Blu-ray, DCP, JPEG 2000 MXF,
+- **Missing:** MPEG-2 / DVD / Blu-ray, DCP, JPEG 2000 MXF,
   AS-10 / AS-11, XDCAM HD MXF, P2, compressed (ZIP / PIZ / DWA) OpenEXR, interlaced encoding,
   smart render, HEVC software encoder (HEVC exists only where a hardware encoder does); MP3
   beyond CBR long blocks (block switching, VBR, Xing / LAME gapless tag, ID3 metadata).
 - **Have:** PNG, TIFF, BMP, JPEG, Targa and DPX (10-bit) image sequences (#779); OpenEXR
   sequences (half float, linear, uncompressed; #806); AAC Audio (audio-only `.m4a`, or ADTS
   `.aac`; #814); MP3 (`.mp3`, our own Layer III encoder, CBR 32-320 kbit/s, 16-48 kHz, mono /
-  joint stereo; #977); ProRes 4444 / 4444 XQ in the export UI (#342).
+  joint stereo; #977); ProRes 4444 / 4444 XQ in the export UI (#342); AV1 Main 8-bit and Main 10 HDR
+  hardware export through NVIDIA NVENC on Windows only.
   AS-10 / AS-11, XDCAM HD MXF, P2, PIZ / PXR24 / B44 / DWA OpenEXR compression, MP3 audio,
   interlaced encoding, smart render, HEVC software encoder (HEVC exists only where a hardware
   encoder does).
@@ -311,7 +325,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   CDEF and loop restoration in parallel 64-row bands, bit-exact (#847; 1080p GOP 1.16–1.30×,
   low delay 1.28×, 2160p 1.14× at 16 threads). VP9 software decode loop-filters a frame as a
   wavefront over superblock rows on the decoder's pool instead of on one thread, bit-identical,
-  1.2–1.5× faster with 16 threads (#980).
+  1.2–1.5× faster with 16 threads (#980). A source that decodes slower than real time (4K50 HEVC at
+  26–28 ms a picture) no longer freezes the Program monitor: playback keeps a three-frame queue
+  while one decoder cannot make the frame rate and shows the newest picture the source has, so it
+  drops frames instead and a click on the timeline is not stuck behind queued jobs (#2696).
 - **Estimate:** 30–60 h. Doc: [performance.md](performance.md).
 
 ## G17. Audio device and playback reliability
@@ -367,3 +384,5 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-24 | minor | G8: dragging the cut on a transition's timeline in Effect Controls moves the cut, and the transition moves with it (#577) |
 | 2026-10-26 | minor | G13: optional GIF binary transparency, threshold and frame-disposal regression coverage (#3396); estimates unchanged |
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
+| 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
+| 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |

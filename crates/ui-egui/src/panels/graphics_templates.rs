@@ -225,6 +225,10 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     for e in row {
                         let (r, resp) = ui.allocate_exact_size(card, Sense::click_and_drag());
                         let on = selected.as_deref() == Some(e.template.id.as_str());
+                        let name = crate::i18n::t(&e.template.name);
+                        if ui.is_rect_visible(r) {
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), on, name));
+                        }
                         ui.painter().rect_filled(
                             r,
                             4.0,
@@ -244,13 +248,14 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let k = (ir.width() / sz.x).min(ir.height() / sz.y);
                         let tr = Rect::from_center_size(ir.center(), sz * k);
                         ui.painter().image(tex.id(), tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        ui.painter().text(pos2(r.min.x + 6.0, ir.max.y + 6.0), Align2::LEFT_TOP, crate::i18n::t(&e.template.name), Tokens::ui(11.5), t.text);
+                        ui.painter().text(pos2(r.min.x + 6.0, ir.max.y + 6.0), Align2::LEFT_TOP, name, Tokens::ui(11.5), t.text);
                         let category = crate::i18n::t(&e.template.category);
                         let sub = if e.path.is_some() { tlf!("{category} · My Template", category) } else { category.to_string() };
                         ui.painter().text(pos2(r.min.x + 6.0, ir.max.y + 20.0), Align2::LEFT_TOP, sub, Tokens::ui(10.0), t.text_faint);
                         if on {
                             ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
                         }
+                        crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
                         elems.push((format!("gfxTemplates.item.{}", e.template.id), r, e.template.name.clone()));
                         let resp = resp.on_hover_text(crate::i18n::t(&e.template.description));
                         if resp.drag_started_by(egui::PointerButton::Primary) {
