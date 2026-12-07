@@ -1,11 +1,10 @@
 //! Video Scopes: Vectorscope YUV / HLS, Histogram, Parade (RGB / YUV / RGB-White) and Waveform
 //! (RGB / Luma / YC / YC no Chroma) of the Program frame, in a grid when several are shown.
 //!
-//! The maths is in `filmcraft-scopes` (count grids from the decimated frame); this module has them
-//! computed on the scope worker (`crate::scope_worker`, never in the UI pass, so open scopes do not
-//! stall playback), turns them into textures (cached per frame and settings) and draws the
-//! graticules, labels and the
-//! panel chrome: the footer (colour space, wrench, Clamp Signal, 8 Bit / Float / HDR) and the
+//! Live scopes consume the displayed GPU texture when available. For CPU-origin pictures the
+//! scope worker prepares a signal; software rendering also runs on the worker. This panel draws
+//! the resulting textures, graticules, labels, footer (colour space, wrench, Clamp Signal,
+//! 8 Bit / Float / HDR) and the
 //! settings menu (wrench or right-click: Presets, the scopes, Waveform / Parade Type, Colour
 //! Space, Brightness, Vectorscope Targets).
 //!
@@ -19,14 +18,15 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, TextureHandle, TextureOptions, pos2, vec2};
+use filmcraft_scopes::gpu::ScopeSettings;
 use filmcraft_scopes::{self as sc, Brightness, ColorSpace, ParadeType, Params, Scale, ScopeKind, Signal, Targets, WaveformType};
 
-use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
 use crate::icons::{self, Icon};
 use crate::panels::panel_state::{SCOPE_PRESETS, ScopesState};
 use crate::scope_worker::Done;
 use crate::theme::Tokens;
+use crate::{FilmcraftApp, ScopeInput};
 
 const GRATICULE: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
 const LABEL: Color32 = Color32::from_rgb(0xb0, 0xb0, 0xb0);
@@ -126,19 +126,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let st = app.ui.panels.scopes.clone();
     let area = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - FOOTER_H));
     ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-    let ctx = ui.ctx().clone();
     let frame = app.session.state.active_sequence.map(|_| app.session.sequence_rate().frame_at(app.session.playhead()));
-    // while playing, scopes come after the Program monitor's prefetch
-    let prio = if app.playback.playing { 40 } else { 2 };
-    let sf = frame.and_then(|f| frame_signal(app, &ctx, "program", f, &st, prio));
-    match &sf {
-        Some(sf) => draw(app, ui, area, &st.shown, sf, &st, "scopes"),
-        None => crate::dock::placeholder(ui, area, &t, if app.session.state.active_sequence.is_some() { "…" } else { tl!("(no sequence)") }),
+    let space = frame.and_then(|f| draw_live(app, ui, area, &st.shown, &st, f, false));
+    if space.is_none() {
+        crate::dock::placeholder(ui, area, &t, if frame.is_some() { "…" } else { tl!("(no sequence)") });
     }
     // right-click anywhere on the scopes: the settings menu
     let resp = ui.interact(area, egui::Id::unique("scopes-area"), Sense::click());
     egui::Popup::context_menu(&resp).show(|ui| settings_menu(app, ui));
-    footer(app, ui, Rect::from_min_max(pos2(rect.min.x, area.max.y), rect.max), sf.as_ref().map(|s| s.space));
+    footer(app, ui, Rect::from_min_max(pos2(rect.min.x, area.max.y), rect.max), space);
 }
 
 fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, space: Option<ColorSpace>) {
@@ -323,33 +319,100 @@ pub fn layout(area: Rect, n: usize) -> Vec<Rect> {
     (0..n).map(|i| Rect::from_min_size(area.min + vec2((i % best) as f32 * cw, (i / best) as f32 * ch), vec2(cw, ch)).shrink(2.0)).collect()
 }
 
-/// Draw `shown` scopes of a frame into `area` (black background expected).
+/// Draw a resident monitor picture directly when the displayed frame and scope colour space
+/// match. A rejected GPU input falls through to the scope worker in the same UI pass.
+pub fn draw_live(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    area: Rect,
+    shown: &[ScopeKind],
+    st: &ScopesState,
+    frame: i64,
+    reference: bool,
+) -> Option<ColorSpace> {
+    let hdr = app.session.active_sequence()?.settings.color.working.is_hdr();
+    let space = st.color_space.resolve(hdr);
+    let prefix = if reference { "reference.scopes" } else { "scopes" };
+    if !(hdr && space == ColorSpace::Rec2100)
+        && app.supports_gpu_scopes()
+        && let Some((key, view, size)) = app.scope_preview_source(frame, reference)
+        && draw_grid(app, ui, area, shown, st, prefix, PlotSource::Preview { key, view: &view, size, space })
+    {
+        return Some(space);
+    }
+    let slot = if reference { "reference" } else { "program" };
+    let priority = if reference {
+        3
+    } else if app.playback.playing {
+        40
+    } else {
+        2
+    };
+    let sf = frame_signal(app, ui.ctx(), slot, frame, st, priority)?;
+    draw(app, ui, area, shown, &sf, st, prefix);
+    Some(sf.space)
+}
+
+/// Draw scopes for a prepared signal, including working-space HDR values.
 pub fn draw(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, shown: &[ScopeKind], sf: &ScopeFrame, st: &ScopesState, prefix: &str) {
-    let cells = layout(area, shown.len());
-    if shown.len() > 1 {
-        for c in &cells {
-            ui.painter().rect_stroke(c.expand(1.0), 0.0, Stroke::new(1.0, Color32::from_gray(24)), egui::StrokeKind::Outside);
+    draw_grid(app, ui, area, shown, st, prefix, PlotSource::Signal(sf));
+}
+
+enum PlotSource<'a> {
+    Signal(&'a ScopeFrame),
+    Preview { key: FrameKey, view: &'a eframe::wgpu::TextureView, size: (u32, u32), space: ColorSpace },
+}
+
+struct ScopePlot {
+    kind: ScopeKind,
+    params: Params,
+    space: ColorSpace,
+    nits: bool,
+    texture: Option<egui::TextureId>,
+}
+
+fn draw_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, shown: &[ScopeKind], st: &ScopesState, prefix: &str, source: PlotSource<'_>) -> bool {
+    let (source_key, space, pq) = match &source {
+        PlotSource::Signal(sf) => (hash_of(("signal", sf.key)), sf.space, sf.pq),
+        PlotSource::Preview { key, space, .. } => (hash_of(("preview", key)), *space, false),
+    };
+    let settings_hash = settings_key(st);
+    let mut plots = Vec::with_capacity(shown.len());
+    for (&kind, cell) in shown.iter().zip(layout(area, shown.len())) {
+        let rows = ((cell.height() - 20.0) * ui.ctx().pixels_per_point()).clamp(64.0, 256.0) as usize;
+        let params = Params { matrix: space.matrix(), clamp: st.clamp, rows, ..Params::default() };
+        let settings = ScopeSettings {
+            kind,
+            waveform: st.waveform_type,
+            parade: st.parade_type,
+            params,
+            gain: st.brightness.gain(),
+            sdr_to_pq: st.scale == Scale::Hdr && !pq,
+        };
+        let slot = format!("{prefix}-{}", kind.name());
+        let key = hash_of((source_key, settings_hash, kind, rows));
+        let input = match &source {
+            PlotSource::Signal(sf) => ScopeInput::Signal(&sf.signal),
+            PlotSource::Preview { view, size, .. } => ScopeInput::Preview(view, *size),
+        };
+        let texture = match app.gpu_scope_texture(&slot, key, source_key, input, settings) {
+            Some(id) => Some(id),
+            None => {
+                let PlotSource::Signal(sf) = &source else { return false };
+                let signal = sf.signal.clone();
+                cached_texture(app, ui.ctx(), slot, key, move || software_image(&signal, settings)).map(|tex| tex.id())
+            }
+        };
+        plots.push((cell, ScopePlot { kind, params, space, nits: pq || st.scale == Scale::Hdr, texture }));
+    }
+    for (cell, plot) in plots {
+        if shown.len() > 1 {
+            ui.painter().rect_stroke(cell.expand(1.0), 0.0, Stroke::new(1.0, Color32::from_gray(24)), egui::StrokeKind::Outside);
         }
+        draw_one(app, ui, cell, st, prefix, &plot);
+        app.auto.add(&format!("{prefix}.view.{}", plot.kind.name()), cell, plot.kind.label());
     }
-    for (k, cell) in shown.iter().zip(cells) {
-        draw_one(app, ui, cell, *k, sf, st, prefix);
-        app.auto.add(&format!("{prefix}.view.{}", k.name()), cell, k.label());
-    }
-}
-
-/// Scope parameters; `rows` = the plot's height in pixels (64–256), so levels are not resampled.
-fn params(st: &ScopesState, sf: &ScopeFrame, rows: usize) -> Params {
-    Params { matrix: sf.space.matrix(), clamp: st.clamp, rows, ..Params::default() }
-}
-
-/// Levels on a cd/m² axis: HDR frames, or the HDR scale.
-fn nits_axis(st: &ScopesState, sf: &ScopeFrame) -> bool {
-    sf.pq || st.scale == Scale::Hdr
-}
-
-/// The frame's signal on the axis the scale asks for (SDR frames on the HDR scale go to PQ).
-fn plotted(st: &ScopesState, sf: &ScopeFrame) -> Arc<Signal> {
-    if st.scale == Scale::Hdr && !sf.pq { Arc::new(sf.signal.map(|c| c.map(sc::sdr_to_pq))) } else { sf.signal.clone() }
+    true
 }
 
 /// A scope image the worker made: width, height, premultiplied RGBA.
@@ -406,34 +469,41 @@ fn trace_color(name: &str, wt: Option<WaveformType>) -> [f32; 3] {
     }
 }
 
-fn draw_one(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Rect, k: ScopeKind, sf: &ScopeFrame, st: &ScopesState, prefix: &str) {
-    let ctx = ui.ctx().clone();
-    let rows = ((cell.height() - 20.0) * ctx.pixels_per_point()).clamp(64.0, 256.0) as usize;
-    let key = hash_of((sf.key, settings_key(st), k, rows));
-    let slot = format!("{prefix}-{}", k.name());
-    let gain = st.brightness.gain();
-    let p = params(st, sf, rows);
+fn software_image(signal: &Signal, settings: ScopeSettings) -> ImageOut {
+    let ScopeSettings { kind, waveform, parade, params, gain, sdr_to_pq } = settings;
+    let mapped;
+    let levels = if sdr_to_pq && matches!(kind, ScopeKind::Waveform | ScopeKind::Parade | ScopeKind::Histogram) {
+        mapped = signal.map(|c| c.map(sc::sdr_to_pq));
+        &mapped
+    } else {
+        signal
+    };
+    match kind {
+        ScopeKind::Waveform => {
+            let w = sc::waveform(levels, waveform, &params);
+            let layers: Vec<_> = w.traces.iter().map(|g| (g, trace_color(g.name, Some(waveform)))).collect();
+            sc::paint::grids(&layers, sc::paint::waveform_reference(w.per_column), gain)
+        }
+        ScopeKind::Parade => parade_image(&sc::parade(levels, parade, &params), gain),
+        ScopeKind::Histogram => histogram_image(&sc::histogram(levels, &params), gain),
+        ScopeKind::VectorscopeYuv | ScopeKind::VectorscopeHls => {
+            let v = if kind == ScopeKind::VectorscopeHls { sc::vectorscope_hls(signal, &params) } else { sc::vectorscope_yuv(signal, &params) };
+            sc::paint::vectorscope(&v, WHITE, gain, true)
+        }
+    }
+}
+
+fn draw_one(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Rect, st: &ScopesState, prefix: &str, scope: &ScopePlot) {
+    let k = scope.kind;
     match k {
         ScopeKind::Waveform | ScopeKind::Parade => {
             let plot = Rect::from_min_max(cell.min + vec2(34.0, 10.0), cell.max - vec2(34.0, 10.0));
             if plot.width() < 8.0 || plot.height() < 8.0 {
                 return;
             }
-            let (st2, sf2) = (st.clone(), sf.clone());
-            let tex = cached_texture(app, &ctx, slot, key, move || {
-                let sig = plotted(&st2, &sf2);
-                if k == ScopeKind::Waveform {
-                    let w = sc::waveform(&sig, st2.waveform_type, &p);
-                    let layers: Vec<(&sc::Grid, [f32; 3])> = w.traces.iter().map(|g| (g, trace_color(g.name, Some(st2.waveform_type)))).collect();
-                    sc::paint::grids(&layers, sc::paint::waveform_reference(w.per_column), gain)
-                } else {
-                    let w = sc::parade(&sig, st2.parade_type, &p);
-                    parade_image(&w, gain)
-                }
-            });
-            level_graticule(ui, plot, st, sf, p.range());
-            if let Some(tex) = tex {
-                ui.painter().image(tex.id(), plot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            level_graticule(ui, plot, st, scope.nits, scope.params.range());
+            if let Some(tex) = scope.texture {
+                ui.painter().image(tex, plot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             if k == ScopeKind::Parade {
                 let n = match st.parade_type {
@@ -450,7 +520,7 @@ fn draw_one(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Rect, k: ScopeKind,
                 _ => tlf!("Waveform ({kind})", kind = crate::i18n::t(st.waveform_type.label())),
             };
             ui.painter().text(plot.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, title, Tokens::ui(9.0), Color32::from_gray(110));
-            if nits_axis(st, sf) {
+            if scope.nits {
                 app.auto.add(&format!("{prefix}.hdrWaveform"), plot, "HDR levels (cd/m²)");
             }
         }
@@ -459,14 +529,12 @@ fn draw_one(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Rect, k: ScopeKind,
             if plot.width() < 8.0 || plot.height() < 8.0 {
                 return;
             }
-            let (st2, sf2) = (st.clone(), sf.clone());
-            let tex = cached_texture(app, &ctx, slot, key, move || histogram_image(&sc::histogram(&plotted(&st2, &sf2), &p), gain));
-            level_graticule(ui, plot, st, sf, (0.0, 1.0));
-            if let Some(tex) = tex {
-                ui.painter().image(tex.id(), plot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            level_graticule(ui, plot, st, scope.nits, (0.0, 1.0));
+            if let Some(tex) = scope.texture {
+                ui.painter().image(tex, plot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             ui.painter().text(plot.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, tl!("Histogram"), Tokens::ui(9.0), Color32::from_gray(110));
-            if nits_axis(st, sf) {
+            if scope.nits {
                 app.auto.add(&format!("{prefix}.hdrWaveform"), plot, "HDR levels (cd/m²)");
             }
         }
@@ -474,14 +542,9 @@ fn draw_one(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Rect, k: ScopeKind,
             let side = (cell.width().min(cell.height()) - 16.0).max(8.0);
             let sq = Rect::from_center_size(cell.center(), vec2(side, side));
             let hls = k == ScopeKind::VectorscopeHls;
-            let signal = sf.signal.clone();
-            let tex = cached_texture(app, &ctx, slot, key, move || {
-                let v = if hls { sc::vectorscope_hls(&signal, &p) } else { sc::vectorscope_yuv(&signal, &p) };
-                sc::paint::vectorscope(&v, WHITE, gain, true)
-            });
-            vector_graticule(ui, sq, sf.space, st.targets, hls);
-            if let Some(tex) = tex {
-                ui.painter().image(tex.id(), sq, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            vector_graticule(ui, sq, scope.space, st.targets, hls);
+            if let Some(tex) = scope.texture {
+                ui.painter().image(tex, sq, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             ui.painter().text(cell.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, k.label(), Tokens::ui(9.0), Color32::from_gray(110));
         }
@@ -530,11 +593,11 @@ fn histogram_image(h: &sc::Histogram, gain: f32) -> (usize, usize, Vec<u8>) {
 }
 
 /// Horizontal graticule and labels of a levels scope (`range` = the value range of the plot).
-fn level_graticule(ui: &egui::Ui, plot: Rect, st: &ScopesState, sf: &ScopeFrame, (lo, hi): (f32, f32)) {
+fn level_graticule(ui: &egui::Ui, plot: Rect, st: &ScopesState, nits: bool, (lo, hi): (f32, f32)) {
     let painter = ui.painter();
     let y_of = |v: f32| plot.max.y - (v - lo) / (hi - lo) * plot.height();
     let font = Tokens::ui(10.0);
-    if nits_axis(st, sf) {
+    if nits {
         for (nits, label) in [(0.0, "0"), (10.0, "10"), (100.0, "100"), (203.0, "203"), (1000.0, "1000"), (4000.0, "4000"), (10_000.0, "10000")] {
             let y = y_of(sc::nits_to_pq(nits));
             let col = if nits == 203.0 { Color32::from_rgba_unmultiplied(255, 200, 80, 90) } else { GRATICULE };
@@ -601,3 +664,7 @@ fn vector_graticule(ui: &egui::Ui, sq: Rect, space: ColorSpace, targets: Targets
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scopes_gpu_tests.rs"]
+mod gpu_tests;

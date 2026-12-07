@@ -3426,6 +3426,7 @@ dependencies = [
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-render",
+ "filmcraft-scopes",
  "filmcraft-time",
  "image",
  "log",
@@ -3571,9 +3572,11 @@ dependencies = [
 name = "filmcraft-scopes"
 version = "0.21.1"
 dependencies = [
+ "bytemuck",
  "filmcraft-color",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]

@@ -127,7 +127,7 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
     };
     let exact = on_screen == Some(key);
     if which == Which::Program {
-        app.program_shown = on_screen;
+        app.program_shown = on_screen.filter(|_| shown.is_some());
     }
     if !playing && !exact {
         app.monitor_inexact = true;
