@@ -86,6 +86,53 @@ fn project_driver() -> Driver {
     d
 }
 
+#[test]
+fn clearing_used_project_item_confirms_and_cancel_keeps_it() {
+    let mut d = project_driver();
+    let (item, clips_before) = {
+        let seq = d.app().session.project.sequences().next().unwrap().as_sequence().unwrap();
+        let item = seq.video_tracks[0].items[0].item.0;
+        (item, seq.video_tracks[0].items.len())
+    };
+    d.exec("project.select", json!({"items": [item]}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"), "deleting a used item asks first");
+    assert!(d.app().ui.project_panel.dialog.is_some());
+    d.click("projectDelete.cancel");
+    assert!(d.app().session.project.item(ItemId(item)).is_some(), "cancel leaves the item");
+    assert_eq!(d.app().session.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items.len(), clips_before);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(item)).is_none());
+    assert!(
+        d.app().session.project.sequences().all(|seq| seq.as_sequence().unwrap().all_tracks().all(|track| track.items.iter().all(|clip| clip.item.0 != item)))
+    );
+}
+
+#[test]
+fn clearing_a_bin_with_used_items_deletes_the_bin_after_confirmation() {
+    let mut d = project_driver();
+    let (item, bin) = {
+        let item = d.app().session.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items[0].item.0;
+        let bin = d.app().session.execute("file.newBin", json!({"name": "Used media"})).unwrap()["bin"].as_u64().unwrap();
+        d.app().session.execute("project.moveToBin", json!({"items": [item], "bin": bin})).unwrap();
+        (item, bin)
+    };
+    d.app().ui.project_panel.selected_bin = Some(bin);
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.root.find_bin(filmcraft_project::BinId(bin)).is_none());
+    assert!(d.app().session.project.item(ItemId(item)).is_none());
+    assert!(
+        d.app().session.project.sequences().all(|seq| seq.as_sequence().unwrap().all_tracks().all(|track| track.items.iter().all(|clip| clip.item.0 != item)))
+    );
+}
+
 /// Double-click a bin (synthetic input runs one event per frame, too slow for a double-click, so
 /// this sends what the double-click does: open as Settings ▸ General ▸ Bins says).
 fn double_click_bin(d: &mut Driver, bin: u64, alt: bool) {
@@ -763,6 +810,8 @@ fn clear_and_automate_buttons_need_a_selection() {
     d.app().session.state.active_sequence = seq;
     d.frames(2);
     d.click("project.button.project.delete");
+    // the demo timeline uses this item, so Clear asks before taking its clips too
+    d.click("projectDelete.confirm");
     assert!(d.app().session.project.item(item).is_none(), "Clear removes the selected item");
 }
 

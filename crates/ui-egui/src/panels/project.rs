@@ -77,6 +77,8 @@ pub enum ProjectDialog {
     FreeformOptions { options: filmcraft_engine::project_panel::FreeformOptions },
     /// Freeform ▸ Save Arrangement…, with the canvas width (unscaled) its unplaced cards wrap at.
     SaveArrangement { name: String, bin: Option<u64>, width: Option<f64> },
+    /// Confirm deleting project items that are currently used by sequence clips.
+    DeleteInUse { params: serde_json::Value, clips: usize, sequences: usize },
 }
 
 /// Frontend state of the Project panel (`UiState::project_panel`).

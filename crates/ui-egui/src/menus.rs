@@ -197,6 +197,24 @@ pub fn panel_command_id(p: PanelKind) -> String {
     format!("window.panel.{}", p.id())
 }
 
+fn ask_delete_confirmation(app: &mut FilmcraftApp, params: &Value) -> Result<bool, String> {
+    let plan = app.session.execute("project.deletePlan", params.clone()).map_err(|e| e.to_string())?;
+    let clips = plan["clips"].as_u64().unwrap_or(0) as usize;
+    if clips == 0 {
+        return Ok(false);
+    }
+    let mut items = plan["items"].as_array().cloned().unwrap_or_default();
+    items.extend(plan["bins"].as_array().cloned().unwrap_or_default());
+    items.sort_by_key(Value::as_u64);
+    items.dedup();
+    app.ui.project_panel.dialog = Some(crate::panels::project::ProjectDialog::DeleteInUse {
+        params: json!({"items": items, "clips": "delete"}),
+        clips,
+        sequences: plan["sequences"].as_u64().unwrap_or(0) as usize,
+    });
+    Ok(true)
+}
+
 /// Explicit monitor parameters override keyboard focus.
 pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     match params.get("monitor").and_then(Value::as_str) {
@@ -357,6 +375,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     // can neither see nor close a dialog, so the engine command runs with what was given, and
     // Sequence Settings… answers the settings it would have shown.
     let menu = !app.engine_call;
+    if menu && id == "project.delete" && ask_delete_confirmation(app, &params)? {
+        return Ok(json!({"dialog": "projectDelete"}));
+    }
     if !menu && id == "sequence.settings" && (params.is_null() || params.as_object().is_some_and(|m| m.is_empty())) {
         filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
         let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
