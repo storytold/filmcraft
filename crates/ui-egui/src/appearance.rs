@@ -219,6 +219,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(ValueMark::Fill);
     // FilmCraft's panels, windows and wells take the theme's colours: egui's own style follows the theme.
     env.values.set(craft::ui::runtime::egui::style::EguiStyle::Theme);
+    // Production's Project panel set its header rows tight under the tabs and its footer against the list.
+    env.values.set(craft::browse::ui::MediaBinChrome::Tight);
+    // Production's History greyed the steps Redo would bring back in its weak ink, far below the done steps.
+    env.values.set(craft::ui::patterns::panels::RedoStepInk::Disabled);
     // Production's section headers were one wide button a control high: the whole row took the hover fill.
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
@@ -239,6 +243,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::DisabledSolidLook::Neutral);
     // Production's voice-over card said its phase words ('● Recording', 'Post-roll') at 20 px, the 14 px title at 143%.
     env.values.set(craft::ui::display::StatusCardTitleSize::new(143));
+    // Production's Progress panel ended a running job's bar with a cross a tool glyph wide, in the icon ink.
+    env.values.set(craft::timeline::ui::JobCancelGlyph::Large);
     // Production's job status read 'Exporting… 40%' before its bar, then the cancel cross.
     env.values.set(craft::ui::bars::StatusProgressLayout::Caption);
     // Production's menus set a row's shortcut at its label's size, as a native menu does.
