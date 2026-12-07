@@ -7,18 +7,46 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 
 ## 1. MCP server
 
-`filmcraft-cli mcp` serves MCP on stdio. It has two modes:
+`filmcraft-cli mcp` serves MCP on stdio. It has these modes:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Headless | `filmcraft-cli mcp --demo` or `--project p.fcproj` (neither = empty project) | an in-process engine session, no window |
-| Bridge | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886` |
+| Live | `filmcraft-cli mcp` (with the suite's `AI-MCP` flag) | the open FilmCraft window while ArtCraft Launcher › Settings › AI agents lets agents use FilmCraft; otherwise a session without a window |
+| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` (or plain `mcp` without the `AI-MCP` flag) | an in-process engine session, no window |
+| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; prints a deprecation line and goes away in the next release |
 
-Headless mode also takes `--data-dir DIR` (user presets). Any other option is rejected (exit 2):
-there are no folder-confinement flags such as `--automation-read-root`, so the server can read
-and write wherever the user can.
+`--data-dir DIR` names the data folder (user presets; in live mode also where the app publishes its
+connection and keeps Settings). Any other option is rejected (exit 2): there are no folder-confinement
+flags such as `--automation-read-root` yet, so the server can read and write wherever the user can.
 
-**Claude Code.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
+### Agents in the open window
+
+Adding FilmCraft to an MCP client is the ArtCraft Launcher's job: its Settings › AI agents ›
+*Let AI agents use Craft apps* writes one `ArtCraft` entry for every installed Craft app into the MCP
+clients it supports. FilmCraft writes no client configuration itself.
+
+- While the switch names FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
+  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder
+  (`agent-token`), and publishes the port, its process id and the token file in
+  `agent-connection.json` beside it. When the switch turns off, the server stops and the file goes,
+  without a restart. `filmcraft --control` manages its own server for the whole run instead.
+- `filmcraft-cli mcp` reads that file on every tool call, so the app may start, quit or change port
+  while the MCP client stays connected. It signs in with the challenge handshake: the app first
+  proves it holds the token, and the token never crosses the wire.
+- While agents may use FilmCraft but it is closed, Settings › AI Integrations › When FilmCraft Is
+  Closed decides (`--when-closed launch|headless|error` overrides it): open FilmCraft and wait for it,
+  work without a window, or answer with an error that says to open it. A session that went headless
+  stays headless, so the project doesn't move under the agent.
+- `agent_folders` tells the agent where to put files for FilmCraft and where it saves:
+  Settings › AI Integrations' folders, else `Documents/ArtCraft/Agents/FilmCraft`. FilmCraft does not
+  hold agents to them yet (`"confined": false`); the folder lock is
+  [#4289](https://github.com/storytold/filmcraft/pull/4289).
+- Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
+  `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
+  puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't
+  widen its own folders.
+
+**Developing FilmCraft.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
 `filmcraft-headless` = demo). Both point at `target/release/filmcraft-cli`, so build it first:
 
 ```sh

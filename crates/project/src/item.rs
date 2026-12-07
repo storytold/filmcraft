@@ -5,6 +5,9 @@ use super::sequence::{Sequence, SplitMarks, checked_par};
 use super::track::{AudioChannels, Marker};
 use super::{BTreeMap, BinId, Deserialize, FrameRate, Generator, ItemId, MediaInfo, Serialize, TICKS_PER_SECOND, Tick, TimeRange};
 
+/// Project panel Freeform stack anchor, stored as a decimal item id in item metadata.
+pub const FREEFORM_STACK: &str = "Freeform Stack";
+
 /// Where an item's pixels/samples come from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MediaRef {

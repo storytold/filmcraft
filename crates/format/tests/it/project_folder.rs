@@ -3,12 +3,15 @@ mod converter;
 
 use converter::{
     ROOT, pack, records_from,
+    recovery::{history, rescue, restore_copy},
     revisions::{checkout, save, save_with},
     unpack,
 };
 use filmcraft_format::{SCHEMA_VERSION, atomic_write_new};
+use filmcraft_project::{ItemId, ItemKind, ProjectItem, Sequence};
 use serde_json::Value;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::{fs, io, path::Path};
 use tempfile::tempdir;
 
@@ -443,4 +446,190 @@ fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
             assert_eq!(serde_json::from_slice::<Value>(&fs::read(retried).unwrap()).unwrap(), moved);
         }
     }
+}
+
+/// `kind` with its own ids renumbered from 1, so two copies of one cut compare equal.
+fn canonical(mut kind: ItemKind) -> ItemKind {
+    let mut next = 0;
+    kind.reassign_ids(&mut || {
+        next += 1;
+        next
+    });
+    kind
+}
+
+/// The ids a sequence owns: tracks, clips, captions, transitions and markers.
+fn owned_ids(q: &Sequence) -> BTreeSet<u64> {
+    let mut ids: BTreeSet<u64> = q.markers.iter().map(|m| m.id.0).collect();
+    for track in q.all_tracks().chain(&q.submix_tracks) {
+        ids.insert(track.id.0);
+        ids.extend(track.items.iter().flat_map(|clip| std::iter::once(clip.id.0).chain(clip.markers.iter().map(|m| m.id.0))));
+        ids.extend(track.transitions.iter().map(|t| t.id.0));
+    }
+    for track in &q.caption_tracks {
+        ids.insert(track.id.0);
+        ids.extend(track.captions.iter().map(|c| c.id.0));
+    }
+    ids
+}
+
+#[test]
+fn historical_cut_restores_as_a_new_sequence_and_keeps_todays_edits() {
+    let tmp = tempdir().unwrap();
+    let folder = tmp.path().join("project");
+    let input = tmp.path().join("input");
+    let mut past = current();
+    let mut other_reel = past["project"]["items"]["21"].clone();
+    other_reel["id"] = json!(75);
+    other_reel["created"] = json!(75);
+    other_reel["name"] = json!("Reel 4");
+    past["project"]["items"]["75"] = other_reel;
+    past["project"]["root"]["children"].as_array_mut().unwrap().push(json!({"Item": 75}));
+    write_doc(&input, &past);
+    pack(&input, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("base")).unwrap();
+    let mut edited = past.clone();
+    edited["project"]["items"]["73"]["name"] = json!("Revised cut");
+    let clip = &mut edited["project"]["items"]["73"]["kind"]["Sequence"]["video_tracks"][0]["items"][0];
+    clip["duration"] = json!(clip["duration"].as_i64().unwrap() / 2);
+    edited["project"]["items"]["75"]["name"] = json!("Reel 4 with today's sound edits");
+    let other_clip = &mut edited["project"]["items"]["75"]["kind"]["Sequence"]["audio_tracks"][0]["items"][0];
+    other_clip["duration"] = json!(other_clip["duration"].as_i64().unwrap() / 3);
+    write_doc(&input, &edited);
+    let current_revision = save(&folder, &base, &input).unwrap();
+    let (id, restored) = restore_copy(&folder, &current_revision, &base, 73).unwrap();
+    assert!(edited["project"]["items"].get(id.to_string()).is_none());
+    let mut revisions = Vec::new();
+    history(&folder, |n, hash| {
+        revisions.push((n, hash.to_owned()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(revisions, [(2, restored.clone()), (1, current_revision.clone()), (0, base.clone())]);
+    let out = tmp.path().join("result");
+    unpack(&folder, &out).unwrap();
+    let result_bytes = fs::read(out).unwrap();
+    let reopened = filmcraft_format::decode(&result_bytes).unwrap();
+    assert_eq!(reopened.schema_version, SCHEMA_VERSION);
+    assert!(reopened.project.sequence(ItemId(id)).is_some());
+    let result: Value = serde_json::from_slice(&result_bytes).unwrap();
+    // The copy is the historical cut under its own ids: commands find clips by id, so an id it
+    // shared with another sequence would let an edit meant for one cut act on the other.
+    let copy = reopened.project.item(ItemId(id)).unwrap();
+    let historical: ProjectItem = serde_json::from_value(past["project"]["items"]["73"].clone()).unwrap();
+    assert_eq!(canonical(copy.kind.clone()), canonical(historical.kind));
+    let copy_ids = owned_ids(copy.as_sequence().unwrap());
+    assert!(!copy_ids.is_empty());
+    for other in reopened.project.sequences().filter(|item| item.id.0 != id) {
+        assert!(copy_ids.is_disjoint(&owned_ids(other.as_sequence().unwrap())), "shares ids with {}", other.name);
+    }
+    assert!(result["project"]["next_id"].as_u64().unwrap() > reopened.project.max_id());
+    // Everything else is today's project.
+    let mut expected = edited;
+    expected["project"]["items"][id.to_string()] = result["project"]["items"][id.to_string()].clone();
+    let nested = expected["project"]["root"]["children"][0]["Bin"]["children"].as_array_mut().unwrap().iter_mut().find_map(|v| v.get_mut("Bin")).unwrap();
+    nested["children"].as_array_mut().unwrap().push(json!({"Item":id}));
+    expected["project"]["next_id"] = result["project"]["next_id"].clone();
+    assert_eq!(result, expected);
+    assert!(restore_copy(&folder, &current_revision, &base, 73).unwrap_err().to_string().contains("stale"));
+    assert!(restore_copy(&folder, &restored, &base, 5).is_err());
+    fs::write(folder.join(&base), b"damaged").unwrap();
+    assert!(restore_copy(&folder, &restored, &base, 73).unwrap_err().to_string().contains("damaged archived manifest"));
+    assert_eq!(checkout(&folder, &tmp.path().join("after")).unwrap(), restored);
+}
+
+#[test]
+fn rescue_recovers_nested_sources_despite_unrelated_damage_but_refuses_missing_required_items() {
+    let tmp = tempdir().unwrap();
+    let folder = tmp.path().join("project");
+    let input = tmp.path().join("input");
+    let mut doc = current();
+    doc["project"]["items"]["5"]["kind"]["Media"]["interpret"]["raw"] = json!({"exposure": -0.75});
+    write_doc(&input, &doc);
+    pack(&input, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("base")).unwrap();
+    let mut edited = doc.clone();
+    edited["project"]["items"]["5"]["kind"]["Media"]["interpret"]["raw"]["exposure"] = json!(1.0);
+    write_doc(&input, &edited);
+    let next = save(&folder, &base, &input).unwrap();
+    let live_root = fs::read(folder.join(ROOT)).unwrap();
+    assert!(restore_copy(&folder, &next, &base, 73).unwrap_err().to_string().contains("dependency item 5"));
+    assert_eq!(fs::read(folder.join(ROOT)).unwrap(), live_root);
+    let manifest: Value = serde_json::from_slice(&fs::read(folder.join(&base)).unwrap()).unwrap();
+    let path_for = |group: &str, id: u64| folder.join(manifest[group].as_array().unwrap().iter().find(|row| row[0] == id).unwrap()[1].as_str().unwrap());
+    fs::remove_file(path_for("items", 74)).unwrap();
+    fs::remove_file(path_for("bins", 88)).unwrap();
+    assert!(unpack(&folder, &tmp.path().join("all")).is_err());
+    let out = tmp.path().join("rescue.fcproj");
+    rescue(&folder, &base, 73, &out).unwrap();
+    let bytes = fs::read(&out).unwrap();
+    let loaded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+    assert_eq!(loaded.project.items.keys().map(|id| id.0).collect::<Vec<_>>(), [5, 21, 73]);
+    assert_eq!(loaded.view.unwrap().active_sequence, Some(filmcraft_project::ItemId(73)));
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    for id in ["5", "21", "73"] {
+        assert_eq!(saved["project"]["items"][id], doc["project"]["items"][id]);
+    }
+    assert_eq!(fs::read(folder.join(ROOT)).unwrap(), live_root);
+    assert!(rescue(&folder, &base, 73, &out).is_err());
+    fs::write(path_for("items", 5), b"damaged").unwrap();
+    let refused = tmp.path().join("refused");
+    assert!(rescue(&folder, &base, 73, &refused).unwrap_err().to_string().contains("item 5"));
+    assert!(!refused.exists());
+    assert_eq!(fs::read(out).unwrap(), bytes);
+}
+
+#[test]
+fn a_deleted_sequence_recovers_into_the_root_and_corrupt_history_cannot_be_used() {
+    let tmp = tempdir().unwrap();
+    let folder = tmp.path().join("project");
+    let input = tmp.path().join("input");
+    let mut doc = current();
+    write_doc(&input, &doc);
+    pack(&input, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("base")).unwrap();
+    doc["project"]["items"].as_object_mut().unwrap().remove("73");
+    let bins = doc["project"]["root"]["children"][0]["Bin"]["children"].as_array_mut().unwrap();
+    bins.retain(|entry| entry.get("Bin").is_none());
+    write_doc(&input, &doc);
+    let deleted = save(&folder, &base, &input).unwrap();
+    let (id, next) = restore_copy(&folder, &deleted, &base, 73).unwrap();
+    let result = tmp.path().join("result");
+    unpack(&folder, &result).unwrap();
+    let out: Value = serde_json::from_slice(&fs::read(result).unwrap()).unwrap();
+    assert!(out["project"]["items"].get("73").is_none());
+    assert_eq!(out["project"]["root"]["children"].as_array().unwrap().last(), Some(&json!({"Item":id})));
+    let archived = folder.join(&base);
+    let root = fs::read(folder.join(ROOT)).unwrap();
+    fs::write(&archived, &root).unwrap();
+    let error = restore_copy(&folder, &next, &base, 73).unwrap_err();
+    assert!(error.to_string().contains("damaged archived manifest"));
+    assert_eq!(fs::read(folder.join(ROOT)).unwrap(), root);
+}
+
+#[test]
+fn a_legacy_project_saved_by_the_editor_restores_against_its_unchanged_sources() {
+    let tmp = tempdir().unwrap();
+    let folder = tmp.path().join("project");
+    let legacy = tmp.path().join("legacy.fcproj");
+    fs::write(&legacy, fixture("v1-edit.fcproj")).unwrap();
+    pack(&legacy, &folder, atomic_write_new).unwrap();
+    let checked_out = tmp.path().join("base.fcproj");
+    let base = checkout(&folder, &checked_out).unwrap();
+    let packed: Value = serde_json::from_slice(&fs::read(&checked_out).unwrap()).unwrap();
+    // Save from the editor: read and write the project as the app does, changing only the cut.
+    let mut project = filmcraft_format::decode(&fs::read(&checked_out).unwrap()).unwrap().project;
+    project.item_mut(ItemId(21)).unwrap().name = "Today's cut".into();
+    let saved = tmp.path().join("saved.fcproj");
+    fs::write(&saved, filmcraft_format::encode(&project, false)).unwrap();
+    let today = save(&folder, &base, &saved).unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_ne!(written["project"]["items"]["5"], packed["project"]["items"]["5"], "the editor rewrote the untouched media record");
+    let (id, _) = restore_copy(&folder, &today, &base, 21).unwrap();
+    let out = tmp.path().join("result");
+    unpack(&folder, &out).unwrap();
+    let reopened = filmcraft_format::decode(&fs::read(out).unwrap()).unwrap().project;
+    assert!(reopened.sequence(ItemId(id)).is_some());
+    assert_eq!(reopened.item(ItemId(21)).unwrap().name, "Today's cut");
 }
