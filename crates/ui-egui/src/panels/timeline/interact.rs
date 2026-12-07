@@ -1428,7 +1428,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             let sel = app.session.state.selection.clone();
             let picked: Vec<&filmcraft_project::TrackItem> = sel.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| it)).collect();
             let all_enabled = !picked.is_empty() && picked.iter().all(|it| it.enabled);
-            let linked = picked.iter().any(|it| it.link.is_some());
+            let linked = filmcraft_engine::commands::link_unlinks(&app.session, &sel);
             let mut first = true;
             for group in CLIP_MENU {
                 if !std::mem::take(&mut first) {
@@ -1470,12 +1470,14 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                     if r.clicked() {
                         match crate::menus::invoke(app, &ctx, cmd, json!({})) {
                             // Unlink (#220): the clips were selected together because they were linked;
-                            // keep only the one right-clicked, so it can be dragged away from the others
+                            // keep only the one right-clicked, so it can be dragged away from the others.
+                            // Asked of the selection the menu opened on: Unlink has already narrowed
+                            // it to the first clip of each pair, which may be the other one (#1296)
                             Ok(v) if cmd == "clip.link" && v["linked"] == json!(false) => {
                                 if let Some(clip) = ctx.data(|d| d.get_temp::<ClipId>(menu_clip_id))
-                                    && app.session.state.selection.contains(&clip)
+                                    && sel.contains(&clip)
                                 {
-                                    let _ = app.session.execute("timeline.select", json!({"clips": [clip.0]}));
+                                    crate::menus::select_clips_exactly(app, &[clip]);
                                 }
                             }
                             Ok(_) => {}

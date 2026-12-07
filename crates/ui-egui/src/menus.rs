@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use filmcraft_project::ClipId;
+
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::state::{Mode, Tool};
@@ -228,6 +230,54 @@ fn open_marker_at_playhead(app: &mut FilmcraftApp, id: &str, params: &Value) -> 
     }
     let marker = crate::panels::marker_properties::open_at_playhead(app, &params)?;
     Some(json!({"dialog": "editMarker", "marker": marker}))
+}
+
+/// The selected clips, in selection order, each with its link before a `clip.link`.
+fn selected_links(app: &FilmcraftApp) -> Vec<(ClipId, Option<u64>)> {
+    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
+    app.session.state.selection.iter().map(|c| (*c, seq.find_item(*c).and_then(|(_, i)| i.link))).collect()
+}
+
+/// Unlink from a menu or a shortcut (#220, #1296): the clips were selected together because they
+/// were linked, so after the unlink only the first selected clip of each link stays selected,
+/// with any unlinked clip that was selected too. That is the clip that was clicked (linked
+/// selection adds its partners after it), so the break shows and a drag moves it alone. The
+/// command itself leaves the selection alone, for scripts and agents (`engine.execute`).
+fn keep_one_clip_per_broken_link(app: &mut FilmcraftApp, before: &[(ClipId, Option<u64>)]) {
+    let (mut links, mut keep) = (Vec::new(), Vec::new());
+    for (clip, link) in before {
+        if let Some(l) = link {
+            if links.contains(l) {
+                continue;
+            }
+            links.push(*l);
+        }
+        keep.push(*clip);
+    }
+    select_clips_exactly(app, &keep);
+}
+
+/// After an Unlink, make `keep` the clip selection without linked selection (a partner that shares
+/// a group would come back) and without touching the selected captions (replacing the selection
+/// would clear them): deselect the other clips and add any of `keep` not yet selected.
+pub(crate) fn select_clips_exactly(app: &mut FilmcraftApp, keep: &[ClipId]) {
+    let ids = |v: Vec<ClipId>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+    let selected = app.session.state.selection.clone();
+    let off = ids(selected.iter().copied().filter(|c| !keep.contains(c)).collect());
+    let on = ids(keep.iter().copied().filter(|c| !selected.contains(c)).collect());
+    let mut steps = Vec::new();
+    if !off.is_empty() {
+        steps.push(json!({"clips": off, "toggle": true, "linked": false}));
+    }
+    if !on.is_empty() {
+        steps.push(json!({"clips": on, "add": true, "linked": false}));
+    }
+    for p in steps {
+        if let Err(e) = app.session.execute("timeline.select", p) {
+            app.ui.status = e.to_string();
+            return;
+        }
+    }
 }
 
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
@@ -829,7 +879,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         app.stop();
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
+    let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    if let (Some(before), Ok(v)) = (unlink_from, &r)
+        && v["linked"] == json!(false)
+    {
+        keep_one_clip_per_broken_link(app, &before);
+    }
     if let Err(e) = &r {
         app.ui.status = e.clone();
     }
@@ -1220,10 +1276,14 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
         if c.menu.is_empty() {
             continue;
         }
-        // Edit ▸ Label items carry the names from Settings ▸ Labels
-        let label = match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
-            Some(l) => session.prefs.labels.name(l),
-            None => c.label.into(),
+        let label = match c.id {
+            // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does
+            "clip.link" if filmcraft_engine::commands::link_unlinks(session, &session.state.selection) => "Unlink".into(),
+            // Edit ▸ Label items carry the names from Settings ▸ Labels
+            _ => match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
+                Some(l) => session.prefs.labels.name(l),
+                None => c.label.into(),
+            },
         };
         out.push(MenuItem {
             id: c.id.into(),
@@ -1615,7 +1675,29 @@ pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Opt
 
 #[cfg(test)]
 mod parse_shortcut_tests {
-    use super::{chord_held, label_menu_swatch, parse_shortcut};
+    use super::{chord_held, label_menu_swatch, menu_items_for, parse_shortcut};
+
+    /// Clip ▸ Link shows "Unlink" while any selected clip is linked (#1103), so the label says
+    /// what Cmd+L will do; an unlinked selection shows "Link" again.
+    #[test]
+    fn clip_link_menu_label_follows_the_selection() {
+        use filmcraft_engine::Session;
+        use serde_json::json;
+
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let label = |s: &Session| menu_items_for(s).iter().find(|it| it.id == "clip.link").map(|it| it.label.clone()).unwrap_or_default();
+        assert_eq!(label(&s), "Link", "nothing selected yet");
+        let q = s.active_sequence().unwrap().clone();
+        let linked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_some()).unwrap().id;
+        let unlinked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_none()).unwrap().id;
+        s.execute("timeline.select", json!({"clips": [linked.0]})).unwrap();
+        assert_eq!(label(&s), "Unlink", "a linked selection unlinks");
+        s.execute("timeline.select", json!({"clips": [unlinked.0], "add": true})).unwrap();
+        assert_eq!(label(&s), "Unlink", "an unlinked clip among them still unlinks (#1103)");
+        s.execute("timeline.select", json!({"clips": [unlinked.0]})).unwrap();
+        assert_eq!(label(&s), "Link", "an unlinked selection links");
+    }
 
     #[test]
     fn edit_label_menu_swatch_uses_current_custom_palette() {

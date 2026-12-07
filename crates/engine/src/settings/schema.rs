@@ -183,6 +183,9 @@ const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", 
 
 const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
 
+/// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
+const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
+
 const ANALYSIS_CACHE: &[(&str, &str)] = &[("mediaCache", "In the Media Cache"), ("project", "In the project")];
 
 const TRANSCRIBE_SCOPE: &[(&str, &str)] =
@@ -452,6 +455,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("media.createFolderForImportedProjects", "Create folder for imported projects", false),
             b("media.autoHideDependentClips", "Automatically Hide Dependent Clips", false),
             b("media.importImageSequences", "Import numbered stills as image sequences", false),
+            f("media.findMedia", "Find media", Kind::Choice(FIND_MEDIA), true),
             Row::Group(
                 "Growing Files",
                 &[

@@ -850,6 +850,14 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
     pairs
 }
 
+/// Whether `clip.link` on `clips` unlinks: any of them is linked (#1103), so a title or a music
+/// clip among the selection does not turn Unlink into a re-link. Shared with the menus' Link /
+/// Unlink labels, so a label always says what the command will do.
+pub fn link_unlinks(s: &Session, clips: &[ClipId]) -> bool {
+    let Some(seq) = s.active_sequence() else { return false };
+    clips.iter().any(|c| seq.find_item(*c).is_some_and(|(_, i)| i.link.is_some()))
+}
+
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
 pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let mut out = Vec::new();
@@ -2556,9 +2564,8 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
             let sel = clips_p(s, p);
-            // Unlink when any selected clip is linked, as the Timeline's context menu says (#1103):
-            // a title or a music clip among the selection must not turn Unlink into a re-link
-            let linked = sel.iter().any(|c| s.active_sequence().and_then(|q| q.find_item(*c)).is_some_and(|(_, i)| i.link.is_some()));
+            // Unlink when any selected clip is linked, as the menus say (#1103)
+            let linked = link_unlinks(s, &sel);
             s.edit_sequence(if linked { "Unlink" } else { "Link" }, |q, ctx, _| {
                 if linked {
                     let mut links = Vec::new();
@@ -5477,7 +5484,7 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
-    crate::doc_path::absolutize(&mut proj, path.as_deref());
+    crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
