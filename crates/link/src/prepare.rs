@@ -171,8 +171,6 @@ fn content_key(project: &Project, clip: &TrackItem, start: Tick, len: Tick, rate
         "size": [size.0, size.1],
         "graphic": clip.graphic,
         "layers": layers,
-        // `start` reads the shared layers and settings of a source graphic when the clip has none of its own.
-        "source_graphic": project.source_graphics.get(&clip.item).map(|shared| json!({"layers": shared.layers, "meta": shared.meta})),
         "sources": sources,
     });
     content_id(recipe.to_string().as_bytes())
@@ -184,7 +182,11 @@ fn gather(project: &Project, item: ItemId, seen: &mut HashSet<ItemId>, out: &mut
         return;
     }
     let Some(found) = project.item(item) else { return };
-    out.insert(item.0, serde_json::to_value(&found.kind).unwrap_or_default());
+    // The shared layers and settings of a source graphic are read by the renderer for every graphic
+    // clip that has none of its own, whether the clip is the one prepared or sits in a nest or
+    // behind a subclip. They count for each item reached, or an edit to them reuses an old movie.
+    let shared = project.source_graphics.get(&item).map(|shared| json!({"layers": shared.layers, "meta": shared.meta}));
+    out.insert(item.0, json!({"kind": serde_json::to_value(&found.kind).unwrap_or_default(), "shared": shared}));
     match &found.kind {
         ItemKind::Sequence(sequence) => {
             for track in sequence.video_tracks.iter().chain(&sequence.audio_tracks) {
@@ -645,6 +647,24 @@ mod tests {
         assert_ne!(needs(&session.project, seq)[0].key, before, "edited text needs a new movie");
         session.project_mut().source_graphics.insert(item, text("before"));
         assert_eq!(needs(&session.project, seq)[0].key, before, "the same layers find the same movie");
+    }
+
+    /// The shared layers of a source graphic inside a nest decide the pixels as much as one on the
+    /// clip itself, so an edit to them must not find the old movie.
+    #[test]
+    fn the_key_follows_the_shared_layers_of_a_graphic_inside_a_nest() {
+        use filmcraft_engine::project::{SourceGraphic, Vec2};
+
+        let (mut session, outer, _) = crate::fixtures::nested_generator(64, 36, 48);
+        let inner = session.project.sequence(outer).unwrap().video_tracks[0].items[0].item;
+        let leaf = session.project.sequence(inner).unwrap().video_tracks[0].items[0].item;
+        let text = |words: &str| SourceGraphic { layers: vec![graphic::new_text_layer(words, Vec2::default(), 40.0)], meta: None };
+        session.project_mut().source_graphics.insert(leaf, text("before"));
+        let found = needs(&session.project, outer);
+        assert_eq!(found.len(), 1, "the nest is one clip to render");
+        let before = found[0].key.clone();
+        session.project_mut().source_graphics.insert(leaf, text("after"));
+        assert_ne!(needs(&session.project, outer)[0].key, before, "edited text inside the nest needs a new movie");
     }
 
     fn env_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

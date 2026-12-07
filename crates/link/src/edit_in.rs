@@ -1246,6 +1246,40 @@ mod tests {
         assert!(payload.contains("Motion") || payload.contains("motion"), "the effect EffectCraft imports left the payload");
     }
 
+    /// Keyframe times are media times. A clip trimmed to start at frame 12 of its media has its
+    /// keyframes in that frame space, and the outer clip shows the nest from frame 0: the lifted
+    /// keyframes move back by the trim, or the effect would run 12 frames late.
+    #[test]
+    fn a_lifted_animation_moves_with_the_trim_of_the_inner_clip() {
+        let saved = TempProject::new("lift-trim");
+        let rate = FrameRate::FPS_24;
+        let mut trimmed = clip(1, rate.tick_of(0), rate.tick_of(12));
+        trimmed.source_in = rate.tick_of(12);
+        let mut session = session_with(rate, 1, &[(0, trimmed)]);
+        session.state.selection = vec![ClipId(1)];
+        session.path = Some(saved.path.clone());
+        with_effects(&mut session, ClipId(1), &["lumetri"]);
+        let active = session.state.active_sequence.unwrap();
+        let key_at = rate.tick_of(18);
+        session
+            .edit("test keys", |p, _| {
+                let (_, c) = p.sequence_mut(active).unwrap().find_item_mut(ClipId(1)).unwrap();
+                let param = c.effects[0].params.values_mut().next().unwrap();
+                let value = param.value.clone();
+                param.put_keyframe(key_at, value);
+                Ok(())
+            })
+            .unwrap();
+        session.history.undo.clear();
+        let mut peer = Recording::ok();
+        let reply = run(&mut session, &mut peer).expect("edit in");
+        let (outer, _, active, _) = outer_and_inner(&session, &reply);
+        let (_, clip) = session.project.sequence(active).unwrap().find_item(outer).unwrap();
+        let lifted = clip.effects.iter().find(|e| e.effect == "lumetri").expect("the effect moved");
+        let times: Vec<Tick> = lifted.params.values().flat_map(|p| p.keyframes.iter().map(|k| k.time)).collect();
+        assert_eq!(times, [rate.tick_of(6)], "frame 18 of the media is frame 6 of the clip");
+    }
+
     #[test]
     fn lifted_effects_survive_the_back_round_trip() {
         let saved = TempProject::new("lift-back");

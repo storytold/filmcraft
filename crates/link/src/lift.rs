@@ -11,6 +11,7 @@
 //! now runs on the outer clip, after the whole EffectCraft result.
 
 use filmcraft_engine::project::{ClipId, ItemId, Project, TrackItem};
+use filmcraft_engine::time::Tick;
 use filmcraft_engine::{EngineError, Session};
 
 use crate::prompt::Unsupported;
@@ -29,12 +30,17 @@ pub type Lifted = Vec<String>;
 /// Where the effects go, when the shape is unambiguous.
 ///
 /// - One inner video clip at normal speed that spans the outer clip: its effects move, keyframes and all.
+///   Keyframe times are media times, and the two clips have different media: an inner clip starts at
+///   its `source_in` and sits at `start` in the nest, and the outer clip shows the nest from its own
+///   `source_in`. The keyframes move by `start - source_in` of the inner clip, and the clips must
+///   show the same stretch of the nest (the outer `source_in` is the inner `start`). A mask on an
+///   effect that has to move in time is not shifted, so that shape stays ambiguous.
 /// - Several inner video clips that all carry the same effects, none animated and none masked, and
 ///   no two on screen at once: the same grade on every clip is one grade on the outer clip. A clip
 ///   without it, a different grade, or a time-dependent one is ambiguous. Clips that overlap are too:
 ///   an effect that runs on each clip before the composite (a key, a blend) gives another picture
 ///   than the same effect on the composite.
-fn plan(project: &Project, active: ItemId, nest: ItemId, outer: &[ClipId]) -> Option<ClipId> {
+fn plan(project: &Project, active: ItemId, nest: ItemId, outer: &[ClipId]) -> Option<(ClipId, Tick)> {
     let [outer_id] = outer else { return None };
     let inside = project.sequence(nest)?;
     let inner: Vec<&TrackItem> = inside.video_tracks.iter().flat_map(|track| track.items.iter()).collect();
@@ -46,11 +52,16 @@ fn plan(project: &Project, active: ItemId, nest: ItemId, outer: &[ClipId]) -> Op
     }
     let (_, clip) = project.sequence(active)?.find_item(*outer_id)?;
     if let [only] = inner.as_slice() {
-        // The effects keep their clip-relative keyframe times only when both clips cover the same span.
-        return (movable(only) && clip.duration == only.duration).then_some(*outer_id);
+        // The outer clip shows the stretch of the nest the inner clip covers, no more and no less.
+        if !(movable(only) && clip.duration == only.duration && clip.source_in == only.start) {
+            return None;
+        }
+        let shift = only.start - only.source_in;
+        let masked = wanted.iter().any(|e| !e.masks.is_empty());
+        return (shift == Tick::ZERO || !masked).then_some((*outer_id, shift));
     }
     let static_grade = wanted.iter().all(|e| !e.is_animated() && e.masks.is_empty());
-    (static_grade && inner.iter().all(|c| c.enabled && grade(c) == wanted) && !overlap(&inner)).then_some(*outer_id)
+    (static_grade && inner.iter().all(|c| c.enabled && grade(c) == wanted) && !overlap(&inner)).then_some((*outer_id, Tick::ZERO))
 }
 
 /// True when two of `clips` cover a common stretch of the timeline.
@@ -69,7 +80,7 @@ fn movable(clip: &TrackItem) -> bool {
 /// clip in `active`. Returns their names, or an empty list when nothing moved. Masks go with their
 /// effect. One undo step, which `link.editIn` folds into its own.
 pub fn lift_unimported(session: &mut Session, active: ItemId, nest: ItemId, outer: &[ClipId]) -> Result<Lifted, EngineError> {
-    let Some(target) = plan(&session.project, active, nest, outer) else { return Ok(Vec::new()) };
+    let Some((target, shift)) = plan(&session.project, active, nest, outer) else { return Ok(Vec::new()) };
     session.edit("link.liftEffects", move |project, _state| {
         let inside = project.sequence_mut(nest).ok_or(EngineError::NoSequence)?;
         let mut moved = Vec::new();
@@ -79,6 +90,14 @@ pub fn lift_unimported(session: &mut Session, active: ItemId, nest: ItemId, oute
             // Identical on every clip (plan checked), so the first clip's copy is the outer clip's.
             if moved.is_empty() {
                 moved = away;
+            }
+        }
+        // Media time of the inner clip to media time of the outer clip.
+        for effect in &mut moved {
+            for param in effect.params.values_mut() {
+                for key in &mut param.keyframes {
+                    key.time += shift;
+                }
             }
         }
         let names = moved.iter().map(|e| e.def().map_or_else(|| e.effect.clone(), |def| def.name.to_string())).collect();

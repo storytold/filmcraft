@@ -316,6 +316,13 @@ impl Services for FsServices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UndoMark(Option<usize>);
 
+/// What [`History::set_aside`] took out of a history.
+pub struct Aside {
+    redo: Vec<(String, Arc<Project>, Option<String>)>,
+    merge_key: Option<String>,
+    selection_memo: Vec<(Arc<Project>, Vec<ClipId>)>,
+}
+
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
 /// after (redo) it, and the id of the command that made it (None for an edit made outside
 /// [`Session::execute`]); the History panel draws that command's icon.
@@ -365,6 +372,21 @@ impl History {
     fn take_selection(&mut self, snapshot: &Arc<Project>) -> Option<Vec<ClipId>> {
         let at = self.selection_memo.iter().position(|(kept, _)| Arc::ptr_eq(kept, snapshot))?;
         Some(self.selection_memo.swap_remove(at).1)
+    }
+
+    /// Take what a temporary [`Session::edit`] would disturb: the redo steps (the edit clears them),
+    /// the merge key and the remembered selections (the edit prunes those of the snapshots it
+    /// cleared). [`History::restore`] puts all of it back, so a step made and popped leaves the
+    /// history as it was.
+    pub fn set_aside(&mut self) -> Aside {
+        Aside { redo: std::mem::take(&mut self.redo), merge_key: self.merge_key.clone(), selection_memo: self.selection_memo.clone() }
+    }
+
+    /// Put back what [`History::set_aside`] took.
+    pub fn restore(&mut self, aside: Aside) {
+        self.redo = aside.redo;
+        self.merge_key = aside.merge_key;
+        self.selection_memo = aside.selection_memo;
     }
 
     /// The History panel's Delete Redoable Actions: removes every step that Redo would bring

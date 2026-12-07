@@ -476,9 +476,9 @@ impl Runner {
     }
 
     fn retry_later(&self, link_id: &str, state: LinkState) {
-        if let Some(slot) = lock(&self.shared.slots).get_mut(link_id) {
-            slot.retry_at = Some(Instant::now() + RETRY);
-        }
+        // A link with no slot yet gets one here: `set_state` would create it without the delay, and a
+        // missing delay reads as due.
+        lock(&self.shared.slots).entry(link_id.to_string()).or_insert_with(Slot::new).retry_at = Some(Instant::now() + RETRY);
         self.set_state(link_id, state);
     }
 

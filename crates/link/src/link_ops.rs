@@ -249,10 +249,30 @@ fn swap_back(project: &mut Project, media: ItemId, nested: ItemId) -> Result<usi
         return Err(EngineError::Other("no clip uses the linked item".to_string()));
     }
     if clips_of(project, media).is_empty() {
-        project.items.remove(&media);
-        project.root.remove_item(media);
+        if has_dependents(project, media) {
+            // A subclip or a script take still points at the item, so it stays in the bin as the
+            // plain media it is. Only the link goes.
+            if let Some(item) = project.item_mut(media) {
+                item.metadata.remove(LINK_KEY);
+            }
+        } else {
+            project.items.remove(&media);
+            project.root.remove_item(media);
+        }
     }
     Ok(swapped)
+}
+
+/// True when something other than a clip of a sequence refers to `media`: a subclip of it (or of a
+/// subclip of it) or a script take that names it as its source.
+fn has_dependents(project: &Project, media: ItemId) -> bool {
+    let subclip = project.items.keys().any(|id| *id != media && project.resolve_media(*id).is_some_and(|(root, _, _)| root == media));
+    let take = project
+        .items
+        .values()
+        .filter_map(filmcraft_engine::project::ProjectItem::as_script)
+        .any(|doc| doc.slates.iter().flat_map(|slate| &slate.takes).any(|take| take.source == Some(media)));
+    subclip || take
 }
 
 /// Tell a running EffectCraft that holds the link's project to drop the binding.
@@ -401,8 +421,9 @@ fn sync_result(session: &mut Session, media: ItemId, reopen: bool) -> Result<Rea
     };
     let info = source.info().clone();
     let identity = relink::identity_of(&*session.services, &path).ok();
-    // `edit` pushes one undo step and clears redo. Take both back after it.
-    let redo = std::mem::take(&mut session.history.redo);
+    // `edit` pushes one undo step, clears redo, ends a merged gesture and prunes the remembered
+    // selections of what it cleared. Take all of that back after it.
+    let aside = session.history.set_aside();
     session.history.limit += 1;
     let edited = session.edit("Link Result Online", |project, _state| {
         let clip = project.item_mut(media).and_then(|item| item.as_media_mut()).ok_or_else(|| EngineError::Other(format!("item {} is gone", media.0)))?;
@@ -414,9 +435,9 @@ fn sync_result(session: &mut Session, media: ItemId, reopen: bool) -> Result<Rea
         Ok(())
     });
     session.history.limit -= 1;
-    session.history.redo = redo;
     edited?;
     session.history.undo.pop();
+    session.history.restore(aside);
     session.media.insert_file(media, &path, source);
     // A live link wraps the new file source again.
     crate::manager::after_open(session, media);
@@ -546,6 +567,40 @@ mod tests {
             )
             .expect("offline item");
         ItemId(made["item"].as_u64().expect("item id"))
+    }
+
+    /// Unlink takes the linked item out of the project when no clip uses it any more. A subclip of it
+    /// still points at it, so then the item stays, as plain media with no link record.
+    #[test]
+    fn unlink_keeps_a_linked_item_a_subclip_still_points_at() {
+        use filmcraft_engine::time::TimeRange;
+        let rate = filmcraft_engine::time::FrameRate::FPS_24;
+        let mut session = crate::fixtures::session_with(rate, 1, &[(0, crate::fixtures::clip(1, rate.tick_of(0), rate.tick_of(24)))]);
+        let media = offline(&mut session, "media");
+        let active = session.state.active_sequence.unwrap();
+        session.project_mut().sequence_mut(active).unwrap().video_tracks[0].items[0].item = media;
+        let settings = session.active_sequence().unwrap().settings.clone();
+        let nested = session.project_mut().new_sequence("nest", settings, 1, 1, None);
+        session.project_mut().item_mut(media).unwrap().metadata.insert(LINK_KEY.to_string(), "{}".to_string());
+        let label = session.project.item(media).unwrap().label;
+        let sub = session.project_mut().add_item(
+            "Sub",
+            label,
+            ItemKind::Subclip { parent: media, range: TimeRange { start: Tick::ZERO, duration: rate.tick_of(1) }, restrict_trims: false },
+            None,
+        );
+        assert!(has_dependents(&session.project, media), "a subclip is a dependent");
+        assert!(!has_dependents(&session.project, sub), "nothing points at the subclip");
+        let mut project = (**session.project).clone();
+        assert_eq!(swap_back(&mut project, media, nested).unwrap(), 1);
+        let kept = project.item(media).expect("the subclip's parent must stay");
+        assert!(!kept.metadata.contains_key(LINK_KEY), "the link record goes");
+        assert!(project.item(sub).is_some());
+        // Without the subclip the item goes, as before.
+        let mut project = (**session.project).clone();
+        project.items.remove(&sub);
+        assert_eq!(swap_back(&mut project, media, nested).unwrap(), 1);
+        assert!(project.item(media).is_none());
     }
 
     const GOOD: &str = "0b9f6c1e-6a52-4f43-9d8e-4b7d3f0a1c22";
