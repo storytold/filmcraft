@@ -161,6 +161,65 @@ fn fit_stretches_within_the_band_and_dissolves_outside_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A non-media entry is refused as such before `file.import` can dispatch it elsewhere (a
+/// preset file would otherwise be persisted into the preset library, past `edit_group`'s reach).
+#[test]
+fn non_media_entries_are_refused_before_import() {
+    let (dir, _m) = fixture("manifest-nonmedia");
+    std::fs::write(dir.join("look.prfpset"), "{}").unwrap();
+    let manifest = json!({"version": 1, "clips": [{"path": "look.prfpset"}]});
+    let mut s = Session::default();
+    let err = s.execute("timeline.assemble", json!({"manifest": manifest})).unwrap_err().to_string();
+    assert!(err.contains("not a media file"), "{err}");
+    assert!(s.project.items.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Speed is applied by the placement itself: shortening a clip with speed 1.25 overwrites only
+/// its final 1 s span, leaving the existing clip that starts at 1 s intact (placing at natural
+/// speed first would have overwritten it and speed-clamping would have truncated the source).
+#[test]
+fn sped_up_placement_overwrites_only_its_final_span() {
+    let (dir, _m) = fixture("manifest-speed-span");
+    let movie = dir.join("a.mp4").to_string_lossy().into_owned();
+    let mut s = Session::default();
+    let imported = s.execute("file.import", json!({"paths": [movie.clone()]})).unwrap();
+    let item = imported["items"][0].as_u64().unwrap();
+    s.execute("file.newSequence", json!({"name": "Existing", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1})).unwrap();
+    for frame in [0_i64, 24] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "audioTrack": "A1", "frame": frame, "duration": {"seconds": 1.0}})).unwrap();
+    }
+    let manifest = json!({"version": 1, "clips": [{"path": "a.mp4", "startSeconds": 0.0, "durationSeconds": 1.25, "speed": 1.25}]});
+    let path = assemble_path(&dir, &manifest);
+    let r = s.execute("timeline.assemble", json!({"path": path})).unwrap();
+    assert_eq!(r["placed"][0]["fitMode"], json!("explicit"), "{r}");
+    let sec = Tick::from_seconds_f64(1.0);
+    assert_eq!(r["placed"][0]["duration"], json!(sec.0), "1.25 s at 1.25x fills 1 s: {r}");
+    let placed = clips(&s);
+    assert!(placed.iter().any(|c| c.0 == TrackKind::Video && c.3 == sec && c.4 == sec * 2), "the clip at 1 s survived: {placed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A video-only transition type (`dip_to_black`) dissolves the picture and gets no audio
+/// transition, instead of failing the assembly on the audio registry lookup.
+#[test]
+fn video_only_transition_in_gets_no_audio_transition() {
+    let (dir, _m) = fixture("manifest-video-transition");
+    let manifest = json!({
+        "version": 1,
+        "sequence": {"name": "T", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1},
+        "clips": [
+            {"path": "a.mp4", "durationSeconds": 1.0},
+            {"path": "a.mp4", "durationSeconds": 1.0, "transitionIn": {"type": "dip_to_black", "frames": 4}}
+        ]
+    });
+    let path = assemble_path(&dir, &manifest);
+    let mut s = Session::default();
+    let r = s.execute("timeline.assemble", json!({"path": path})).unwrap();
+    assert_eq!(r["placed"][1]["transitions"].as_array().unwrap().len(), 1, "picture only: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Refused before anything is placed: unknown fields (a typo'd note field must not silently
 /// drop the note) and non-positive durations.
 #[test]

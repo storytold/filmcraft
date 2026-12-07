@@ -503,6 +503,9 @@ async fn cli_assemble(a: &Args) {
     let _lock = project_lock::for_save(a);
     let mut b = Backend::open(a);
     let mut params = json!({"path": manifest});
+    if a.flag("--bin") && a.opt("--bin").is_none() {
+        usage("--bin <id>");
+    }
     if let Some(bin) = a.opt("--bin") {
         params["bin"] = json!(bin.parse::<u64>().unwrap_or_else(|_| usage("--bin <id>")));
     }

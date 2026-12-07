@@ -254,6 +254,12 @@ fn marker_name(entry: usize, raw_path: &str) -> String {
 
 /// Import one resolved path (each distinct path once per assembly) and return its item id.
 fn import_once(s: &mut Session, resolved: &str, bin: Option<BinId>, entry: usize) -> Result<ItemId> {
+    // Refuse non-media before `file.import` can dispatch it elsewhere: a preset file would be
+    // persisted into the preset library (a side effect `edit_group` cannot roll back) before
+    // the missing media item is noticed.
+    if !filmcraft_media::is_importable(Path::new(resolved)) {
+        return Err(bad(CMD, format!("entry {entry}: `{resolved}` is not a media file")));
+    }
     let mut params = json!({"paths": [resolved]});
     if let Some(b) = bin {
         params["bin"] = json!(b.0);
@@ -357,12 +363,13 @@ fn apply_head_transitions(
             .map_err(|e| bad(CMD, format!("entry {entry_no}: {e}")))?;
         ids.push(made["transition"].as_u64().unwrap_or_default());
     }
-    if let Some(clip) = info.audio_clip
+    // A dissolve's sound counterpart is the constant-power crossfade. Other picture effects
+    // (dip to black, wipe, …) have no audio transition of the same name in the registry, so
+    // they get none rather than failing the whole assembly on the audio lookup.
+    let audio_effect = (effect.contains("dissolve") || effect == "constant_power").then_some("constant_power");
+    if let (Some(clip), Some(audio_effect)) = (info.audio_clip, audio_effect)
         && (explicit || adjacent_audio)
     {
-        // A dissolve's sound counterpart is the constant-power crossfade, whatever the
-        // picture effect is called; other kinds keep their own name on the audio side.
-        let audio_effect = if effect.contains("dissolve") { "constant_power" } else { effect.as_str() };
         let made = s
             .execute("sequence.applyAudioTransition", json!({"clip": clip.0, "edge": "in", "effect": audio_effect, "frames": frames, "align": "center"}))
             .map_err(|e| bad(CMD, format!("entry {entry_no}: {e}")))?;
@@ -403,56 +410,94 @@ fn assemble_inner(s: &mut Session, m: &Manifest, base: Option<&Path>, bin: Optio
                 id
             }
         };
-        let (has_video, has_audio) = {
-            let pi = s.project.item(item).ok_or_else(|| bad(CMD, format!("entry {entry_no}: imported item vanished")))?;
-            (pi.has_video(), pi.has_audio())
-        };
+        let (has_video, has_audio) = s.project.source_streams(item);
         let video_track = if has_video { Some(find_track(s, TrackKind::Video, entry.track.as_deref(), entry_no)?) } else { None };
         let audio_track = if has_audio { Some(find_track(s, TrackKind::Audio, entry.audio_track.as_deref(), entry_no)?) } else { None };
-        let at = entry.start_seconds.map(Tick::from_seconds_f64).unwrap_or_else(|| {
-            let mut at = Tick::ZERO;
-            for t in [video_track, audio_track].into_iter().flatten() {
-                at = at.max(cursors.get(&t).copied().unwrap_or(Tick::ZERO));
+        // Every lane this placement can touch, before choosing the append time: multi-stream
+        // sound splits onto the audio tracks below its destination (the same specs `place_item`
+        // uses), so a sequential entry must append after material on all of them, not just the
+        // first. Lanes the sequence does not have yet are grown empty by the placement.
+        let lanes = {
+            let mut lanes: Vec<TrackId> = video_track.into_iter().collect();
+            if let Some(adest) = audio_track {
+                let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                let clips =
+                    s.project.resolve_media(item).and_then(|(_, m, _)| m.interpret.audio_channels.as_ref()).map(|m| m.clips.clone()).unwrap_or_default();
+                let streams = s.project.resolve_media(item).map_or(1, |(_, m, _)| m.info.audio_streams.len());
+                let specs = crate::commands::audio_placement_specs(&clips, streams);
+                match seq.audio_tracks.iter().position(|t| t.id == adest) {
+                    Some(first) => {
+                        for spec in &specs {
+                            if let Some(t) = seq.audio_tracks.get(first + spec.track_offset) {
+                                lanes.push(t.id);
+                            }
+                        }
+                    }
+                    None => lanes.push(adest),
+                }
             }
-            at
-        });
-        let mut params = json!({"item": item.0, "time": at.0, "insert": false});
-        if let Some(t) = video_track {
-            params["track"] = json!(t.0);
+            lanes
+        };
+        let at = entry
+            .start_seconds
+            .map(Tick::from_seconds_f64)
+            .unwrap_or_else(|| lanes.iter().map(|t| cursors.get(t).copied().unwrap_or(Tick::ZERO)).max().unwrap_or(Tick::ZERO));
+        // The source range, with `timeline.place`'s defaults (marks, then the item's full run).
+        let (sin, dur_source) = {
+            let pi = s.project.item(item).ok_or_else(|| bad(CMD, format!("entry {entry_no}: imported item vanished")))?;
+            let full = crate::commands::full_duration(s, pi);
+            let (mi, mo) = match &pi.kind {
+                filmcraft_project::ItemKind::Media(m) => (m.mark_in, m.mark_out.map(|o| o + pi.frame_rate().frame_duration())),
+                filmcraft_project::ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
+                _ => (None, None),
+            };
+            let sin = entry.source_in_seconds.map(Tick::from_seconds_f64).or(mi).unwrap_or_default();
+            let dur = entry.duration_seconds.map(Tick::from_seconds_f64).unwrap_or_else(|| mo.unwrap_or(full) - sin);
+            (sin, dur)
+        };
+        if sin < Tick::ZERO || dur_source <= Tick::ZERO {
+            return Err(bad(CMD, format!("entry {entry_no}: source range is empty")));
         }
-        if let Some(t) = audio_track {
-            params["audioTrack"] = json!(t.0);
+        // On the frame grid, as `timeline.place` snaps: start and end each to the nearest frame.
+        let rate = s.sequence_rate();
+        let at = rate.snap_nearest(at);
+        let natural = rate.snap_nearest(Tick(at.0.saturating_add(dur_source.0))) - at;
+        if natural <= Tick::ZERO {
+            return Err(bad(CMD, format!("entry {entry_no}: source range is empty at the sequence frame rate")));
         }
-        if let Some(v) = entry.source_in_seconds {
-            params["sourceIn"] = json!({"seconds": v});
-        }
-        if let Some(v) = entry.duration_seconds {
-            params["duration"] = json!({"seconds": v});
-        }
-        let placed_now = s.execute("timeline.place", params).map_err(|e| bad(CMD, format!("entry {entry_no}: {e}")))?;
-        let clips: Vec<ClipId> = placed_now["clips"].as_array().map(|a| a.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
-        if clips.is_empty() {
-            return Err(bad(CMD, format!("entry {entry_no}: nothing was placed")));
-        }
-        // Fit policy: an explicit speed wins; otherwise `fitSeconds` either stretches the clip
-        // at exactly the ratio that fills its slot (natural duration within ±5%) or leaves it
-        // natural and dissolves the edit into it. Speed applies now, before the next entry is
-        // placed, so nothing downstream clamps or gaps around it.
-        let pre = placed_info(s, &clips, entry_no)?;
+        // Fit policy, decided before placement: an explicit speed wins; otherwise `fitSeconds`
+        // either stretches the clip at exactly the ratio that fills its slot (natural duration
+        // within ±5%) or leaves it natural and dissolves the edit into it. The speed is applied
+        // by the placement itself, so only the final span is ever overwritten on the destination
+        // tracks and nothing downstream can clamp it afterwards.
         let (effective_speed, mut fit_mode) = if let Some(speed) = entry.speed {
             (Some(speed), "explicit")
         } else if let Some(fit) = entry.fit_seconds {
-            let fit_tick = s.sequence_rate().snap_nearest(Tick::from_seconds_f64(fit));
-            match stretch_ratio(pre.duration, fit_tick) {
+            let fit_tick = rate.snap_nearest(Tick::from_seconds_f64(fit));
+            match stretch_ratio(natural, fit_tick) {
                 Some(ratio) => (Some(ratio), "stretch"),
                 None => (None, "dissolve"),
             }
         } else {
             (None, "natural")
         };
-        if let Some(speed) = effective_speed {
-            s.execute("clip.speedDuration", json!({"clips": clips, "speed": speed * 100.0, "ripple": false}))
-                .map_err(|e| bad(CMD, format!("entry {entry_no}: {e}")))?;
+        let clips = crate::commands::place_item(
+            s,
+            crate::commands::ItemPlacement {
+                item,
+                range: filmcraft_time::TimeRange::new(sin, natural),
+                at,
+                vdest: video_track,
+                adest: audio_track,
+                insert: false,
+                label: "Assemble Timeline From Manifest",
+                audio_split: None,
+                speed: effective_speed,
+            },
+        )
+        .map_err(|e| bad(CMD, format!("entry {entry_no}: {e}")))?;
+        if clips.is_empty() {
+            return Err(bad(CMD, format!("entry {entry_no}: nothing was placed")));
         }
         // Read back where the clips landed (after any speed change).
         let post = placed_info(s, &clips, entry_no)?;
