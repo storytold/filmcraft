@@ -549,7 +549,7 @@ fn transport_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Scr
             if response.clicked()
                 && let Err(error) = crate::menus::invoke_command(app, ui.ctx(), id, json!({}))
             {
-                app.ui.status = error;
+                app.ui.fail(error);
             }
         }
     });

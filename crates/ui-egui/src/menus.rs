@@ -274,7 +274,7 @@ pub(crate) fn select_clips_exactly(app: &mut FilmcraftApp, keep: &[ClipId]) {
     }
     for p in steps {
         if let Err(e) = app.session.execute("timeline.select", p) {
-            app.ui.status = e.to_string();
+            app.ui.fail(e.to_string());
             return;
         }
     }

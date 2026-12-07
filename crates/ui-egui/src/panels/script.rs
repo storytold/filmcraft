@@ -318,7 +318,7 @@ pub(crate) fn preview_arrow_keys(app: &mut FilmcraftApp, ctx: &egui::Context) ->
         app.ui.script.selected_slate = Some(slate);
         app.ui.script.selected_take = Some(take);
         if let Err(error) = advance_thumbnail(app, ctx, direction, Some(repeat)) {
-            app.ui.status = error;
+            app.ui.fail(error);
             break;
         }
     }
@@ -570,7 +570,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
             }
             Action::ApplyCandleColor => {
                 if let Err(error) = apply_candle_color(app) {
-                    app.ui.status = error;
+                    app.ui.fail(error);
                 }
             }
             Action::FinishSlateDrag => {
@@ -610,7 +610,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
             Action::CueThumbnail { source, time } => {
                 if practice::examples(app, source).is_some() {
                     if let Err(error) = practice::open_example(app, source, Some(time.unwrap_or(Tick::ZERO)), true) {
-                        app.ui.status = error;
+                        app.ui.fail(error);
                     }
                 } else if command(app, "source.open", json!({"item": source.0})).is_some()
                     && time.is_none_or(|time| command(app, "source.setPlayhead", json!({"time": time.0})).is_some())

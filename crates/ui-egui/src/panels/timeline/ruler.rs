@@ -83,7 +83,7 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
                 // through the menu path, so a marker under the playhead opens instead of stacking
                 "marker" => {
                     if let Err(e) = crate::menus::invoke(app, ui.ctx(), "markers.add", json!({"target": "program"})) {
-                        app.ui.status = e;
+                        app.ui.fail(e);
                     }
                     Ok(Value::Null)
                 }

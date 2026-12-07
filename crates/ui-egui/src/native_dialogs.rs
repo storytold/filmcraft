@@ -242,7 +242,7 @@ impl FilmcraftApp {
             }
             // the host's dialog ended without an answer (its thread failed): as if cancelled, but said
             Err(TryRecvError::Disconnected) => {
-                self.ui.status = tl!("The file dialog could not be shown").into();
+                self.ui.fail(tl!("The file dialog could not be shown"));
                 Vec::new()
             }
         };
