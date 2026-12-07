@@ -288,6 +288,24 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
     assert_eq!((h["clip"].as_u64(), h["kind"].clone()), (Some(city), Value::Null), "mid-clip: {h}");
 }
 
+#[test]
+fn locating_a_one_frame_clip_returns_points_that_hit_its_edges() {
+    let mut d = Driver::demo_snap_off();
+    let clip = d.v1_clip(CITY);
+    let frame = d.frame();
+    let session = &mut d.harness.state_mut().session;
+    let active = session.state.active_sequence.unwrap();
+    let sequence = std::sync::Arc::make_mut(&mut session.project).sequence_mut(active).unwrap();
+    sequence.find_item_mut(ClipId(clip)).unwrap().1.duration = filmcraft_time::Tick(frame);
+    d.frames(3);
+    let (_, _, y) = d.edges(clip);
+    for edge in ["In", "Out"] {
+        let located = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge}));
+        let hit = d.ok("ui.timeline.hit", json!({"x": located["x"], "y": y}));
+        assert_eq!((hit["clip"].as_u64(), hit["edge"].as_str()), (Some(clip), Some(edge)), "one-frame clip, {edge}: {hit}");
+    }
+}
+
 /// Renders the hover bracket at the City_Night_Drive / Desert_Dunes cut to PNGs for visual
 /// review (needs a GPU): `cargo test -p filmcraft-ui-egui --test it timeline_trim_ui:: -- --ignored
 /// hover_bracket_screenshots`. Yellow on City_Night_Drive's Out edge just left of the cut and on

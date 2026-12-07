@@ -152,10 +152,13 @@ pub fn locate(app: &FilmcraftApp, clip: u64, edge: Option<&str>) -> Option<(f32,
     let (tid, it) = seq.find_item(ClipId(clip))?;
     let row = layout.rows.iter().find(|r| r.track == tid)?;
     let y = row.rect.center().y;
+    let left = layout.x_of(it.start);
+    let right = layout.x_of(it.end());
+    let inset = 2.0_f32.min((right - left) * 0.25);
     let x = match edge {
-        Some("in" | "In") => layout.x_of(it.start) + 2.0,
-        Some("out" | "Out") => layout.x_of(it.end()) - 2.0,
-        _ => (layout.x_of(it.start) + layout.x_of(it.end())) / 2.0,
+        Some("in" | "In") => left + inset,
+        Some("out" | "Out") => right - inset,
+        _ => (left + right) / 2.0,
     };
     Some((x, y))
 }
