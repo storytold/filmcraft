@@ -19,9 +19,19 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
         return Err(bad(COMMAND, format!("the bin `{}` is empty", bin.name)));
     }
 
+    // Each item exports its own range: its subclip or Source marks, or the sequence's In/Out.
+    if ["range", "ranges"].iter().any(|key| params.get(key).is_some_and(|v| !v.is_null()))
+        || ["start", "end"].iter().any(|prefix| super::time_p(s, params, prefix).is_some())
+    {
+        return Err(bad(COMMAND, "each item exports its own range; range, ranges, start and end are not supported"));
+    }
     let (preset, settings) = settings_from_params(s, params, COMMAND)?;
     let dir = match params.get("path") {
-        None | Some(Value::Null) => default_export_dir(s),
+        None | Some(Value::Null) => {
+            let dir = default_export_dir(s);
+            // The browser's project storage cannot create files exclusively; its downloads folder can.
+            if cfg!(target_arch = "wasm32") && !s.services.exclusive_writes(&dir.to_string_lossy()) { PathBuf::from("/exports") } else { dir }
+        }
         Some(path) => path
             .as_str()
             .filter(|p| !p.trim().is_empty())
@@ -29,8 +39,12 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
             .map(PathBuf::from)
             .ok_or_else(|| bad(COMMAND, "path must be an output directory"))?,
     };
-    let dir = normalized_dir(&dir);
-    let mut names = OutputNames::new(s, &dir, None)?;
+    // Keep the folder as given for the output paths; compare folders by their resolved form.
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    if !s.services.exclusive_writes(&dir.to_string_lossy()) {
+        return Err(bad(COMMAND, format!("{} cannot hold bin exports: it does not support creating files exclusively", dir.display())));
+    }
+    let mut names = OutputNames::new(s, &dir, None, COMMAND)?;
     let mut project = s.project.clone();
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -164,13 +178,9 @@ fn media_sequence(project: &mut Project, item: ItemId, name: &str, media: &filmc
 /// since taken the destination. Leave those files in place and reserve an unused name.
 pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
     let path = &item.settings.path;
-    let dir = normalized_dir(Path::new(path).parent().unwrap_or_else(|| Path::new(".")));
-    let mut names = OutputNames::new(s, &dir, Some(item.id))?;
-    if output_stems(path, &item.settings).iter().all(|stem| !names.stems.contains(stem)) {
-        Ok(path.clone())
-    } else {
-        Ok(names.take(&item.sequence_name, &item.settings))
-    }
+    let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+    let mut names = OutputNames::new(s, dir, Some(item.id), "export.queue.retry")?;
+    if names.free(&output_stems(path, &item.settings), &item.settings) { Ok(path.clone()) } else { Ok(names.take(&item.sequence_name, &item.settings)) }
 }
 
 /// An explicitly named queue export may overwrite its output as usual. Reject it if a bin job
@@ -222,11 +232,8 @@ impl OutputFiles {
             names.push(file_name(&settings.path).to_lowercase());
             None
         };
-        if let Some(kind) = settings.caption_sidecar.as_deref()
-            && let Some(format) = filmcraft_captions::Format::from_name(kind)
-            && project.sequence(sequence).is_some_and(|sequence| !sequence.caption_tracks.is_empty())
-        {
-            names.push(file_name(&sidecar_path(&settings.path, kind, format)).to_lowercase());
+        if let Some(sidecar) = caption_sidecar(project, sequence, settings) {
+            names.push(file_name(&sidecar).to_lowercase());
         }
         Self { directory, names, stills }
     }
@@ -241,6 +248,13 @@ impl OutputFiles {
                 || other.names.iter().any(|name| self.contains(name))
                 || self.stills.as_ref().zip(other.stills.as_ref()).is_some_and(|(a, b)| a.contains(&b.first) || b.contains(&a.first)))
     }
+}
+
+/// The caption sidecar an export of `sequence` writes beside its output, if any.
+pub(super) fn caption_sidecar(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<String> {
+    let kind = settings.caption_sidecar.as_deref()?;
+    let format = filmcraft_captions::Format::from_name(kind)?;
+    project.sequence(sequence).is_some_and(|sequence| !sequence.caption_tracks.is_empty()).then(|| sidecar_path(&settings.path, kind, format))
 }
 
 /// Numbered stills form a contiguous range with a fixed-width number inside each filename.
@@ -268,29 +282,32 @@ impl NumberedStills {
 struct OutputNames<'a> {
     dir: &'a Path,
     stems: HashSet<String>,
+    /// Existing files' stems without their trailing digits: only numbered stills can meet them.
+    numbered: HashSet<String>,
 }
 
 impl<'a> OutputNames<'a> {
-    fn new(s: &Session, dir: &'a Path, exclude: Option<u64>) -> Result<Self> {
+    fn new(s: &Session, dir: &'a Path, exclude: Option<u64>, command: &str) -> Result<Self> {
         let entries = match s.services.list_entries(&dir.to_string_lossy()) {
             Some(Ok(entries)) => entries,
-            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => return Err(bad(COMMAND, format!("{}: {error}", dir.display()))),
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => return Err(bad(command, format!("{}: {error}", dir.display()))),
             _ => Vec::new(),
         };
-        let mut names = Self { dir, stems: HashSet::new() };
+        let mut names = Self { dir, stems: HashSet::new(), numbered: HashSet::new() };
         for entry in entries {
             if let Some(stem) = Path::new(&entry.name).file_stem() {
                 let stem = stem.to_string_lossy().to_lowercase();
-                names.stems.insert(stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string());
+                names.numbered.insert(stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string());
                 names.stems.insert(stem);
             }
         }
+        let resolved = normalized_dir(dir);
         for job in &s.export_queue.items {
             if exclude == Some(job.id) {
                 continue;
             }
             let path = Path::new(&job.settings.path);
-            if path.parent().is_some_and(|parent| same_directory(&normalized_dir(parent), dir)) {
+            if path.parent().is_some_and(|parent| same_directory(&normalized_dir(parent), &resolved)) {
                 for stem in output_stems(&job.settings.path, &job.settings) {
                     if job.settings.is_image_sequence() {
                         names.stems.insert(stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string());
@@ -302,6 +319,11 @@ impl<'a> OutputNames<'a> {
         Ok(names)
     }
 
+    fn free(&self, stems: &[String], settings: &ExportSettings) -> bool {
+        let numbered = settings.is_image_sequence();
+        stems.iter().all(|stem| !self.stems.contains(stem) && !(numbered && self.numbered.contains(stem)))
+    }
+
     fn take(&mut self, label: &str, settings: &ExportSettings) -> String {
         let name = file_safe(label);
         let separator = if settings.is_image_sequence() { "_" } else { "" };
@@ -310,7 +332,7 @@ impl<'a> OutputNames<'a> {
         loop {
             let path = self.dir.join(format!("{stem}.{}", settings.extension())).to_string_lossy().into_owned();
             let stems = output_stems(&path, settings);
-            if stems.iter().all(|stem| !self.stems.contains(stem)) {
+            if self.free(&stems, settings) {
                 self.stems.extend(stems);
                 return path;
             }
@@ -347,6 +369,11 @@ fn normalized_dir(path: &Path) -> PathBuf {
     for ancestor in absolute.ancestors() {
         if let Ok(resolved) = ancestor.canonicalize() {
             base = resolved;
+            break;
+        }
+        if ancestor.parent().is_none() {
+            // An unresolvable root (a missing drive or share) keeps its prefix as written.
+            base = ancestor.to_path_buf();
             break;
         }
         tail.extend(ancestor.components().next_back());

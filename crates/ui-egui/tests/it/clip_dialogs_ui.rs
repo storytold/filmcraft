@@ -168,6 +168,19 @@ fn make_subclip_uses_the_focused_timeline_cut_over_the_loaded_source() {
         let ItemKind::Subclip { parent, range, .. } = &item.kind else { panic!("expected a subclip") };
         assert_eq!((*parent, range.start, range.end()), (original.item, clip.source_in, clip.source_out()));
     }
+    // a selected clip that cannot be subclipped leaves Make Subclip on the Source monitor's clip
+    let first = d.v1(0).id.0;
+    d.exec("timeline.select", json!({"clips": [first]}));
+    d.exec("clip.nest", json!({"name": "Nest"}));
+    let nest = d.v1(0).id.0;
+    d.exec("timeline.select", json!({"clips": [nest]}));
+    d.menu("clip.makeSubclip");
+    d.ok("ui.set", json!({"clipDialog": {"name": "From the source"}}));
+    d.click("makeSubclip.ok");
+    let id = filmcraft_engine::project::ItemId(d.item_named("From the source"));
+    let item = d.app().session.project.item(id).unwrap();
+    let ItemKind::Subclip { parent, .. } = &item.kind else { panic!("expected a subclip") };
+    assert_eq!(*parent, other);
 }
 
 #[test]

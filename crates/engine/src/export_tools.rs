@@ -805,6 +805,14 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     it.error = Some(e);
                 }
             }
+            // A bin job created its caption sidecar exclusively before encoding. Remove it when the
+            // job did not finish, so a retry does not leave it behind under the old name.
+            if it.status != QueueStatus::Done
+                && it.settings.exclusive_output
+                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
+            {
+                let _ = s.services.remove_file(&sidecar);
+            }
             finished_any = true;
         }
         if s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) || !s.export_queue.running {

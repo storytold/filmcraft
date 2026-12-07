@@ -227,8 +227,11 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
         "clip.rename" => (rename_target(app).unwrap_or(Value::Null), Value::Null),
         "clip.makeSubclip" => {
             let clip = s.state.selection.first().filter(|_| app.ui.focused == crate::dock::PanelKind::Timeline);
-            let mut params = clip.map_or_else(|| json!({}), |id| json!({"clip": id.0}));
-            let defaults = filmcraft_engine::clip_ops::subclip_defaults(s, &params).unwrap_or_else(|| json!({}));
+            // A selected clip that cannot be subclipped (a nest, title or adjustment layer) leaves
+            // the dialog on the Source monitor's clip, as without a Timeline selection.
+            let timeline = clip.map(|id| json!({"clip": id.0})).and_then(|p| filmcraft_engine::clip_ops::subclip_defaults(s, &p).map(|d| (p, d)));
+            let (mut params, defaults) =
+                timeline.unwrap_or_else(|| (json!({}), filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}))));
             params["name"] = defaults["name"].clone();
             params["startFrame"] = defaults["startFrame"].clone();
             params["endFrame"] = defaults["endFrame"].clone();

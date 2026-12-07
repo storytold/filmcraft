@@ -804,8 +804,9 @@ fn aliased_bin_destinations_reserve_distinct_names_before_the_directory_exists()
     let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": alias, "format": "wav"})).unwrap();
     let a = Path::new(queued["items"][0]["path"].as_str().unwrap());
     let b = Path::new(queued["items"][1]["path"].as_str().unwrap());
-    assert_eq!(a.parent(), b.parent());
     assert_ne!(a.file_name(), b.file_name());
+    // the output keeps the folder as given, not its resolved form
+    assert!(b.starts_with(std::path::absolute(&alias).unwrap()), "{}", b.display());
     assert!(!direct.exists());
 }
 
@@ -876,7 +877,7 @@ fn bin_exports_keep_files_created_after_enqueue_and_retry_to_a_free_name() {
 }
 
 #[test]
-fn a_bin_job_keeps_a_caption_sidecar_created_after_enqueue() {
+fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar"));
     let mut s = Session::default();
     let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
@@ -889,6 +890,45 @@ fn a_bin_job_keeps_a_caption_sidecar_created_after_enqueue() {
     let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
     assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
     assert_eq!(std::fs::read(sidecar).unwrap(), b"already here");
+
+    // the job writes its sidecar, then finds its media name taken: the sidecar goes with it
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+    let media = added["items"][0]["path"].as_str().unwrap();
+    std::fs::write(media, b"another writer").unwrap();
+    let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
+    assert!(!Path::new(media).with_extension("srt").exists());
+}
+
+#[test]
+fn bin_names_avoid_only_existing_files_they_would_meet() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-numbered"));
+    std::fs::write(dir.0.join("Take2.mov"), b"other").unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Take", "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+    assert_eq!(Path::new(added["items"][0]["path"].as_str().unwrap()).file_name().unwrap(), "Take.wav");
+}
+
+#[test]
+fn bin_add_refuses_a_folder_without_exclusive_file_creation() {
+    struct Plain;
+    impl crate::Services for Plain {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut s = Session::new(std::sync::Arc::new(Plain));
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newColorMatte", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    let error = s.execute("export.queue.addBin", json!({"bin": bin, "path": "/opfs/renders", "format": "png"})).unwrap_err();
+    assert!(error.to_string().contains("exclusively"), "{error}");
+    assert!(queue(&mut s).is_empty());
 }
 
 #[test]
@@ -957,6 +997,13 @@ fn bin_add_rejects_bad_ids_and_bins_without_renderable_items() {
     s.execute("script.create", json!({"bin": bin, "name": "Notes"})).unwrap();
     let error = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0})).unwrap_err();
     assert!(error.to_string().contains("contains no exportable clips or sequences"), "{error}");
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    for range in [json!({"range": "entire"}), json!({"ranges": ["entire"]}), json!({"startSeconds": 0, "endSeconds": 0.1})] {
+        let mut params = json!({"bin": bin, "path": dir.0, "format": "wav"});
+        params.as_object_mut().unwrap().extend(range.as_object().unwrap().clone());
+        let error = s.execute("export.queue.addBin", params).unwrap_err();
+        assert!(error.to_string().contains("each item exports its own range"), "{range}: {error}");
+    }
     assert!(queue(&mut s).is_empty());
 }
 

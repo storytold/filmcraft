@@ -213,18 +213,21 @@ sub-bins gets its own output name. FilmCraft uses the item's range and adds a su
 name is already in use. Video formats require picture and audio-only formats require sound.
 Open **Export** and choose **Start Queue** to render the jobs. If a file appears at a queued
 destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
-name when the old destination is occupied. Choose another destination for any individual
-queue export whose output would overlap a queued bin export.
+name when the old destination is occupied. A job that fails removes the caption sidecar it
+wrote. Choose another destination for any individual queue export whose output would overlap a
+queued bin export. The status bar names each skipped item and the reason.
 
-The browser supports bin exports in the default `/exports` folder, where each output is
-offered as a download. The browser's `/opfs` project storage does not support the exclusive
-writes that bin exports require. A bin job targeting that storage reports a write error.
+In the browser, each output is offered as a download. The browser's `/opfs` storage cannot
+create files exclusively, as bin exports require, so a destination under `/opfs` is refused when
+the batch is added; choose `/exports` instead. Without a `path`, the command uses the project's
+folder, or `/exports` when the project is unsaved or stored under `/opfs`.
 
 The equivalent command is `export.queue.addBin`. Pass `bin` from the Project tree, an optional
-directory `path`, and the usual `preset` or export settings. This works even when no sequence
-is open. Pass `start: true` to start the queue immediately and `wait: true` to wait for it.
-The response lists new queue IDs in `added` and gives the IDs, names and reasons for skipped
-entries in `skipped`. Unrenderable and empty bins return an error. For media clips and subclips,
+directory `path`, and the usual `preset` or export settings. Each item exports its own range, so
+`range`, `ranges` and start or end times are refused. This works even when no sequence is open.
+Pass `start: true` to start the queue immediately and `wait: true` to wait for it. The response
+lists new queue IDs in `added` and gives the ID and reason of each skipped entry in `skipped`,
+with its `name` when the item still exists. Unrenderable and empty bins return an error. For media clips and subclips,
 `sourceItem` is the item's ID in the Project tree and `sequence` is the ID used in the export snapshot.
 
 ```sh

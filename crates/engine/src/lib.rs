@@ -190,6 +190,14 @@ pub trait Services: Send + Sync {
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
     }
+    /// Whether [`Services::write_file_new`] can create files in the folder `dir`.
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        false
+    }
+    /// Delete a file this session created. Hosts without this operation leave it in place.
+    fn remove_file(&self, _path: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "file removal is unavailable on this host"))
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -266,6 +274,12 @@ impl Services for FsServices {
             Err(e) => return Err(e),
         }
         filmcraft_format::atomic_write_new(path, data)
+    }
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        true
+    }
+    fn remove_file(&self, path: &str) -> std::io::Result<()> {
+        std::fs::remove_file(path)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;

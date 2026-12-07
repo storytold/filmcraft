@@ -374,6 +374,10 @@ impl Services for WebServices {
         Ok(())
     }
 
+    fn exclusive_writes(&self, dir: &str) -> bool {
+        dir != "/opfs" && !dir.starts_with("/opfs/")
+    }
+
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));

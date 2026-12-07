@@ -149,6 +149,8 @@ fn keyboard_bin_menu_queues_the_bin_and_returns_focus() {
     let folder = "Clips for review";
     let bin = d.exec("file.newBin", json!({"name": folder}))["bin"].as_u64().unwrap();
     let clip = d.exec("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.25}))["item"].clone();
+    // a picture-only item cannot go to an audio preset: the status names it
+    let matte = d.exec("file.newColorMatte", json!({"bin": bin, "name": "Silent matte", "width": 64, "height": 36, "seconds": 0.25}))["item"].clone();
     d.ok("ui.set", json!({"export": {"location": "batch-review", "preset": "Waveform Audio 48 kHz 16-bit"}}));
     d.frames(3);
 
@@ -178,7 +180,13 @@ fn keyboard_bin_menu_queues_the_bin_and_returns_focus() {
     assert_eq!(items[0]["preset"], "Waveform Audio 48 kHz 16-bit");
     let path = std::path::Path::new(items[0]["path"].as_str().unwrap());
     assert!(path.parent().unwrap().ends_with("batch-review"));
-    assert_eq!(d.label("status.text"), "1 added to the export queue");
+    let status = d.label("status.text");
+    let matte_name = d.app().session.project.item(ItemId(matte.as_u64().unwrap())).unwrap().name.clone();
+    assert!(status.starts_with('1') && status.contains(&format!("{matte_name} (")), "{status}");
+
+    let reply = d.call("ui.menu.invoke", json!({"id": "projectPanel.queueBin", "params": {"bin": "renders"}}));
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(reply["error"].as_str().unwrap_or_default().contains("bin must be a Project bin id"), "{reply}");
 }
 
 #[test]
