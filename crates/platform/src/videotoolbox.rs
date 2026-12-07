@@ -547,16 +547,14 @@ pub fn hardware_available(codec: NalCodec) -> bool {
 /// Whether VideoToolbox reports a hardware decoder for a VP9 / AV1 stream at all.
 pub fn hardware_available_frame(codec: FrameCodec) -> bool {
     let t = match codec {
-        FrameCodec::Vp9 => {
-            let fourcc = u32::from_be_bytes(*b"vp09");
-            // SAFETY: registers the supplemental VP9 hardware decoder on macOS 11+ if available.
-            unsafe { objc2_video_toolbox::VTRegisterSupplementalVideoDecoderIfAvailable(fourcc) };
-            fourcc
-        }
+        FrameCodec::Vp9 => u32::from_be_bytes(*b"vp09"),
         FrameCodec::Av1 => u32::from_be_bytes(*b"av01"),
     };
-    // SAFETY: a pure query with no pointer arguments.
-    unsafe { objc2_video_toolbox::VTIsHardwareDecodeSupported(t) }
+    // SAFETY: registers the supplemental hardware decoder on macOS 11+ if available, then queries support.
+    unsafe {
+        objc2_video_toolbox::VTRegisterSupplementalVideoDecoderIfAvailable(t);
+        objc2_video_toolbox::VTIsHardwareDecodeSupported(t)
+    }
 }
 
 /// The VideoToolbox decoder for one `avcC` / `hvcC` / `vpcC` / `av1C` stream.
