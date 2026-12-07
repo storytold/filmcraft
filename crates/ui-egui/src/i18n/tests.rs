@@ -20,6 +20,7 @@ fn catalog_text(l: Language) -> Option<&'static str> {
         Language::Pl => Some(include_str!("pl.tsv")),
         Language::Sv => Some(include_str!("sv.tsv")),
         Language::Tr => Some(include_str!("tr.tsv")),
+        Language::Ar => Some(include_str!("ar.tsv")),
     }
 }
 
@@ -555,6 +556,10 @@ fn language_commands_switch_and_persist_without_a_document() {
         ("bosnian", Language::Bs, "bs", "Bosanski", Some(("app.language.italian", "Italiano"))),
     ] {
         switch_and_check(&mut app, &ctx, name, lang, code, own, earlier);
+    }
+    // Arabic needs an installed Arabic face; without one the command refuses and the interface stays as it was
+    if arabic_font_available() {
+        switch_and_check(&mut app, &ctx, "arabic", Language::Ar, "ar", "العربية", Some(("app.language.ukrainian", "Українська")));
     }
     switch(&mut app, &ctx, "app.language.english");
     assert_eq!(app.ui.language, Language::En);
