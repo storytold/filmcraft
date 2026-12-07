@@ -172,10 +172,11 @@ impl StackDialog for AddCustomColorDialog {
             ColorFor::Label(_) => (tl!("Add and apply"), "apply"),
             ColorFor::Marker(_) => (tl!("Add color"), "add"),
         };
-        // The colour the editor opens with is ready to add, as production's.
+        // The colour the editor opens with is ready to add, as production's. Production's row reads the accepting
+        // button first, then Cancel.
         let buttons = [
-            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(!self.held.is_waiting()).stays_open(true),
-            FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
+            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(!self.held.is_waiting()).stays_open(true).start_place(0),
+            FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel").start_place(1),
         ];
         let shown = Dialog::new(tl!("Add Custom Color")).automation_key(key).buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
             if let Some(error) = &self.panel_error {
