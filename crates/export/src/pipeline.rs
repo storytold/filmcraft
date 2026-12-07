@@ -472,12 +472,7 @@ fn composite(dst: &mut Image, src: &Image, x: i64, y: i64, opacity: f32) {
 /// Load a PNG / JPEG overlay as premultiplied linear light, `width` pixels wide.
 fn load_overlay(path: &str, width: f32) -> Result<Image> {
     let bytes = filmcraft_media::reader::read_regular_file(std::path::Path::new(path)).map_err(|e| ExportError::Io(format!("image overlay {path}: {e}")))?;
-    let orientation = overlay_orientation(&bytes);
-    let mut reader = image::ImageReader::new(Cursor::new(bytes));
-    reader.limits(overlay_limits());
-    let reader = reader.with_guessed_format().map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
-    let mut decoded = reader.decode().map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
-    decoded.apply_orientation(orientation);
+    let decoded = decode_overlay(bytes).map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
     let rgba = decoded.into_rgba8();
     let (iw, ih) = (rgba.width() as usize, rgba.height() as usize);
     bounded_overlay_dimensions(iw, ih)?;
@@ -498,27 +493,32 @@ fn load_overlay(path: &str, width: f32) -> Result<Image> {
     Ok(if (nw, nh) == (iw, ih) { img } else { resample(&img, nw, nh) })
 }
 
-/// What reading an overlay file may cost, for the header probe and the decode alike: the side
-/// lengths and the allocation the pixel budget allows.
+/// Decode an overlay file and turn it upright by its EXIF Orientation, as a still is when it is
+/// imported. One decoder reads the orientation and the pixels, so the file is opened once. A
+/// missing or unreadable orientation means no transform: a damaged tag never fails an export.
+fn decode_overlay(bytes: Vec<u8>) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = overlay_limits();
+    let mut reader = image::ImageReader::new(Cursor::new(bytes));
+    reader.limits(limits.clone());
+    let mut decoder = reader.with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // `ImageReader::decode` charges the decoded picture to the allocation limit; a decoder taken
+    // from the reader does not, so charge it here.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
+/// What reading an overlay file may cost: the side lengths and the allocation the pixel budget
+/// allows.
 fn overlay_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some((MAX_OVERLAY_PIXELS * 4) as u64);
     limits
-}
-
-/// The EXIF Orientation of an overlay file, from its headers alone, so a photo stored sideways is
-/// drawn upright as it is when imported as a still. A missing or unreadable value means no
-/// transform: a damaged tag never fails an export. The headers are read under the decode's
-/// limits, so a file the decode refuses costs no more here.
-fn overlay_orientation(bytes: &[u8]) -> Orientation {
-    let probe = || {
-        let mut reader = image::ImageReader::new(Cursor::new(bytes));
-        reader.limits(overlay_limits());
-        reader.with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok()
-    };
-    probe().unwrap_or(Orientation::NoTransforms)
 }
 
 /// Separable resample of a premultiplied image with a triangle filter widened by the reduction
@@ -687,18 +687,25 @@ mod overlay_budget_tests {
     }
 
     #[test]
-    fn orientation_probe_reads_headers_under_the_decode_limits() {
-        // One pixel wider than the decode accepts: the probe refuses the file as the decode does.
-        let widest = overlay_limits().max_image_width.unwrap();
-        let strip = |w: u32| {
+    fn overlay_decode_keeps_its_side_and_allocation_limits() {
+        let grey = |w: u32, h: u32| {
             let mut out = Vec::new();
             let mut enc = image::codecs::png::PngEncoder::new(&mut out);
             enc.set_exif_metadata(orientation_exif(6)).unwrap();
-            enc.write_image(&vec![0; w as usize], w, 1, image::ExtendedColorType::L8).unwrap();
+            enc.write_image(&vec![0; w as usize * h as usize], w, h, image::ExtendedColorType::L8).unwrap();
             out
         };
-        assert_ne!(overlay_orientation(&strip(widest)), Orientation::NoTransforms);
-        assert_eq!(overlay_orientation(&strip(widest + 1)), Orientation::NoTransforms);
+        let limits = overlay_limits();
+        let widest = limits.max_image_width.unwrap();
+        // The widest strip decodes, and is turned; one pixel wider is refused.
+        let turned = decode_overlay(grey(widest, 1)).unwrap();
+        assert_eq!((turned.width(), turned.height()), (1, widest));
+        assert!(decode_overlay(grey(widest + 1, 1)).is_err());
+        // Inside the side limits, a picture one row past the allocation limit is refused before
+        // its pixels are decoded.
+        let rows = (limits.max_alloc.unwrap() / u64::from(widest)) as u32;
+        assert!(rows < limits.max_image_height.unwrap());
+        assert!(decode_overlay(grey(widest, rows + 1)).is_err());
     }
 
     #[test]
