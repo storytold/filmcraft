@@ -596,7 +596,10 @@ fn draw_field(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, f: &Fi
                     } else {
                         ui.available_width().clamp(60.0, 220.0)
                     };
-                    let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut s).desired_width(width).hint_text(hint)), f.label);
+                    let r = crate::widgets::accessible_name(
+                        ui.add(egui::TextEdit::singleline(&mut s).desired_width(width).hint_text(hint)),
+                        crate::i18n::t(f.label),
+                    );
                     app.auto.add(&format!("settings.{}", f.key), r.rect, f.label);
                     if r.changed() {
                         put(&mut d.values, f.key, json!(s));

@@ -209,8 +209,12 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         }
         let mut cur = serde_json::to_value(&app.ui.export).unwrap_or_default();
         merge(&mut cur, patch);
-        match serde_json::from_value(cur) {
-            Ok(e) => app.ui.export = e,
+        match serde_json::from_value::<crate::panels::export_mode::ExportUi>(cur) {
+            Ok(mut e) => {
+                e.location_uses_default = patch.get("location").is_none() && app.ui.export.location_uses_default;
+                e.quick_folder_uses_default = patch.get("quickPath").is_none() && app.ui.export.quick_folder_uses_default;
+                app.ui.export = e;
+            }
             Err(e) => return err(format!("`export`: {e}")),
         }
     }

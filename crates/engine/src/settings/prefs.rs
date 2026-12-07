@@ -15,6 +15,8 @@ pub struct GeneralPrefs {
     pub at_startup: String,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
     pub when_opening_project: String,
+    /// Preferred folder for exports without an explicit destination.
+    pub default_output_folder: String,
     /// Bins ▸ Double-click / + Cmd / + Opt: `openInPlace` | `openNewTab` | `openNewWindow`.
     pub bins_double_click: String,
     pub bins_cmd_double_click: String,
@@ -40,6 +42,7 @@ impl Default for GeneralPrefs {
             interface_language: "system".into(),
             at_startup: "showHome".into(),
             when_opening_project: "showOpenDialog".into(),
+            default_output_folder: String::new(),
             bins_double_click: "openInPlace".into(),
             bins_cmd_double_click: "openNewTab".into(),
             bins_opt_double_click: "openNewWindow".into(),

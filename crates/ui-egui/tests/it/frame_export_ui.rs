@@ -83,6 +83,40 @@ fn both_camera_buttons_open_the_dialog_and_cancel_writes_nothing() {
 }
 
 #[test]
+fn frame_dialog_follows_the_preference_until_a_folder_is_chosen() {
+    let mut h = harness();
+    let key = "general.defaultOutputFolder";
+    let folder = |h: &Harness<'static, FilmcraftApp>| h.state().auto.find("exportFrame.path").unwrap().label.clone();
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first renders");
+    let second = root.path().join("second renders");
+    let explicit = root.path().join("chosen");
+    for dir in [&first, &second, &explicit] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().session.execute("prefs.set", json!({"key": key, "value": first})).unwrap();
+    menus::invoke(h.state_mut(), &ctx, "file.exportFrame", json!({"monitor": "program"})).unwrap();
+    step(&mut h);
+    assert_eq!(folder(&h), first.to_string_lossy());
+    click(&mut h, "exportFrame.export");
+    assert!(first.join("Program clip.png").is_file());
+
+    h.state_mut().session.execute("prefs.set", json!({"key": key, "value": second})).unwrap();
+    menus::invoke(h.state_mut(), &ctx, "file.exportFrame", json!({"monitor": "program"})).unwrap();
+    step(&mut h);
+    assert_eq!(folder(&h), second.to_string_lossy());
+    let picked = explicit.to_string_lossy().into_owned();
+    h.state_mut().hooks.pick_folder = Some(Box::new(move || Some(picked.clone())));
+    click(&mut h, "exportFrame.browse");
+    h.state_mut().session.execute("prefs.set", json!({"key": key, "value": first})).unwrap();
+    step(&mut h);
+    assert_eq!(folder(&h), explicit.to_string_lossy());
+    click(&mut h, "exportFrame.export");
+    assert!(explicit.join("Program clip.png").is_file());
+}
+
+#[test]
 fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     let mut h = harness();
     h.state_mut().ui.focused = PanelKind::Source;

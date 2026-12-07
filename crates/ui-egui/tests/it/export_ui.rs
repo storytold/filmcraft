@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::support::{Drive, builder, demo_session, driver, launch, save_snapshot, start, with_snapshots};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::{Value, json};
 
 driver! {
@@ -324,6 +326,45 @@ fn queue_panel_send_reorder_cancel_start_retry() {
     d.frames(2);
     d.click("export.queue.clear");
     assert!(d.queue().is_empty());
+}
+
+#[test]
+fn export_panels_follow_the_preference_until_each_folder_is_chosen() {
+    let mut d = Driver::new("default-output-folder");
+    d.ok("ui.set", json!({"mode": "export", "export": {"fileName": "delivery"}}));
+    d.frames(3);
+    let fallback = d.app().ui.export.location.clone();
+    let first = d.path("first renders");
+    let picked = first.clone();
+    d.app().hooks.pick_folder = Some(Box::new(move || Some(picked.clone())));
+    d.menu("app.settings.general");
+    assert!(d.harness.query_all(By::new().role(Role::TextInput)).any(|node| node.accesskit_node().label().as_deref() == Some("Default Output Folder")));
+    d.click("settings.general.defaultOutputFolder.browse");
+    assert_eq!(d.app().ui.export.location, fallback, "Preferences still holds a draft");
+    d.click("settings.ok");
+    assert_eq!(d.app().ui.export.location, first);
+    d.click("export.sendToQueue");
+    let queued = d.queue();
+    assert_eq!(Path::new(queued[0]["path"].as_str().unwrap()).parent(), Some(Path::new(&first)));
+
+    d.click("header.quickExport");
+    d.ok("ui.set", json!({"export": {"quickPath": "teaser", "quickPreset": "Waveform Audio 48 kHz 16-bit"}}));
+    d.frames(2);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), Path::new(&first).join("teaser.wav"));
+    let second = d.path("second renders");
+    let key = "general.defaultOutputFolder";
+    d.exec("prefs.set", json!({"key": key, "value": second}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.location, second);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), Path::new(&second).join("teaser.wav"));
+
+    let explicit = d.path("chosen");
+    let quick = Path::new(&explicit).join("trailer.wav");
+    d.ok("ui.set", json!({"export": {"location": explicit, "quickPath": quick}}));
+    d.exec("prefs.set", json!({"key": key, "value": ""}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.location, explicit);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), quick);
 }
 
 #[test]
