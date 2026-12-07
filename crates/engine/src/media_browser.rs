@@ -657,7 +657,9 @@ pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
     } else {
         None
     };
-    s.browser.probes.insert(path.to_string(), info.clone());
+    if info.is_some() || !filmcraft_media::pending::is_set() {
+        s.browser.probes.insert(path.to_string(), info.clone());
+    }
     info
 }
 
