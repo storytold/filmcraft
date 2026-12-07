@@ -954,12 +954,9 @@ fn readout(ui: &mut egui::Ui, text: impl Into<craft::ui::runtime::env::Label>) {
     let text: craft::ui::runtime::env::Label = text.into();
     // A control's pad above and below the text, so the row stands as high as the selects round it and its caption
     // level with the text.
-    craft::ui::layout_components::Stack::new()
-        .pad(craft::ui::contract::Pad::Control)
-        .pad_edges(craft::ui::contract::PadEdges::Block)
-        .show(ui, |ui, _| {
-            Text::new(text.clone()).show(ui);
-        });
+    craft::ui::layout_components::Stack::new().pad(craft::ui::contract::Pad::Control).pad_edges(craft::ui::contract::PadEdges::Block).show(ui, |ui, _| {
+        Text::new(text.clone()).show(ui);
+    });
 }
 
 fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {

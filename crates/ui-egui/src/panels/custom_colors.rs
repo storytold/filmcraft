@@ -184,18 +184,20 @@ impl StackDialog for AddCustomColorDialog {
             .buttons(buttons)
             .initial_focus(craft::ui::runtime::focus::Initial::Keep)
             .refusal(move || reason.clone());
-        let shown = craft::ui::runtime::env::with_env(ui, plain_modal, |ui| dialog.show(ui, |ui, _| {
-            if let Some(error) = &self.panel_error {
-                Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key(format!("{key}.panelError")).show(ui);
-            }
-            let picker = color_picker::show(ui, key, &mut self.color, None, self.layout);
-            if !picker.events.is_empty() {
-                self.held.clear_refusal();
-            }
-            if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
-                self.event = Some(event);
-            }
-        }));
+        let shown = craft::ui::runtime::env::with_env(ui, plain_modal, |ui| {
+            dialog.show(ui, |ui, _| {
+                if let Some(error) = &self.panel_error {
+                    Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key(format!("{key}.panelError")).show(ui);
+                }
+                let picker = color_picker::show(ui, key, &mut self.color, None, self.layout);
+                if !picker.events.is_empty() {
+                    self.held.clear_refusal();
+                }
+                if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
+                    self.event = Some(event);
+                }
+            })
+        });
         if shown.output.picked == Some(0) && !self.held.is_waiting() {
             self.held.file(self.hex());
         }
