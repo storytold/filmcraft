@@ -1,5 +1,5 @@
 //! FilmCraft's panels in craft-ui's `DockArea`. craft-ui draws the frames, tab strips, floating
-//! windows and drag previews and owns the gestures; FilmCraft draws the panel bodies, the ≡ panel
+//! windows and drag previews and owns the gestures; FilmCraft draws the panel bodies, the â‰¡ panel
 //! menu and the Timeline's sequence tabs in each group's header, and maps its control commands
 //! onto craft-ui's dock commands.
 //!
@@ -78,7 +78,7 @@ pub(crate) fn divider_focused(ctx: &egui::Context) -> bool {
     hits.iter().any(|hit| hit.grip && focused.contains(&Some(hit.widget)))
 }
 
-/// Width of the ≡ panel menu button in each group's header.
+/// Width of the â‰¡ panel menu button in each group's header.
 const MENU_W: f32 = 26.0;
 
 /// FilmCraft's `window.panel.*` control commands: the docking vocabulary of its control channel.
@@ -220,7 +220,7 @@ impl FilmcraftApp {
     }
 
     /// Run one of FilmCraft's `window.panel.*` commands on the current layout, all or nothing.
-    /// Workspaces are FilmCraft's own (Window ▸ Workspaces).
+    /// Workspaces are FilmCraft's own (Window â–¸ Workspaces).
     pub(crate) fn run_panel_command(&mut self, ctx: &egui::Context, id: &str, params: &Value) -> Result<(), String> {
         if id == "window.panel.layout" {
             let value = params.get("action").cloned().ok_or("missing docking action")?;
@@ -375,8 +375,8 @@ impl FilmcraftApp {
     /// Whether a modal dialog is open: Settings, Recovery or Revert (egui `Modal`s), any other
     /// egui `Modal` shown last frame, the Save Project prompt of Quit, Close Project or Open
     /// Project, or a native file dialog. egui's `Modal` blocks input only in the main window, so
-    /// the panels in native windows are disabled meanwhile.
-    fn modal_open(&self, ctx: &egui::Context) -> bool {
+    /// the dock area blocks its native windows meanwhile.
+    pub(crate) fn modal_open(&self, ctx: &egui::Context) -> bool {
         matches!(self.dialog, Some(crate::Dialog::Preferences | crate::Dialog::Recovery | crate::Dialog::RevertConfirm))
             || self.ui.clip_dialog.as_ref().is_some_and(|dialog| matches!(dialog.command.as_str(), "app.quit" | "file.closeProject" | "file.open"))
             || self.native_dialog_open()
@@ -420,7 +420,7 @@ impl FilmcraftApp {
         {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
-        // Known before anything draws, so header elements of a native window (the ≡ menu, the
+        // Known before anything draws, so header elements of a native window (the â‰¡ menu, the
         // Timeline's sequence tabs), drawn before its bodies, carry that window too.
         self.auto.windows = self
             .dock_windows
@@ -660,12 +660,12 @@ struct FilmPanels<'a> {
     seq_width: f32,
     tokens: Tokens,
     seq_actions: Vec<SeqAction>,
-    /// The ≡ button clicked: its panel and where its menu opens.
+    /// The â‰¡ button clicked: its panel and where its menu opens.
     menu: Option<(PanelKind, egui::Pos2, egui::ViewportId)>,
     /// The viewport of the Timeline header whose sequence tab menu was opened this pass.
     seq_menu_viewport: egui::ViewportId,
     bodies: Vec<(PanelKind, Rect, egui::LayerId)>,
-    /// The floating OS windows whose ≡ menu was drawn this pass.
+    /// The floating OS windows whose â‰¡ menu was drawn this pass.
     menu_windows: Vec<egui::ViewportId>,
     /// The panel whose body a pointer press landed in this pass.
     pressed: Option<PanelKind>,
@@ -736,9 +736,9 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         }
     }
 
-    /// The Timeline's sequence tabs while the Timeline is shown, then the ≡ panel menu of the
+    /// The Timeline's sequence tabs while the Timeline is shown, then the â‰¡ panel menu of the
     /// group's shown panel. The sequence tabs take at most two thirds of the room, so the group's
-    /// own tabs keep some; past that they scroll into their » list.
+    /// own tabs keep some; past that they scroll into their Â» list.
     fn group_header(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         let Some(active) = panels.get(active).copied() else { return };
         crate::framework::app_style(ui);
@@ -751,7 +751,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             return;
         }
         self.block_native(ui);
-        // A press on the header's own widgets (a sequence tab, the ≡ button) is no press on the
+        // A press on the header's own widgets (a sequence tab, the â‰¡ button) is no press on the
         // group's surface in next, so the group does not take the focus: the app focuses the
         // group's shown panel itself, as a press anywhere in the group did in production.
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(header) {
