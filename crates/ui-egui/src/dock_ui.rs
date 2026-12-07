@@ -568,9 +568,13 @@ impl FilmcraftApp {
         }
         if let Some((panel, pos, viewport)) = menu {
             let frame = ctx.cumulative_frame_nr();
+            let press = ctx.input(|i| i.pointer.press_origin());
             ctx.data_mut(|data| {
                 data.insert_temp(egui::Id::unique("panel-menu"), (panel, pos, viewport));
                 data.insert_temp(egui::Id::unique("panel-menu-opened"), frame);
+                // the press that opened the menu: it is not a press elsewhere, even when it
+                // comes with its release in this frame (a fast click)
+                data.insert_temp(egui::Id::unique("panel-menu-press"), press);
             });
         }
         // a menu left in a window that has since closed has nowhere to draw

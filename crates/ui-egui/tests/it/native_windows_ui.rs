@@ -357,6 +357,30 @@ fn a_main_window_panel_menu_stays_in_the_main_window() {
     assert!(items[0]["window"].is_null(), "the menu is in the main window: {}", items[0]);
 }
 
+/// A press elsewhere closes the panel menu on the press; the press that opened it does not,
+/// even when its release comes in the same frame (a fast click, or batched input) (#4689).
+#[test]
+fn a_panel_menu_closes_on_a_press_elsewhere_but_not_on_the_press_that_opened_it() {
+    let mut d = Driver::new(5);
+    let at = rect(&d.element("panel.menu.Program")).center();
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    // press and release in one frame: the menu opens and must stay open
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.harness.input_mut().events.push(button(at, true));
+    d.harness.input_mut().events.push(button(at, false));
+    d.frames(3);
+    assert!(!d.elements("panel.menu.Program.undock").is_empty(), "the press that opened the menu is not a press elsewhere");
+    // a press elsewhere closes it at once, before any release
+    let elsewhere = egui::pos2(60.0, 900.0);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(elsewhere));
+    d.frames(1);
+    d.harness.input_mut().events.push(button(elsewhere, true));
+    d.frames(1);
+    assert!(d.elements("panel.menu.Program.undock").is_empty(), "a press elsewhere closes the menu");
+    d.harness.input_mut().events.push(button(elsewhere, false));
+    d.frames(1);
+}
+
 /// The Save changes? prompt of Quit blocks the panels in native windows as Settings does, so
 /// they don't take the keyboard from it.
 #[test]
