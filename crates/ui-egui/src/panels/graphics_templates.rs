@@ -194,6 +194,7 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let out = PresetBrowser::new(tl!("Templates").to_string(), Bind::bound(&mut state.browser), &source)
         .selection(Bind::given(selection))
         .search_hint(tl!("Search templates").to_string())
+        .no_match(tl!("No templates match.").to_string())
         .view_lock(PresetView::Grid)
         // production's template cards: the picture large, the name and category under it
         .tiles(PresetTiles::Cards)
