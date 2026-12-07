@@ -119,6 +119,11 @@ real_name = "Helen Kwok"
 real_name = "Robert Lee"
 sync_github_name = true
 
+[people.DominicPlays280]
+real_name = "Dominik Bubla"
+display_name = "Dominic"
+sync_github_name = true
+
 [people.Terra854]
 display_name = "Terra854"
 
