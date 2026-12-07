@@ -193,6 +193,14 @@ fn frames(out: Vec<(i64, filmcraft_frame::VideoFrame)>) -> Vec<DecodedFrame> {
     out.into_iter().map(|(pts, frame)| DecodedFrame { pts, frame, draft: false }).collect()
 }
 
+fn account_output_bytes(total: usize, count: usize, picture_bytes: usize) -> Result<usize> {
+    count
+        .checked_mul(picture_bytes)
+        .and_then(|n| total.checked_add(n))
+        .filter(|&n| n <= cuvid::MAX_READY_BYTES)
+        .ok_or_else(|| CodecError::Decode("NVDEC output queue exceeds its memory limit".into()))
+}
+
 impl VideoDecoder for NvDecoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         self.fed += 1;
@@ -232,7 +240,6 @@ impl VideoDecoder for NvDecoder {
                     FrameCodec::Av1 => split_av1_frames(data),
                 };
                 self.primed = true;
-                let bytes_per_pixel = if frame.bit_depth == 10 { 3 } else { 2 };
                 let mut out = Vec::new();
                 let mut out_bytes = 0usize;
                 for sub in subframes {
@@ -242,16 +249,10 @@ impl VideoDecoder for NvDecoder {
                         self.session.set_color(p.color);
                     }
                     let decoded = self.session.feed(sub, pts).map_err(CodecError::Decode)?;
-                    for (p, f) in decoded {
-                        let picture_bytes = (f.width as usize)
-                            .checked_mul(f.height as usize)
-                            .and_then(|n| n.checked_mul(bytes_per_pixel))
-                            .ok_or_else(|| CodecError::Decode("NVDEC output size overflows".into()))?;
-                        out_bytes = out_bytes
-                            .checked_add(picture_bytes)
-                            .filter(|&n| n <= cuvid::MAX_READY_BYTES)
-                            .ok_or_else(|| CodecError::Decode("NVDEC output queue exceeds its memory limit".into()))?;
-                        out.push(DecodedFrame { pts: p, frame: f, draft: false });
+                    if !decoded.is_empty() {
+                        let pic_bytes = self.session.picture_bytes().map_err(CodecError::Decode)?;
+                        out_bytes = account_output_bytes(out_bytes, decoded.len(), pic_bytes)?;
+                        out.extend(frames(decoded));
                     }
                 }
                 Ok(out)
@@ -331,5 +332,21 @@ mod tests {
         // AV1 sequence header (type 1) + two OBU_FRAME (type 6): splits before the second OBU_FRAME
         let tu = [0x0a, 0x01, 0xaa, 0x32, 0x01, 0xbb, 0x32, 0x01, 0xcc];
         assert_eq!(split_av1_frames(&tu), vec![&[0x0au8, 0x01, 0xaa, 0x32, 0x01, 0xbb][..], &[0x32u8, 0x01, 0xcc][..]]);
+    }
+
+    #[test]
+    fn subframe_output_budget_uses_coded_dimensions() {
+        // Cropped 8180x8180 (66.9M pixels) rounds up to 8192x8192 coded (128 MiB/pic at 8-bit):
+        // 4 pictures = 512 MiB fits, 5th exceeds MAX_READY_BYTES under readback's coded accounting.
+        let coded_bytes = cuvid::picture_bytes((8192, 8192), 8).unwrap();
+        let cropped_bytes = cuvid::picture_bytes((8180, 8180), 8).unwrap();
+        assert!(coded_bytes > cropped_bytes);
+
+        let mut total = 0usize;
+        for _ in 0..4 {
+            total = account_output_bytes(total, 1, coded_bytes).unwrap();
+        }
+        assert_eq!(total, cuvid::MAX_READY_BYTES);
+        assert!(account_output_bytes(total, 1, coded_bytes).is_err());
     }
 }

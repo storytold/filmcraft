@@ -223,10 +223,7 @@ impl State {
             return Err("NVDEC returned a null mapped address".into());
         }
         let (luma_size, total) = mapped_layout(self.coded, self.geometry.bits, pitch)?;
-        let picture_bytes = (self.coded.0 as usize)
-            .checked_mul(self.coded.1 as usize)
-            .and_then(|n| n.checked_mul(if self.geometry.bits == 10 { 3 } else { 2 }))
-            .ok_or("NVDEC output size overflows")?;
+        let picture_bytes = picture_bytes(self.coded, self.geometry.bits)?;
         if self.ready.len() >= MAX_SURFACES as usize
             || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
         {
@@ -245,6 +242,13 @@ impl State {
         to_frame(&Biplanar { luma, chroma, stride: pitch as usize, chroma_stride: pitch as usize, rows: self.coded.1 as usize }, &self.geometry)
     }
 }
+pub(super) fn picture_bytes(coded: (u32, u32), bits: u32) -> Result<usize, String> {
+    (coded.0 as usize)
+        .checked_mul(coded.1 as usize)
+        .and_then(|n| n.checked_mul(if bits == 10 { 3 } else { 2 }))
+        .ok_or_else(|| "NVDEC output size overflows".into())
+}
+
 fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
     let row_bytes = coded.0.checked_mul(if bits == 10 { 2 } else { 1 }).ok_or("NVDEC row size overflows")?;
     if pitch < row_bytes || pitch == 0 || coded.1 == 0 || !coded.1.is_multiple_of(2) || !matches!(bits, 8 | 10) {
@@ -459,6 +463,11 @@ impl Session {
     }
     pub fn set_color(&mut self, color: filmcraft_color::ColorInfo) {
         self.state().geometry.color = color;
+    }
+
+    pub(super) fn picture_bytes(&mut self) -> Result<usize, String> {
+        let state = self.state();
+        picture_bytes(state.coded, state.geometry.bits)
     }
 
     pub fn feed(&mut self, annex_b: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
