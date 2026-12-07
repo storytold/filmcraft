@@ -359,6 +359,8 @@ impl FilmcraftApp {
         let config = DockConfig::default()
             .tab_look(PanelTabLook::Underline)
             .panel_menu_icon(craft::behavior::IconId::new("menu"))
+            // The three-line mark at the icon size, as production's 12 × 9 hamburger beside the tabs.
+            .panel_menu_glyphs(craft::ui::style::GlyphRole::Tool)
             .current_outline(true)
             // Production's panel menus opened with Close Panel, Undock Panel and Maximize Frame, then the panel's rows.
             .menu_order(craft::ui::docking::DockMenuOrder::DockFirst)

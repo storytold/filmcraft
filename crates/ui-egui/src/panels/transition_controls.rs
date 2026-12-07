@@ -102,7 +102,12 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: Transition
     }
 }
 
+/// The settings form, a panel's pad in from the panel's edges as production's stood.
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
+    Stack::new().pad(craft::ui::contract::Pad::Regular).fill().show(ui, |ui, _| settings_form(app, ui, id));
+}
+
+fn settings_form(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);

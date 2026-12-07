@@ -55,6 +55,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
             ],
         )
         .values(Bind::bound(fields))
+        // Production accented OK after Cancel.
+        .accent_ok(true)
         // Enter in the duration field applies the typed duration; only OK remixes (production's dialog has no
         // default button).
         .enter_confirms(false)

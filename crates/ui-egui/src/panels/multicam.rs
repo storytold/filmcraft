@@ -50,7 +50,8 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }
             let rows = camera_rows(&video, aspect, Arc::clone(&thumbs));
             let form = HostedParamDialog::new(ctx, "editCameras", fields, move |fields| {
-                ParamDialog::new("editCameras", tl!("Edit Cameras"), rows.clone()).values(Bind::bound(fields))
+                // Production accented OK after Cancel.
+                ParamDialog::new("editCameras", tl!("Edit Cameras"), rows.clone()).values(Bind::bound(fields)).accent_ok(true)
             });
             let owner = EditCamerasOwner { src, count: names.len(), thumbs };
             return Some(command_forms::open(app, ctx, form, Box::new(owner)).map(|_| json!({"dialog": "editCameras", "sequence": src.0})));
@@ -86,7 +87,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         _ => String::new(),
     };
     let rows = sync_params(kind, &name, &names, app.session.state.selection.len());
-    let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| ParamDialog::new(key, title, rows.clone()).values(Bind::bound(fields)));
+    let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
+        // Production accented OK after Cancel; its Create Multi-Camera window stood 438 px wide, the three Camera Names
+        // options on one row.
+        let form = ParamDialog::new(key, title, rows.clone()).values(Bind::bound(fields)).accent_ok(true);
+        if kind == "multicam" { form.shaped(command_forms::width(craft::ui::contract::LeastWidth::Points(422))) } else { form }
+    });
     // The reply names the dialog by its command's kind, as it did before the forms had keys.
     Some(command_forms::open(app, ctx, form, Box::new(SyncOwner { kind, items, clips })).map(|_| json!({"dialog": kind})))
 }

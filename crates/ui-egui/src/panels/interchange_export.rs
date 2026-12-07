@@ -83,6 +83,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
             .env(|values| {
                 values.set(craft::ui::contract::CaptionAlign::Start);
             })
+            // Production accented OK after Cancel.
+            .accent_ok(true)
     });
     command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title, sequence }))
 }
