@@ -561,47 +561,6 @@ fn enter_confirms_and_submits_clip_dialog() {
     }
 }
 
-/// #4928: a press several idle frames after Speed/Duration opens still drags the speed.
-/// The same press just after opening does too.
-#[test]
-fn speed_dialog_still_drags_after_idle_frames() {
-    let mut d = Driver::new();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    for idle in [60_usize, 3] {
-        d.ok("ui.key", json!({"key": "Cmd+R"}));
-        d.frames(idle);
-        assert!(d.app().ui.clip_dialog.is_some(), "Speed/Duration stays open after {idle} idle frames");
-        let before = d.app().ui.clip_dialog.as_ref().and_then(|g| g.params.get("speed").and_then(Value::as_f64));
-        let els = d.ok("ui.elements", json!({"prefix": "speedDuration.speed"}));
-        let r: Vec<f32> = els.as_array().unwrap().iter().find(|e| e["id"] == "speedDuration.speed").expect("speed field")["rect"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap() as f32)
-            .collect();
-        let mut p = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-        let send = |d: &mut Driver, e: egui::Event| {
-            d.harness.input_mut().events.push(e);
-            d.frames(1);
-        };
-        send(&mut d, egui::Event::PointerMoved(p));
-        send(&mut d, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        for _ in 0..6 {
-            p += egui::vec2(10.0, 0.0);
-            send(&mut d, egui::Event::PointerMoved(p));
-        }
-        send(&mut d, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        d.frames(1);
-        let after = d.app().ui.clip_dialog.as_ref().and_then(|g| g.params.get("speed").and_then(Value::as_f64));
-        assert!(d.app().ui.clip_dialog.is_some(), "a drag keeps Speed/Duration open");
-        assert_ne!(after, before, "drag after {idle} idle frames changes speed ({before:?} -> {after:?})");
-        d.ok("ui.key", json!({"key": "Escape"}));
-        d.frames(2);
-        assert!(d.app().ui.clip_dialog.is_none(), "Escape closes Speed/Duration before the next open");
-    }
-}
-
 #[test]
 fn enter_on_focused_cancel_cancels_clip_dialog() {
     let mut d = Driver::new();

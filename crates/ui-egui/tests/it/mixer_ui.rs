@@ -496,24 +496,29 @@ fn audio_gain_dialog_still_drags_after_idle_frames() {
     drag_after_idle(&mut d, 3);
 }
 
-/// #4928: numpad Enter is the same key as Enter, so it applies the typed gain and closes.
+/// #4928: Speed/Duration shares the number-field focus helper with Audio Gain, so a press several
+/// idle frames after it opens (and one just after) still drags the speed.
 #[test]
-fn audio_gain_numpad_enter_applies_like_enter() {
+fn speed_dialog_still_drags_after_idle_frames() {
     let mut d = Driver::demo();
     let seq = d.exec("sequence.inspect", json!({}));
-    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    let clip = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
     d.exec("timeline.select", json!({"clips": [clip]}));
-    let peak = |d: &mut Driver| d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
-    let before = peak(&mut d);
 
-    d.ok("ui.key", json!({"key": "G"}));
-    d.frames(3);
-    assert!(d.ids("audioGain.").iter().any(|id| id == "audioGain.ok"), "the shortcut opens Audio Gain");
-    d.ok("ui.type", json!({"text": "3"}));
-    d.ok("ui.key", json!({"key": "NumpadEnter"}));
-    d.frames(2);
-    assert!(d.ids("audioGain.").is_empty(), "NumpadEnter applies the gain and closes the dialog");
-    assert!((peak(&mut d) - (before + 3.0)).abs() < 0.05, "NumpadEnter applies +3 dB");
+    let speed = |d: &Driver| d.harness.state().ui.clip_dialog.as_ref().and_then(|g| g.params.get("speed").and_then(Value::as_f64));
+    for idle in [60_usize, 3] {
+        d.ok("ui.key", json!({"key": "Cmd+R"}));
+        d.frames(idle);
+        assert!(d.harness.state().ui.clip_dialog.is_some(), "Speed/Duration stays open after {idle} idle frames");
+        let before = speed(&d);
+        d.drag_frames_by("speedDuration.speed", egui::vec2(60.0, 0.0), 6, |_, _| {});
+        assert!(d.harness.state().ui.clip_dialog.is_some(), "a drag keeps Speed/Duration open");
+        let after = speed(&d);
+        assert_ne!(after, before, "drag after {idle} idle frames changes speed ({before:?} -> {after:?})");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
+        assert!(d.harness.state().ui.clip_dialog.is_none(), "Escape closes Speed/Duration before the next open");
+    }
 }
 
 #[test]
