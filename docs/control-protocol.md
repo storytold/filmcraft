@@ -55,7 +55,7 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 
 | Method | Params | |
 |---|---|---|
-| `engine.execute` / `ui.menu.invoke` | `{command, params}` | any engine or UI command id |
+| `engine.execute` / `ui.menu.invoke` | `{command, params}` | any engine or UI command id; `command.batch {steps, label?}` runs several engine commands as one all-or-nothing undo step ([agents.md § Atomic batches](agents.md#atomic-batches)) |
 | `engine.commands` / `ui.menu.list` | – | command registry / menu tree |
 | `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
 | `ui.docking` | – | the panel layout (craft-ui `Layout`), the focused and maximized panel, and `hitRects`: each docking gesture source drawn last frame (`{hit, rect}`) |
@@ -240,6 +240,11 @@ or `--bridge 127.0.0.1:9886` to drive the running app. Tools: `command_list`, `c
 `command_batch`, `doc_inspect`, `render_preview`, `project_inspect`, `sequence_inspect`, `media_import`,
 `render_frame`, `ui_inspect`, `ui_elements`, `ui_click`, `ui_drag`, `ui_key`, `ui_type`, `ui_screenshot`,
 `ui_control`; resources `filmcraft://document` and `filmcraft://commands`. `.mcp.json` registers both.
+`command_batch` with `atomic: true` sends its steps as one engine command, `command.batch`: one
+session lock headless, one `engine.execute` request in bridge mode, one undo step, and a failing step
+rolls the whole batch back ([agents.md § Atomic batches](agents.md#atomic-batches)).
+`filmcraft-cli --bridge 127.0.0.1:9886 --atomic run script.jsonl` does the same for a script: all of
+its lines reach the app as one `command.batch` request.
 Annotations, argument checking, errors and export progress / cancellation:
 [agents.md § Conventions](agents.md#conventions).
 

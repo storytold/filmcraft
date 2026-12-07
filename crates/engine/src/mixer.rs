@@ -120,6 +120,17 @@ impl Recorder {
     }
 }
 
+/// Whether the running automation pass can record: it holds a gesture, or a strip or Clip Mixer
+/// track of its sequence is in Latch, Touch or Write. The pass every forward play starts records
+/// nothing while they are all in Read or Off.
+pub fn pass_can_record(s: &Session) -> bool {
+    let Some(seq_id) = s.mixrec.seq else { return false };
+    let Some(seq) = s.project.sequence(seq_id) else { return true };
+    !s.mixrec.gestures.is_empty()
+        || seq.strip_ids().into_iter().any(|id| seq.strip(id).is_some_and(|tr| tr.mixer.mode.writes()))
+        || seq.audio_tracks.iter().any(|tr| clip_mode(s, tr.id).writes())
+}
+
 /// Lanes a Write pass records on a strip (the 5.1 puck instead of pan when it feeds a 5.1 bus).
 fn write_lanes(seq: &Sequence, strip: TrackId) -> &'static [&'static str] {
     if strip == MASTER_STRIP {

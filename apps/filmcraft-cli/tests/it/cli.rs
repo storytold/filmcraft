@@ -297,6 +297,93 @@ fn run_keep_going_reports_failures() {
     assert_eq!(lines[1]["ok"], true);
 }
 
+/// `filmcraft-cli <args> run -` with `script` on stdin.
+fn run_script(args: &[&str], script: &str) -> Output {
+    let mut child =
+        crate::filmcraft_command().args(args).args(["run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The script lines a run reported as done.
+fn done_lines(o: &Output) -> Vec<Value> {
+    String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["ok"] == true).collect()
+}
+
+/// #4152: `run --atomic` applies the whole script or none of it. A line that acts outside the
+/// project is refused before any line runs; a failing line rolls back the lines before it, which
+/// are not reported as done, and nothing is saved.
+#[test]
+fn run_atomic_applies_the_whole_script_or_nothing() {
+    let dir = private_dir("fc-cli-atomic");
+    let proj = dir.join("p.fcproj");
+    let p = proj.to_str().unwrap();
+    json_out(&cli(&["--demo", "--save-as", p, "exec", "file.newBin", "name=start"]));
+    let saved = std::fs::read(&proj).unwrap();
+    let copy = dir.join("copy.fcproj");
+    let bin = |name: &str| json!({"id": "file.newBin", "params": {"name": name}});
+    let save_copy = json!({"id": "file.saveCopy", "params": {"path": copy.to_str().unwrap()}});
+    let trim = json!({"id": "timeline.trim", "params": {"clip": 999_999, "edge": "in", "delta": 1}});
+    for script in [format!("{}\n{save_copy}\n", bin("Atomic")), format!("{}\n# no such clip\n{trim}\n", bin("Atomic"))] {
+        let out = run_script(&["--project", p, "--save", "--atomic"], &script);
+        assert_eq!(out.status.code(), Some(1), "{script}: {}", String::from_utf8_lossy(&out.stdout));
+        assert!(done_lines(&out).is_empty(), "{script}: a rolled-back line was reported as done");
+        assert!(std::fs::read(&proj).unwrap() == saved, "{script}: the project file changed");
+    }
+    assert!(!copy.exists(), "the refused line ran");
+
+    let out = run_script(&["--project", p, "--save", "--atomic"], &format!("{}\n{}\n", bin("Atomic One"), bin("Atomic Two")));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(done_lines(&out).len(), 2, "each line is reported");
+    let tree = json_out(&cli(&["--project", p, "inspect", "project"])).to_string();
+    assert!(tree.contains("Atomic One") && tree.contains("Atomic Two"), "{tree}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stand-in for the desktop app's control channel on a loopback port: it answers every request
+/// with `reply(request)` and keeps the requests.
+fn fake_app(reply: fn(&Value) -> Value) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use std::io::BufRead;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else { return };
+            let mut w = conn.try_clone().unwrap();
+            for line in std::io::BufReader::new(conn).lines() {
+                let Ok(line) = line else { break };
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let result = reply(&req);
+                log.lock().unwrap().push(req.clone());
+                if writeln!(w, "{}", json!({"id": req["id"], "ok": true, "result": result})).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (addr, seen)
+}
+
+/// #4152: with `--bridge`, `run --atomic` sends the whole script to the app as one request
+/// (`command.batch`), so the app runs every line in one go and its rollback covers them all.
+#[test]
+fn run_atomic_over_the_bridge_is_one_request() {
+    let (addr, seen) = fake_app(|req| {
+        let n = req["params"]["params"]["steps"].as_array().map_or(0, Vec::len);
+        json!({"steps": n, "results": vec![Value::Null; n]})
+    });
+    let script = "{\"id\":\"timeline.razor\",\"params\":{\"seconds\":2}}\n# a comment\n{\"id\":\"timeline.razor\",\"params\":{\"seconds\":3}}\n{\"id\":\"edit.deselectAll\"}\n";
+    let out = run_script(&["--bridge", &addr, "--atomic"], script);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "one request for the whole script: {seen:?}");
+    assert_eq!(seen[0]["params"]["command"], "command.batch", "{seen:?}");
+    let ids: Vec<&str> = seen[0]["params"]["params"]["steps"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["timeline.razor", "timeline.razor", "edit.deselectAll"], "every line, in order");
+}
+
 #[test]
 fn export_wav_waits_for_job() {
     let dir = private_dir("fc-cli-x");

@@ -1112,13 +1112,18 @@ pub fn commands() -> Vec<CommandSpec> {
             "Edit Text",
             &[],
             None,
-            r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool? (coalesce with the previous Edit Text undo step)}"#,
+            r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool? (coalesce with the Edit Text undo step of the graphics.setText just before it, when no other edit or undo came between)}"#,
             has_graphic,
             |s, p| {
+                // marks the undo step of the last setText (`history.merge_key`): any other edit, an
+                // undo or a `command.batch` clears it, so `merge` never folds into another step
+                const TYPING: &str = "graphics.setText";
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
                 let (_, ei) = layer_effect_index(s, clip, p)?;
                 let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
-                let merge = p.get("merge").and_then(Value::as_bool).unwrap_or(false) && s.history.undo.last().is_some_and(|h| h.0 == "Edit Text");
+                let merge = p.get("merge").and_then(Value::as_bool).unwrap_or(false)
+                    && s.history.merge_key.as_deref() == Some(TYPING)
+                    && s.history.undo.last().is_some_and(|h| h.0 == "Edit Text");
                 let mut props = serde_json::Map::new();
                 props.insert("text".into(), Value::String(text));
                 let ph = s.playhead();
@@ -1127,6 +1132,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     // keep the snapshot from before the typing session
                     s.history.undo.pop();
                 }
+                s.history.merge_key = Some(TYPING.into());
                 Ok(Value::Null)
             },
         ),
