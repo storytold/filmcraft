@@ -660,6 +660,67 @@ fn open_prompt_include_offline_relinks_remembered_offline() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Relink others can leave a remembered Offline clip in `needsReview`; keep it listed under Remember Offline All so the Script review stays actionable.
+#[test]
+fn open_prompt_reveals_script_review_offline_after_relink_others() {
+    let root = tmp_dir("link-open-script-review-offline");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(filmcraft_engine::project::ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item": script, "source": items[1], "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+    {
+        let project = Arc::make_mut(&mut s.project);
+        project
+            .item_mut(filmcraft_engine::project::ItemId(script))
+            .unwrap()
+            .as_script_mut()
+            .unwrap()
+            .take_mut(filmcraft_project::ScriptTakeId(take))
+            .unwrap()
+            .source_identity = None;
+        project.item_mut(filmcraft_engine::project::ItemId(items[1])).unwrap().as_media_mut().unwrap().identity = None;
+    }
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&media, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    s.execute("media.makeOffline", json!({"items": [items[1]]})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "only Missing A listed before link");
+    let folder = moved.to_string_lossy().into_owned();
+    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    d.click("linkMedia.search");
+    assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
+    d.click("linkMedia.link");
+    d.frames(4);
+    let draft = d.app().ui.link_media.as_ref().expect("dialog stays open for Script review");
+    assert_eq!(draft.reveal_for_review, vec![items[1]], "needsReview Offline is revealed");
+    assert!(d.app().ui.status.contains("still need review"), "status must not look fully linked: {}", d.app().ui.status);
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "revealed Offline B is listed for review");
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[0]).copied(), Some("online"), "{st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("offline"), "Script-review Offline stays Offline until selected: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Clip ▸ Link Media… Offline on a one-item selection keeps the pool (via `skipped`) so the dialog
 /// closes instead of expanding to other missing clips in the project.
 #[test]

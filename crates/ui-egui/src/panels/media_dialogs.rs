@@ -192,7 +192,8 @@ fn link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         .filter(|r| d.pool.is_empty() || d.pool.contains(&r.0))
         .filter(|r| !d.skipped.contains(&r.0))
         .filter(|r| {
-            !d.hide_remembered_offline || !app.session.project.item(filmcraft_project::ItemId(r.0)).and_then(|it| it.as_media()).is_some_and(|m| m.offline)
+            let offline = app.session.project.item(filmcraft_project::ItemId(r.0)).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
+            show_link_media_row(&d, r.0, offline)
         })
         .collect();
     if rows.is_empty() {
@@ -719,13 +720,28 @@ fn relink_to(app: &mut FilmcraftApp, d: &mut LinkMediaDraft, item: &Value, path:
 }
 
 fn set_relink_result(app: &mut FilmcraftApp, d: &mut LinkMediaDraft, result: &Value) {
-    app.ui.status = tlf!("Linked {n} clip(s)", n = result["relinked"].as_array().map_or(0, Vec::len));
-    let review_count = result["needsReview"].as_array().map_or(0, Vec::len);
+    let linked = result["relinked"].as_array().map_or(0, Vec::len);
+    let needs = result["needsReview"].as_array().cloned().unwrap_or_default();
+    let review_count = needs.len();
+    // Keep Script-review targets selectable: Relink others can leave Offline clips in needsReview while Remember Offline All would hide them and close an empty list.
+    d.reveal_for_review = needs.iter().filter_map(|e| e["item"].as_u64()).collect();
+    app.ui.status = if review_count == 0 {
+        tlf!("Linked {n} clip(s)", n = linked)
+    } else if linked == 0 {
+        tlf!("{n} Script-linked clip(s) still need review", n = review_count)
+    } else {
+        tlf!("Linked {linked} clip(s); {n} Script-linked clip(s) still need review", linked = linked, n = review_count)
+    };
     d.message = if review_count == 0 {
         String::new()
     } else {
         tlf!("{n} Script-linked clip(s) still need review. Select each remaining source to relink.", n = review_count)
     };
+}
+
+/// Remember Offline All hides Offline rows; Script-review targets from Relink others stay listed.
+fn show_link_media_row(d: &LinkMediaDraft, item: u64, offline: bool) -> bool {
+    d.reveal_for_review.contains(&item) || !d.hide_remembered_offline || !offline
 }
 
 fn review_script_mark_relink(app: &mut FilmcraftApp, ctx: &egui::Context, d: &mut LinkMediaDraft) {
