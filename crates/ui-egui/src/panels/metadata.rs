@@ -51,7 +51,10 @@ pub fn field_id(name: &str) -> String {
 }
 
 /// Shows the selected item's metadata and commits edits as commands.
-pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    // Production's metadata form stood inside the panel padding, off the panel's edges.
+    let mut child = super::padded_body(ui, rect);
+    let ui = &mut child;
     let item = target(app);
     let mut inspector =
         Inspector::new(tl!("Metadata")).empty(tl!("Select a clip to view its metadata.")).header_key("metadata.header").empty_key("metadata.empty");
