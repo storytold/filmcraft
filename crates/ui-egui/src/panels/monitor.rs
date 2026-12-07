@@ -725,14 +725,18 @@ fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, 
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     let pointer = if resp.clicked() { resp.interact_pointer_pos() } else { None };
-    let center = match app.ui.eyedropper.as_mut() {
-        Some(Eyedropper::Matte { center, .. }) => std::mem::take(center),
-        _ => false,
+    let sequence = match target {
+        Target::Sequence(seq) if pic.width() > 0.0 && pic.height() > 0.0 => Some(seq),
+        _ => None,
     };
+    // A center request waits for a picture it can sample.
+    let center = sequence.is_some()
+        && match app.ui.eyedropper.as_mut() {
+            Some(Eyedropper::Matte { center, .. }) => std::mem::take(center),
+            _ => false,
+        };
     if (pointer.is_some() || center)
-        && let Target::Sequence(seq) = target
-        && pic.width() > 0.0
-        && pic.height() > 0.0
+        && let Some(seq) = sequence
     {
         let uv = pointer.map_or((0.5, 0.5), |pos| (((pos.x - pic.min.x) / pic.width()).clamp(0.0, 1.0), ((pos.y - pic.min.y) / pic.height()).clamp(0.0, 1.0)));
         let (project, revision) = match &armed {
