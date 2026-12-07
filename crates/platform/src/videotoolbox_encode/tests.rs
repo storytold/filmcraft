@@ -164,13 +164,8 @@ fn rgba_pictures_encode_like_the_cpu_conversion() {
     let mut native_luma = Vec::new();
     for i in 0..n {
         let px = picture(i);
-        match rgb.encode_rgba(i, &px) {
-            Ok((packets, _)) => a.extend(packets),
-            Err(why) => {
-                eprintln!("SKIPPED: this VideoToolbox does not take RGBA pictures ({why})");
-                return;
-            }
-        }
+        let (packets, _) = rgb.encode_rgba(i, &px).expect("the opened BGRA session encodes every frame");
+        a.extend(packets);
         rgba_to_yuv420_8(&px, W as usize, H as usize, &mut y, &mut u, &mut v);
         b.extend(cpu.encode(i, &y, &u, &v).expect("CPU-planar encode"));
         let [ny, nu, nv] = transfer.convert(&px);
