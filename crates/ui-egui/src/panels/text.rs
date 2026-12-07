@@ -400,19 +400,16 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // Selected layers belong to the first selected graphic clip, the one graphics commands act on.
     let primary_clip = sel_clips.iter().copied().find(listed);
     let layer_clip = primary_clip.filter(|&clip| entries.iter().any(|g| g.clip == clip && sel_layers.contains(&g.layer)));
-    // Follow a graphic clip that joined the selection (a click, or one added with Shift), else
-    // the followed clip while it stays selected, else the first selected one.
+    // The selection seen last frame is recorded every frame, apart from the pending reveal below,
+    // so a clip that joined the selection while a reveal waits still counts as new.
     let previous_id = follow_id.with("previous-selection");
     let previous: Vec<filmcraft_project::ClipId> = child.data(|d| d.get_temp(previous_id)).unwrap_or_default();
-    let last_followed: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId)> = child.data(|d| d.get_temp(follow_id));
     let added = sel_clips.iter().copied().filter(|clip| !previous.contains(clip)).find(listed);
-    let kept = last_followed.filter(|&(seq, clip)| seq == sequence && sel_clips.contains(&clip)).map(|(_, clip)| clip);
-    let mut follow = added.or(kept).or(primary_clip).map(|clip| (sequence, clip));
-    if follow == last_followed {
-        follow = None;
-    } else {
-        child.data_mut(|d| d.remove::<(filmcraft_project::ItemId, filmcraft_project::ClipId)>(follow_id));
-    }
+    // Follow a graphic clip that joined the selection (a click, or one added with Shift). A newer
+    // one replaces a reveal that is still waiting for its row to show or a text field to let go.
+    let waiting: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId)> = child.data(|d| d.get_temp(follow_id));
+    let mut follow =
+        added.map(|clip| (sequence, clip)).or_else(|| waiting.filter(|&(seq, clip)| seq == sequence && sel_clips.contains(&clip) && listed(&clip)));
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("graphics-text-scroll").show(&mut child, |ui| {
         ui.set_width(list.width() - 12.0);
         let mut shown = 0;
@@ -470,6 +467,10 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         app.auto.add(&format!("text.graphics.{key}.text"), resp.rect, "Graphic text");
                         if resp.has_focus() {
                             ui.data_mut(|d| d.insert_temp(tkey, buf.clone()));
+                            // Choosing the row by editing it needs no scroll or announcement when the field lets go.
+                            if follow.is_some_and(|target| target.1 == g.clip) {
+                                follow = None;
+                            }
                             if !layer_selected {
                                 select(&mut actions);
                             }
@@ -487,10 +488,9 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 && selected
                 && !crate::framework::field_focused(ui.ctx(), None)
             {
-                // Follow once when the chosen clip has a listed row. A filter or text edit can defer the scroll.
+                // Follow once when the chosen clip has a listed row. A filter or another field's focus can defer the scroll.
                 ui.scroll_to_rect(fr.response.rect, None);
                 announce(ui.ctx(), tlf!("Selected graphic on {track} at {timecode}", track = g.track, timecode = tc(g.start)), Politeness::Polite);
-                ui.data_mut(|d| d.insert_temp(follow_id, target));
                 follow = None;
             }
             app.auto.add(&format!("text.graphics.{key}.row"), fr.response.rect, &g.text);
@@ -507,10 +507,17 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             );
         }
     });
-    // A deferred follow keeps the clip counted as newly selected until its row is revealed.
-    if follow.is_none() {
-        child.data_mut(|d| d.insert_temp(previous_id, sel_clips));
-    }
+    child.data_mut(|d| {
+        d.insert_temp(previous_id, sel_clips);
+        match follow {
+            Some(target) => {
+                d.insert_temp(follow_id, target);
+            }
+            None => {
+                d.remove::<(filmcraft_project::ItemId, filmcraft_project::ClipId)>(follow_id);
+            }
+        }
+    });
     run(app, ui, actions);
 }
 
