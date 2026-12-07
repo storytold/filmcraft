@@ -67,6 +67,8 @@ impl FilmcraftApp {
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: Default::default(),
             control_notice: None,
             control_status: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
@@ -84,6 +86,7 @@ impl FilmcraftApp {
             synthetic_pending_step: None,
             synthetic_step_offered: false,
             synthetic_modifiers_offered: false,
+            synthetic_pass: false,
             pasted_image: None,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
@@ -344,6 +347,10 @@ impl FilmcraftApp {
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
+        // while the dialog is open the app is modal (#2018): the raw-input hook dropped the main
+        // window's input, dock-panel windows' accumulated drops go, and `logic_command_inbox`
+        // refuses native-menu commands.
+        self.modal_gate();
         self.logic_theme(ctx);
         let now = self.logic_clock(ctx);
         self.logic_control(ctx);
@@ -393,7 +400,11 @@ impl FilmcraftApp {
         // Only an actual pass counts toward screenshot settlement; hidden logic ticks do not draw.
         self.timeline_still = if self.ui.timeline.animating() { 0 } else { self.timeline_still.saturating_add(1) };
         // This is a real UI pass: the one synthetic step offered to raw_input_hook has been fed to
-        // egui now. A hidden logic tick never reaches this point and keeps it pending.
+        // egui now. A hidden logic tick never reaches this point and keeps it pending. Later passes
+        // of the same frame get no new events, so they keep the first pass's answer.
+        if ctx.current_pass_index() == 0 {
+            self.synthetic_pass = self.control_input_only || (self.synthetic_pending_step.is_some() && self.synthetic_step_offered);
+        }
         self.synthetic_pending_step = None;
         self.synthetic_step_offered = false;
         self.synthetic_modifiers_offered = false;
@@ -483,6 +494,18 @@ impl eframe::App for FilmcraftApp {
         // hosted window's input under `--control-input-only`; the main window's is the app's to drop)
         if self.control_input_only {
             drop_native_input(raw_input);
+        }
+        // While a native file dialog is open the app is modal (#2018): the window system's input
+        // is dropped exactly as in `--control-input-only` mode, so drops, clicks and shortcuts
+        // outside the sheet do nothing. Agent-driven synthetic input below and the control channel
+        // keep working, and a close request (not an event) still reaches `intercept_quit`: Quit works.
+        // The Quit prompt that request opens stays clickable, or Quit could not be answered.
+        if self.native_dialog_open() && self.ui.clip_dialog.as_ref().is_none_or(|d| d.command != "app.quit") {
+            drop_native_input(raw_input);
+            // A synthetic step a hidden logic tick offered is carried in the integration's pending raw
+            // input, not in the event queue the app appends to. Dropping it would lose a control click
+            // for good (`synthetic_step_offered` stays set), so offer it again below, after the gate.
+            self.synthetic_step_offered = false;
         }
         if self.control_input_only || !self.synthetic.is_empty() || self.synthetic_pending_step.is_some() {
             // Native modifiers cannot replace those requested by a control gesture. A queued

@@ -630,13 +630,10 @@ fn app_creator(
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
         app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
         app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
-            rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts))
-                .pick_files()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
+            let dialog = rfd::FileDialog::new().add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts));
+            // A system without the FilmCraft MIME type can still show projects for import.
+            let dialog = if exts.contains(&"fcproj") { dialog.add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files()) } else { dialog };
+            dialog.pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
         }));
         // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: one path, not imported.
         app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], _hint| {
@@ -673,6 +670,14 @@ fn app_creator(
         {
             app.hooks.run_dialog = Some(Box::new(run_dialog_off_thread));
         }
+        // macOS: the synchronous pickers run the panel modally inside the UI pass, and a Finder
+        // drag onto the open dialog queues a winit event while the outer event is still being
+        // handled — the re-entrancy guard aborts the app (#2018). Begin the panel as a
+        // completion-handler sheet instead: the frame loop keeps running while it is open.
+        #[cfg(target_os = "macos")]
+        {
+            app.hooks.run_dialog = Some(Box::new(run_dialog_sheet));
+        }
         app.hooks.open_path = Some(Box::new(open_path));
         // Help menu, About and Discord links (#642): eframe is built without its `links`
         // feature, so `ctx.open_url` does nothing on the desktop. Detached, so a launcher
@@ -682,6 +687,7 @@ fn app_creator(
         app.hooks.clipboard_text = Some(Box::new(|| arboard::Clipboard::new().ok()?.get_text().ok()));
         // Settings ▸ General ▸ Interface Language ▸ System Language (#218).
         app.hooks.cursor_screen_position = Some(Box::new(filmcraft_platform::cursor::cursor_screen_position));
+        app.hooks.cursor_in_points = filmcraft_platform::cursor::CURSOR_IN_POINTS;
         app.hooks.system_languages = Some(Box::new(|| sys_locale::get_locales().collect()));
         // Settings ▸ Appearance ▸ Appearance Mode ▸ Sync with system on Linux desktops whose
         // compositor reports no theme to winit (no polling: see appearance.rs).
@@ -733,8 +739,32 @@ fn app_creator(
             // From here the app drains the queue on its first pass: stop rejecting requests.
             ready.store(true, Ordering::Relaxed);
         }
+        app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })
+}
+
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// FilmCraft, the agent link serves the control channel for `filmcraft-cli mcp` and publishes
+/// `agent-connection.json` in the data folder (`filmcraft_ui_egui::agents`). `--control` manages its
+/// own server for the whole run instead. A Nightly build is not the app the launcher's switch names,
+/// so it takes no agents this way.
+fn agents(control_port: Option<u16>, data_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> filmcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if launch_profile::current().is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &data_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names FilmCraft by its catalog id, the same as the Nightly profile's.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => filmcraft_ui_egui::agents::Agents::managed_by_launch(port, switch),
+        None => filmcraft_ui_egui::agents::Agents::new(AgentLink::new(data_dir, format!("FilmCraft {}", version_text())), switch),
+    }
 }
 
 /// Files copied in the file manager, else an image, on the system clipboard (Paste, #611).
@@ -873,7 +903,9 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
             let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
             match dialog {
                 FileDialog::OpenFiles { exts } => {
-                    rfd::FileDialog::new().add_filter(&media, &exts).pick_files().unwrap_or_default().into_iter().map(path).collect()
+                    let dialog = rfd::FileDialog::new().add_filter(&media, &exts);
+                    let dialog = if exts.iter().any(|ext| project_exts.contains(ext)) { dialog.add_filter(&all_files, &all_files_exts) } else { dialog };
+                    dialog.pick_files().unwrap_or_default().into_iter().map(path).collect()
                 }
                 FileDialog::OpenFile { filter, exts } => rfd::FileDialog::new().add_filter(&filter, &exts).pick_file().map(path).into_iter().collect(),
                 FileDialog::Relink { exts, .. } => rfd::FileDialog::new().add_filter(&media, &exts).pick_file().map(path).into_iter().collect(),
@@ -890,7 +922,13 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
                     rfd::FileDialog::new().add_filter(&project, &project_exts).set_file_name(name).save_file().map(path).into_iter().collect()
                 }
                 FileDialog::SaveAs { filter, exts, name, .. } => {
-                    rfd::FileDialog::new().add_filter(&filter, &exts).set_file_name(name).save_file().map(path).into_iter().collect()
+                    // a full path (Quick Export's) opens the dialog in its folder, suggesting the basename
+                    let (dir, file) = save_name_parts(&name);
+                    let mut d = rfd::FileDialog::new().add_filter(&filter, &exts).set_file_name(file);
+                    if let Some(dir) = dir {
+                        d = d.set_directory(dir);
+                    }
+                    d.save_file().map(path).into_iter().collect()
                 }
                 FileDialog::Folder { at } => {
                     let d = rfd::FileDialog::new();
@@ -915,10 +953,10 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
     rx
 }
 
-/// A dialog as the Linux dialog thread shows it: filter names translated (here, on the UI thread:
-/// the interface language is per thread) and every extension list turned into the
+/// A dialog as the Linux and macOS dialog threads show it: filter names translated (here, on the
+/// UI thread: the interface language is per thread) and every extension list turned into the
 /// case-insensitive patterns the synchronous pickers use, so `CLIP.MP4` stays visible (#262).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn prepare_dialog(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) -> filmcraft_ui_egui::native_dialogs::FileDialog {
     use filmcraft_ui_egui::native_dialogs::FileDialog;
     let t = |s: &str| filmcraft_ui_egui::i18n::t(s).to_string();
@@ -933,9 +971,100 @@ fn prepare_dialog(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) -> film
 }
 
 /// The project dialogs' filter patterns (`EDIT.FCPROJ` included).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn project_patterns() -> Vec<String> {
     file_filters::extensions(&["fcproj"])
+}
+
+/// A save dialog's suggested `name` may be a full path (Quick Export's): the basename is the
+/// suggested file name and, when the parent exists, the dialog starts in its folder — the same
+/// splitting the synchronous `pick_save_as` hook does. Without it, a full path in
+/// `set_file_name` opens the dialog in the wrong folder (CodeRabbit review of #2075).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn save_name_parts(name: &str) -> (Option<String>, String) {
+    let p = std::path::Path::new(name);
+    // a folder (`/tmp/`) or a root has no file name to suggest: keep the text as typed
+    let Some(file) = p.file_name().filter(|_| !name.ends_with(std::path::MAIN_SEPARATOR)) else { return (None, name.to_string()) };
+    // a relative parent would resolve against the app's working folder, not the user's
+    let dir = p.parent().filter(|d| d.is_absolute() && d.is_dir()).map(|d| d.to_string_lossy().into_owned());
+    (dir, file.to_string_lossy().into_owned())
+}
+
+/// The macOS async save sheet (project saves and exports): filtered, suggesting `file`, and
+/// starting in the suggested path's existing folder (see [`save_name_parts`]).
+#[cfg(target_os = "macos")]
+fn save_dialog(filter: &str, exts: &[String], name: &str) -> rfd::AsyncFileDialog {
+    let (dir, file) = save_name_parts(name);
+    let mut f = rfd::AsyncFileDialog::new().add_filter(filter, exts).set_file_name(file);
+    if let Some(dir) = dir {
+        f = f.set_directory(dir);
+    }
+    f
+}
+
+/// macOS: begin the panel as a completion-handler sheet (rfd's async API) and answer on a
+/// channel. The future is created here — on the main thread, as AppKit requires — and begins
+/// the sheet without blocking: the main run loop stays free, so a Finder drag onto the open
+/// dialog cannot trip winit's re-entrancy guard (#2018). The future is `Send`, so a worker
+/// thread parks on it while the sheet is up and the answer lands on the channel.
+#[cfg(target_os = "macos")]
+fn run_dialog_sheet(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) -> std::sync::mpsc::Receiver<Vec<String>> {
+    use filmcraft_ui_egui::native_dialogs::FileDialog;
+    let media = filmcraft_ui_egui::i18n::t("Media").to_string();
+    let project = filmcraft_ui_egui::i18n::t("FilmCraft Project").to_string();
+    let project_exts = project_patterns();
+    let dialog = prepare_dialog(dialog);
+    let path = |f: rfd::FileHandle| f.path().to_string_lossy().into_owned();
+    type Paths = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send>>;
+    let future: Paths = match dialog {
+        FileDialog::OpenFiles { exts } => {
+            let f = rfd::AsyncFileDialog::new().add_filter(&media, &exts).pick_files();
+            Box::pin(async move { f.await.unwrap_or_default().into_iter().map(path).collect() })
+        }
+        FileDialog::OpenFile { filter, exts } => {
+            let f = rfd::AsyncFileDialog::new().add_filter(&filter, &exts).pick_file();
+            Box::pin(async move { f.await.map(&path).into_iter().collect() })
+        }
+        FileDialog::Relink { exts, .. } => {
+            let f = rfd::AsyncFileDialog::new().add_filter(&media, &exts).pick_file();
+            Box::pin(async move { f.await.map(&path).into_iter().collect() })
+        }
+        FileDialog::OpenProject => {
+            let f = rfd::AsyncFileDialog::new().add_filter(&project, &project_exts).pick_file();
+            Box::pin(async move { f.await.map(&path).into_iter().collect() })
+        }
+        FileDialog::SaveProject { name } => {
+            let f = save_dialog(&project, &project_exts, &name).save_file();
+            Box::pin(async move { f.await.map(&path).into_iter().collect() })
+        }
+        FileDialog::SaveAs { filter, exts, name, .. } => {
+            let f = save_dialog(&filter, &exts, &name).save_file();
+            Box::pin(async move { f.await.map(&path).into_iter().collect() })
+        }
+        FileDialog::Folder { at } => {
+            let mut f = rfd::AsyncFileDialog::new();
+            // a remembered folder that is gone would leave the panel's start folder to AppKit
+            if let Some(dir) = at.filter(|d| std::path::Path::new(d).is_dir()) {
+                f = f.set_directory(dir);
+            }
+            let f = f.pick_folder();
+            Box::pin(async move { f.await.map(&path).into_iter().collect() })
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+        let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || pollster::block_on(future)));
+        match shown {
+            Ok(paths) => {
+                let _ = tx.send(paths);
+            }
+            Err(_) => log::warn!("the file dialog thread panicked; taken as cancelled"),
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("could not start the file dialog thread: {e}");
+    }
+    rx
 }
 
 #[cfg(test)]
@@ -1064,6 +1193,30 @@ mod tests {
         assert!(project.iter().any(|e| e == "[fF][cC][pP][rR][oO][jJ]"), "{project:?}");
         // #1644: the Open Project dialog's "All files" fallback is a single `*`.
         assert_eq!(super::file_filters::all_files(), ["*"]);
+    }
+
+    /// The save dialogs' suggestion is split into the existing parent folder and the basename.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn save_name_splits_a_full_path_into_directory_and_basename() {
+        let in_tmp = std::env::temp_dir().join("clip.mp4");
+        let (dir, file) = super::save_name_parts(&in_tmp.to_string_lossy());
+        assert_eq!(file, "clip.mp4");
+        assert_eq!(dir.as_deref(), in_tmp.parent().and_then(std::path::Path::to_str));
+        // a parent that doesn't exist must not be suggested
+        let (dir, file) = super::save_name_parts("/no/such/dir/clip.mp4");
+        assert_eq!(file, "clip.mp4");
+        assert_eq!(dir, None);
+        // a bare name stays as-is
+        let (dir, file) = super::save_name_parts("clip.mp4");
+        assert_eq!(file, "clip.mp4");
+        assert_eq!(dir, None);
+        // a folder, a root, an empty name and a relative parent suggest no folder and keep the text
+        let tmp_dir = format!("{}{}", std::env::temp_dir().to_string_lossy().trim_end_matches('/'), '/');
+        for name in [tmp_dir.as_str(), "/", ""] {
+            assert_eq!(super::save_name_parts(name), (None, name.to_string()), "{name:?}");
+        }
+        assert_eq!(super::save_name_parts("src/clip.mp4"), (None, "clip.mp4".to_string()));
     }
 }
 

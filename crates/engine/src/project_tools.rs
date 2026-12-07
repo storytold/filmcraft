@@ -98,7 +98,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Import from Media Browser",
             &["File"],
             Some("Cmd+Alt+I"),
-            r#"{"paths":[str]?,"imageSequence":bool?}"#,
+            r#"{"paths":[str]?,"imageSequence":bool?,"bin":binId?}"#,
             always,
             |s, p| {
                 // the Media Browser's selection unless `paths` are given
@@ -110,7 +110,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                     return Err(bad("file.importFromMediaBrowser", "select files in the Media Browser"));
                 }
                 let seq = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-                s.execute("file.import", json!({"paths": paths, "imageSequence": seq}))
+                s.execute("file.import", json!({"paths": paths, "imageSequence": seq, "bin": p.get("bin")}))
             },
         ),
         // File ▸ Import with "Image Sequence" checked (the UI asks for the first frame).
@@ -671,7 +671,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let bytes = s.services.read_file_bounded(&path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut proj = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(e.to_string()))?.project;
-    crate::doc_path::absolutize(&mut proj, Some(&path));
+    crate::doc_path::absolutize(&mut proj, Some(&path), crate::doc_path::FindMedia::of(s));
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }

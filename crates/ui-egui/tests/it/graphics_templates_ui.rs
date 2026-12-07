@@ -4,6 +4,7 @@
 //! UI with wgpu and writes PNGs there for review.
 
 use crate::support::{Drive, builder, demo_session, driver, launch, reveal_in_panel, save_shot, start, with_shots};
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 driver!(Driver);
@@ -78,6 +79,49 @@ fn browse_search_apply_and_edit_template_properties() {
     d.frames(3);
     assert!(d.ids("graphics.roll.").contains(&"graphics.roll.startOffScreen".to_string()));
     assert!(d.ids("graphics.time.").contains(&"graphics.time.intro".to_string()));
+}
+
+#[test]
+fn basic_title_from_browse_creates_one_editable_text_layer() {
+    let name = "Title – Basic";
+    let mut d = Driver::demo("basic-title");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "category": "Titles", "query": "basic"}}));
+    d.frames(4);
+    assert_eq!(d.ids("gfxTemplates.item."), vec!["gfxTemplates.item.builtin:title-basic"]);
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let card = d.harness.get_by_label(name);
+    assert_eq!(card.accesskit_node().role(), egui::Role::Button);
+    assert_eq!(card.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    card.focus();
+    d.frames(2);
+    assert!(d.harness.get_by_label(name).is_focused());
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(2);
+    assert_eq!(d.harness.get_by_label(name).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    d.shot("basic-title-browse");
+    d.harness.get_by_label("Apply").focus();
+    d.frames(2);
+    assert!(d.harness.get_by_label("Apply").is_focused());
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+
+    let clips = d.clips_named(name);
+    assert_eq!(clips.len(), 1, "applied once");
+    let clip = clips[0];
+    let graphic = d.exec("graphics.list", json!({"clip": clip}));
+    let layers = graphic["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 1, "{graphic}");
+    assert_eq!(layers[0]["kind"], "text", "{graphic}");
+    assert_eq!(layers[0]["text"], "Title", "{graphic}");
+
+    d.ok("ui.click", json!({"id": "gfxTemplates.control.title"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Opening title"}));
+    d.frames(2);
+    let edited = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(edited["layers"][0]["text"], "Opening title", "{edited}");
 }
 
 #[test]

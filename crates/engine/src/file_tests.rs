@@ -173,6 +173,91 @@ fn media_paths_are_stored_relative_to_the_project_file() {
     let _ = std::fs::remove_dir_all(&moved);
 }
 
+/// The media and proxy paths of `item` in a loaded project.
+fn file_paths(p: &filmcraft_project::Project, item: filmcraft_project::ItemId) -> (String, Option<String>) {
+    let m = p.item(item).and_then(|i| i.as_media()).unwrap();
+    let path = |r: &filmcraft_project::MediaRef| match r {
+        filmcraft_project::MediaRef::File { path } => path.clone(),
+        other => panic!("not a file: {other:?}"),
+    };
+    (path(&m.media), m.proxy.as_ref().map(path))
+}
+
+/// A project file also keeps the absolute path of each file it stores relative, and opening falls
+/// back to it (#5568): a template copied alone to another folder still finds its media and proxy.
+/// A whole template folder copied while the original is still there uses the copy's media, or the
+/// original's with Settings ▸ Media ▸ Find media set to the saved location.
+#[test]
+fn a_project_file_copied_away_from_its_media_still_finds_it() {
+    let d = temp_dir("saved-paths");
+    let template_dir = d.join("Templates");
+    std::fs::create_dir_all(template_dir.join("media")).unwrap();
+    let clip = template_dir.join("media").join("logo.mov");
+    let proxy = template_dir.join("media").join("logo proxy.mov");
+    crate::media_test_util::make_movie(&clip, filmcraft_media::DemoScene::OceanSunset, 64, 36, 4);
+    crate::media_test_util::make_movie(&proxy, filmcraft_media::DemoScene::OceanSunset, 32, 18, 4);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [clip.to_string_lossy()]})).unwrap();
+    let item = filmcraft_project::ItemId(r["items"][0].as_u64().unwrap());
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    let template = template_dir.join("intro.fcproj");
+    s.execute("file.saveAs", json!({"path": template.to_string_lossy()})).unwrap();
+    let in_memory = file_paths(&s.project, item);
+    drop(s);
+
+    // The file stores both paths relative, as #3067 asks.
+    let stored = filmcraft_format::decode(&std::fs::read(&template).unwrap()).unwrap().project;
+    let (media, proxy_path) = file_paths(&stored, item);
+    assert!(!std::path::Path::new(&media).is_absolute() && !std::path::Path::new(proxy_path.as_deref().unwrap()).is_absolute());
+
+    // Copied alone into a folder with no media beside it: both files are still found.
+    let episode = d.join("Videos").join("Episode 1");
+    std::fs::create_dir_all(&episode).unwrap();
+    let copy = episode.join("episode.fcproj");
+    std::fs::copy(&template, &copy).unwrap();
+    let mut t = Session::default();
+    let r = t.execute("file.open", json!({"path": copy.to_string_lossy()})).unwrap();
+    assert_eq!(r["missingMedia"], json!(0), "{r}");
+    assert_eq!(file_paths(&t.project, item), in_memory);
+    assert!(t.project.saved_media_paths.is_empty(), "used up on open");
+    // Saved again from there, the copy keeps working when copied once more.
+    t.execute("file.save", json!({})).unwrap();
+    drop(t);
+    let again = d.join("Videos").join("episode 2.fcproj");
+    std::fs::copy(&copy, &again).unwrap();
+    let mut t = Session::default();
+    assert_eq!(t.execute("file.open", json!({"path": again.to_string_lossy()})).unwrap()["missingMedia"], json!(0));
+    drop(t);
+
+    // The whole folder copied, the original still in place.
+    let folder_copy = d.join("Episode 2");
+    std::fs::create_dir_all(folder_copy.join("media")).unwrap();
+    for name in ["logo.mov", "logo proxy.mov"] {
+        std::fs::copy(template_dir.join("media").join(name), folder_copy.join("media").join(name)).unwrap();
+    }
+    std::fs::copy(&template, folder_copy.join("intro.fcproj")).unwrap();
+    let open = |find: &str| {
+        let mut u = Session::default();
+        u.execute("prefs.set", json!({"key": "media.findMedia", "value": find})).unwrap();
+        let r = u.execute("file.open", json!({"path": folder_copy.join("intro.fcproj").to_string_lossy()})).unwrap();
+        assert_eq!(r["missingMedia"], json!(0), "{r}");
+        file_paths(&u.project, item)
+    };
+    let (copy_media, copy_proxy) = open("relativeFirst");
+    assert!(copy_media.starts_with(folder_copy.to_string_lossy().as_ref()) && copy_proxy.unwrap().starts_with(folder_copy.to_string_lossy().as_ref()));
+    assert_eq!(open("savedLocationFirst"), in_memory);
+
+    // A file written before the absolute paths (v0.21) has nothing to fall back to.
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&template).unwrap()).unwrap();
+    doc["project"].as_object_mut().unwrap().remove("saved_media_paths");
+    let older = episode.join("older.fcproj");
+    std::fs::write(&older, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut w = Session::default();
+    assert_ne!(w.execute("file.open", json!({"path": older.to_string_lossy()})).unwrap()["missingMedia"], json!(0));
+    drop(w);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Opening the demo after a saved project must not keep that path: Save would overwrite it.
 #[test]
 fn open_demo_project_clears_saved_path_so_save_does_not_overwrite() {
