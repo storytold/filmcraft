@@ -287,11 +287,11 @@ impl FilmcraftApp {
             clock.anchor_time = now;
             clock.audio_seen = (0, now);
         }
-        let reading = if clock.audio_clock { self.audio.as_ref().and_then(|a| a.played_frames().map(|n| (n, a.sample_rate()))) } else { None };
+        let reading = if clock.audio_clock { self.audio.as_ref().and_then(|a| a.playback_position_frames().map(|n| (n, a.sample_rate()))) } else { None };
         if let Some((frames, _)) = reading
-            && frames != clock.audio_seen.0
+            && frames as u64 != clock.audio_seen.0
         {
-            clock.audio_seen = (frames, now);
+            clock.audio_seen = (frames as u64, now);
         }
         if clock.audio_clock && (reading.is_none() || now - clock.audio_seen.1 >= AUDIO_STALL_S) {
             clock.anchor_tick = time;
@@ -307,7 +307,7 @@ impl FilmcraftApp {
             self.ui.status = "Source audio output stopped responding: playing without sound (check Settings > Audio Hardware)".into();
         }
         let elapsed = match reading {
-            Some((frames, sr)) if clock.audio_clock && sr > 0 => frames as f64 / f64::from(sr),
+            Some((frames, sr)) if clock.audio_clock && sr > 0 => frames / f64::from(sr),
             _ => (now - clock.anchor_time).max(0.0),
         };
         let next = Tick(clock.anchor_tick.0.saturating_add(Tick::from_seconds_f64(elapsed * clock.speed).0));
