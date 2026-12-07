@@ -373,7 +373,15 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
             {
                 section(ui, &mut ex.open_sections, "effects", tl!("Effects"), |ui| {
-                    effects_section(ui, s);
+                    // Production's effect switches (Image Overlay, Video Limiter…) stood at the form's start, not under
+                    // the controls as its Export Audio box did.
+                    craft::ui::runtime::env::with_env(
+                        ui,
+                        |overrides| {
+                            overrides.values.set(UncaptionedRows::Start);
+                        },
+                        |ui| effects_section(ui, s),
+                    );
                 });
             }
             if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
@@ -495,10 +503,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             if hevc {
                 if f == Format::Av1 {
                     Field::new(tl!("Profile")).value(tl!("Main (8-bit)")).show(ui, |ui, _| {
-                        Text::new(tl!("Main (8-bit)")).show(ui);
+                        readout(ui, tl!("Main (8-bit)"));
                     });
                     Field::new(tl!("Encoder")).value(tl!("Hardware (AV1 has no software encoder)")).show(ui, |ui, _| {
-                        Text::new(tl!("Hardware (AV1 has no software encoder)")).show(ui);
+                        readout(ui, tl!("Hardware (AV1 has no software encoder)"));
                     });
                 } else {
                     // the hardware encoder writes Main (8-bit 4:2:0), or Main 10 for HDR sequences where it can; level chosen by the encoder
@@ -508,10 +516,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                         (false, _) => tl!("Main (8-bit)"),
                     };
                     Field::new(tl!("Profile")).value(label).show(ui, |ui, _| {
-                        Text::new(label).show(ui);
+                        readout(ui, label);
                     });
                     Field::new(tl!("Encoder")).value(tl!("Hardware (H.265 has no software encoder)")).show(ui, |ui, _| {
-                        Text::new(tl!("Hardware (H.265 has no software encoder)")).show(ui);
+                        readout(ui, tl!("Hardware (H.265 has no software encoder)"));
                     });
                 }
             } else {
@@ -832,7 +840,7 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             (tl!("FLAC (lossless)").to_string(), true),
         ];
         if fixed {
-            Text::new(cur).show(ui);
+            readout(ui, cur);
         } else if let Some(i) = select_enabled(ui, tl!("Audio Format"), "export.audio.codec", cur, &labels, |_| None) {
             s.audio.codec = [AudioCodec::Aac, AudioCodec::Pcm, AudioCodec::Flac][i.min(2)];
         }
@@ -933,6 +941,16 @@ fn text_overlay(ui: &mut egui::Ui, key: &str, o: &mut TextOverlay, text_label: &
                 .automation_key(format!("export.effects.{key}.opacity"))
                 .show(ui);
         });
+    });
+}
+
+/// A row's value written as text, centred in a control's height as production's grid stood its read-only values level
+/// with the selects of the rows round them.
+fn readout(ui: &mut egui::Ui, text: impl Into<craft::ui::runtime::env::Label>) {
+    let text: craft::ui::runtime::env::Label = text.into();
+    let height = craft::ui::runtime::env::Env::of(ui).tokens.size.control.md;
+    Row::new().least_height(craft::ui::contract::LeastHeight::Points(height)).show(ui, |ui, _| {
+        Text::new(text.clone()).show(ui);
     });
 }
 
