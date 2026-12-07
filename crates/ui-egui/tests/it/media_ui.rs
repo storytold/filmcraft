@@ -584,6 +584,82 @@ fn link_media_from_item_menu_keeps_the_whole_selection() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Failed Clip ▸ Link Media… (nothing linkable selected) must not open an unrestricted pool dialog.
+#[test]
+fn link_selected_media_disabled_does_not_open_whole_project_dialog() {
+    let root = tmp_dir("link-sel-disabled-no-dialog");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let file = media.join("A.mov");
+    make_movie(&file, DemoScene::OceanSunset, 320, 180, 12);
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    std::fs::create_dir_all(root.join("Moved")).unwrap();
+    std::fs::rename(&media, root.join("Moved").join("Media")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.click("linkMedia.cancel");
+    d.exec("project.select", json!({"items": []}));
+    let ctx = d.harness.ctx.clone();
+    let err = filmcraft_ui_egui::menus::invoke(d.app(), &ctx, "media.linkSelectedMedia", json!({}));
+    assert!(err.is_err(), "empty selection must fail: {err:?}");
+    assert!(d.app().ui.link_media.is_none(), "must not open a whole-project Link Media draft");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Open prompt with Remember Offline All: Offline rows stay hidden but Include Offline Relink others can still find them.
+#[test]
+fn open_prompt_include_offline_relinks_remembered_offline() {
+    let root = tmp_dir("link-open-include-offline");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&media, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    s.execute("media.makeOffline", json!({"items": [items[1]]})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    assert!(s.offline.prompt, "missing A still prompts");
+    let mut d = Driver::new(s);
+    d.frames(6);
+    let draft = d.app().ui.link_media.as_ref().expect("open prompt");
+    assert!(draft.hide_remembered_offline);
+    assert!(draft.skipped.is_empty(), "remembered Offline is not skipped");
+    assert_eq!(draft.pool.len(), 2, "both ids stay in the pool");
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "only Missing A is listed");
+    assert!(d.app().ui.link_media.as_ref().unwrap().include_offline);
+    let folder = moved.to_string_lossy().into_owned();
+    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    d.click("linkMedia.search");
+    assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
+    d.click("linkMedia.link");
+    d.frames(4);
+    assert!(d.app().ui.link_media.is_none(), "dialog closed after link");
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[0]).copied(), Some("online"), "{st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("online"), "Include Offline Relink others reconnects remembered Offline B: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Clip ▸ Link Media… Offline on a one-item selection keeps the pool (via `skipped`) so the dialog
 /// closes instead of expanding to other missing clips in the project.
 #[test]

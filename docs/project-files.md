@@ -451,16 +451,17 @@ one. It also looks in the new file's folder. Windows and macOS separators both w
 `media.relinkOfflineMedia` is used (and seeds the Link Media checkbox). When the GUI Link Media
 dialog runs Relink others, it passes `othersScope` as the dialog's **pool** (File / open: every
 missing and Offline row; Clip / Project selection: only the selected linkable items). Marking a row
-**Offline** in the dialog drops it from that pool so Relink others cannot reconnect it. Omit
-`othersScope` (CLI / agents) to keep project-wide Relink others. **Align Timecode** keeps
-clips on the same timecode when the new file starts at a different timecode: the clips' source
+**Offline** in the dialog keeps it in the pool but records it in `skipped` so Relink others cannot
+reconnect it. Omit `othersScope` (CLI / agents) to keep project-wide Relink others. **Align Timecode**
+keeps clips on the same timecode when the new file starts at a different timecode: the clips' source
 in-points, keyframes, marks and markers move with it (`Project::shift_media_time`). Media an EDL
 names starts at timecode 00:00:00:00 until its file is linked, because the list's source times are
 timecodes; relink it with Align Timecode to land on the same frames as importing the EDL next to its
 media. One relink, together with the files it pulls along, is one undo step.
 
 **Offline All** is remembered with the project by default (`media.rememberOfflineAll`): reopening
-does not ask again for those clips. Turn that pref off to prompt for Offline media on open as well.
+does not list those Offline clips in the open prompt, but they stay in the dialog pool so Include
+Offline can still Relink others them. Turn that pref off to prompt for Offline media on open as well.
 File ▸ Link Media… still lists Offline clips so they can be reconnected. Clip ▸ Link Media… and the
 Project panel item context menu open the same dialog scoped to the selection.
 

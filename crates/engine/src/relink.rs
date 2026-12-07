@@ -544,9 +544,16 @@ pub fn link_media(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Clip ▸ Link Media… is enabled when the project selection has missing or offline file media.
+/// Uses cached `offline.missing` / media.offline only; menu refresh must not rescan the filesystem.
 fn has_linkable_selection(s: &Session) -> std::result::Result<(), String> {
-    let list = scan(&s.project, &s.media, &*s.services);
-    let ok = s.state.project_selection.iter().any(|id| list.iter().any(|m| m.item == id.0 && (m.status == "missing" || m.status == "offline")));
+    if s.state.project_selection.is_empty() {
+        return Err("select missing or offline media".into());
+    }
+    let ok = s
+        .state
+        .project_selection
+        .iter()
+        .any(|id| s.offline.missing.contains(id) || s.project.item(*id).and_then(|it| it.as_media()).is_some_and(|m| m.offline));
     if ok { Ok(()) } else { Err("select missing or offline media".into()) }
 }
 
@@ -800,7 +807,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: link_media,
             journal: false,
-            named: crate::commands::NamedKeys::NONE,
+            named: crate::commands::NamedKeys::ITEMS,
         },
         CommandSpec {
             id: "media.linkSelectedMedia",
@@ -818,7 +825,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 link_media(s, &q)
             },
             journal: false,
-            named: crate::commands::NamedKeys::NONE,
+            named: crate::commands::NamedKeys::ITEMS,
         },
         CommandSpec {
             id: "media.relink",

@@ -134,11 +134,10 @@ fn apply(cur: RawSettings, p: &Value) -> Result<RawSettings> {
             }
             r.white_balance = WhiteBalance::AsShot;
         }
-        Some("custom") => {
-            if temperature.is_none() && !matches!(r.white_balance, WhiteBalance::Custom { .. }) {
-                return Err(bad(CMD, "a custom white balance needs `temperature` (kelvin)"));
-            }
+        Some("custom") if temperature.is_none() && !matches!(r.white_balance, WhiteBalance::Custom { .. }) => {
+            return Err(bad(CMD, "a custom white balance needs `temperature` (kelvin)"));
         }
+        Some("custom") => {}
         Some(o) => return Err(bad(CMD, format!("whiteBalance must be \"asShot\" or \"custom\", got `{o}`"))),
     }
     if temperature.is_some() || tint.is_some() {
@@ -181,7 +180,7 @@ fn source_settings(s: &mut Session, p: &Value) -> Result<Value> {
     let all = footage(s, p);
     // null is unset for every key, `reset: false` too; any other value (also `false` for a number or
     // a string) is set, so `apply` rejects it with a type error
-    let is_set = |k: &&str| p.get(*k).is_some_and(|v| !v.is_null() && !(*k == "reset" && *v == Value::Bool(false)));
+    let is_set = |k: &&str| p.get(*k).is_some_and(|v| !(v.is_null() || (*k == "reset" && *v == Value::Bool(false))));
     if !SETTING_KEYS.iter().any(is_set) {
         // describe the first item
         let first = all.first().copied().ok_or_else(|| bad(CMD, "select a clip"))?;

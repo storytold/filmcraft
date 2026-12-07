@@ -771,6 +771,81 @@ fn link_selected_media_clears_prompt_when_selection_is_online() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Menu enablement uses cached missing/offline state; no filesystem scan on every refresh.
+#[test]
+fn link_selected_media_enablement_does_not_rescan_files() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingFs {
+        calls: Arc<AtomicUsize>,
+    }
+    impl crate::Services for CountingFs {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            crate::FsServices.read_file(path)
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            crate::FsServices.write_file(path, data)
+        }
+        fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            crate::FsServices.write_file_new(path, data)
+        }
+        fn file_size(&self, path: &str) -> std::io::Result<u64> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            crate::FsServices.file_size(path)
+        }
+        fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+            crate::FsServices.list_dir(dir)
+        }
+        fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+            crate::FsServices.reader(path)
+        }
+        fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+            crate::FsServices.read_range(path, offset, len)
+        }
+        fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<crate::media_browser::DirEntry>>> {
+            crate::FsServices.list_entries(dir)
+        }
+        fn volumes(&self) -> Vec<crate::media_browser::Volume> {
+            crate::FsServices.volumes()
+        }
+        fn home_dir(&self) -> Option<String> {
+            crate::FsServices.home_dir()
+        }
+    }
+
+    let root = tmp_dir("link-enable-no-scan");
+    let (path, items) = saved_project(&root);
+    std::fs::rename(root.join("Media"), root.join("Moved")).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut s = Session::new(Arc::new(CountingFs { calls: calls.clone() }));
+    s.execute("file.open", json!({"path": path})).unwrap();
+    s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
+    let before = calls.load(Ordering::Relaxed);
+    assert!(before > 0, "open scanned missing media");
+    for _ in 0..20 {
+        assert!(s.is_enabled("media.linkSelectedMedia"), "selection is missing");
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), before, "Clip ▸ Link Media enablement must not call file_size");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Named `items` enable and run even when the Project selection is empty.
+#[test]
+fn link_selected_media_honors_named_items_without_selection() {
+    let root = tmp_dir("link-named-items");
+    let (path, items) = saved_project(&root);
+    std::fs::rename(root.join("Media"), root.join("Moved")).unwrap();
+    let mut s = open(&path);
+    s.execute("project.select", json!({"items": []})).unwrap();
+    assert!(s.state.project_selection.is_empty());
+    assert!(!s.is_enabled("media.linkSelectedMedia"), "empty selection disables the menu");
+    let r = s.execute("media.linkSelectedMedia", json!({"items": [items[0].0]})).unwrap();
+    assert_eq!(r["missing"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["missing"][0]["item"], json!(items[0].0));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Premiere default: Relink others reconnects Offline media; prefs / `relinkOffline` opt out.
 #[test]
 fn relink_others_includes_offline_by_default_with_prefs_to_opt_out() {

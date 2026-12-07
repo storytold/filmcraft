@@ -41,13 +41,11 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if app.session.offline.prompt && app.ui.link_media.is_none() {
         // Asked on open: list only the newly missing files, not the ones already made offline
         // (unless Settings ▸ Media ▸ Remember Offline All is off, then Offline is prompted too).
+        // Remembered Offline stays in the pool (not `skipped`) so Include Offline can still Relink others them.
         let s = &app.session;
         let mut draft = LinkMediaDraft::from_prefs(&s.prefs);
         draft.pool = s.offline.missing.iter().map(|i| i.0).collect();
-        if s.prefs.media.remember_offline_all {
-            draft.skipped =
-                s.offline.missing.iter().filter(|i| s.project.item(**i).and_then(|it| it.as_media()).is_some_and(|m| m.offline)).map(|i| i.0).collect();
-        }
+        draft.hide_remembered_offline = s.prefs.media.remember_offline_all;
         app.ui.link_media = Some(draft);
     }
     if app.ui.link_media.is_some() {
@@ -64,34 +62,39 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
+/// Menu / shortcut entry points open a dialog. Returns None for other ids.
+/// Empty params: File ▸ whole project / Clip ▸ current selection. Non-empty `items` are passed through.
 pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let empty = params.as_object().is_none_or(|m| m.is_empty());
-    if !empty {
-        return None;
-    }
+    let has_items = params.get("items").and_then(Value::as_array).is_some();
     let enabled = |app: &FilmcraftApp, id: &str| filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session));
     match id {
         "media.linkMedia" | "media.linkSelectedMedia" => {
-            let params = if id == "media.linkSelectedMedia" {
+            if !empty && !has_items {
+                return None;
+            }
+            let exec_params = if has_items {
+                params.clone()
+            } else if id == "media.linkSelectedMedia" {
                 json!({"items": app.session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>()})
             } else {
                 json!({})
             };
-            let r = app.session.execute(id, params).map_err(|e| e.to_string());
-            if let Ok(v) = &r
-                && v["missing"].as_array().is_some_and(|a| a.is_empty())
-            {
+            let r = app.session.execute(id, exec_params).map_err(|e| e.to_string());
+            let Ok(v) = &r else {
+                // Disabled / failed: do not open an empty (unrestricted) pool draft.
+                return Some(r);
+            };
+            if v["missing"].as_array().is_some_and(|a| a.is_empty()) {
                 app.ui.status = tl!("All media is online.").into();
                 return Some(r);
             }
             let mut draft = LinkMediaDraft::from_prefs(&app.session.prefs);
-            if let Ok(v) = &r {
-                draft.pool = pool_from_missing(v);
-            }
+            draft.pool = pool_from_missing(v);
             app.ui.link_media = Some(draft);
             Some(r)
         }
+        _ if !empty => None,
         "media.makeOffline" => Some(enabled(app, id).map(|_| {
             app.ui.make_offline = Some(false);
             json!({"dialog": "makeOffline"})
@@ -184,7 +187,14 @@ fn link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.ui.link_media = Some(d);
         return;
     }
-    let rows: Vec<_> = missing_list(app).into_iter().filter(|r| d.pool.is_empty() || d.pool.contains(&r.0)).filter(|r| !d.skipped.contains(&r.0)).collect();
+    let rows: Vec<_> = missing_list(app)
+        .into_iter()
+        .filter(|r| d.pool.is_empty() || d.pool.contains(&r.0))
+        .filter(|r| !d.skipped.contains(&r.0))
+        .filter(|r| {
+            !d.hide_remembered_offline || !app.session.project.item(filmcraft_project::ItemId(r.0)).and_then(|it| it.as_media()).is_some_and(|m| m.offline)
+        })
+        .collect();
     if rows.is_empty() {
         app.ui.link_media = None;
         app.session.offline.prompt = false;
