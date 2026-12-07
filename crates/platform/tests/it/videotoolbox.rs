@@ -74,6 +74,31 @@ fn bit_exact_with_the_software_decoders() {
     }
 }
 
+/// A presentation-ordered VP9 / AV1 seek returns its keyframe without waiting for eight later
+/// samples: the container's increasing sample timestamps set a zero reorder depth.
+#[test]
+fn a_keyframe_seek_does_not_wait_for_eight_later_samples() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    for name in ["av1_main.mp4", "vp9_profile0.mp4"] {
+        let Some(path) = named(&ff, name) else { continue };
+        let s = read_stream(&path);
+        let Some(mut hw) = hardware(&s) else { continue };
+        let Some(k) = (1..s.samples.len()).find(|&i| s.sync[i]) else { continue };
+        hw.reset();
+        let mut fed = 0;
+        let mut got = false;
+        for (smp, pts) in &s.samples[k..] {
+            fed += 1;
+            if !hw.decode(smp, *pts).unwrap().is_empty() {
+                got = true;
+                break;
+            }
+        }
+        assert!(got, "{name}: no picture after seeking to keyframe {k}");
+        assert!(fed < 8, "{name}: a seek to keyframe {k} needed {fed} samples");
+    }
+}
+
 #[test]
 fn mid_stream_failure_continues_in_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
@@ -160,13 +185,15 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
             });
         }
         // damaged parameter sets: the factory declines or the decoder errors / falls back
-        let rec = match &s.entry.codec {
-            filmcraft_isobmff::CodecConfig::Avc(a) => a.to_bytes(),
-            filmcraft_isobmff::CodecConfig::Hevc(c) => c.to_bytes(),
-            filmcraft_isobmff::CodecConfig::Av1(c) => c.config_obus.clone(),
+        let (rec, hevc) = match &s.entry.codec {
+            filmcraft_isobmff::CodecConfig::Avc(a) => (a.to_bytes(), false),
+            filmcraft_isobmff::CodecConfig::Hevc(c) => (c.to_bytes(), true),
+            // AV1's configuration OBUs are not an `avcC`: corrupt them in a copy of the entry.
+            filmcraft_isobmff::CodecConfig::Av1(c) => (c.config_obus.clone(), false),
             _ => continue,
         };
-        let hevc = matches!(s.entry.codec, filmcraft_isobmff::CodecConfig::Hevc(_));
+        let av1 = matches!(s.entry.codec, filmcraft_isobmff::CodecConfig::Av1(_));
+        let entry = s.entry.clone();
         let mut seed = 0x1234_5678u64;
         for round in 0..24 {
             let mut r = rec.clone();
@@ -181,9 +208,24 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
                 }
             }
             let samples: Vec<_> = s.samples.iter().take(12).cloned().collect();
+            let entry = entry.clone();
             bounded(&format!("{name} record round {round}"), Duration::from_secs(60), move || {
-                let Some(info) = (if hevc { NalStreamInfo::from_hvcc(&r) } else { NalStreamInfo::from_avcc(&r) }).ok() else { return };
-                let Ok(mut vt) = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)) else { return };
+                let info = if av1 {
+                    let mut entry = entry;
+                    let filmcraft_isobmff::CodecConfig::Av1(c) = &mut entry.codec else { return };
+                    c.config_obus = r.clone();
+                    match filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry) {
+                        Some(Ok(i)) => filmcraft_codecs::hw::StreamInfo::Frame(i),
+                        _ => return,
+                    }
+                } else if hevc {
+                    let Ok(i) = NalStreamInfo::from_hvcc(&r) else { return };
+                    filmcraft_codecs::hw::StreamInfo::Nal(i)
+                } else {
+                    let Ok(i) = NalStreamInfo::from_avcc(&r) else { return };
+                    filmcraft_codecs::hw::StreamInfo::Nal(i)
+                };
+                let Ok(mut vt) = VtDecoder::new(info) else { return };
                 for (smp, pts) in &samples {
                     if vt.decode(smp, *pts).is_err() {
                         break;

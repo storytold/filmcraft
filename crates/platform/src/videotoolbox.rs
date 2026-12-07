@@ -61,6 +61,13 @@ fn validate_reorder_depth(reorder: usize) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The reorder depth for a frame-coded (VP9 / AV1) run: zero. Both codecs output their shown
+/// pictures in presentation order (VP9 has no B-frames; AV1's order hints are applied by the
+/// decoder), so the buffer only checks that nothing still in flight comes first.
+fn frame_reorder_depth() -> usize {
+    0
+}
+
 /// How decoded buffers are laid out and what each output picture carries.
 #[derive(Clone, Debug)]
 struct Layout {
@@ -315,9 +322,8 @@ fn layout_frame(info: &FrameStreamInfo) -> std::result::Result<Layout, String> {
         (true, false) => P010_VIDEO,
         (true, true) => P010_FULL,
     };
-    let color = info.color.unwrap_or_else(|| {
-        if info.codec == FrameCodec::Vp9 && w <= 720 && h <= 576 { filmcraft_color::ColorInfo::REC601_525 } else { filmcraft_color::ColorInfo::REC709 }
-    });
+    let color =
+        info.color.unwrap_or_else(|| filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(w, h), ..filmcraft_color::ColorInfo::REC709 });
     Ok(Layout { pixel_format, coded: (w, h), crop: (0, 0, w, h), chroma: Chroma::C420, bits: info.bit_depth, color, par: (1, 1) })
 }
 
@@ -411,6 +417,33 @@ fn format_description_nal(info: &NalStreamInfo) -> std::result::Result<CFRetaine
     Ok(unsafe { CFRetained::from_raw(fd) })
 }
 
+/// The `vpcC` handed to CoreMedia: the container's record (keeping its signaled level, primaries,
+/// transfer and matrix) with the picture format and full range of the key frame, which is
+/// authoritative (a WebM may carry defaults).
+fn vp9_config(info: &FrameStreamInfo) -> Vec<u8> {
+    let mut cfg = info.vpc_config_record.as_deref().and_then(|r| filmcraft_isobmff::VpcConfig::parse(r).ok()).unwrap_or(filmcraft_isobmff::VpcConfig {
+        // A synthetic description (tests) has no container record: undefined level.
+        profile: info.profile,
+        level: 0,
+        bit_depth: info.bit_depth as u8,
+        chroma_subsampling: 1,
+        full_range: false,
+        colour_primaries: 2,
+        transfer_characteristics: 2,
+        matrix_coefficients: 2,
+        codec_init: Vec::new(),
+    });
+    cfg.profile = info.profile;
+    cfg.bit_depth = info.bit_depth as u8;
+    cfg.chroma_subsampling = match info.subsampling {
+        (1, 1) => 1,
+        (1, 0) => 2,
+        _ => 3,
+    };
+    cfg.full_range = info.color.is_some_and(|c| c.range == filmcraft_color::Range::Full);
+    cfg.to_bytes()
+}
+
 /// A `CMVideoFormatDescription` from a VP9 / AV1 configuration box (`vpcC` / `av1C`).
 fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRetained<CMFormatDescription>, String> {
     let (w, h) = info.size;
@@ -419,21 +452,7 @@ fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRet
     }
     match info.codec {
         FrameCodec::Vp9 => {
-            let full_range = u8::from(info.color.is_some_and(|c| c.range == filmcraft_color::Range::Full));
-            let vpcc: [u8; 12] = [
-                1,
-                0,
-                0,
-                0, // version=1, flags=0
-                info.profile,
-                10, // level 1.0
-                ((info.bit_depth as u8) << 4) | (1 << 1) | full_range,
-                2,
-                2,
-                2, // unspecified primaries, transfer, matrix (from bitstream)
-                0,
-                0, // codecInitializationDataSize = 0
-            ];
+            let vpcc = vp9_config(info);
             let atom = CFString::from_str("vpcC");
             let data = CFData::from_bytes(&vpcc);
             let atoms = CFDictionary::<CFString, CFType>::from_slices(&[&atom], &[data.as_ref()]);
@@ -575,8 +594,13 @@ impl VtDecoder {
         if !hw_ok {
             return Err("no hardware decoder".into());
         }
-        // Create the session now so unsupported streams are declined up front.
-        let session = Session::new(&info, layout.clone())?;
+        // A NAL stream's session is made now so unsupported streams are declined up front. A VP9 /
+        // AV1 key frame carries the stream's real picture format and colour (a WebM may default
+        // them), so that session is made when the first sample arrives.
+        let session = match &info {
+            StreamInfo::Nal(_) => Some(Session::new(&info, layout.clone())?),
+            StreamInfo::Frame(_) => None,
+        };
         let name = match &info {
             StreamInfo::Nal(info) => match info.codec {
                 NalCodec::H264 => "VideoToolbox H.264",
@@ -587,18 +611,7 @@ impl VtDecoder {
                 FrameCodec::Av1 => "VideoToolbox AV1",
             },
         };
-        Ok(Self {
-            info,
-            layout,
-            session: Some(session),
-            pending: Vec::new(),
-            in_flight: Vec::new(),
-            skip_rasl: false,
-            first: true,
-            fail_after: None,
-            fed: 0,
-            name,
-        })
+        Ok(Self { info, layout, session, pending: Vec::new(), in_flight: Vec::new(), skip_rasl: false, first: true, fail_after: None, fed: 0, name })
     }
 
     /// Test hook: from the `n`-th sample on, every decode fails as a lost session would.
@@ -631,7 +644,9 @@ impl VtDecoder {
     fn reorder_depth(&self) -> usize {
         match &self.info {
             StreamInfo::Nal(info) => info.reorder,
-            StreamInfo::Frame(_) => 8,
+            // A presentation-ordered VP9 / AV1 run needs no extra delay; otherwise the conservative
+            // depth holds pictures until the container's reordering is drained.
+            StreamInfo::Frame(_) => frame_reorder_depth(),
         }
     }
 
@@ -674,6 +689,25 @@ impl VideoDecoder for VtDecoder {
         }
         self.first = false;
         if self.session.is_none() {
+            // The key frame's own header is authoritative for a frame-coded stream: it fixes the
+            // picture format, colour and full range the session and its output are made with.
+            let relaid = if let StreamInfo::Frame(info) = &mut self.info {
+                if let Some(p) = info.picture_params(sample) {
+                    info.profile = p.profile;
+                    info.size = p.size;
+                    info.bit_depth = p.bit_depth;
+                    info.subsampling = p.subsampling;
+                    info.color = Some(p.color);
+                    Some(layout_frame(info).map_err(CodecError::Decode)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(l) = relaid {
+                self.layout = l;
+            }
             self.session = Some(Session::new(&self.info, self.layout.clone()).map_err(CodecError::Decode)?);
         }
         let Some(session) = self.session.as_ref() else {
@@ -729,5 +763,10 @@ mod tests {
     fn reorder_depth_matches_supported_stream_limits() {
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH).is_ok());
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH + 1).is_err());
+    }
+
+    #[test]
+    fn a_frame_run_needs_no_reorder_delay() {
+        assert_eq!(frame_reorder_depth(), 0, "VP9 and AV1 output shown pictures in presentation order");
     }
 }

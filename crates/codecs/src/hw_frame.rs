@@ -20,6 +20,8 @@ pub enum FrameCodec {
 /// Picture parameters read from a random-access sample.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PictureParams {
+    /// VP9 `profile` / AV1 `seq_profile` of the sample's own header.
+    pub profile: u8,
     /// Picture size in luma samples (the decoded size).
     pub size: (u32, u32),
     pub bit_depth: u32,
@@ -42,6 +44,8 @@ pub struct FrameStreamInfo {
     pub size: (u32, u32),
     /// AV1: the `av1C` configuration OBUs (the sequence header the decoder is primed with).
     pub config_obus: Vec<u8>,
+    /// Serialized VP9 configuration record (`vpcC`), including its four-byte full-box header.
+    pub vpc_config_record: Option<Vec<u8>>,
     /// Serialized AV1 configuration record, including its four-byte header.
     pub av1_config_record: Option<Vec<u8>>,
     /// AV1: the sequence header's payload; VP9: none.
@@ -158,6 +162,7 @@ impl FrameStreamInfo {
                     mono: false,
                     size,
                     config_obus: Vec::new(),
+                    vpc_config_record: Some(c.to_bytes()),
                     av1_config_record: None,
                     sequence_header: None,
                     color: None,
@@ -188,6 +193,7 @@ impl FrameStreamInfo {
             mono: cc.mono_chrome,
             size,
             config_obus: c.config_obus.clone(),
+            vpc_config_record: None,
             av1_config_record: Some(c.to_bytes()),
             sequence_header: Some(seq.to_vec()),
             color: Some(av1_color(size.0, size.1, cc.matrix_coefficients, cc.transfer_characteristics, cc.color_primaries, cc.color_range)),
@@ -212,6 +218,7 @@ impl FrameStreamInfo {
             mono: false,
             size,
             config_obus: Vec::new(),
+            vpc_config_record: None,
             av1_config_record: None,
             sequence_header: None,
             color: None,
@@ -237,6 +244,7 @@ impl FrameStreamInfo {
                 let k = craft_video::vp9::decode::keyframe_info(sample)?;
                 let color = vp9_color(k.width, k.height, k.color.color_space, k.color.full_range, self.transfer, self.primaries);
                 Some(PictureParams {
+                    profile: k.profile,
                     size: (k.width, k.height),
                     bit_depth: k.bit_depth,
                     subsampling: (u8::from(k.subsampling_x), u8::from(k.subsampling_y)),
@@ -249,7 +257,7 @@ impl FrameStreamInfo {
                 let cc = &h.color;
                 let size = (h.max_frame_width, h.max_frame_height);
                 let color = av1_color(size.0, size.1, cc.matrix_coefficients, cc.transfer_characteristics, cc.color_primaries, cc.color_range);
-                Some(PictureParams { size, bit_depth: u32::from(cc.bit_depth), subsampling: (cc.subsampling_x, cc.subsampling_y), color })
+                Some(PictureParams { profile: h.profile, size, bit_depth: u32::from(cc.bit_depth), subsampling: (cc.subsampling_x, cc.subsampling_y), color })
             }
         }
     }

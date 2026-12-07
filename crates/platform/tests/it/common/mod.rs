@@ -147,10 +147,19 @@ pub fn fixture(ff: &Path, name: &str, args: &[&str]) -> Option<PathBuf> {
     })
 }
 
-/// The fixture by name.
+/// The fixture by name. `av1_main.mp4` falls back to SVT-AV1 when the ffmpeg at hand has no
+/// libaom (Homebrew's may not).
 pub fn named(ff: &Path, name: &str) -> Option<PathBuf> {
     let (_, args) = FIXTURES.iter().find(|f| f.0 == name)?;
-    fixture(ff, name, args)
+    let made = fixture(ff, name, args);
+    if made.is_some() || name != "av1_main.mp4" {
+        return made;
+    }
+    fixture(
+        ff,
+        name,
+        &["-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t", "-c:v", "libsvtav1", "-preset", "8", "-g", "24", "-pix_fmt", "yuv420p"],
+    )
 }
 
 /// A video track's sample entry, samples (decode order) with pts, and sync flags.
