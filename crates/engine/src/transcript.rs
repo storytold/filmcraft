@@ -184,7 +184,11 @@ fn transcript_unchanged(current: Option<&Arc<Transcript>>, baseline: Option<&Arc
     }
 }
 
-fn source_unchanged(current: Option<Arc<dyn filmcraft_media::MediaSource>>, baseline: Option<&Arc<dyn filmcraft_media::MediaSource>>) -> bool {
+fn full_res_src(s: &Session, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+    s.media.full_res_source(&s.project, item, &*s.services)
+}
+
+fn source_unchanged(current: Option<filmcraft_media::SharedSource>, baseline: Option<&filmcraft_media::SharedSource>) -> bool {
     match (current.as_ref(), baseline) {
         (Some(cur), Some(prev)) => Arc::ptr_eq(cur, prev),
         (None, None) => true,
@@ -220,7 +224,7 @@ pub fn poll(s: &mut Session) {
                 .filter(|(id, _)| {
                     baseline.iter().find(|b| b.item == *id).is_some_and(|b| {
                         transcript_unchanged(s.project.transcripts.get(id), b.transcript.as_ref())
-                            && source_unchanged(s.source(*id), b.source.as_ref())
+                            && source_unchanged(full_res_src(s, *id), b.source.as_ref())
                     })
                 })
                 .collect();
@@ -292,7 +296,7 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
     let mut baseline = Vec::new();
     for item in items {
         let Some(ItemKind::Media(m)) = s.project.item(item).map(|it| &it.kind) else { continue };
-        let Some(src) = s.source(item) else { continue };
+        let Some(src) = full_res_src(s, item) else { continue };
         if src.info().has_audio() {
             baseline.push(ItemBaseline {
                 item,
