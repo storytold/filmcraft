@@ -348,16 +348,12 @@ fn read_quantization_and_segmentation(r: &mut BitReader) -> Result<SegInfo> {
 /// Tile info (6.2.15): returns (tile_cols_log2, tile_rows_log2).
 fn read_tile_info(r: &mut BitReader, width: u32, height: u32) -> Result<(u8, u8)> {
     let sb64_cols = width.max(1).div_ceil(64);
-    let _sb64_rows = height.max(1).div_ceil(64);
+    let sb64_rows = height.max(1).div_ceil(64);
     let mut min_log2 = 0u8;
     while (64u32 << min_log2) < sb64_cols {
         min_log2 += 1;
     }
-    let mut max_log2 = 0u8;
-    while (sb64_cols >> max_log2) >= 4 {
-        max_log2 += 1;
-    }
-    let max_log2 = max_log2.min(6);
+    let max_log2 = max_log2_tile_cols(sb64_cols);
     let mut tile_cols_log2 = min_log2;
     while tile_cols_log2 < max_log2 {
         if r.read_flag().map_err(decode_err)? {
@@ -367,13 +363,25 @@ fn read_tile_info(r: &mut BitReader, width: u32, height: u32) -> Result<(u8, u8)
         }
     }
     let mut tile_rows_log2 = 0u8;
-    if r.read_flag().map_err(decode_err)? {
+    // Rows are coded only when there is more than one superblock row, and the second bit only
+    // when there are more than two (each tile is at least one superblock tall).
+    if sb64_rows > 1 && r.read_flag().map_err(decode_err)? {
         tile_rows_log2 = 1;
-        if r.read_flag().map_err(decode_err)? {
+        if sb64_rows > 2 && r.read_flag().map_err(decode_err)? {
             tile_rows_log2 = 2;
         }
     }
     Ok((tile_cols_log2, tile_rows_log2))
+}
+
+/// The largest tile-columns log2 for `sb64_cols` superblock columns: a tile is at least four
+/// superblocks wide, and there are at most 64 tiles (6.2.15).
+fn max_log2_tile_cols(sb64_cols: u32) -> u8 {
+    let mut max_log2 = 1u8;
+    while (sb64_cols >> max_log2) >= 4 {
+        max_log2 += 1;
+    }
+    (max_log2 - 1).min(6)
 }
 
 /// Frame size with refs (6.2.5): returns (width, height).
@@ -610,6 +618,29 @@ mod tests {
     fn vp9_decoder_state_is_send() {
         fn is_send<T: Send>() {}
         is_send::<super::Front<Recorder>>();
+    }
+
+    #[test]
+    fn the_tile_column_limit_needs_four_superblocks_a_tile() {
+        assert_eq!(max_log2_tile_cols(1), 0);
+        assert_eq!(max_log2_tile_cols(8), 1, "8 superblocks are at most 2 tiles of 4");
+        assert_eq!(max_log2_tile_cols(10), 1);
+        assert_eq!(max_log2_tile_cols(16), 2);
+        assert_eq!(max_log2_tile_cols(30), 2);
+        assert_eq!(max_log2_tile_cols(64), 4);
+    }
+
+    #[test]
+    fn tile_rows_read_the_second_bit_only_past_two_superblock_rows() {
+        // One superblock column: no tile-column bits come first.
+        let mut one_row = BitReader::new(&[0b1000_0000]);
+        assert_eq!(read_tile_info(&mut one_row, 64, 100).unwrap().1, 1, "two rows: one bit only");
+        let mut three_rows = BitReader::new(&[0b1100_0000]);
+        assert_eq!(read_tile_info(&mut three_rows, 64, 200).unwrap().1, 2, "more than two rows: both bits");
+        let mut one_bit = BitReader::new(&[0b1000_0000]);
+        assert_eq!(read_tile_info(&mut one_bit, 64, 200).unwrap().1, 1);
+        let mut one_sb = BitReader::new(&[]);
+        assert_eq!(read_tile_info(&mut one_sb, 64, 64).unwrap(), (0, 0), "one superblock: no bits at all");
     }
 
     #[test]
