@@ -42,6 +42,7 @@ struct FrameInfo {
     tile_rows_log2: u8,
     filter_level: u8,
     sharpness_level: u8,
+    lossless: bool,
     uncompressed_header_bytes: usize,
     header_size_in_bytes: u16,
 }
@@ -52,11 +53,12 @@ struct SegInfo {
     temporal_update: bool,
     tree_probs: [u8; 7],
     pred_probs: [u8; 3],
+    lossless: bool,
 }
 
 impl Default for SegInfo {
     fn default() -> Self {
-        Self { enabled: false, update_map: false, temporal_update: false, tree_probs: [255; 7], pred_probs: [255; 3] }
+        Self { enabled: false, update_map: false, temporal_update: false, tree_probs: [255; 7], pred_probs: [255; 3], lossless: false }
     }
 }
 
@@ -89,7 +91,7 @@ fn unsupported(what: &str) -> CodecError {
 
 /// Parse the VP9 uncompressed header (spec 6.2) from the start of a frame.
 /// Returns the fields VA-API needs and the byte offset where the compressed data begins.
-fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
+fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
     // frame marker (2 bits) must be 2, then profile (2 bits).
     let marker = r.read_bits(2).map_err(decode_err)?;
@@ -135,6 +137,7 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             tile_rows_log2: 0,
             filter_level: 0,
             sharpness_level: 0,
+            lossless: false,
             uncompressed_header_bytes: header_size as usize,
             header_size_in_bytes: header_size,
         });
@@ -171,11 +174,13 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
         tile_rows_log2: 0,
         filter_level: 0,
         sharpness_level: 0,
+        lossless: false,
         uncompressed_header_bytes: 0,
         header_size_in_bytes: 0,
     };
 
     if frame_type == 0 {
+        info.intra_only = true;
         // Key frame: frame sync code, colour config, size.
         let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
         // colour config (6.2.2)
@@ -183,9 +188,11 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
         let _color_space = r.read_bits(3).map_err(decode_err)?;
         if profile == 1 || profile == 3 {
             let _ = r.read_flag().map_err(decode_err)?; // color_range
-            let _ = r.read_flag().map_err(decode_err)?; // subsampling_x
-            let _ = r.read_flag().map_err(decode_err)?; // subsampling_y
-            let _ = r.read_flag().map_err(decode_err)?; // reserved
+            let subsampling_x = r.read_flag().map_err(decode_err)?;
+            let subsampling_y = r.read_flag().map_err(decode_err)?;
+            if subsampling_x && subsampling_y {
+                let _ = r.read_flag().map_err(decode_err)?; // reserved
+            }
         } else {
             let _ = r.read_flag().map_err(decode_err)?; // color_range
         }
@@ -207,9 +214,11 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             let _color_space = r.read_bits(3).map_err(decode_err)?;
             if profile == 1 || profile == 3 {
                 let _ = r.read_flag().map_err(decode_err)?; // color_range
-                let _ = r.read_flag().map_err(decode_err)?; // subsampling_x
-                let _ = r.read_flag().map_err(decode_err)?; // subsampling_y
-                let _ = r.read_flag().map_err(decode_err)?; // reserved
+                let subsampling_x = r.read_flag().map_err(decode_err)?;
+                let subsampling_y = r.read_flag().map_err(decode_err)?;
+                if subsampling_x && subsampling_y {
+                    let _ = r.read_flag().map_err(decode_err)?; // reserved
+                }
             } else {
                 let _ = r.read_flag().map_err(decode_err)?; // color_range
             }
@@ -227,7 +236,7 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
                 info.ref_frame_idx[i] = r.read_bits(3).map_err(decode_err)? as u8;
                 info.ref_frame_sign_bias[i] = r.read_flag().map_err(decode_err)? as u8;
             }
-            let (w, h) = read_frame_size_with_refs(&mut r, &info.ref_frame_idx)?;
+            let (w, h) = read_frame_size_with_refs(&mut r, &info.ref_frame_idx, session_size)?;
             info.width = w;
             info.height = h;
             let _render_size = r.read_flag().map_err(decode_err)?;
@@ -262,6 +271,7 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
     info.seg_temporal_update = seg.temporal_update;
     info.seg_tree_probs = seg.tree_probs;
     info.seg_pred_probs = seg.pred_probs;
+    info.lossless = seg.lossless;
 
     let (tc, tr) = read_tile_info(&mut r, info.width, info.height)?;
     info.tile_cols_log2 = tc;
@@ -295,13 +305,14 @@ fn read_loop_filter(r: &mut BitReader) -> Result<(u8, u8)> {
 /// Quantization params (6.2.9) and segmentation (6.2.11).
 fn read_quantization_and_segmentation(r: &mut BitReader) -> Result<SegInfo> {
     // base_q_idx (8 bits), then 3 delta_q values (Y_DC, UV_DC, UV_AC)
-    let _base_q_idx = r.read_bits(8).map_err(decode_err)?;
+    let base_q_idx = r.read_bits(8).map_err(decode_err)?;
+    let mut any_delta = false;
     for _ in 0..3 {
         if r.read_flag().map_err(decode_err)? {
-            let _ = read_signed(r, 4)?;
+            any_delta |= read_signed(r, 4)? != 0;
         }
     }
-    let mut seg = SegInfo { enabled: r.read_flag().map_err(decode_err)?, ..Default::default() };
+    let mut seg = SegInfo { enabled: r.read_flag().map_err(decode_err)?, lossless: base_q_idx == 0 && !any_delta, ..Default::default() };
     if seg.enabled {
         seg.update_map = r.read_flag().map_err(decode_err)?;
         if seg.update_map {
@@ -320,7 +331,9 @@ fn read_quantization_and_segmentation(r: &mut BitReader) -> Result<SegInfo> {
             for _ in 0..8 {
                 for j in 0..4 {
                     if r.read_flag().map_err(decode_err)? {
-                        let _val = r.read_bits(SEGMENTATION_FEATURE_BITS[j]).map_err(decode_err)?;
+                        if SEGMENTATION_FEATURE_BITS[j] > 0 {
+                            let _val = r.read_bits(SEGMENTATION_FEATURE_BITS[j]).map_err(decode_err)?;
+                        }
                         if SEGMENTATION_FEATURE_SIGNED[j] {
                             let _sign = r.read_flag().map_err(decode_err)?;
                         }
@@ -364,7 +377,7 @@ fn read_tile_info(r: &mut BitReader, width: u32, height: u32) -> Result<(u8, u8)
 }
 
 /// Frame size with refs (6.2.5): returns (width, height).
-fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3]) -> Result<(u32, u32)> {
+fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3], session_size: (u32, u32)) -> Result<(u32, u32)> {
     let mut found = false;
     for _ in 0..3 {
         if r.read_flag().map_err(decode_err)? {
@@ -377,8 +390,7 @@ fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3]) -> Result<(u32,
         let height = r.read_bits(16).map_err(decode_err)? + 1;
         Ok((width, height))
     } else {
-        // size copied from a reference; we don't know its size here, return 0s
-        Ok((0, 0))
+        Ok(session_size)
     }
 }
 
@@ -391,9 +403,9 @@ fn read_signed(r: &mut BitReader, bits: u32) -> Result<i32> {
     Ok(if r.read_flag().map_err(decode_err)? { -v } else { v })
 }
 
-// Segmentation feature bit sizes (spec tables).
-const SEGMENTATION_FEATURE_BITS: [u32; 4] = [8, 6, 6, 6];
-const SEGMENTATION_FEATURE_SIGNED: [bool; 4] = [false, true, true, true];
+// Segmentation feature bit sizes and signedness (VP9 spec 6.2.11).
+const SEGMENTATION_FEATURE_BITS: [u32; 4] = [8, 6, 2, 0];
+const SEGMENTATION_FEATURE_SIGNED: [bool; 4] = [true, true, false, false];
 
 impl<A: Accel> Front<A> {
     /// A front end for samples whose first key frame's uncompressed header declares `profile`,
@@ -416,7 +428,11 @@ impl<A: Accel> Front<A> {
     }
 
     fn decode_one(&mut self, sample: &[u8], pts: i64, frames: &mut Vec<DecodedFrame>) -> Result<()> {
-        let info = parse_uncompressed_header(sample).map_err(decode_err)?;
+        let info = parse_uncompressed_header(sample, self.size).map_err(decode_err)?;
+
+        if info.seg_enabled {
+            return Err(unsupported("VP9 segmentation"));
+        }
 
         if info.profile != self.profile {
             return Err(unsupported("a profile change"));
@@ -562,7 +578,7 @@ fn split_superframe(sample: &[u8]) -> Result<Vec<&[u8]>> {
 /// ref indices and sign biases, lossless.
 fn pack_vp9_pic_fields(info: &FrameInfo) -> u32 {
     ffi::pack_bits(&[
-        (u32::from(info.intra_only), 1),
+        (u32::from(info.frame_type == 0 || info.intra_only), 1),
         (u32::from(info.frame_type), 1),
         (u32::from(info.show_frame), 1),
         (u32::from(info.error_resilient_mode), 1),
@@ -581,7 +597,7 @@ fn pack_vp9_pic_fields(info: &FrameInfo) -> u32 {
         (u32::from(info.ref_frame_sign_bias[1]), 1),
         (u32::from(info.ref_frame_idx[2]), 3),
         (u32::from(info.ref_frame_sign_bias[2]), 1),
-        (0, 1), // lossless
+        (u32::from(info.lossless), 1), // lossless
     ])
 }
 
@@ -622,7 +638,7 @@ mod tests {
             0x00, 0x00, 0x00, 0x00, // header_size_in_bytes = 15 (bytes 0..14 above)
             0x00, 0x0F,
         ];
-        let info = parse_uncompressed_header(data).unwrap();
+        let info = parse_uncompressed_header(data, (320, 184)).unwrap();
         assert_eq!(info.profile, 0);
         assert_eq!(info.width, 320);
         assert_eq!(info.height, 184);
@@ -636,7 +652,7 @@ mod tests {
         // byte 0: marker(2)=10b | profile_lo(1)=0 | profile_hi(1)=0 | show_existing(1)=1
         //         | frame_to_show_map_idx(3)=011 → 0b10001011 = 0x8B
         let data: &[u8] = &[0x8B];
-        let info = parse_uncompressed_header(data).unwrap();
+        let info = parse_uncompressed_header(data, (0, 0)).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
     }
