@@ -14,7 +14,10 @@ the control channel and MCP agents can do the same.
 - The **sequence transcript** is derived, never stored (`filmcraft_edit::transcript::sequence_words`):
   audio tracks are read top first; a word is heard through the first enabled clip whose range
   covers the word's midpoint (duplicates of the same dialogue on lower tracks read once); disabled,
-  reversed and frame-hold clips contribute nothing.
+  reversed and frame-hold clips contribute nothing. A clip of a subclip reads the transcript of the
+  subclip's media item; the clip's source range, which counts in that media's time, picks the
+  words, so words outside it don't show. Transcribing or importing a transcript for a subclip
+  stores it on its media item, so every subclip of that media shares it.
 - Speaker names come from the clip transcripts, so renaming "Speaker 1" in every transcript renames
   it across the sequence.
 
@@ -95,8 +98,6 @@ Apple-silicon laptop CPU).
 ## Limits
 
 - Transcription runs synchronously inside the command (no background job or progress bar yet).
-- Track items that refer to a subclip are looked up by the subclip's id, so a transcript made for
-  the parent media is not shown through subclip clips yet.
 - Word bounds are only moved across pauses. A start that the alignment places late inside
   continuous speech (no pause of 0.2 s between the two words) stays where it is, so the word
   before it can hold the beginning of the next one: the audio level gives no boundary to move it

@@ -40,10 +40,11 @@ pub fn speech_available() -> bool {
     filmcraft_speech::available()
 }
 
-/// The words of the active sequence's transcript.
+/// The words of the active sequence's transcript. Clips of a subclip read the transcript of the
+/// subclip's media item, where `transcript.generate` and `transcript.set` store it.
 pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     match s.active_sequence() {
-        Some(q) => tx::sequence_words(q, &s.project.transcripts),
+        Some(q) => tx::sequence_words(q, &s.project.transcripts, |item| media_item(s, item)),
         None => Vec::new(),
     }
 }
