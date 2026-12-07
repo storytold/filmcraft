@@ -262,8 +262,12 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::timeline::ui::TimelineLook::Video);
     // Production's locked tracks still let a click or the menu pick a clip; only its drags were refused.
     env.values.set(craft::timeline::ui::LockedClips::Pickable);
-    // Production's transport: its own media glyphs at the tool size, lit toggles in the accent ink, a More menu when narrow.
+    // Production's transport: its own media glyphs, larger than a tool strip's on roomier buttons set apart, lit toggles in
+    // the accent ink, a More menu when narrow.
     env.values.set(craft::timeline::ui::TransportLook::Media);
+    // Production's meters: a green that shades up to the warning level, one black well holding the bars and the small
+    // faint scale, the names centred under the bars and the loudness values in figures against the readout's end.
+    env.values.set(craft::audio::ui::meter::MeterLook::Video);
     // Production's export queue: names wrap over the status, Up, Down, Cancel or Retry and Remove under each item.
     env.values.set(craft::timeline::ui::RenderQueueLook::Stacked);
     // Production's property graphs drew a dragged key where the pointer took it, reading its value, until the drop.

@@ -61,15 +61,20 @@ fn db_text(db: f64) -> String {
     if db <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{db:.1}") }
 }
 
-/// The volume fader of a strip, track or clip.
+/// The volume fader of a track's strip: its scale headed by its unit.
 fn fader<'a>(label: &'static str, value: f64, key: String) -> craft::audio::ui::controls::Fader<'a> {
+    bare_fader(label, value, key).unit("dB".into())
+}
+
+/// The volume fader of a strip, its scale with no unit over it: a clip's, as production's Clip Mixer drew it, its scale
+/// running the height of the meter beside it.
+fn bare_fader<'a>(label: &'static str, value: f64, key: String) -> craft::audio::ui::controls::Fader<'a> {
     use craft::ui::contract::Bind;
     craft::audio::ui::controls::Fader::new(label, Bind::given(value), FADER_RANGE)
         .scale(FADER_SCALE)
         .marks(FADER_MARKS.to_vec())
         .thin_marks(FADER_THIN_MARKS.to_vec())
         .floor_text(FLOOR_LABEL.into())
-        .unit("dB".into())
         .reset(0.0)
         .automation_key(key)
 }
@@ -738,10 +743,17 @@ pub(crate) fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // The strips stand in from the panel's edges by its padding, as the Track Mixer's do past their gutter. The row
     // scrolls only sideways: a short panel fits each clip strip to its height, its fader's scale compressed, as
     // production's.
+    // Production's clip strips were compact: a small mode menu, knob and switches, so the fader and meter take the height.
     Stack::new().fill().pad(Pad::Regular).scroll(Scroll::horizontal()).show(ui, |ui, _| {
-        StripRow::new("Clip Mixer").share(true).show(ui, &ids, |ui, index| {
-            clip_strip(app, ui, &acts, &seq.audio_tracks[index], index);
-        });
+        craft::ui::runtime::env::with_env(
+            ui,
+            |overrides| overrides.size = Some(craft::theme::ControlSize::Sm),
+            |ui| {
+                StripRow::new("Clip Mixer").share(true).show(ui, &ids, |ui, index| {
+                    clip_strip(app, ui, &acts, &seq.audio_tracks[index], index);
+                });
+            },
+        );
     });
     run_actions(app, ui.ctx(), acts.into_inner());
 }
@@ -839,14 +851,15 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
         .fader_meter(fader_meter(
             |ui| {
                 with_env(ui, live, |ui| {
-                    let output = fader("Clip volume", vol, format!("{key}.fader")).show(ui);
+                    let output = bare_fader("Clip volume", vol, format!("{key}.fader")).show(ui);
                     for event in &output.events {
                         volume_edit.apply(&mut acts.borrow_mut(), event);
                     }
                 });
             },
             |ui| {
-                MeterBridge::new("Meter", &levels).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
+                // The meter takes the strip's width past the fader, as production's Clip Mixer drew it.
+                MeterBridge::new("Meter", &levels).clip_light(-0.1).sizing(craft::ui::contract::Sizing::Fill).automation_key(format!("{key}.meter")).show(ui);
             },
         ))
         .value(|ui, _| {
