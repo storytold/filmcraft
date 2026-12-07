@@ -905,6 +905,19 @@ fn hardware_decoding_setting_drives_the_decoder_switch() {
     assert!(!transmit.wired && transmit.unavailable, "External Video Output must not claim to work");
 }
 
+/// The decoder switch is process-wide: another session changing an unrelated setting leaves it
+/// as this session set it.
+#[test]
+fn an_unrelated_setting_in_another_session_leaves_the_decoder_switch_alone() {
+    let mut off = Session::default();
+    set(&mut off, "playback.hardwareDecoding", json!("off"));
+    let mut other = Session::default();
+    set(&mut other, "timeline.dropImportToTimeline", json!(false));
+    let still_off = !filmcraft_codecs::hw::hardware_decoding();
+    set(&mut off, "playback.hardwareDecoding", json!("auto"));
+    assert!(still_off, "an unrelated setting turned hardware decoding back on");
+}
+
 /// Settings ▸ Timeline ▸ "Place files dropped onto the Timeline directly on the Timeline": on by default.
 #[test]
 fn drop_import_to_timeline_defaults_to_on() {
