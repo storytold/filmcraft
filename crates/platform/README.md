@@ -301,6 +301,8 @@ Media Foundation transforms (`MFTEnumEx` filtered to `MFT_ENUM_HARDWARE_VENDOR_I
 
 - **Codecs and profiles:** H.264 8-bit SDR (Baseline / Main / High), HEVC Main (8-bit SDR) and Main
   10 (10-bit Rec. 2100 PQ / HLG), and AV1 Main (8-bit SDR) and Main 10 (10-bit Rec. 2100 PQ / HLG).
+  HEVC Main 10 is excluded on Intel UHD 620 (`0x5917`), whose driver crashes on its first P010
+  encode (`qsv/session.rs`).
 - **Priority and opt-in:** `register()` registers `qsv::export::factory` before `nvenc::export::factory`
   so NVENC is tried first on hybrid Intel + NVIDIA systems (`register_encoder` prepends). H.264 is
   used only when `ExportSettings::hardware_encoding` is `Auto`; unsupported modes (MXF, CRF,
@@ -311,8 +313,9 @@ Media Foundation transforms (`MFTEnumEx` filtered to `MFT_ENUM_HARDWARE_VENDOR_I
   `IMFMediaEventGenerator`). Non-Windows targets report probes unavailable.
 - **Tests:** `cargo test -p filmcraft-platform --test qsv_export` plus unit tests in
   `qsv/{mod,session,export}.rs` verify safe probing, declined settings, sequence-header / `avcC` /
-  `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on any host; live
-  hardware MFT encode requires an Intel GPU host with Media Foundation QSV encoder drivers.
+  `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on Windows and 64-bit
+  Linux (the hosts the module builds on); live hardware MFT encode requires an Intel GPU host with
+  Media Foundation QSV encoder drivers.
 
 ## Background job threads (macOS)
 

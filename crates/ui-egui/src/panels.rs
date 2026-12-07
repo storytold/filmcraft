@@ -426,20 +426,18 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.auto.add("panel.menu.scroll", scroll.inner_rect, "Panel menu");
         });
     });
-    // A click elsewhere or Escape closes the menu. The click that opened it is over the tab, not
-    // the menu, and must not close it again in the same frame.
+    // Escape, an item asking to close, or a press elsewhere closes the menu. A press closes it
+    // at once rather than on the click's release, so a press that starts a drag elsewhere closes
+    // it too. The press that opened the menu is over the tab or button the menu is for, not
+    // elsewhere: a fast click can press and release in the frame the menu opens, and must not
+    // close it again in that frame. A click with no press (the keyboard's Enter) is
+    // `clicked_elsewhere` on the frame after.
     let fresh = ui.ctx().data(|d| d.get_temp::<u64>(egui::Id::unique("panel-menu-opened"))) == Some(ui.ctx().cumulative_frame_nr());
-    if close || crate::widgets::escape_closes(ui.ctx()) {
-        ui.ctx().data_mut(|d| d.remove::<(PanelKind, egui::Pos2, egui::ViewportId)>(id));
-    } else if !fresh {
-        // The menu was opened in a previous frame. Check if there's a click outside the menu
-        // (in any viewport) to close it.
-        if area.response.clicked_elsewhere() {
-            ui.ctx().data_mut(|d| d.remove::<(PanelKind, egui::Pos2, egui::ViewportId)>(id));
-        }
-    } else if ui.ctx().input(|i| i.pointer.any_pressed()) {
-        // The menu was opened in this frame. If the user clicks anywhere (including the tab
-        // that opened it), close the menu (the original click won't come again).
+    let opening_press = ui.ctx().data(|d| d.get_temp::<Option<egui::Pos2>>(egui::Id::unique("panel-menu-press"))).flatten();
+    let pressed_elsewhere = ui.ctx().input(|i| {
+        i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !area.response.rect.contains(p) && !(fresh && Some(p) == opening_press))
+    });
+    if close || pressed_elsewhere || (!fresh && area.response.clicked_elsewhere()) || crate::widgets::escape_closes(ui.ctx()) {
         ui.ctx().data_mut(|d| d.remove::<(PanelKind, egui::Pos2, egui::ViewportId)>(id));
     }
     app.auto.viewport = outer;
