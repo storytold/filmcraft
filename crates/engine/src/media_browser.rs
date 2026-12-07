@@ -652,12 +652,17 @@ pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
     if let Some(v) = s.browser.probes.get(path) {
         return v.clone();
     }
+    let was_pending = filmcraft_media::pending::take();
     let info = if kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         s.media.probe_file(path, &*s.services).ok().map(|src| src.info().clone())
     } else {
         None
     };
-    if info.is_some() || !filmcraft_media::pending::is_set() {
+    let deferred = filmcraft_media::pending::is_set();
+    if was_pending && !deferred {
+        filmcraft_media::pending::mark();
+    }
+    if !deferred {
         s.browser.probes.insert(path.to_string(), info.clone());
     }
     info
