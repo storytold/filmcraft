@@ -52,6 +52,9 @@ fn order_rows(ui: &mut egui::Ui, columns: &mut [String]) {
     }
 }
 
+/// Production's Metadata Display window: 478 points across, less the dialog's padding on both sides.
+const METADATA_DISPLAY: craft::ui::contract::LeastWidth = craft::ui::contract::LeastWidth::Points(462);
+
 /// The rows the Metadata Display field list shows before it scrolls.
 const FIELD_ROWS: u16 = 12;
 
@@ -84,9 +87,11 @@ impl StackDialog for MetadataDisplayDialog {
         Ok(())
     }
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let out = FormDialog::new(tl!("Metadata Display"), Bind::bound(&mut self.columns)).automation_key("projectDialog").collection_body(true).show(
-            ui,
-            |ui, _, columns| {
+        let out = FormDialog::new(tl!("Metadata Display"), Bind::bound(&mut self.columns))
+            .automation_key("projectDialog")
+            .collection_body(true)
+            .shaped(super::command_forms::width(METADATA_DISPLAY))
+            .show(ui, |ui, _, columns| {
                 // Production's layout: a captioned search row over two headed columns split by a rule.
                 Row::new().show(ui, |ui, _| {
                     Text::new(tl!("Show:")).show(ui);
@@ -95,8 +100,9 @@ impl StackDialog for MetadataDisplayDialog {
                         .automation_key("projectDialog.filter")
                         .show(ui);
                 });
-                Row::new().show(ui, |ui, _| {
-                    Stack::new().show(ui, |ui, _| {
+                // The two columns share the dialog's width, as production's did.
+                Row::new().fill_width().show(ui, |ui, _| {
+                    Stack::new().fill_width().show(ui, |ui, _| {
                         Text::new(tl!("Project Metadata")).show(ui);
                         let filter = self.filter.to_ascii_lowercase();
                         let shown: Vec<&String> = self.all.iter().filter(|name| name.to_ascii_lowercase().contains(&filter)).collect();
@@ -128,14 +134,13 @@ impl StackDialog for MetadataDisplayDialog {
                         }
                     });
                     Divider::vertical().show(ui);
-                    Stack::new().show(ui, |ui, _| {
+                    Stack::new().fill_width().show(ui, |ui, _| {
                         Text::new(tl!("Column order")).show(ui);
                         order_rows(ui, columns);
                     });
                 });
                 true
-            },
-        );
+            });
         match (out.accepted, out.closed) {
             (Some(columns), _) => Some(DialogResult::Ok(columns)),
             (None, Some(_)) => Some(DialogResult::Cancel),
