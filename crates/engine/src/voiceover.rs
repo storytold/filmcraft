@@ -420,6 +420,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let sr = seq.settings.sample_rate.max(1);
     let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
+    let track_label = crate::mixer::strip_label(seq, track);
     let vo = s.prefs.voice_over.clone();
     let punch = mark_in.is_some() && mark_out.is_some_and(|o| Some(o) > mark_in);
     let record_start = if punch { mark_in.unwrap_or_default() } else { time_p(s, p, "").unwrap_or(s.playhead()) };
@@ -437,10 +438,9 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     s.voiceover.playback.begin(cues.first().copied().unwrap_or_default(), cues.len());
-    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     Ok(json!({
         "recording": true,
-        "track": crate::mixer::strip_label(seq, track),
+        "track": track_label,
         "recordStart": record_start.0,
         "captureStart": capture_start.0,
         "punchOut": punch_out.map(|t| t.0),
