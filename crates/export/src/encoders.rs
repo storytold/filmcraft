@@ -37,6 +37,39 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: 
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
 }
 
+/// VP8 4:2:0 via `craft-video`, for the WebM muxer (which writes its own track, not an MP4 entry).
+struct Vp8Encoder {
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    params: craft_video::vp8::Vp8Params,
+}
+
+impl VideoEncoder for Vp8Encoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // WebM describes the track with `TrackSpec` (`V_VP8`), not a sample entry.
+        SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![], vec![], 4), self.w as u16, self.h as u16)
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        let frame = craft_video::vp8::encode_rgba(f.rgba, f.width, f.height, &self.params).map_err(|e| ExportError::Encode(format!("vp8 encode: {e}")))?;
+        // `encode_rgba` codes every picture as an intra key frame.
+        Ok(vec![EncodedPacket { data: frame.data, key: true, duration: self.rate.den as u32, composition_offset: 0 }])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn vp8_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    (format == Format::Vp8).then(|| {
+        let params = craft_video::vp8::Vp8Params { quality: s.quality.clamp(0, 100), loop_filter: None };
+        Ok(Box::new(Vp8Encoder { w, h, rate, params }) as Box<dyn VideoEncoder>)
+    })
+}
+
 /// AAC-LC (our encoder), 320 kbps stereo by default.
 struct AacEncoder {
     enc: craft_audio::aac::Encoder,
