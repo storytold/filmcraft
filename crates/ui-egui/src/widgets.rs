@@ -18,6 +18,12 @@ pub(crate) enum MarkerPart {
 
 /// Point markers use the whole flag; a range places its two halves at its endpoints.
 pub(crate) fn marker_glyph(painter: &egui::Painter, rect: Rect, tip_height: f32, part: MarkerPart, color: Color32) {
+    marker_glyph_styled(painter, rect, tip_height, part, color, false);
+}
+
+/// Option A marker glyph: deep crisp fill with a high-contrast rim so every color pops on default
+/// video/audio clips and the dark ruler, plus a warm amber-gold halo and border when `selected`.
+pub(crate) fn marker_glyph_styled(painter: &egui::Painter, rect: Rect, tip_height: f32, part: MarkerPart, color: Color32, selected: bool) {
     let x = rect.center().x;
     let y = rect.top();
     let shoulder = rect.bottom() - tip_height;
@@ -28,7 +34,18 @@ pub(crate) fn marker_glyph(painter: &egui::Painter, rect: Rect, tip_height: f32,
         MarkerPart::Left => vec![pos2(rect.left(), y), pos2(x, y), pos2(x, rect.bottom()), pos2(rect.left(), shoulder)],
         MarkerPart::Right => vec![pos2(x, y), pos2(rect.right(), y), pos2(rect.right(), shoulder), pos2(x, rect.bottom())],
     };
-    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    if selected {
+        let amber = Color32::from_rgb(251, 191, 36);
+        let glow = Color32::from_rgba_unmultiplied(251, 191, 36, 95);
+        painter.add(egui::Shape::convex_polygon(points.clone(), glow, Stroke::new(3.4, glow)));
+        painter.add(egui::Shape::convex_polygon(points, color, Stroke::new(1.8, amber)));
+    } else {
+        // Luminance-aware crisp 1px rim: light rim on deep colors (like #0D4A22 green on Iris clips),
+        // dark rim on bright colors (like yellow/mint) so all 12 tones stay sharp on every clip.
+        let luma = 0.2126 * color.r() as f32 + 0.7152 * color.g() as f32 + 0.0722 * color.b() as f32;
+        let rim = if luma > 155.0 { Color32::from_rgba_unmultiplied(15, 18, 22, 220) } else { Color32::from_rgba_unmultiplied(228, 240, 234, 215) };
+        painter.add(egui::Shape::convex_polygon(points, color, Stroke::new(1.0, rim)));
+    }
 }
 
 /// Give a widget an explicit accessible name without changing its visible hint text.

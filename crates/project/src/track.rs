@@ -220,6 +220,34 @@ impl TrackItem {
     pub fn source_out(&self) -> Tick {
         self.source_in + Tick((self.duration.0 as f64 * self.speed.abs()).round() as i64)
     }
+    /// Timeline tick at which the clip displays media time `media_time`.
+    pub fn timeline_time_of(&self, media_time: Tick) -> Tick {
+        let offset = if self.reverse { self.source_out() - media_time - Tick(1) } else { media_time - self.source_in };
+        self.start + Tick((offset.0 as f64 / self.speed.abs().max(1e-6)).round() as i64)
+    }
+    /// Visible timeline range `(start, end)` of a clip marker spanning
+    /// `[media_start, media_start + media_duration]`, clamped to `[source_in, source_out)`.
+    pub fn marker_timeline_range(&self, media_start: Tick, media_duration: Tick) -> Option<(Tick, Tick)> {
+        let src_out = self.source_out();
+        if media_duration <= Tick::ZERO {
+            if media_start < self.source_in || media_start >= src_out {
+                return None;
+            }
+            let t = self.timeline_time_of(media_start);
+            return Some((t, t));
+        }
+        let lo = media_start.max(self.source_in);
+        let hi = (media_start + media_duration).min(src_out);
+        if hi <= lo {
+            return None;
+        }
+        let (a, b) = if self.reverse {
+            (self.timeline_time_of(Tick(hi.0.saturating_sub(1))), self.timeline_time_of(lo))
+        } else {
+            (self.timeline_time_of(lo), self.timeline_time_of(hi))
+        };
+        Some((a.min(b), a.max(b)))
+    }
     pub fn effect(&self, id: &str) -> Option<&EffectInstance> {
         self.effects.iter().find(|e| e.effect == id)
     }

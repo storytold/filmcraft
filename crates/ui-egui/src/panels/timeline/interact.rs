@@ -1,6 +1,6 @@
 use super::clips::paint_hatch;
 use super::layout::{Layout, max_scroll, min_pps, new_track_at};
-use super::menus::{CLIP_MENU, EditPointTarget, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
+use super::menus::{CLIP_MENU, EditPointTarget, clip_marker_menu, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
 use super::snap::{snap, snap_playhead, snap_transition};
 use super::{
     Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed, Rect, Sense, Sequence,
@@ -349,6 +349,7 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         } else {
             match (tool, g) {
                 (_, Grab::Edge { .. }) => CursorIcon::ResizeColumn,
+                (_, Grab::Marker { .. }) => CursorIcon::Grab,
                 (Tool::Selection, Grab::Other(Hit::Transition { edge: Some(_), .. })) => CursorIcon::ResizeColumn,
                 (Tool::Selection, Grab::Other(Hit::Transition { edge: None, .. })) => CursorIcon::Grab,
                 (_, Grab::Other(Hit::WorkArea { edge: Some(_) })) => CursorIcon::ResizeColumn,
@@ -412,6 +413,9 @@ fn press_action(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respon
             Grab::Volume { .. } if resp.clicked() && !adding => Grab::Other(pressed.grab.hit()),
             g => g,
         };
+        if !matches!(grab, Grab::Marker { .. }) {
+            app.ui.selected_marker = None;
+        }
         start_drag(app, ctx, resp, seq, layout, grab, p, t, (pressed.v_scroll, pressed.a_scroll));
     }
 
@@ -528,6 +532,16 @@ fn start_drag(
             EdgeKind::Stretch => Drag::Stretch { clip, edge, delta: Tick::ZERO, from: t, linked: !mods.alt },
             EdgeKind::Remix => Drag::Remix { clip, delta: Tick::ZERO, from: t },
         }),
+        (_, Grab::Marker { target, start, .. }) => {
+            app.ui.selected_marker = Some(target);
+            app.session.set_playhead(start.max(Tick::ZERO));
+            let mid = match target {
+                crate::state::SelectedMarker::Sequence(id) | crate::state::SelectedMarker::Clip { marker: id, .. } => id,
+            };
+            app.ui.markers_panel.selected = std::collections::BTreeSet::from([mid]);
+            app.ui.markers_panel.anchor = Some(mid);
+            resp.drag_started().then_some(Drag::Marker { target, initial: start, current: start })
+        }
         (_, Grab::Volume { clip, .. }) if resp.drag_started() => crate::panels::timeline_volume::start(seq, layout, clip, p).map(Drag::Volume),
         (_, Grab::Volume { clip, .. }) => {
             crate::panels::timeline_volume::add_keyframe(app, seq, layout, clip, p.x);
@@ -783,6 +797,12 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                 let origin = ctx.input(|i| i.pointer.press_origin()).map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
                 Some(Drag::Slide { clip, delta: rate.snap_nearest(t_here - origin) })
             }
+            Drag::Marker { target, initial, .. } => {
+                let current = drag_marker_tick(app, seq, layout, target, t_here, rate);
+                paint_marker_tooltip(ui.painter(), p, current, rate, seq.settings.drop_frame);
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+                Some(Drag::Marker { target, initial, current })
+            }
             Drag::Transition { id, edge, from, start, duration } => {
                 let delta = rate.snap_nearest(t_here - from);
                 let span = seq
@@ -902,6 +922,7 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
                 Drag::Roll { left, right, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.roll", json!({"left": left.0, "right": right.0, "delta": delta.0}))),
                 Drag::Slip { clip, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.slip", json!({"clip": clip.0, "delta": delta.0}))),
                 Drag::Slide { clip, delta } if delta != Tick::ZERO => Some(app.session.execute("timeline.slide", json!({"clip": clip.0, "delta": delta.0}))),
+                Drag::Marker { target, initial, current } if current != initial => Some(commit_marker_drag(app, target, current)),
                 Drag::Transition { id, start, duration, .. } => {
                     let moved = seq.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == id)).is_some_and(|x| (x.start, x.duration) != (start, duration));
                     moved.then(|| app.session.execute("sequence.setTransition", json!({"transition": id.0, "start": start.0, "duration": duration.0})))
@@ -1247,6 +1268,9 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         // the playhead jumps to a press on the ruler at once, not only once the pointer has moved (#1090)
         if matches!(grab, Grab::Other(Hit::Ruler)) {
             scrub_playhead(app, seq, layout, p, mods.shift);
+        } else if let Grab::Marker { target, start, .. } = grab {
+            app.ui.selected_marker = Some(target);
+            app.session.set_playhead(start.max(Tick::ZERO));
         }
         app.tl.pressed = Some(Pressed { pos: p, tick: layout.tick_at(p.x), grab, v_scroll: layout.v_scroll, a_scroll: layout.a_scroll });
     }
@@ -1265,11 +1289,12 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
 
     commit_drag(app, &ctx, &resp, seq, layout);
 
-    // Marker flags overlap the work area's hit padding; a double-click has one owner.
+    // Marker flags overlap the work area's hit padding; a double-click has one owner (#3023).
     let marker_double_clicked = if resp.double_clicked()
         && let Some(p) = resp.interact_pointer_pos()
         && let Some(marker) = marker_under_pointer(seq, layout, p)
     {
+        app.ui.selected_marker = Some(crate::state::SelectedMarker::Sequence(marker.id.0));
         crate::panels::marker_properties::open(app, marker);
         true
     } else {
@@ -1300,8 +1325,24 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         super::super::marker_properties::open(app, marker);
     }
 
-    // ---- double-click a transition: Set Transition Duration (Premiere)
+    // ---- double-click a clip marker: Edit Marker dialog for that clip marker (#1785)
+    let mut double_clicked_clip_marker = false;
     if resp.double_clicked()
+        && tool == Tool::Selection
+        && let Some(p) = resp.interact_pointer_pos()
+        && let Some((_, clip, mid, _)) = crate::panels::timeline_hit::clip_marker_at(seq, layout, p)
+        && let Some(seq_id) = app.session.state.active_sequence
+        && let Some((_, it)) = seq.find_item(clip)
+        && let Some(m) = it.markers.iter().find(|m| m.id == mid)
+    {
+        app.ui.selected_marker = Some(crate::state::SelectedMarker::Clip { clip: clip.0, marker: mid.0 });
+        crate::panels::marker_properties::open_owned(app, m, crate::panels::marker_properties::Owner::Clip { sequence: seq_id.0, clip: clip.0 });
+        double_clicked_clip_marker = true;
+    }
+
+    // ---- double-click a transition: Set Transition Duration (Premiere)
+    if !double_clicked_clip_marker
+        && resp.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Transition { id, .. } = hit(seq, layout, p)
@@ -1310,7 +1351,8 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     }
 
     // ---- double-click a nested sequence clip: open it in its own Timeline tab
-    if resp.double_clicked()
+    if !double_clicked_clip_marker
+        && resp.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Clip { clip, .. } = hit(seq, layout, p)
@@ -1324,7 +1366,8 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
 
     // ---- double-click any other clip (not on its edge): open its media in the Source monitor at
     // the matching frame (Premiere); graphic clips have no source to show
-    if resp.double_clicked()
+    if !double_clicked_clip_marker
+        && resp.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Clip { clip, edge: None, .. } = hit(seq, layout, p)
@@ -1379,8 +1422,21 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             ctx.data_mut(|d| d.insert_temp(gap_menu_id, false));
         }
     }
+    // right-clicking a clip marker opens its dedicated menu
+    let clip_marker_menu_id = ui.make_persistent_id("timeline.clipMarkerMenu.target");
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
+    {
+        let cm_target = crate::panels::timeline_hit::clip_marker_at(seq, layout, p).map(|(_, clip, mid, start)| {
+            app.ui.selected_marker = Some(crate::state::SelectedMarker::Clip { clip: clip.0, marker: mid.0 });
+            app.session.set_playhead(start.max(Tick::ZERO));
+            (clip, mid)
+        });
+        ctx.data_mut(|d| d.insert_temp(clip_marker_menu_id, cm_target));
+    }
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+        && ctx.data(|d| d.get_temp::<Option<(ClipId, MarkerId)>>(clip_marker_menu_id)).flatten().is_none()
         && let Hit::Clip { clip, edge, track } = hit_secondary(seq, layout, p)
     {
         ctx.data_mut(|d| d.insert_temp(menu_clip_id, clip));
@@ -1409,6 +1465,10 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         let max_height = (ui.ctx().content_rect().height() - 16.0).max(0.0);
         egui::ScrollArea::vertical().id_salt("clip-menu-scroll").max_height(max_height).min_scrolled_height(max_height).show(ui, |ui| {
             ui.set_min_width(220.0);
+            if let Some((clip, mid)) = ctx.data(|d| d.get_temp::<Option<(ClipId, MarkerId)>>(clip_marker_menu_id)).flatten() {
+                clip_marker_menu(app, ui, clip, mid);
+                return;
+            }
             if let Some(marker) = ctx.data(|d| d.get_temp::<Option<MarkerId>>(marker_menu_id)).flatten() {
                 marker_menu(app, &ctx, ui, marker);
                 return;
@@ -1495,6 +1555,47 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     app.auto.add("timeline.tracks", layout.content, "tracks");
 }
 
+fn drag_marker_tick(
+    app: &mut FilmcraftApp,
+    seq: &Sequence,
+    layout: &Layout,
+    target: crate::state::SelectedMarker,
+    t_here: Tick,
+    rate: filmcraft_time::FrameRate,
+) -> Tick {
+    let snapped = snap(app, seq, layout, rate.snap_nearest(t_here.max(Tick::ZERO)), &[]);
+    match target {
+        crate::state::SelectedMarker::Sequence(_) => snapped.max(Tick::ZERO),
+        crate::state::SelectedMarker::Clip { clip, .. } => {
+            if let Some((_, it)) = seq.find_item(ClipId(clip)) {
+                let last_f = rate.snap((it.end() - Tick(1)).max(it.start)).max(it.start);
+                snapped.clamp(it.start, last_f)
+            } else {
+                snapped.max(Tick::ZERO)
+            }
+        }
+    }
+}
+
+fn commit_marker_drag(app: &mut FilmcraftApp, target: crate::state::SelectedMarker, current: Tick) -> filmcraft_engine::Result<Value> {
+    let params = match target {
+        crate::state::SelectedMarker::Sequence(id) => json!({"target": "program", "marker": id, "time": current.0}),
+        crate::state::SelectedMarker::Clip { clip, marker } => json!({"target": "clip", "clip": clip, "marker": marker, "time": current.0}),
+    };
+    let res = app.session.execute("markers.edit", params)?;
+    app.session.set_playhead(current.max(Tick::ZERO));
+    Ok(res)
+}
+
+fn paint_marker_tooltip(p: &egui::Painter, at: Pos2, tick: Tick, rate: filmcraft_time::FrameRate, drop_frame: bool) {
+    let text = filmcraft_time::format_time(tick, rate, drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
+    let font = Tokens::mono(11.0);
+    let galley = p.layout_no_wrap(text, font, Color32::WHITE);
+    let box_r = Rect::from_min_size(pos2(at.x + 8.0, at.y - galley.size().y - 12.0), galley.size() + vec2(10.0, 6.0));
+    p.rect_filled(box_r, 3.0, Color32::from_rgba_unmultiplied(18, 18, 18, 235));
+    p.rect_stroke(box_r, 3.0, Stroke::new(1.0, Color32::from_rgb(251, 191, 36)), StrokeKind::Inside);
+    p.galley(box_r.min + vec2(5.0, 3.0), galley, Color32::WHITE);
+}
 #[cfg(test)]
 mod marquee_tests {
     use super::super::layout::Row;
