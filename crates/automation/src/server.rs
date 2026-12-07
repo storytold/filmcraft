@@ -330,7 +330,7 @@ impl FilmcraftMcp {
                 "bridge",
                 "window",
                 true,
-                "Calls go to the desktop app started with `filmcraft --control`, over the deprecated bridge; the ui_* tools apply there. Prefer plain `filmcraft-cli mcp` (live) with the ArtCraft Launcher's AI agents switch on.",
+                "Calls go to the desktop app started with `filmcraft --control`, over the deprecated bridge; the ui_* tools apply there. The connection opens per call, so this does not verify the app is reachable. Prefer plain `filmcraft-cli mcp` (live) with the ArtCraft Launcher's AI agents switch on.",
             ),
             Backend::Live(live) => match live.current() {
                 Some(Target::Window(_)) => ("live", "window", false, "Calls go to the open FilmCraft window; the ui_* tools apply there."),
@@ -351,7 +351,7 @@ impl FilmcraftMcp {
         json!({
             "backend": backend,
             "target": if target.is_empty() { Value::Null } else { json!(target) },
-            "window_connected": target == "window",
+            "window_targeted": target == "window",
             "ui_tools_available": target == "window",
             "headless_sticky": backend == "live" && target == "session",
             "deprecated": deprecated,

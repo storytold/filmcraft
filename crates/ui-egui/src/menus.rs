@@ -1513,14 +1513,21 @@ pub(crate) fn append_frontend_commands(app: &FilmcraftApp, list: &mut Vec<Value>
         adopted.insert(it.id.clone());
         let shortcuts: Vec<&str> = app.session.shortcuts.for_command(&it.id).iter().map(|b| b.keys.as_str()).collect();
         let fallback_shortcut = default_shortcut(&it.id);
-        list.push(json!({"id": it.id, "label": it.label, "menu": it.path, "shortcut": it.shortcut, "shortcuts": shortcuts, "defaultShortcut": fallback_shortcut, "params": Value::Null, "enabled": it.enabled, "enabled_reason": Value::Null, "surface": "frontend", "checked": it.checked}));
+        // The menu knows only that it is disabled, not why: say so generically rather than
+        // leaving a disabled entry unexplained (engine entries carry their real reason).
+        let enabled_reason = if it.enabled { Value::Null } else { json!("not available right now") };
+        list.push(json!({"id": it.id, "label": it.label, "menu": it.path, "shortcut": it.shortcut, "shortcuts": shortcuts, "defaultShortcut": fallback_shortcut, "params": Value::Null, "enabled": it.enabled, "enabled_reason": enabled_reason, "surface": "frontend", "checked": it.checked}));
     }
     for c in &externals {
         if adopted.contains(&c.id) || !seen.insert(c.id.clone()) {
             continue;
         }
         let shortcuts: Vec<&str> = app.session.shortcuts.for_command(&c.id).iter().map(|b| b.keys.as_str()).collect();
-        list.push(json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": app.session.shortcuts.primary(&c.id), "shortcuts": shortcuts, "defaultShortcut": default_shortcut(&c.id), "params": Value::Null, "enabled": true, "enabled_reason": Value::Null, "surface": "frontend", "checked": Value::Null}));
+        // Source transport needs a Source clip; reporting it enabled without one sends agents
+        // into a failing command they could have been told about up front.
+        let enabled = !(c.id.starts_with("source.playback.") && app.session.state.source_item.is_none());
+        let enabled_reason = if enabled { Value::Null } else { json!("no Source clip is open") };
+        list.push(json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": app.session.shortcuts.primary(&c.id), "shortcuts": shortcuts, "defaultShortcut": default_shortcut(&c.id), "params": Value::Null, "enabled": enabled, "enabled_reason": enabled_reason, "surface": "frontend", "checked": Value::Null}));
     }
 }
 
@@ -1904,6 +1911,7 @@ mod tests {
     fn command_list_appends_frontend_commands_once() {
         use std::collections::HashSet;
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.session.state.source_item = None;
         let v = app.session.execute("command.list", serde_json::json!({})).unwrap();
         let mut list = v.as_array().cloned().unwrap();
         append_frontend_commands(&app, &mut list);
@@ -1918,6 +1926,14 @@ mod tests {
         }
         assert!(ids.iter().any(|id| id.starts_with("window.panel.")), "panel commands are listed");
         assert_eq!(find("timeline.razor")["surface"], serde_json::json!("engine"));
+        // No Source clip is open, so Source transport reports why it cannot run instead of
+        // claiming enabled; and no disabled frontend entry is left unexplained.
+        let play_source = find("source.playback.toggle");
+        assert_eq!(play_source["enabled"], serde_json::json!(false), "{play_source}");
+        assert!(play_source["enabled_reason"].as_str().is_some_and(|r| r.contains("Source")), "{play_source}");
+        for e in list.iter().filter(|e| e["surface"] == "frontend" && e["enabled"] == false) {
+            assert!(e["enabled_reason"].as_str().is_some_and(|r| !r.is_empty()), "disabled frontend entry explains itself: {e}");
+        }
     }
 
     /// #1500: like a native menu bar, while one menu is open hovering another title opens it.

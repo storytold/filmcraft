@@ -607,7 +607,7 @@ async fn session_info_names_the_headless_backend() {
     let v = session_info(&FilmcraftMcp::headless(Session::default())).await;
     assert_eq!(v["backend"], json!("headless"), "{v}");
     assert_eq!(v["target"], json!("session"), "{v}");
-    assert_eq!(v["window_connected"], json!(false), "{v}");
+    assert_eq!(v["window_targeted"], json!(false), "{v}");
     assert_eq!(v["ui_tools_available"], json!(false), "{v}");
     assert_eq!(v["headless_sticky"], json!(false), "{v}");
     assert_eq!(v["deprecated"], json!(false), "{v}");
