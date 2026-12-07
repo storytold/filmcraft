@@ -346,6 +346,70 @@ fn effects_and_keyframes() {
     assert!(it.effect("motion").unwrap().params["scale"].is_animated());
 }
 
+fn motion_scale_keys(s: &Session, clip: u64) -> &[filmcraft_project::Keyframe] {
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1;
+    &it.effect("motion").unwrap().params["scale"].keyframes
+}
+
+#[test]
+fn add_keyframe_accepts_interpolation_and_still_toggles() {
+    use filmcraft_project::{Interpolation, ParamValue};
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let later = Tick::from_seconds_f64(1.0).0;
+    let first = json!({"clip":c,"param":"scale","time":0,"value":75.0,"interp":"hold"});
+    assert_eq!(s.execute("effects.addKeyframe", first.clone()).unwrap()["added"], json!(true));
+    s.execute("effects.addKeyframe", json!({"clip":c,"param":"scale","time":later})).unwrap();
+
+    let keys = motion_scale_keys(&s, c);
+    assert_eq!(keys[0].interp, Interpolation::Hold);
+    assert_eq!(keys[0].value, ParamValue::Float(75.0));
+    assert_eq!(keys[1].interp, Interpolation::Linear, "a plain add still uses linear");
+    assert_eq!(s.execute("effects.addKeyframe", first).unwrap()["added"], json!(false));
+    assert_eq!(motion_scale_keys(&s, c).len(), 1);
+}
+
+#[test]
+fn set_param_applies_explicit_interpolation_to_new_keys_only() {
+    use filmcraft_project::{Interpolation, ParamValue};
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let second = Tick::from_seconds_f64(1.0).0;
+    let third = Tick::from_seconds_f64(2.0).0;
+    let fourth = Tick::from_seconds_f64(3.0).0;
+    let static_edit = s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"interp":"bezier"})).unwrap();
+    assert_eq!(static_edit["keyframes"], json!(0));
+
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"keyframe":true,"time":0,"interp":"hold"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":25.0,"time":second,"interp":"easeOut"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":35.0,"time":third})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":45.0,"keyframe":true,"time":fourth})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":60.0,"keyframe":true,"time":0,"interp":"linear"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":50.0,"time":second,"interp":"linear"})).unwrap();
+
+    let keys = motion_scale_keys(&s, c);
+    assert_eq!(keys.iter().map(|k| k.interp).collect::<Vec<_>>(), [Interpolation::Hold, Interpolation::EaseOut, Interpolation::EaseOut, Interpolation::Linear]);
+    assert_eq!(keys[0].value, ParamValue::Float(60.0));
+    assert_eq!(keys[1].value, ParamValue::Float(50.0));
+}
+
+#[test]
+fn toggle_animation_seeds_a_key_with_explicit_interpolation() {
+    use filmcraft_project::Interpolation;
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let explicit = json!({"clip":c,"param":"scale","interp":"AutoBezier"});
+    s.execute("effects.toggleAnimation", explicit.clone()).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::AutoBezier);
+    s.execute("effects.toggleAnimation", explicit).unwrap();
+    assert!(motion_scale_keys(&s, c).is_empty());
+    s.execute("effects.toggleAnimation", json!({"clip":c,"param":"scale"})).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::Linear);
+}
+
 /// `effects.addKeyframe` is the keyframe diamond of Effect Controls and Properties: it adds a
 /// keyframe at the playhead or removes the one there, and the value then follows the keyframes
 /// that are left (Premiere's Add/Remove Keyframe), unlike the stopwatch, which drops them all.
@@ -850,7 +914,7 @@ fn every_video_transition_applies_via_command() {
     s.execute("playhead.set", json!({"time": cut.0})).unwrap();
     let defs: Vec<_> =
         filmcraft_project::effect_defs().iter().filter(|d| d.kind == filmcraft_project::EffectKind::VideoTransition && d.category[0] != "Obsolete").collect();
-    assert_eq!(defs.len(), 84 + 21);
+    assert_eq!(defs.len(), 85 + 21);
     for (i, d) in defs.iter().enumerate() {
         // alternate id and display-name lookups
         let name = if i % 2 == 0 { d.id } else { d.name };
@@ -914,7 +978,7 @@ fn effects_list_reports_transition_folders() {
     assert!(all.iter().all(|e| e["kind"] == "VideoTransition" && e["folder"].is_string()));
     let wipes = s.execute("effects.list", json!({"folder": "Video Transitions/Wipe", "detail": true})).unwrap();
     let wipes = wipes.as_array().unwrap();
-    assert_eq!(wipes.len(), 9);
+    assert_eq!(wipes.len(), 10);
     let lw = wipes.iter().find(|e| e["id"] == "linear_wipe").unwrap();
     assert_eq!(lw["folder"], "Wipe");
     assert_eq!(lw["path"], "Video Transitions/Wipe");

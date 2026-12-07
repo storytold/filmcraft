@@ -267,6 +267,15 @@ pub(crate) fn named_items(s: &Session, spec: &CommandSpec, p: &Value) -> Option<
 pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
+/// The agent settings (`integrations`, Settings ▸ AI Integrations) decide where agents may open and
+/// save files, so no command changes them: an agent could otherwise widen its own folders. Only the
+/// Settings dialog does ([`Session::set_agent_settings`]).
+fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
+    if key == "integrations" || key.starts_with("integrations.") {
+        return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
+    }
+    Ok(())
+}
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
 /// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540).
 pub(crate) fn reports_only(id: &str, p: &Value) -> bool {
@@ -839,6 +848,14 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
         }
     }
     pairs
+}
+
+/// Whether `clip.link` on `clips` unlinks: any of them is linked (#1103), so a title or a music
+/// clip among the selection does not turn Unlink into a re-link. Shared with the menus' Link /
+/// Unlink labels, so a label always says what the command will do.
+pub fn link_unlinks(s: &Session, clips: &[ClipId]) -> bool {
+    let Some(seq) = s.active_sequence() else { return false };
+    clips.iter().any(|c| seq.find_item(*c).is_some_and(|(_, i)| i.link.is_some()))
 }
 
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
@@ -1848,6 +1865,17 @@ fn build() -> Vec<CommandSpec> {
             let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
             let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
             for path in paths {
+                // A project file merges natively, even when the Media Browser asks for image sequences.
+                if crate::project_import::is_project_file(&path) {
+                    match crate::project_import::import(s, &path, bin) {
+                        Ok(r) => {
+                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                            reports.push(r);
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                    continue;
+                }
                 if as_sequence || (detect && detect_image_sequence(s, &path)) {
                     match import_image_sequence(s, &path, bin) {
                         Ok((id, frames, missing)) => {
@@ -2093,10 +2121,12 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.set", "Set Preferences", [], None, r#"{"key":str,"value":any}|{"values":{key:value}}"#, always, |s, p| {
             let mut next = s.prefs.clone();
             if let Some(k) = str_p(p, "key") {
+                refuse_agent_settings("prefs.set", k)?;
                 next.set(k, p.get("value").cloned().ok_or_else(|| bad("prefs.set", "need `value`"))?).map_err(|e| bad("prefs.set", e))?;
             }
             if let Some(m) = p.get("values").and_then(Value::as_object) {
                 for (k, v) in m {
+                    refuse_agent_settings("prefs.set", k)?;
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
@@ -2106,11 +2136,13 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
             let next = match str_p(p, "category") {
                 Some(c) => {
+                    refuse_agent_settings("prefs.reset", c)?;
                     let mut n = s.prefs.clone();
                     n.reset_category(c).map_err(|e| bad("prefs.reset", e))?;
                     n
                 }
-                None => Default::default(),
+                // Everything else back to its defaults; the agent settings stay the person's.
+                None => crate::autosave::Preferences { integrations: s.prefs.integrations.clone(), ..Default::default() },
             };
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
@@ -2120,7 +2152,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf"?,"crf":0..51=23,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2532,9 +2564,8 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
             let sel = clips_p(s, p);
-            // Unlink when any selected clip is linked, as the Timeline's context menu says (#1103):
-            // a title or a music clip among the selection must not turn Unlink into a re-link
-            let linked = sel.iter().any(|c| s.active_sequence().and_then(|q| q.find_item(*c)).is_some_and(|(_, i)| i.link.is_some()));
+            // Unlink when any selected clip is linked, as the menus say (#1103)
+            let linked = link_unlinks(s, &sel);
             s.edit_sequence(if linked { "Unlink" } else { "Link" }, |q, ctx, _| {
                 if linked {
                     let mut links = Vec::new();
@@ -3835,7 +3866,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -3843,6 +3874,7 @@ fn build() -> Vec<CommandSpec> {
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
+                let interp = str_p(p, "interp").map(parse_interpolation);
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
                 let at = time_p(s, p, "");
@@ -3901,15 +3933,20 @@ fn build() -> Vec<CommandSpec> {
                         {
                             return Err(bad("effects.setParam", format!("`{pid}` must be between {min} and {max}, got {x}")));
                         }
-                        let keyframes = if keyframe {
+                        let before = prm.keyframes.len();
+                        if keyframe {
                             // the stopwatch and the value in one step
                             prm.put_keyframe(mt, v.clone());
-                            prm.keyframes.len()
                         } else {
                             prm.set_at(mt, v.clone());
-                            prm.keyframes.len()
-                        };
-                        (keyframes, v)
+                        }
+                        if let Some(interp) = interp
+                            && prm.keyframes.len() > before
+                            && let Ok(i) = prm.keyframes.binary_search_by_key(&mt, |k| k.time)
+                        {
+                            prm.keyframes[i].interp = interp;
+                        }
+                        (prm.keyframes.len(), v)
                     };
                     let accepted_value = param_value_to_json(&v);
 
@@ -3933,33 +3970,48 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
             }
         ),
-        cmd!("effects.toggleAnimation", "Toggle Animation", [], None, r#"{"clip":id,"effect":str|index,"param":str,"mask":n?}"#, has_seq, |s, p| {
-            let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleAnimation", "need `clip`"))?;
-            let pid = str_p(p, "param").ok_or_else(|| bad("effects.toggleAnimation", "need `param`"))?.to_string();
-            let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
-            let ph = s.playhead();
-            s.edit_sequence("Toggle Animation", |q, _, _| {
-                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
-                let e = match &eff {
-                    Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
-                    Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
-                    _ => None,
-                }
-                .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                // a parameter an older instance lacks (added to the effect later) starts from its
-                // default, as the UI shows it, without touching an existing one
-                if p.get("mask").is_none_or(Value::is_null)
-                    && !e.params.contains_key(&pid)
-                    && let Some(d) = e.def().and_then(|d| d.param(&pid))
-                {
-                    e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
-                }
-                crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?.toggle_animation(mt);
-                Ok(())
-            })?;
-            Ok(Value::Null)
-        }),
+        cmd!(
+            "effects.toggleAnimation",
+            "Toggle Animation",
+            [],
+            None,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?}"#,
+            has_seq,
+            |s, p| {
+                let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleAnimation", "need `clip`"))?;
+                let pid = str_p(p, "param").ok_or_else(|| bad("effects.toggleAnimation", "need `param`"))?.to_string();
+                let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
+                let interp = str_p(p, "interp").map(parse_interpolation);
+                let ph = s.playhead();
+                s.edit_sequence("Toggle Animation", |q, _, _| {
+                    let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                    let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                    let e = match &eff {
+                        Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
+                        Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
+                        _ => None,
+                    }
+                    .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
+                    // a parameter an older instance lacks (added to the effect later) starts from its
+                    // default, as the UI shows it, without touching an existing one
+                    if p.get("mask").is_none_or(Value::is_null)
+                        && !e.params.contains_key(&pid)
+                        && let Some(d) = e.def().and_then(|d| d.param(&pid))
+                    {
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                    }
+                    let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    prm.toggle_animation(mt);
+                    if let Some(interp) = interp
+                        && let Some(key) = prm.keyframes.first_mut()
+                    {
+                        key.interp = interp;
+                    }
+                    Ok(())
+                })?;
+                Ok(Value::Null)
+            }
+        ),
         cmd!("effects.toggleEnabled", "Toggle Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleEnabled", "need `clip`"))?;
             let idx = u64_p(p, "index").unwrap_or(0) as usize;
@@ -4016,7 +4068,7 @@ fn build() -> Vec<CommandSpec> {
             "Add/Remove Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?}"#,
             has_seq,
             |s, p| { keyframe_op(s, p, "add") }
         ),
@@ -4330,7 +4382,11 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
 
 /// The `interpolation` parameter; a missing or unknown name is linear.
 pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
-    match str_p(p, "interpolation").unwrap_or("linear").to_ascii_lowercase().as_str() {
+    str_p(p, "interpolation").map(parse_interpolation).unwrap_or_default()
+}
+
+fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
+    match name.to_ascii_lowercase().as_str() {
         "bezier" => filmcraft_project::Interpolation::Bezier,
         "autobezier" => filmcraft_project::Interpolation::AutoBezier,
         "continuousbezier" => filmcraft_project::Interpolation::ContinuousBezier,
@@ -4354,7 +4410,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let playhead = s.playhead();
     let mtime = p.get("mediaTime").and_then(Value::as_i64).map(Tick);
     let to = p.get("to").and_then(Value::as_i64).map(Tick);
-    let interp = interpolation_p(p);
     let label = match op {
         "add" => "Add Keyframe",
         "delete" => "Delete Keyframe",
@@ -4393,16 +4448,24 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
                     prm.add_keyframe(mt_now);
-                    if let Some(v) = p.get("value")
-                        && let Some(k) = prm.keyframes.iter_mut().find(|k| k.time == mt_now)
+                    let value = p.get("value");
+                    let interp = str_p(p, "interp").map(parse_interpolation);
+                    if (value.is_some() || interp.is_some())
+                        && let Ok(i) = prm.keyframes.binary_search_by_key(&mt_now, |k| k.time)
                     {
-                        let value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-                        if let (Some((min, max)), ParamValue::Float(x)) = (range, &value)
-                            && !(min..=max).contains(x)
-                        {
-                            return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
+                        let key = &mut prm.keyframes[i];
+                        if let Some(v) = value {
+                            let v = json_to_param(&key.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                            if let (Some((min, max)), ParamValue::Float(x)) = (range, &v)
+                                && !(min..=max).contains(x)
+                            {
+                                return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
+                            }
+                            key.value = v;
                         }
-                        k.value = value;
+                        if let Some(interp) = interp {
+                            key.interp = interp;
+                        }
                     }
                 }
                 reply = json!({"added": added, "mediaTime": mt_now.0});
@@ -4441,7 +4504,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => {
                 let at = mtime.unwrap_or(mt_now);
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
-                k.interp = interp;
+                k.interp = interpolation_p(p);
             }
         }
         Ok(reply)
@@ -5459,7 +5522,7 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
-    crate::doc_path::absolutize(&mut proj, path.as_deref());
+    crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
@@ -5492,8 +5555,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str) -> Result<Value> {
-    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let loaded = crate::project_import::read(&*s.services, path)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);

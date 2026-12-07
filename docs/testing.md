@@ -234,7 +234,7 @@ Each codec README has the full fixture matrix and the measured results.
   the compositor). `scenes_are_distinct` guards against blank or duplicate
   scenes.
 - **Video transitions** (`crates/render/src/transitions/tests.rs`) are checked for every transition
-  (84 modern, 21 Legacy, 7 hidden Obsolete): p = 0 is exactly the outgoing frame and p = 1 exactly
+  (85 modern, 21 Legacy, 7 hidden Obsolete): p = 0 is exactly the outgoing frame and p = 1 exactly
   the incoming one, near both ends the output is close to that frame (continuity), the midpoint differs
   from both, the output is finite and deterministic (also on 1×1 / odd sizes and NaN progress), every
   parameter visibly changes the picture, and every direction differs. Golden *fingerprints* (4×4 mean
@@ -244,7 +244,8 @@ Each codec README has the full fixture matrix and the measured results.
   writes one contact-sheet PNG per folder for eyeballing (never commit them).
 - **Blessing:** `FILMCRAFT_BLESS=1 cargo test -p filmcraft-golden` rewrites the references (and
   writes a `.attribution` sidecar for any new one; it prints the `ATTRIBUTION.md` row to add).
-  References are original work rendered by FilmCraft, must stay under 50 KB (enforced on bless),
+  References are original work rendered by FilmCraft, must stay under 50 KB (enforced on bless: an
+  oversized image is rejected before anything is written, so an existing reference stays as it was),
   and every one needs its sidecar and index row (`cargo xtask assets`). Look at a re-blessed PNG
   before committing it.
 - The same scenes run through `plan_frame` + `GpuCompositor` when a GPU adapter exists

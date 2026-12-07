@@ -10,8 +10,8 @@ use rules::{DEFAULT_OPEN_NAME, MAX_OPEN_BYTES, PROJECT_OPEN_MAX, is_project, is_
 fn open_names_fall_back_to_the_default_and_lose_path_separators() {
     assert_eq!(open_name("Trailer v2.fcproj"), "Trailer v2.fcproj");
     assert_eq!(open_name("Sheet2/../etc.fcproj"), "Sheet2_.._etc.fcproj");
-    assert_eq!(open_name("document"), DEFAULT_OPEN_NAME, "what the crate says for a missing or blank name");
-    assert_eq!(open_name(""), DEFAULT_OPEN_NAME);
+    assert_eq!(open_name("document"), "document", "a host file named `document` keeps its name");
+    assert_eq!(open_name(""), DEFAULT_OPEN_NAME, "what the bridge passes on for a missing or blank name");
     assert_eq!(open_name("   "), DEFAULT_OPEN_NAME);
 }
 

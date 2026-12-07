@@ -34,7 +34,7 @@ mod tests {
 
     use craft_nightly::{NIGHTLY_V1_CONTRACT, ProfileError, canonical_profile_root};
 
-    use super::{BuildFlavor, Launch, Profile, current, launch_arguments, parse_startup};
+    use super::{BuildFlavor, Profile, current, launch_arguments, parse_startup};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -72,7 +72,8 @@ mod tests {
     fn stable_arguments_are_unchanged_and_nightly_flags_are_refused() {
         for argv in [args(&[]), args(&["--demo", "a.fcproj"]), args(&["--", "--launch-profile", "file.fcproj"])] {
             let launch = parse_startup(BuildFlavor::Stable, argv.clone()).unwrap();
-            assert_eq!(launch, Launch { profile: Profile::Stable, passthrough_args: argv, leading_flags: Vec::new() });
+            assert_eq!((&launch.profile, &launch.passthrough_args, launch.leading_flags.is_empty()), (&Profile::Stable, &argv, true));
+            assert!(!launch.has_launcher_separator());
         }
         assert!(matches!(parse_startup(BuildFlavor::Stable, nightly()), Err(ProfileError::NightlyFlagsInStableBuild)));
     }
