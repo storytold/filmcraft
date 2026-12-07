@@ -75,7 +75,7 @@ mod items;
 #[path = "premiere_native.rs"]
 mod native;
 
-pub use native::{NativeBindings, NativeSource, encode, expand, read_native, retains_unknown_elements, sync_from_project};
+pub use native::{ClipTimingBaseline, NativeBindings, NativeSource, encode, expand, read_native, retains_unknown_elements, sync_from_project};
 
 /// What [`read`] found in a project; an import keeps it as its provenance source tree.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1522,6 +1522,8 @@ impl SequenceImport<'_> {
         }
         if let Some(bindings) = self.bindings.as_deref_mut() {
             bindings.note_track_item(clip.id, &item.object_id, item.clip_object_id.as_deref());
+            // Baseline for native Save: leave Premiere OutPoint alone until FC timing changes (#5236 P1).
+            bindings.note_clip_timing(clip.id, clip.source_in, clip.duration, clip.speed);
         }
         clip
     }

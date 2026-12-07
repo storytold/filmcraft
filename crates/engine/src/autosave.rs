@@ -12,8 +12,8 @@
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
 //! recovery candidate ("Recover unsaved changes from <time>?").
 //!
-//! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
-//! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
+//! **Threading.** The UI thread only hands the worker an `Arc<Project>` (and, for a live `.prproj`,
+//! an `Arc` of the Premiere sidecar); pointer copies and a channel send. Serialization and all file
 //! I/O happen on the worker thread, so neither ever stalls the UI.
 
 use std::fs::{self, File};
@@ -670,7 +670,7 @@ pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded,
 }
 
 /// Load the Premiere sidecar written with a recovery journal, if present and within size bounds.
-pub fn load_native_sidecar(dir: &Path) -> Option<crate::premiere::NativeOpen> {
+pub fn load_native_sidecar(dir: &Path) -> Option<std::sync::Arc<crate::premiere::NativeOpen>> {
     let xml_path = dir.join(NATIVE_XML);
     let json_path = dir.join(NATIVE_JSON);
     if !xml_path.is_file() || !json_path.is_file() {
@@ -680,7 +680,11 @@ pub fn load_native_sidecar(dir: &Path) -> Option<crate::premiere::NativeOpen> {
     let xml = String::from_utf8(xml_bytes).ok()?;
     let env_bytes = filmcraft_media::reader::read_regular_file_bounded(&json_path, filmcraft_format::MAX_PROJECT_BYTES).ok()?;
     let envelope: NativeJournalEnvelope = serde_json::from_slice(&env_bytes).ok()?;
-    Some(crate::premiere::NativeOpen { source: filmcraft_interchange::premiere::NativeSource { xml }, bindings: envelope.bindings, gzip: envelope.gzip })
+    Some(std::sync::Arc::new(crate::premiere::NativeOpen {
+        source: filmcraft_interchange::premiere::NativeSource { xml },
+        bindings: envelope.bindings,
+        gzip: envelope.gzip,
+    }))
 }
 
 fn remove_native_sidecar(dir: &Path) {
@@ -736,7 +740,8 @@ struct Snapshot {
     revision: u64,
     path: Option<String>,
     /// Present when the session has a live native `.prproj` (needed if "also save current" writes `path`).
-    premiere_native: Option<crate::premiere::NativeOpen>,
+    /// Shared with the session via `Arc` so Dirty messages do not copy the XML (#5236 P2).
+    premiere_native: Option<Arc<crate::premiere::NativeOpen>>,
 }
 
 enum Msg {
@@ -890,7 +895,7 @@ impl Persistence {
         media: Arc<crate::MediaPool>,
         revision: u64,
         path: Option<String>,
-        premiere_native: Option<crate::premiere::NativeOpen>,
+        premiere_native: Option<Arc<crate::premiere::NativeOpen>>,
     ) {
         self.send(Msg::Dirty(Snapshot { project, media, revision, path, premiere_native }));
     }

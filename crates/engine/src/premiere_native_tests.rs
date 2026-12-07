@@ -234,6 +234,80 @@ fn new_and_demo_clear_premiere_native_sidecar() {
 }
 
 #[test]
+fn unrelated_rename_preserves_independent_premiere_outpoint() {
+    // #5236 P1: timeline 3s @ 1× with In 4s / Out 10s — Save must not rewrite Out to 7s on a rename.
+    const TPS: i64 = filmcraft_time::TICKS_PER_SECOND;
+    let xml = format!(
+        r#"<PremiereData Version="3">
+<Sequence ObjectUID="sequence"><Name>Sequence 01</Name><TrackGroups><TrackGroup><Second ObjectRef="10"/></TrackGroup></TrackGroups></Sequence>
+<VideoTrackGroup ObjectID="10"><TrackGroup><Tracks><Track ObjectURef="track"/></Tracks></TrackGroup></VideoTrackGroup>
+<VideoClipTrack ObjectUID="track"><ClipTrack><Track><Index>0</Index><IsMuted>false</IsMuted></Track><ClipItems><TrackItems><TrackItem ObjectRef="20"/></TrackItems></ClipItems></ClipTrack></VideoClipTrack>
+<VideoClipTrackItem ObjectID="20"><ClipTrackItem><TrackItem><Start>0</Start><End>{end}</End></TrackItem><SubClip ObjectRef="21"/></ClipTrackItem></VideoClipTrackItem>
+<SubClip ObjectID="21"><Name>camera.mov</Name><Clip ObjectRef="22"/></SubClip>
+<VideoClip ObjectID="22"><Clip><InPoint>{inn}</InPoint><OutPoint>{out}</OutPoint><PlaybackSpeed>1</PlaybackSpeed></Clip></VideoClip>
+<Media><Title>camera.mov</Title><ActualMediaFilePath>/missing/camera.mov</ActualMediaFilePath></Media></PremiereData>"#,
+        end = 3 * TPS,
+        inn = 4 * TPS,
+        out = 10 * TPS
+    );
+    let dir = filmcraft_testkit::workspace_root().join("target/premiere-native-outpoint").join(std::process::id().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("edit.prproj");
+    std::fs::write(&path, xml).unwrap();
+
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    let seq_id = s.state.active_sequence.expect("sequence");
+    {
+        let project = std::sync::Arc::make_mut(&mut s.project);
+        project.item_mut(seq_id).unwrap().name = "Renamed".into();
+    }
+    s.revision += 1;
+    s.execute("file.save", json!({})).unwrap();
+
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("<Name>Renamed</Name>"), "{saved}");
+    assert!(saved.contains(&format!("<OutPoint>{}</OutPoint>", 10 * TPS)), "OutPoint must stay independent: {saved}");
+    assert!(!saved.contains(&format!("<OutPoint>{}</OutPoint>", 7 * TPS)), "{saved}");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn dirty_snapshot_keeps_premiere_arc_after_save_adopts() {
+    // #5236 P2: a Dirty-held Arc must retain pre-save XML when Save adopts via make_mut.
+    let dir = filmcraft_testkit::workspace_root().join("target/premiere-native-arc").join(std::process::id().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("edit.prproj");
+    std::fs::write(&path, fixture_xml()).unwrap();
+
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    let queued = s.premiere_native.clone().expect("native open");
+    let before = queued.source.xml.clone();
+    let seq_id = s.state.active_sequence.expect("sequence");
+    {
+        let project = std::sync::Arc::make_mut(&mut s.project);
+        let seq = project.sequence_mut(seq_id).unwrap();
+        seq.video_tracks[0].items[0].start = filmcraft_time::Tick(50);
+        seq.video_tracks[0].items[0].duration = filmcraft_time::Tick(150);
+    }
+    s.revision += 1;
+    s.execute("file.save", json!({})).unwrap();
+
+    let live = s.premiere_native.as_ref().expect("still native");
+    assert!(!std::sync::Arc::ptr_eq(&queued, live), "adopt must replace or copy-on-write the session Arc");
+    assert_eq!(queued.source.xml, before, "queued revision must keep the pre-save Premiere XML");
+    assert_ne!(live.source.xml, before, "session Arc must hold the patched XML after adopt");
+    assert!(live.source.xml.contains("<Start>50</Start>"));
+    assert!(!queued.source.xml.contains("<Start>50</Start>"));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn failed_save_as_fcproj_keeps_premiere_native() {
     // A refused `.fcproj` write must not drop the sidecar while the session still points at `.prproj`.
     struct RefuseFcproj;

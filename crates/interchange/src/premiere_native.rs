@@ -21,6 +21,17 @@ pub struct NativeSource {
     pub xml: String,
 }
 
+/// FilmCraft timing recorded at import / after a successful native Save.
+/// Premiere can keep an independent OutPoint; FilmCraft only stores source-in + duration + speed.
+/// Save leaves InPoint/OutPoint alone while these still match the live clip.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipTimingBaseline {
+    pub source_in: Tick,
+    pub duration: Tick,
+    pub speed: f64,
+}
+
 /// Maps FilmCraft ids to Premiere ObjectID / ObjectUID strings so Save can patch the XML.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -34,6 +45,8 @@ pub struct NativeBindings {
     pub media: BTreeMap<ItemId, Vec<String>>,
     /// Sequence project item → Sequence ObjectUID.
     pub sequences: BTreeMap<ItemId, String>,
+    /// Per-clip FilmCraft timing at import (or last adopted Save); gates InPoint/OutPoint rewrites.
+    pub clip_timing: BTreeMap<ClipId, ClipTimingBaseline>,
 }
 
 /// Gunzip or accept plain XML with the same bounds as [`super::read`].
@@ -80,12 +93,13 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
                     let names = shared_clip_labels(bindings, &clips, clip_oid);
                     warning(
                         report,
-                        format!(
-                            "{}: shared Premiere clip object {clip_oid} has disagreeing source ranges; InPoint/OutPoint left unchanged",
-                            names.join(", ")
-                        ),
+                        format!("{}: shared Premiere clip object {clip_oid} has disagreeing source ranges; InPoint/OutPoint left unchanged", names.join(", ")),
                     );
                 }
+                continue;
+            }
+            // Leave Premiere's independent OutPoint alone until FilmCraft timing changes (#5236 P1).
+            if bindings.clip_timing.get(clip_id).is_some_and(|b| b.source_in == clip.source_in && b.duration == clip.duration && b.speed == clip.speed) {
                 continue;
             }
             let source_out = source_out_ticks(clip);
@@ -140,10 +154,7 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
                     continue;
                 }
                 let clip_label = if clip.name.is_empty() { "unnamed clip" } else { clip.name.as_str() };
-                warning(
-                    report,
-                    format!("{clip_label} in {}: clip has no Premiere binding; not written to the project file", item.name),
-                );
+                warning(report, format!("{clip_label} in {}: clip has no Premiere binding; not written to the project file", item.name));
             }
         }
     }
@@ -400,6 +411,22 @@ impl NativeBindings {
         }
     }
 
+    /// Record FilmCraft timing so Save can leave Premiere InPoint/OutPoint alone until it changes.
+    pub fn note_clip_timing(&mut self, clip: ClipId, source_in: Tick, duration: Tick, speed: f64) {
+        self.clip_timing.insert(clip, ClipTimingBaseline { source_in, duration, speed });
+    }
+
+    /// After a successful native Save, treat the current FilmCraft timing as the new baseline.
+    pub fn refresh_clip_timing_baselines(&mut self, project: &Project) {
+        let clips = index_project_clips(project);
+        let ids: Vec<ClipId> = self.track_items.keys().copied().collect();
+        self.clip_timing.clear();
+        for clip_id in ids {
+            let Some(clip) = clips.get(&clip_id).copied() else { continue };
+            self.note_clip_timing(clip_id, clip.source_in, clip.duration, clip.speed);
+        }
+    }
+
     pub fn note_media(&mut self, item: ItemId, media_uid: &str) {
         if media_uid.is_empty() {
             return;
@@ -538,7 +565,11 @@ mod tests {
             "{:?}",
             report.entries
         );
-        assert!(source.xml.contains("<InPoint>0</InPoint>") && source.xml.contains("<OutPoint>100</OutPoint>"), "shared clip range left unchanged: {}", source.xml);
+        assert!(
+            source.xml.contains("<InPoint>0</InPoint>") && source.xml.contains("<OutPoint>100</OutPoint>"),
+            "shared clip range left unchanged: {}",
+            source.xml
+        );
         assert!(!source.xml.contains("<InPoint>10</InPoint>") && !source.xml.contains("<InPoint>80</InPoint>"));
     }
 
@@ -612,5 +643,48 @@ mod tests {
         assert!(source.xml.contains(r#"ObjectUID="media-a""#) && source.xml.contains(r#"ObjectUID="media-b""#));
         assert_eq!(source.xml.matches("<FilePath>relocated.mov</FilePath>").count(), 2, "{}", source.xml);
         assert!(!source.xml.contains("<FilePath>same.mov</FilePath>"), "{}", source.xml);
+    }
+
+    #[test]
+    fn unrelated_edit_preserves_independent_premiere_outpoint() {
+        // Timeline 3s @ 1× with In 4s / Out 10s: FilmCraft only stores duration, so a naive Save would write Out 7s.
+        const TPS: i64 = filmcraft_time::TICKS_PER_SECOND;
+        let xml = format!(
+            r#"<PremiereData Version="3">
+<Sequence ObjectUID="sequence"><Name>Sequence 01</Name><TrackGroups><TrackGroup><Second ObjectRef="10"/></TrackGroup></TrackGroups></Sequence>
+<VideoTrackGroup ObjectID="10"><TrackGroup><Tracks><Track ObjectURef="track"/></Tracks></TrackGroup></VideoTrackGroup>
+<VideoClipTrack ObjectUID="track"><ClipTrack><Track><Index>0</Index><IsMuted>false</IsMuted></Track><ClipItems><TrackItems><TrackItem ObjectRef="20"/></TrackItems></ClipItems></ClipTrack></VideoClipTrack>
+<VideoClipTrackItem ObjectID="20"><ClipTrackItem><TrackItem><Start>0</Start><End>{end}</End></TrackItem><SubClip ObjectRef="21"/></ClipTrackItem></VideoClipTrackItem>
+<SubClip ObjectID="21"><Name>camera.mov</Name><Clip ObjectRef="22"/></SubClip>
+<VideoClip ObjectID="22"><Clip><InPoint>{inn}</InPoint><OutPoint>{out}</OutPoint><PlaybackSpeed>1</PlaybackSpeed></Clip></VideoClip>
+<Media><Title>camera.mov</Title><ActualMediaFilePath>/missing/camera.mov</ActualMediaFilePath></Media></PremiereData>"#,
+            end = 3 * TPS,
+            inn = 4 * TPS,
+            out = 10 * TPS
+        );
+        let mut bindings = NativeBindings::default();
+        let (fragment, _, _) = import_into(xml.as_bytes(), &ImportOptions::default(), None, Some(&mut bindings)).unwrap();
+        assert!(!bindings.clip_timing.is_empty(), "import must record timing baselines");
+        let mut project = fragment.project;
+        {
+            let item = project.item_mut(fragment.sequences[0]).expect("sequence item");
+            item.name = "Renamed".into();
+        }
+        let mut source = expand(xml.as_bytes()).unwrap();
+        let mut report = Report::default();
+        sync_from_project(&mut source, &bindings, &project, &mut report).unwrap();
+        assert!(source.xml.contains("<Name>Renamed</Name>"), "sequence name must update: {}", source.xml);
+        assert!(source.xml.contains(&format!("<OutPoint>{}</OutPoint>", 10 * TPS)), "independent OutPoint must survive an unrelated edit: {}", source.xml);
+        assert!(!source.xml.contains(&format!("<OutPoint>{}</OutPoint>", 7 * TPS)), "must not rewrite Out to source_in+duration: {}", source.xml);
+
+        // A real timing edit still rewrites the derived OutPoint.
+        {
+            let seq = project.sequence_mut(fragment.sequences[0]).unwrap();
+            seq.video_tracks[0].items[0].duration = Tick(2 * TPS);
+        }
+        let mut source2 = expand(xml.as_bytes()).unwrap();
+        let mut report2 = Report::default();
+        sync_from_project(&mut source2, &bindings, &project, &mut report2).unwrap();
+        assert!(source2.xml.contains(&format!("<OutPoint>{}</OutPoint>", 6 * TPS)), "timing edit must write derived OutPoint: {}", source2.xml);
     }
 }

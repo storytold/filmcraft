@@ -808,6 +808,7 @@ fn observation_row(reference: &SourceMedia, observation: Observation) -> Value {
 }
 
 /// Live `.prproj` document kept beside the FilmCraft project for File → Save round-trip.
+/// Held behind `Arc` on the session so autosave Dirty messages share the XML until Save replaces it.
 #[derive(Clone, Debug)]
 pub struct NativeOpen {
     /// Expanded Premiere XML (unknown elements retained).
@@ -834,7 +835,7 @@ pub fn open_document(s: &mut Session, path: &str) -> Result<Value> {
         filmcraft_interchange::premiere::import_into(&bytes, &opts, None, Some(&mut bindings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let source = filmcraft_interchange::premiere::expand(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     crate::commands::install_project(s, fragment.project, Some(path.to_string()), true);
-    s.premiere_native = Some(NativeOpen { source, bindings, gzip });
+    s.premiere_native = Some(std::sync::Arc::new(NativeOpen { source, bindings, gzip }));
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }
@@ -860,7 +861,7 @@ pub fn save_document(s: &mut Session, path: &str, adopt: bool) -> Result<Value> 
     let Some(native) = s.premiere_native.as_ref() else {
         return Err(EngineError::Other("no Premiere project is open for native save; open a .prproj first or use Save As to a .fcproj".into()));
     };
-    // Stage on a clone so a failed write or Save a Copy does not mutate the retained sidecar.
+    // Stage on a clone so a failed write or Save a Copy does not mutate the retained sidecar (in-flight autosave Arcs keep the pre-save XML).
     let mut staged = native.source.clone();
     let mut report = filmcraft_interchange::Report::default();
     filmcraft_interchange::premiere::sync_from_project(&mut staged, &native.bindings, &s.project, &mut report)
@@ -874,7 +875,11 @@ pub fn save_document(s: &mut Session, path: &str, adopt: bool) -> Result<Value> 
     }
     if adopt {
         if let Some(live) = s.premiere_native.as_mut() {
+            // Clone-on-write when the worker still holds the previous Arc (#5236 P2).
+            let live = std::sync::Arc::make_mut(live);
             live.source = staged;
+            // Next unrelated edit must not rewrite In/Out until FilmCraft timing changes again (#5236 P1).
+            live.bindings.refresh_clip_timing_baselines(&s.project);
         }
         if let Some(name) = Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned())
             && s.project.name != name
