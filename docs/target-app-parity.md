@@ -270,7 +270,8 @@ Discounts a beginner actually hits:
 
 - **Launch and stability ×0.88:** the beginner's machine is often a Windows laptop with Intel
   graphics; Windows start-up reports are still open there (#380, #582). The older-Mac launch crash
-  is fixed in 0.6.0 (#468, awaiting the reporter; #655 and #661 are closed), as is Intel UHD (#512).
+  is fixed in 0.6.0 (#468, awaiting the reporter; #655 and #661 are closed), and the Intel UHD
+  crash is fixed too (#512, by #2139).
 - **Discoverability and UI clarity ×0.90:** a dense Premiere-style interface with no guided start;
   reports about deselecting, deleting gaps and transitions controls (#683, #648, #577).
 - **Opening files people send them ×0.95:** phone and web video mostly opens; FLAC-in-MP4 (#603) and
