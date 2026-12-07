@@ -136,9 +136,11 @@ impl FilmcraftApp {
                 self.ui.language = language;
             }
             i18n::set_current(self.ui.language);
-            // A failed write already reported itself. The next frame applies the in-memory
-            // language and must keep that warning ahead of this note.
-            if self.ui.language == i18n::Language::Hi && !self.ui.status.starts_with("The language changed but could not be saved:") {
+            // A failed write already reported itself, from the language command or from
+            // `prefs.set`. The next frame applies the in-memory language and must keep that
+            // warning ahead of this note.
+            let save_failed = self.ui.status.starts_with("The language changed but could not be saved:") || self.ui.status.starts_with("saving preferences:");
+            if self.ui.language == i18n::Language::Hi && !save_failed {
                 self.ui.status = tl!("the interface stays in English until a Hindi catalog exists").into();
             }
             ctx.set_language(Some(self.ui.language.bcp47().to_owned()));

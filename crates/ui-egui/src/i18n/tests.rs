@@ -607,6 +607,30 @@ fn hindi_switches_and_persists_or_is_refused_without_a_font() {
     set_current(Language::En);
 }
 
+/// A failed `prefs.set` of Hindi keeps its save error after the in-memory language is applied.
+#[test]
+fn failed_hindi_preference_write_keeps_its_status() {
+    let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, b"x").unwrap();
+    app.session.prefs_path = Some(blocker.join("preferences.json"));
+    let r = crate::menus::invoke(&mut app, &ctx, "prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"}));
+    assert!(r.is_err(), "{r:?}");
+    let saved = app.ui.status.clone();
+    assert!(saved.starts_with("saving preferences:"), "{saved}");
+    app.apply_prefs(&ctx);
+    if hindi_font_available() {
+        assert_eq!(app.ui.language, Language::Hi);
+        assert_eq!(app.ui.status, saved);
+    } else {
+        assert_eq!(app.ui.language, Language::En);
+        assert_eq!(app.ui.status, "no Hindi font is installed on this system; the interface stays in English");
+    }
+    set_current(Language::En);
+}
+
 /// #218: System Language picks the first of the user's preferred languages the interface has.
 #[test]
 fn system_language_follows_the_preferred_locales() {
