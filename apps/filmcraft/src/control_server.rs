@@ -168,7 +168,14 @@ fn serve_with_timeout(
         }
         ctx.request_repaint();
         Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
-            log::warn!("control request got no reply within 60s: {e}");
+            match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => {
+                    log::warn!("control request got no reply within 60s: {e}");
+                }
+                std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                    log::warn!("control request reply channel closed before a response arrived: {e}");
+                }
+            }
             json!({"ok": false, "error": "timeout"})
         }))
     });
