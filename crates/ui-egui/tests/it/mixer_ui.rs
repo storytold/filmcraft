@@ -471,6 +471,51 @@ fn audio_gain_dialog_opens_ready_for_keyboard_input() {
     }
 }
 
+/// #4928: a press several idle frames after Audio Gain opens still drags the number.
+/// The same press just after opening does too.
+#[test]
+fn audio_gain_dialog_still_drags_after_idle_frames() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+
+    let drag_after_idle = |d: &mut Driver, idle: usize| {
+        d.ok("ui.key", json!({"key": "G"}));
+        d.frames(idle);
+        assert!(d.element("audioGain.ok").is_some(), "Audio Gain stays open after {idle} idle frames");
+        let before = d.harness.state().ui.audio_gain.adjust_db;
+        d.drag_frames_by("audioGain.adjust.value", egui::vec2(60.0, 0.0), 6, |_, _| {});
+        assert!(d.element("audioGain.ok").is_some(), "a drag keeps Audio Gain open");
+        let after = d.harness.state().ui.audio_gain.adjust_db;
+        assert_ne!(after, before, "drag after {idle} idle frames changes adjust_db ({before} -> {after})");
+        d.click("audioGain.cancel");
+        assert!(d.element("audioGain.ok").is_none(), "Cancel closes Audio Gain before the next open");
+    };
+    drag_after_idle(&mut d, 60);
+    drag_after_idle(&mut d, 3);
+}
+
+/// #4928: numpad Enter is the same key as Enter, so it applies the typed gain and closes.
+#[test]
+fn audio_gain_numpad_enter_applies_like_enter() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let peak = |d: &mut Driver| d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
+    let before = peak(&mut d);
+
+    d.ok("ui.key", json!({"key": "G"}));
+    d.frames(3);
+    assert!(d.ids("audioGain.").iter().any(|id| id == "audioGain.ok"), "the shortcut opens Audio Gain");
+    d.ok("ui.type", json!({"text": "3"}));
+    d.ok("ui.key", json!({"key": "NumpadEnter"}));
+    d.frames(2);
+    assert!(d.ids("audioGain.").is_empty(), "NumpadEnter applies the gain and closes the dialog");
+    assert!((peak(&mut d) - (before + 3.0)).abs() < 0.05, "NumpadEnter applies +3 dB");
+}
+
 #[test]
 fn audio_gain_radio_enter_waits_for_the_normalize_target() {
     let mut d = Driver::demo();
