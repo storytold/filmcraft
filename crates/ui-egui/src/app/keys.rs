@@ -84,6 +84,45 @@ impl FilmcraftApp {
         self.fire_shortcuts(ctx, fire, text_focused);
     }
 
+    /// Whether a dialog is open that owns the keyboard. Most dialogs are plain egui windows, not
+    /// egui `Modal`s, so the shortcuts keep running behind them: the playhead ripple delete has no
+    /// visible selection, so it must not act on the timeline behind any of them.
+    fn dialog_open(&self, ctx: &egui::Context) -> bool {
+        let ui = &self.ui;
+        self.dialog.is_some()
+            || self.ui_error.is_some()
+            || self.native_dialog_open()
+            // egui `Modal`s: Settings, Recovery, Revert, the save prompts, marker and colour dialogs
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || ui.extras.dialog.is_some()
+            || ui.clip_dialog.is_some()
+            || ui.workspace_dialog.is_some()
+            || ui.color_dialog.is_some()
+            || ui.sync_dialog.is_some()
+            || ui.edit_cameras.is_some()
+            || ui.guide_dialog.is_some()
+            || ui.text_props_dialog.is_some()
+            || ui.link_media.is_some()
+            || ui.make_offline.is_some()
+            || ui.create_proxies.is_some()
+            || ui.project_manager.is_some()
+            || ui.save_preset.is_some()
+            || ui.failed_link.is_some()
+            || ui.project_panel.dialog.is_some()
+            || ui.media_browser.edit_columns.is_some()
+            || ui.gfx_templates.export.is_some()
+            || ui.gfx_templates.replace.is_some()
+            || ui.script.pending_rebind.is_some()
+            || panels::remix::is_open(ctx)
+            || panels::interchange_export::is_open(ctx)
+            || panels::caption_export::is_open(ctx)
+            || panels::frame_export::is_open(ctx)
+            || panels::voiceover::settings_open(ctx)
+            || panels::misc::delete_redoable_open(ctx)
+            || panels::mixer::show_hide_tracks_open(ctx)
+            || panels::text::caption_style_preset_save_open(ctx)
+    }
+
     fn playhead_ripple_delete_enabled(&self) -> bool {
         self.session.prefs.timeline.ripple_delete_clip_under_playhead
             && self.ui.mode == crate::state::Mode::Edit
@@ -217,7 +256,7 @@ impl FilmcraftApp {
             } else if id == "edit.rippleDelete"
                 && self.playhead_ripple_delete_enabled()
                 && !text_focused
-                && !panels::frame_export::is_open(ctx)
+                && !self.dialog_open(ctx)
                 && state.selection.is_empty()
                 && state.caption_selection.is_empty()
                 && state.gap_selection.is_none()

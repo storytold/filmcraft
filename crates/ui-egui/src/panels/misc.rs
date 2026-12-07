@@ -181,6 +181,11 @@ pub fn route_history(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, para
     Some(Ok(serde_json::json!({"dialog": "deleteRedoable"})))
 }
 
+/// Whether the Delete Redoable Actions confirmation is open.
+pub(crate) fn delete_redoable_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(CONFIRM_DELETE_REDOABLE))).unwrap_or(false)
+}
+
 /// The Delete Redoable Actions confirmation (automation ids `history.deleteRedoable.cancel` and
 /// `history.deleteRedoable.ok`). It closes by itself when nothing is left to redo.
 pub fn history_dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {

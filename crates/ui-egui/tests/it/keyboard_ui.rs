@@ -15,7 +15,10 @@ driver!(Driver);
 
 impl Driver {
     fn new() -> Self {
-        let s = demo_session();
+        Self::with_session(demo_session())
+    }
+
+    fn with_session(s: Session) -> Self {
         let (tx, rx) = channel();
         let mut app = FilmcraftApp::new(s).with_control(rx);
         app.hooks.open_path = Some(Box::new(|_, _| Ok(())));
@@ -460,12 +463,18 @@ fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_dialogs() 
     let wanted = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
     d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
     d.exec("playhead.set", json!({"seconds":0.5}));
+    // Export Captions needs a caption track; an empty one adds no caption selection
+    d.exec("captions.newTrack", json!({"format": "Subtitle"}));
     d.exec("timeline.select", json!({"clips": []}));
     let before = d.app().session.project.clone();
     for (command, dialog, cancel) in [
         ("file.newColorMatte", "colorMatte", "colorMatte.cancel"),
         ("file.exportFrame", "exportFrame", "exportFrame.cancel"),
         ("window.workspace.edit", "editWorkspaces", "workspaces.edit.close"),
+        ("file.exportAaf", "aafExport", "aafExport.cancel"),
+        ("file.exportOmf", "omfExport", "omfExport.cancel"),
+        ("captions.export", "captionExport", "captionExport.cancel"),
+        ("mixer.showHideTracks", "showHideTracks", "mixer.showHide.ok"),
     ] {
         assert_eq!(d.menu(command)["dialog"], dialog);
         assert!(d.app().auto.find(cancel).is_some(), "{dialog} opened");
@@ -477,6 +486,68 @@ fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_dialogs() 
     d.focus("Timeline");
     d.key("Shift+Delete");
     assert!(d.app().session.active_sequence().unwrap().find_item(wanted).is_none(), "the shortcut applies once the dialogs close");
+}
+
+/// Remix Properties keeps its draft in the egui context, not in the app state, so it needs its own
+/// check. The music clip is the only clip under the playhead.
+#[test]
+fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_remix_properties() {
+    const SR: u32 = 48_000;
+    let (music, _) = filmcraft_audio_dsp::remix::test_music(SR, 120.0, 16, 5);
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "remix", "audio": 2, "video": 1})).unwrap();
+    let interleaved: Vec<f32> = (0..music[0].len()).flat_map(|i| [music[0][i], music[1][i]]).collect();
+    let bytes: std::sync::Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&interleaved, SR).into();
+    let item = filmcraft_engine::commands::import_bytes(&mut s, "/music.wav", bytes, None).unwrap();
+    let clip = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap()["clips"][0].as_u64().unwrap();
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let mut d = Driver::with_session(s);
+    d.exec("clip.remix.enable", json!({}));
+    d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
+    d.exec("playhead.set", json!({"seconds":1.0}));
+    assert_eq!(d.menu("clip.remix.properties")["dialog"], "remixProperties");
+    d.frames(3);
+    assert!(d.app().auto.find("remixProperties.cancel").is_some(), "Remix Properties opened");
+    d.exec("timeline.select", json!({"clips": []}));
+    let before = d.app().session.project.clone();
+
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert_eq!(*d.app().session.project, *before, "Remix Properties owns interaction despite the previous Timeline focus");
+    d.click("remixProperties.cancel");
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).is_none(), "the shortcut applies once the dialog closes");
+}
+
+/// Windows reports Shift+Delete as `Event::Cut` and no key press at all. The shortcut still has to
+/// work from it. Every Cut is a fresh press, so a held key deletes one more clip per repeat: the
+/// limit the preference's note states.
+#[test]
+fn shift_delete_arriving_as_a_cut_event_ripples_the_clip_under_the_playhead() {
+    let mut d = Driver::new();
+    for t in ["V2", "V3", "A2", "A3"] {
+        d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
+    }
+    let clips: Vec<_> = d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id).collect();
+    d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("playhead.set", json!({"seconds":0.5}));
+    d.focus("Timeline");
+    let cut = |d: &mut Driver| {
+        d.harness.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::Cut]);
+        d.frames(1);
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        d.frames(2);
+    };
+    let present = |d: &Driver, id| d.app().session.active_sequence().unwrap().find_item(id).is_some();
+
+    cut(&mut d);
+    assert!(!present(&d, clips[0]), "the Cut event deleted the clip under the playhead");
+    assert!(present(&d, clips[1]));
+    cut(&mut d);
+    assert!(!present(&d, clips[1]), "a repeated Cut is another press: the next clip under the playhead goes too");
+    assert!(present(&d, clips[2]));
 }
 
 #[test]

@@ -225,6 +225,11 @@ fn panel_key(app: &FilmcraftApp, id: &str) -> String {
     b.map(|b| crate::menus::shortcut_text(&b.keys)).unwrap_or_default()
 }
 
+/// Whether the Show/Hide Tracks window is open.
+pub(crate) fn show_hide_tracks_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(SHOW_HIDE_TRACKS_OPEN))).unwrap_or(false)
+}
+
 /// Show/Hide Tracks… (`mixer.showHideTracks`): shows the Audio Track Mixer and opens its dialog.
 pub(crate) fn open_show_hide_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> Value {
     app.show_panel(crate::dock::PanelKind::AudioTrackMixer);
