@@ -417,7 +417,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         if id == "app.language.korean" && !crate::i18n::korean_font_available() {
             return Err("no Korean font is installed on this system (for example Malgun Gothic or Noto Sans CJK KR); the interface stays in English".into());
         }
-        // Hindi needs a Devanagari face on the system. Installing it into the UI fonts is #3736.
+        // Hindi needs the Devanagari face theme::install adds (craft-fonts or a system face).
         if id == "app.language.hindi" && !crate::i18n::hindi_font_available() {
             return Err(
                 "no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged".into()
@@ -450,6 +450,8 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         crate::i18n::set_current(language);
         if let Err(e) = saved {
             app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
+        } else if language == crate::i18n::Language::Hi {
+            app.ui.status = tl!("the interface stays in English until a Hindi catalog exists").into();
         }
         ctx.request_repaint();
         return Ok(json!(app.ui.language));

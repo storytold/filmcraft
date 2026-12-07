@@ -599,6 +599,7 @@ fn hindi_switches_and_persists_or_is_refused_without_a_font() {
     assert_eq!(r.unwrap(), serde_json::json!("hi"));
     assert_eq!((app.ui.language, current()), (Language::Hi, Language::Hi));
     assert_eq!(app.session.prefs.general.interface_language, "hi");
+    assert_eq!(app.ui.status, "the interface stays in English until a Hindi catalog exists");
     assert_menu_checked(&app, "app.language.hindi");
     assert_eq!(Language::Hi.tr("Save As…"), "Save As…");
     assert_restart_keeps(&app, Language::Hi);

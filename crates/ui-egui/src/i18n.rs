@@ -51,8 +51,8 @@ pub enum Language {
     Bs,
     /// Korean; Hangul needs an installed system font ([`korean_font_available`]).
     Ko,
-    /// Hindi. Devanagari is not in the UI font stack yet ([`hindi_font_available`], #3736);
-    /// until a catalog exists, untranslated strings stay English.
+    /// Hindi. Devanagari comes from the craft-fonts face or a system face ([`hindi_font_available`]).
+    /// There is no catalog yet, so untranslated strings stay English.
     Hi,
     /// Czech; Latin with háčky and čárky, covered by the bundled fonts.
     Cs,
@@ -499,18 +499,10 @@ pub fn korean_font_available() -> bool {
     crate::cjk::korean_available()
 }
 
-/// Whether Hindi may be selected. A system face that covers the language name is enough for the
-/// gate, the same idea as [`korean_font_available`].
-///
-/// TODO(#3736): install that Devanagari face into every UI font family. Nothing here adds one,
-/// so the name can still draw as missing glyphs until that fallback lands.
+/// Whether the interface can show Hindi: `theme::install` adds the craft-fonts Devanagari face,
+/// or an installed system one (see `cjk.rs`).
 pub fn hindi_font_available() -> bool {
-    if cfg!(target_arch = "wasm32") {
-        return false;
-    }
-    const SAMPLE: &str = "हिन्दी";
-    filmcraft_text::fonts::scan_system();
-    filmcraft_text::fonts::all_faces().iter().any(|f| f.info.origin == "system" && !f.info.italic && f.covers_text(SAMPLE))
+    crate::cjk::deva_available()
 }
 
 #[cfg(test)]

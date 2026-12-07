@@ -85,7 +85,7 @@ fn deva_font() -> Option<Arc<FontData>> {
 }
 
 /// Whether [`install`] has a Devanagari face to add: a craft-fonts one, or an installed system face.
-#[cfg(test)]
+/// The Hindi interface needs one.
 pub(crate) fn deva_available() -> bool {
     deva_craft_fonts().next().is_some() || deva_font().is_some()
 }
