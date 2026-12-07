@@ -108,7 +108,7 @@ fn the_add_colored_marker_menu_shows_label_names_from_settings() {
 }
 
 /// A label name the user set is shown as typed, even when it happens to be a word the menu's
-/// language would translate.
+/// language would translate; a built-in preset's name is still translated.
 #[test]
 fn a_renamed_label_shows_as_typed_in_a_translated_menu() {
     use filmcraft_ui_egui::i18n::{I18N, code_lang};
@@ -122,5 +122,13 @@ fn a_renamed_label_shows_as_typed_in_a_translated_menu() {
     for id in ["markers.add.rose", "edit.label.rose"] {
         let item = items.iter().find(|i| i.id == id).unwrap();
         assert_eq!(item.label, "Music", "{id}");
+    }
+    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    d.harness.state_mut().session.prefs.labels.colors.get_mut("blue").unwrap().name = "Music".into();
+    let items = menu_model::list(&menu_model::build(d.app()));
+    for id in ["markers.add.blue", "edit.label.blue"] {
+        let item = items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(item.label, I18N.t(german, "Music"), "{id}");
+        assert_ne!(item.label, "Music", "{id}");
     }
 }
