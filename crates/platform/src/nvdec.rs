@@ -132,7 +132,7 @@ fn split_vp9_superframe(sample: &[u8]) -> Vec<&[u8]> {
         frames.push(&sample[off..end]);
         off = end;
     }
-    if frames.is_empty() { vec![sample] } else { frames }
+    if off != payload_end || frames.is_empty() { vec![sample] } else { frames }
 }
 
 fn obu_next(data: &[u8], pos: usize) -> Option<(u8, usize)> {
@@ -162,21 +162,6 @@ fn obu_next(data: &[u8], pos: usize) -> Option<(u8, usize)> {
     }
     let end = p.checked_add(usize::try_from(size).ok()?)?;
     (end <= data.len()).then_some((obu_type, end))
-}
-
-fn has_av1_sequence_header(sample: &[u8]) -> bool {
-    let mut pos = 0usize;
-    while pos < sample.len() {
-        let Some((obu_type, end)) = obu_next(sample, pos) else { break };
-        if obu_type == 1 {
-            return true;
-        }
-        if end <= pos {
-            break;
-        }
-        pos = end;
-    }
-    false
 }
 
 fn split_av1_frames(sample: &[u8]) -> Vec<&[u8]> {
@@ -233,8 +218,9 @@ impl VideoDecoder for NvDecoder {
             }
             StreamInfo::Frame(frame) => {
                 let mut prepended = Vec::new();
-                let data: &[u8] = if frame.codec == FrameCodec::Av1 && !self.primed && !frame.config_obus.is_empty() && !has_av1_sequence_header(sample) {
-                    prepended.reserve(frame.config_obus.len() + sample.len());
+                let data: &[u8] = if frame.codec == FrameCodec::Av1 && !self.primed && !frame.config_obus.is_empty() && !frame.carries_sequence_header(sample) {
+                    let total = frame.config_obus.len().checked_add(sample.len()).ok_or_else(|| CodecError::Decode("AV1 sample size overflows".into()))?;
+                    prepended.try_reserve_exact(total).map_err(|e| CodecError::Decode(format!("AV1 sample allocation failed: {e}")))?;
                     prepended.extend_from_slice(&frame.config_obus);
                     prepended.extend_from_slice(sample);
                     &prepended
@@ -246,7 +232,9 @@ impl VideoDecoder for NvDecoder {
                     FrameCodec::Av1 => split_av1_frames(data),
                 };
                 self.primed = true;
+                let bytes_per_pixel = if frame.bit_depth == 10 { 3 } else { 2 };
                 let mut out = Vec::new();
+                let mut out_bytes = 0usize;
                 for sub in subframes {
                     if frame.codec == FrameCodec::Vp9
                         && let Some(p) = frame.picture_params(sub)
@@ -254,7 +242,17 @@ impl VideoDecoder for NvDecoder {
                         self.session.set_color(p.color);
                     }
                     let decoded = self.session.feed(sub, pts).map_err(CodecError::Decode)?;
-                    out.extend(frames(decoded));
+                    for (p, f) in decoded {
+                        let picture_bytes = (f.width as usize)
+                            .checked_mul(f.height as usize)
+                            .and_then(|n| n.checked_mul(bytes_per_pixel))
+                            .ok_or_else(|| CodecError::Decode("NVDEC output size overflows".into()))?;
+                        out_bytes = out_bytes
+                            .checked_add(picture_bytes)
+                            .filter(|&n| n <= cuvid::MAX_READY_BYTES)
+                            .ok_or_else(|| CodecError::Decode("NVDEC output queue exceeds its memory limit".into()))?;
+                        out.push(DecodedFrame { pts: p, frame: f, draft: false });
+                    }
                 }
                 Ok(out)
             }
@@ -326,10 +324,12 @@ mod tests {
         let sf = [0x11, 0x22, 0x33, 0x44, 0x55, 0xc1, 2, 3, 0xc1];
         assert_eq!(split_vp9_superframe(&sf), vec![&[0x11u8, 0x22][..], &[0x33u8, 0x44, 0x55][..]]);
 
+        // Unindexed trailing byte before the superframe index falls back to the whole sample.
+        let padded = [0x11, 0x22, 0x33, 0x44, 0x55, 0xc1, 2, 2, 0xc1];
+        assert_eq!(split_vp9_superframe(&padded), vec![&padded[..]]);
+
         // AV1 sequence header (type 1) + two OBU_FRAME (type 6): splits before the second OBU_FRAME
         let tu = [0x0a, 0x01, 0xaa, 0x32, 0x01, 0xbb, 0x32, 0x01, 0xcc];
-        assert!(has_av1_sequence_header(&tu));
-        assert!(!has_av1_sequence_header(&[0x32, 0x01, 0xbb]));
         assert_eq!(split_av1_frames(&tu), vec![&[0x0au8, 0x01, 0xaa, 0x32, 0x01, 0xbb][..], &[0x32u8, 0x01, 0xcc][..]]);
     }
 }

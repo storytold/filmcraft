@@ -18,7 +18,7 @@ use crate::nvenc::device::Device;
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
-const MAX_READY_BYTES: usize = 512 * 1024 * 1024;
+pub(super) const MAX_READY_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Api {
