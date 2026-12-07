@@ -11,13 +11,15 @@ use crate::dock::PanelKind;
 pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], active: Option<u64>) -> Vec<DocumentTabsEvent<u64>> {
     let tabs: Vec<DocumentTab<u64>> =
         open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("timeline.tab.{id}")).list_key(id.to_string())).collect();
-    // The tabs sit at the header's end and the shown tab alone shows its ×, before its name, as production's did.
+    // The tabs follow the Timeline tab at the header's start, so a sequence's name reads after "Timeline" (a review
+    // asked for it over production's tabs at the header's end); the shown tab alone shows its ×, before its name, as
+    // production's did.
     let strip = DocumentTabs::new(tl!("Sequences"), &tabs)
         .automation_key("timeline.tabs")
         .reorderable(true)
         .wheel_selects(true)
         .closes(TabCloses::ShownBeforeTitle)
-        .align(TabAlign::End);
+        .align(TabAlign::Start);
     match active {
         Some(active) => strip.selected(active),
         None => strip,
