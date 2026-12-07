@@ -180,20 +180,30 @@ fn ingest_takes_the_camera_copy_off_the_card() {
         s.execute("project.ingestSettings", json!({"enabled": true, "action": action, "destination": dest.to_string_lossy()})).unwrap();
         let r = s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
         let item = filmcraft_project::ItemId(r["items"][0].as_u64().unwrap());
-        if let Some(job) = r["ingest"]["job"]["job"].as_u64() {
-            for _ in 0..600 {
-                if s.jobs.iter().any(|j| j.id == job && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)) {
+        // transcode runs as a job that must finish and succeed; copy has none
+        let job = r["ingest"]["job"]["job"].as_u64();
+        assert_eq!(job.is_some(), action == "transcode", "{action}: {r}");
+        if let Some(id) = job {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let j = s.jobs.iter().find(|j| j.id == id).unwrap();
+                if j.progress.finished.load(std::sync::atomic::Ordering::Relaxed) && j.result.lock().unwrap().is_some() {
+                    assert!(j.result.lock().unwrap().as_ref().unwrap().is_ok(), "{action}: the ingest job failed");
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                assert!(std::time::Instant::now() < deadline, "{action}: the ingest job did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(25));
             }
             s.poll_persistence();
         }
-        let proxy = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
-        assert_eq!(proxy, Some(file_ref(&dest.join("DJI_0001_D.LRF"))), "{action}: the proxy moved to the destination: {r}");
+        let m = s.project.item(item).unwrap().as_media().unwrap();
+        let filmcraft_project::MediaRef::File { path: media } = &m.media else { panic!("{action}: ingest keeps file media") };
+        assert_eq!(std::path::Path::new(media).parent(), Some(dest.as_path()), "{action}: the clip moved to the destination");
+        assert_eq!(m.proxy, Some(file_ref(&dest.join("DJI_0001_D.LRF"))), "{action}: the proxy moved to the destination: {r}");
         // eject the card
         std::fs::remove_dir_all(&card).unwrap();
         let status = s.execute("media.status", json!({"item": item.0})).unwrap();
+        assert_eq!(status[0]["status"], json!("online"), "{action}: the clip outlives the card: {status}");
         assert_eq!(status[0]["proxy"]["online"], json!(true), "{action}: the proxy outlives the card: {status}");
         let _ = std::fs::remove_dir_all(&root);
     }
