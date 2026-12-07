@@ -275,6 +275,9 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
         assert_eq!(d.cursor(), CursorIcon::ResizeColumn, "trim cursor at x {x}");
         let h = hit(&mut d, x, json!({}));
         assert_eq!((h["clip"].as_u64(), h["edge"].as_str(), h["kind"].as_str()), (Some(clip), Some(edge), Some("trim")), "at x {x}: {h}");
+        let round_trip = d.ok("ui.timeline.locate", json!({"clip": h["clip"], "edge": h["edge"]}));
+        let lower_case = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge.to_ascii_lowercase()}));
+        assert_eq!(round_trip, lower_case, "locate accepts the edge returned by hit");
         let h = hit(&mut d, x, json!({"command": true}));
         assert_eq!(h["kind"], "ripple", "Cmd at x {x}: {h}");
     }
