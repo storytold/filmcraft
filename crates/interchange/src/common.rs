@@ -453,7 +453,6 @@ impl Builder {
         id
     }
 
-    #[cfg(test)]
     pub fn generator_media(&mut self, key: &str, name: &str, g: Generator, spec: &MediaSpec, bin: Option<BinId>) -> ItemId {
         if let Some(id) = self.media.get(key) {
             return *id;
@@ -553,7 +552,6 @@ impl Builder {
 
     /// Place `item` on the first track at or after `preferred` where it does not overlap anything,
     /// creating tracks as needed. Returns the track index.
-    #[cfg(test)]
     pub fn place(&mut self, seq: &mut Sequence, kind: TrackKind, preferred: usize, item: TrackItem) -> Option<usize> {
         let mut i = preferred;
         loop {
