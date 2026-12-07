@@ -228,8 +228,14 @@ fn has_marks(app: &FilmcraftApp) -> bool {
     app.session.active_sequence().is_some_and(|q| q.mark_in.is_some() || q.mark_out.is_some())
 }
 
-/// Export (or queue) the current settings.
+/// Export (or queue) the current settings. Nothing starts while an export runs: the buttons are
+/// disabled then, but the Entire Source warning can be confirmed after an export began from the
+/// control channel while it was open.
 fn send_export(app: &mut FilmcraftApp, to: PendingExport) {
+    if is_export_busy(app) {
+        app.ui.status = tl!("An export is already running").into();
+        return;
+    }
     match to {
         PendingExport::Export => match app.session.execute("file.exportMedia", export_params(app)) {
             Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),

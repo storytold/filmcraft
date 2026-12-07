@@ -730,3 +730,30 @@ fn range_follows_each_mark_and_a_sequence_switch_drops_the_warning() {
     assert!(d.app().ui.export.confirm_entire.is_none());
     assert!(d.queue().is_empty());
 }
+
+/// An export that starts (from the control channel) while the Entire Source warning is up: answering
+/// the warning starts nothing, and the status line says why.
+#[test]
+fn confirming_the_entire_source_warning_during_an_export_starts_nothing() {
+    let mut d = Driver::new("entire-busy");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(2);
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "busy", "range": "entire"}}));
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert!(d.app().ui.export.confirm_entire.is_some());
+    let prog = std::sync::Arc::new(filmcraft_export::Progress::default());
+    let res = std::sync::Arc::new(std::sync::Mutex::new(None));
+    d.app().session.jobs.push(filmcraft_engine::Job { id: 998, label: "Export other.wav".into(), progress: prog, result: res });
+    d.frames(2);
+    let jobs = d.app().session.jobs.len();
+    d.click("export.entireWarning.entire");
+    assert!(d.app().ui.export.confirm_entire.is_none(), "the warning closes");
+    assert!(d.queue().is_empty(), "nothing queued");
+    assert_eq!(d.app().session.jobs.len(), jobs, "no second export");
+    assert_eq!(d.app().ui.status, "An export is already running");
+}
