@@ -798,8 +798,17 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     ChannelStrip::new(label, tr.name.clone())
         .kind(StripKind::Clip)
         .pan(|ui, _| {
-            with_env(ui, live, |ui| {
-                let output = PanKnob::new("Clip pan", Bind::given(pan)).automation_key(format!("{key}.pan")).show(ui);
+            // Production's clip pan knob: 28 points across, its L and R in the accent, its value to one decimal ("0.0").
+            let clip_knob = |overrides: &mut Overrides| {
+                live(overrides);
+                overrides.values.set(craft::ui::value_drag::DialSize::Small);
+            };
+            with_env(ui, clip_knob, |ui| {
+                let output = PanKnob::new("Clip pan", Bind::given(pan))
+                    .decimals(1)
+                    .captions_tone(craft::theme::variant::Tone::Accent)
+                    .automation_key(format!("{key}.pan"))
+                    .show(ui);
                 for event in &output.edit.events {
                     pan_edit.apply(&mut acts.borrow_mut(), event);
                 }
