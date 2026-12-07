@@ -144,14 +144,14 @@ pub async fn import_files(files: Vec<web_sys::File>) -> Value {
     result
 }
 
-/// Open a `.fcproj` file picked or dropped by the user.
+/// Open a `.fcproj` / `.prproj` file picked or dropped by the user.
 pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
     let buf = JsFuture::from(file.array_buffer()).await.map_err(|e| format!("{e:?}"))?;
     open_project_bytes(format!("/projects/{}", file.name()), js_sys::Uint8Array::new(&buf).to_vec()).await
 }
 
-/// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
-/// path, like a picked or dropped project: into the file table, then `file.open`.
+/// Open a `.fcproj` / `.prproj` handed over as bytes (a host's `filmcraft:open`) at a virtual
+/// `/projects/` path, like a picked or dropped project: into the file table, then `file.open`.
 pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
     fs::put(&path, bytes);
     on_ui(move |w, _| w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())).await
@@ -178,7 +178,7 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
 }
 
 fn is_project_file(path: &str) -> bool {
-    std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj"))
+    std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj") || ext.eq_ignore_ascii_case("prproj"))
 }
 
 /// Handle files from the Open Project picker or a drop.
@@ -310,17 +310,19 @@ pub fn install_hooks(app: &mut FilmcraftApp) {
     // Pickers are asynchronous: the dialog hook starts the picker and returns nothing; the files
     // are imported when the user has chosen them.
     app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
-        pick(exts, true, PickAction::Import { projects: exts.contains(&"fcproj") });
+        pick(exts, true, PickAction::Import { projects: exts.contains(&"fcproj") || exts.contains(&"prproj") });
         Vec::new()
     }));
     app.hooks.pick_open_project = Some(Box::new(|| {
-        pick(&["fcproj"], false, PickAction::OpenProject);
+        pick(&["fcproj", "prproj"], false, PickAction::OpenProject);
         None
     }));
     // Saving writes the file in memory and offers it as a download (`fs::WebServices`).
-    app.hooks.pick_save = Some(Box::new(|name: &str| Some(format!("/projects/{name}"))));
+    app.hooks.pick_save = Some(Box::new(|name: &str, _default_ext: &str| Some(format!("/projects/{name}"))));
     app.hooks.pick_save_as = Some(Box::new(|_filter: &str, _exts: &[&str], name: &str| {
-        let file = std::path::Path::new(name).file_name().map_or(name.into(), std::ffi::OsStr::to_string_lossy);
+        // Prefer `.fcproj` so Save As from an open `.prproj` is not locked to Premiere format.
+        let raw = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
+        let file = if let Some(stem) = raw.strip_suffix(".prproj") { format!("{stem}.fcproj") } else { raw };
         Some(format!("/exports/{file}"))
     }));
     // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: the picker is async, so the

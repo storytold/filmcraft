@@ -28,6 +28,7 @@ pub mod narration;
 pub mod script;
 pub mod transcript;
 pub mod vtransition;
+pub mod workflow;
 
 use std::collections::BTreeMap;
 
@@ -125,6 +126,9 @@ pub struct Project {
     /// instructions for whoever opens it next, frame numbers and the like. Schema v15.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Source import provenance; guarded by a distinct .fcproj format tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<std::sync::Arc<workflow::Workflow>>,
     /// Where media and proxy files were when the project was saved, by media item: the absolute
     /// path of each one the file stores relative to itself (#5568). Opening tries both, in the
     /// order Settings ▸ Media ▸ Find media picks, so a project file copied away from its media
@@ -171,6 +175,7 @@ impl Project {
             source_graphics: BTreeMap::new(),
             narrations: BTreeMap::new(),
             notes: String::new(),
+            workflow: None,
             saved_media_paths: BTreeMap::new(),
         }
     }

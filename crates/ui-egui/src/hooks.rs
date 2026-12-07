@@ -54,7 +54,9 @@ pub struct HostHooks {
     /// `cursor_screen_position` is in points, not physical pixels (macOS, #4296): it is not divided by the
     /// display scale, but is divided by the UI zoom (egui's UI points are native points over the zoom).
     pub cursor_in_points: bool,
-    pub pick_save: Option<Box<dyn FnMut(&str) -> Option<String>>>,
+    /// Save Project dialog: suggested file name and preferred extension (`fcproj` or `prproj`) → path.
+    /// The preferred extension is the default Save-as-type; both project types should stay offered.
+    pub pick_save: Option<Box<dyn FnMut(&str, &str) -> Option<String>>>,
     pub pick_open_project: Option<Box<dyn FnMut() -> Option<String>>>,
     /// Save dialog with a filter: (filter name, extensions, suggested file name) → path. The
     /// suggestion may be a full path, and the dialog then starts in its folder.
