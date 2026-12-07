@@ -247,7 +247,7 @@ fn ensure_dir(s: &Session, dir: &str) {
         && !dir.is_empty()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
-        log::warn!("cannot create {dir}: {e}");
+        log::warn!("create_dir_all failed: {:?}", e.kind());
     }
 }
 

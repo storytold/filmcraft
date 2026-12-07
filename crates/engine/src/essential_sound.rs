@@ -241,7 +241,16 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     }) {
-        log::warn!("{cmd}: preset saved but the clips were not relabelled: {e}");
+        let category = match e {
+            EngineError::UnknownCommand(_) => "unknown_command",
+            EngineError::Disabled(..) => "disabled",
+            EngineError::BadParams { .. } => "bad_params",
+            EngineError::NoSequence => "no_sequence",
+            EngineError::Edit(_) => "edit",
+            EngineError::Media(_) => "media",
+            EngineError::Other(_) => "other",
+        };
+        log::warn!("{cmd}: relabel clips failed: {category}");
     }
     Ok(json!({"name": name, "type": kind.label()}))
 }
