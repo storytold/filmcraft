@@ -359,3 +359,17 @@ fn loudness_pending_clip_keeps_a_later_decode_failure_visible() {
     assert!(s.media.offline_status(waiting_item).is_none());
     assert!(s.media.offline_status(broken_item).is_none());
 }
+
+/// A damaged sequence sample rate is refused before any clip is measured, so the chunk loop in
+/// `clip_meter` never sees a rate of 0 or an extreme one.
+#[test]
+fn loudness_refuses_a_damaged_sequence_sample_rate_for_clips() {
+    for rate in [0, u32::MAX] {
+        let mut s = session("Stereo", "Standard");
+        let (_, clip) = place(&mut s, &tone(1), 1, "A1");
+        let seq = s.state.active_sequence.expect("the new sequence is active");
+        std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).expect("sequence").settings.sample_rate = rate;
+        let err = s.execute(QUERY, json!({"of": "clips", "clips": [clip.0]})).expect_err("a damaged sample rate is refused");
+        assert!(err.to_string().contains("sample rate must be between 1 and 384000 Hz"), "rate {rate}: {err}");
+    }
+}

@@ -64,7 +64,7 @@ pub(crate) fn measure(s: &Session, p: &Value) -> Result<Value> {
             let selection = if s.state.active_sequence == Some(id) { s.state.selection.as_slice() } else { &[] };
             let targets = clip_targets(seq, p, selection)?;
             let whole = mode.eq_ignore_ascii_case("entire");
-            let sr = seq.settings.sample_rate;
+            let sr = filmcraft_render::audio::bounded_sample_rate(seq.settings.sample_rate);
             let clips: Vec<_> = targets
                 .into_iter()
                 .map(|clip| {
