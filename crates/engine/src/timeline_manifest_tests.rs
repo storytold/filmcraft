@@ -110,6 +110,57 @@ fn a_failed_entry_rolls_the_whole_assembly_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The micro-stretch band is inclusive at both ends and dissolves outside it.
+#[test]
+fn stretch_band_is_95_to_105_percent_inclusive() {
+    use crate::timeline_manifest::stretch_ratio;
+    assert!(stretch_ratio(Tick(95), Tick(100)).is_some());
+    assert!(stretch_ratio(Tick(105), Tick(100)).is_some());
+    assert!(stretch_ratio(Tick(96), Tick(100)).is_some());
+    assert!(stretch_ratio(Tick(949), Tick(1000)).is_none());
+    assert!(stretch_ratio(Tick(1051), Tick(1000)).is_none());
+    assert!(stretch_ratio(Tick(100), Tick(0)).is_none());
+}
+
+/// `fitSeconds`: within ±5% the clip stretches to fill its slot exactly; outside, it plays
+/// natural and the edit into it gets the default 4-frame cross-dissolve (sound included);
+/// an explicit `speed` overrides the fit entirely.
+#[test]
+fn fit_stretches_within_the_band_and_dissolves_outside_it() {
+    let (dir, _manifest) = fixture("manifest-fit");
+    let manifest = json!({
+        "version": 1,
+        "sequence": {"name": "Fit", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1},
+        "clips": [
+            {"path": "a.mp4", "durationSeconds": 2.0, "fitSeconds": 2.1},
+            {"path": "a.mp4", "durationSeconds": 1.0, "fitSeconds": 2.0},
+            {"path": "a.mp4", "durationSeconds": 1.0, "fitSeconds": 1.04, "speed": 1.25}
+        ]
+    });
+    let path = assemble_path(&dir, &manifest);
+    let mut s = Session::default();
+    let r = s.execute("timeline.assemble", json!({"path": path})).unwrap();
+    let placed = r["placed"].as_array().unwrap();
+
+    assert_eq!(placed[0]["fitMode"], json!("stretch"), "{r}");
+    let speed = placed[0]["speed"].as_f64().unwrap();
+    assert!((0.95..=1.05).contains(&speed), "stretch stays in band: {speed}");
+    let rate = s.sequence_rate();
+    let fit = rate.snap_nearest(Tick::from_seconds_f64(2.1));
+    let stretched = Tick(placed[0]["duration"].as_i64().unwrap());
+    assert!((stretched - fit).abs() <= rate.frame_duration(), "stretched clip fills its slot: {stretched:?} vs {fit:?}");
+
+    assert_eq!(placed[1]["fitMode"], json!("dissolve"), "{r}");
+    assert_eq!(placed[1]["transitions"].as_array().unwrap().len(), 2, "picture and sound dissolves: {r}");
+    assert!(r["transitions"].as_array().unwrap().len() >= 2, "{r}");
+
+    assert_eq!(placed[2]["fitMode"], json!("explicit"), "{r}");
+    assert_eq!(placed[2]["speed"], json!(1.25), "{r}");
+    let sped = Tick(placed[2]["duration"].as_i64().unwrap());
+    assert!(sped < Tick::from_seconds_f64(1.0), "explicit speed shortens the clip, fit ignored: {sped:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Refused before anything is placed: unknown fields (a typo'd note field must not silently
 /// drop the note) and non-positive durations.
 #[test]

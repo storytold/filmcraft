@@ -297,14 +297,21 @@ strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 `assemble` (the `timeline.assemble` command) builds a timeline deterministically from a JSON
 manifest: `{"version":1,"sequence":{"name","width","height","fps","video","audio"}?,"clips":[…]}`
 where each clip is `{"path", "track"?, "audioTrack"?, "sourceInSeconds"?, "durationSeconds"?,
-"startSeconds"?, "speed"? (ratio, 1.0 = natural), "narration_text"?, "director_notes"?}`.
+"startSeconds"?, "fitSeconds"?, "speed"? (ratio, 1.0 = natural), "transitionIn"?
+(`{"type","frames"?}`), "narration_text"?, "director_notes"?}`.
 Relative `path`s resolve against the manifest file's folder. Clips are imported in array order
 (each distinct path once) and placed explicitly — sequential entries append at a per-track cursor,
 `startSeconds` pins an entry — so the same manifest against the same starting project builds the
-same timeline, as one undo step; a bad entry rolls the whole assembly back. An entry with
+same timeline, as one undo step; a bad entry rolls the whole assembly back. Per entry, an
+explicit `speed` wins; otherwise `fitSeconds` stretches the clip at exactly the ratio that fills
+the slot when its natural duration is within ±5% of it, and outside that band the clip plays
+natural with a default 4-frame cross-dissolve (and its sound crossfade) on the edit into it,
+where a previous clip actually meets it. `transitionIn` puts its own transition (type id/name,
+`frames`) on that edit instead. An entry with
 `narration_text` and/or `director_notes` gets a marker over its placed span whose comment carries
 both, labelled. The result reports `sequence`, `imported`, `placed` (entry, item, clips, start
-and duration in ticks, speed) and `markers`.
+and duration in ticks, effective speed, `fitMode`, transitions, marker) plus top-level
+`markers` and `transitions` id lists.
 
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;
