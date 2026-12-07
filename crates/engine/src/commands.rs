@@ -5535,7 +5535,9 @@ fn project_thumbnail(s: &Session) -> Option<filmcraft_format::Thumbnail> {
     // at least a pixel or two on the short side, at most the sequence's own size
     let scale = (filmcraft_format::thumbnail::THUMBNAIL_SIDE as f32 / longest as f32).min(1.0);
     let t = s.state.playheads.get(&id).copied().unwrap_or_default().max(Tick::ZERO);
-    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    // Its own copy of each file, closed when the provider drops: a decoder the save left in the pool would keep the
+    // media open, and Windows refuses to move or rename a folder holding an open file.
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
     let opts = filmcraft_render::RenderOptions { scale, captions: true, ..Default::default() };
     let _ = filmcraft_media::pending::take();
     let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_render::render_sequence(&s.project, id, t, opts, &provider)))

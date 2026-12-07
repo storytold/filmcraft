@@ -728,3 +728,18 @@ fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
     assert_eq!(frame_rgba(&mut s, 6, 1.0).2, frame_rgba(&mut next_to_media, 6, 1.0).2, "same picture at {fps} fps");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Saving renders the project's thumbnail from its media but leaves none of it open: Windows refuses to move or
+/// rename a folder holding an open file, so a save must never stop the user moving their media.
+#[test]
+fn saving_leaves_no_media_open() {
+    let root = tmp_dir("relink-save-closes");
+    let (path, _) = saved_project(&root);
+    let mut s = open(&path);
+    let before = s.media.open_sources();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    assert!(s.thumbnail.is_some(), "the save rendered a thumbnail from the media");
+    assert_eq!(s.media.open_sources(), before, "the thumbnail's files closed with it");
+    std::fs::rename(root.join("Media"), root.join("Moved")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -3366,7 +3366,7 @@ dependencies = [
 name = "filmcraft-format"
 version = "0.21.1"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "chrono",
  "craft-docpath",
  "craft-fcproj-format",
