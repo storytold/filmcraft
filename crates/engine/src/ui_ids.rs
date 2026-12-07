@@ -107,6 +107,7 @@ pub const UI_COMMAND_IDS: &[&str] = &[
     "window.workspace.effects",
     "window.workspace.audio",
     "window.workspace.captionsandgraphics",
+    "window.workspace.linedscript",
     "script.openPanel",
     "script.findInScript",
     "script.playTake",
