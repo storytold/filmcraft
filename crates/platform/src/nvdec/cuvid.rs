@@ -457,6 +457,10 @@ impl Session {
         }
         Ok(std::mem::take(&mut state.ready))
     }
+    pub fn set_color(&mut self, color: filmcraft_color::ColorInfo) {
+        self.state().geometry.color = color;
+    }
+
     pub fn feed(&mut self, annex_b: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
         if annex_b.is_empty() || annex_b.len() > MAX_PACKET_BYTES {
             return Err("NVDEC access unit is empty or too large".into());

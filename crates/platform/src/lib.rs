@@ -294,8 +294,9 @@ pub fn nvdec_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
         Ok(nv) => Some(Ok(Box::new(HybridDecoder::new(Box::new(nv), entry.clone(), info)))),
         Err(why) => {
             log::info!("NVDEC declined {} video: {why}", entry.codec.name());
-            // with VA-API behind this factory, that one counts the decline (or takes the stream)
-            if !filmcraft_codecs::video_decoder_registered(vaapi_factory) {
+            // with VA-API behind this factory, that one counts NAL declines (or takes the stream),
+            // whereas frame streams (VP9/AV1) are not handled by VA-API yet when delegated here
+            if matches!(info, filmcraft_codecs::hw::StreamInfo::Frame(_)) || !filmcraft_codecs::video_decoder_registered(vaapi_factory) {
                 filmcraft_codecs::hw::note_hw_declined();
             }
             None

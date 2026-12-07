@@ -62,13 +62,13 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
             let bits = frame.bit_depth;
             let (codec_id, name) = match frame.codec {
                 FrameCodec::Vp9 => {
-                    if !matches!(frame.profile, 0 | 2) || !matches!(bits, 8 | 10) || frame.subsampling != (1, 1) {
+                    if !matches!((frame.profile, bits), (0, 8) | (2, 10)) || frame.subsampling != (1, 1) {
                         return Err(format!("VP9 profile {} at {bits}-bit is not taken", frame.profile));
                     }
                     (ffi::cudaVideoCodec_VP9, "NVDEC VP9")
                 }
                 FrameCodec::Av1 => {
-                    if frame.profile != 0 || !matches!(bits, 8 | 10) || frame.subsampling != (1, 1) {
+                    if frame.profile != 0 || !matches!(bits, 8 | 10) || frame.subsampling != (1, 1) || frame.mono {
                         return Err(format!("AV1 profile {} at {bits}-bit is not taken", frame.profile));
                     }
                     (ffi::cudaVideoCodec_AV1, "NVDEC AV1")
@@ -101,6 +101,109 @@ impl NvDecoder {
     }
 }
 
+fn split_vp9_superframe(sample: &[u8]) -> Vec<&[u8]> {
+    let n = sample.len();
+    if n < 2 {
+        return vec![sample];
+    }
+    let marker = sample[n - 1];
+    if (marker & 0xe0) != 0xc0 {
+        return vec![sample];
+    }
+    let bytes_per_len = ((marker >> 3) & 3) as usize + 1;
+    let count = (marker & 7) as usize + 1;
+    let index_size = 2 + count * bytes_per_len;
+    if n < index_size || sample[n - index_size] != marker {
+        return vec![sample];
+    }
+    let payload_end = n - index_size;
+    let index = &sample[payload_end + 1..n - 1];
+    let mut frames = Vec::with_capacity(count);
+    let mut off = 0usize;
+    for i in 0..count {
+        let mut sz = 0usize;
+        for b in 0..bytes_per_len {
+            sz |= usize::from(index[i * bytes_per_len + b]) << (b * 8);
+        }
+        let Some(end) = off.checked_add(sz) else { return vec![sample] };
+        if end > payload_end {
+            return vec![sample];
+        }
+        frames.push(&sample[off..end]);
+        off = end;
+    }
+    if frames.is_empty() { vec![sample] } else { frames }
+}
+
+fn obu_next(data: &[u8], pos: usize) -> Option<(u8, usize)> {
+    let h = *data.get(pos)?;
+    let obu_type = (h >> 3) & 0x0f;
+    let ext = usize::from((h & 0x04) != 0);
+    let has_size = (h & 0x02) != 0;
+    let mut p = pos + 1 + ext;
+    if !has_size {
+        return Some((obu_type, data.len()));
+    }
+    let mut size = 0u64;
+    let mut shift = 0u32;
+    let mut found = false;
+    for i in 0..8 {
+        let b = *data.get(p + i)?;
+        size |= u64::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            p += i + 1;
+            found = true;
+            break;
+        }
+        shift += 7;
+    }
+    if !found {
+        return None;
+    }
+    let end = p.checked_add(usize::try_from(size).ok()?)?;
+    (end <= data.len()).then_some((obu_type, end))
+}
+
+fn has_av1_sequence_header(sample: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < sample.len() {
+        let Some((obu_type, end)) = obu_next(sample, pos) else { break };
+        if obu_type == 1 {
+            return true;
+        }
+        if end <= pos {
+            break;
+        }
+        pos = end;
+    }
+    false
+}
+
+fn split_av1_frames(sample: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut pos = 0usize;
+    let mut seen_frame = false;
+    while pos < sample.len() {
+        let Some((obu_type, end)) = obu_next(sample, pos) else { return vec![sample] };
+        if matches!(obu_type, 3 | 6) {
+            if seen_frame && pos > start {
+                out.push(&sample[start..pos]);
+                start = pos;
+            }
+            seen_frame = true;
+        }
+        if end <= pos {
+            return vec![sample];
+        }
+        pos = end;
+    }
+    if start < sample.len() {
+        out.push(&sample[start..]);
+    }
+    if out.is_empty() { vec![sample] } else { out }
+}
+
 fn frames(out: Vec<(i64, filmcraft_frame::VideoFrame)>) -> Vec<DecodedFrame> {
     out.into_iter().map(|(pts, frame)| DecodedFrame { pts, frame, draft: false }).collect()
 }
@@ -128,9 +231,32 @@ impl VideoDecoder for NvDecoder {
                 self.primed = true;
                 self.session.feed(&data, pts).map(frames).map_err(CodecError::Decode)
             }
-            StreamInfo::Frame(_) => {
+            StreamInfo::Frame(frame) => {
+                let mut prepended = Vec::new();
+                let data: &[u8] = if frame.codec == FrameCodec::Av1 && !self.primed && !frame.config_obus.is_empty() && !has_av1_sequence_header(sample) {
+                    prepended.reserve(frame.config_obus.len() + sample.len());
+                    prepended.extend_from_slice(&frame.config_obus);
+                    prepended.extend_from_slice(sample);
+                    &prepended
+                } else {
+                    sample
+                };
+                let subframes = match frame.codec {
+                    FrameCodec::Vp9 => split_vp9_superframe(data),
+                    FrameCodec::Av1 => split_av1_frames(data),
+                };
                 self.primed = true;
-                self.session.feed(sample, pts).map(frames).map_err(CodecError::Decode)
+                let mut out = Vec::new();
+                for sub in subframes {
+                    if frame.codec == FrameCodec::Vp9
+                        && let Some(p) = frame.picture_params(sub)
+                    {
+                        self.session.set_color(p.color);
+                    }
+                    let decoded = self.session.feed(sub, pts).map_err(CodecError::Decode)?;
+                    out.extend(frames(decoded));
+                }
+                Ok(out)
             }
         }
     }
@@ -182,6 +308,28 @@ mod tests {
         assert_eq!(select_codec(&frame(FrameCodec::Vp9, 2, 10, (1, 1))).unwrap().0, ffi::cudaVideoCodec_VP9);
         assert_eq!(select_codec(&frame(FrameCodec::Av1, 0, 8, (1, 1))).unwrap().0, ffi::cudaVideoCodec_AV1);
         assert_eq!(select_codec(&frame(FrameCodec::Av1, 0, 10, (1, 1))).unwrap().0, ffi::cudaVideoCodec_AV1);
-        assert!(select_codec(&frame(FrameCodec::Av1, 1, 8, (0, 0))).is_err());
+        assert!(select_codec(&frame(FrameCodec::Vp9, 0, 10, (1, 1))).is_err());
+        assert!(select_codec(&frame(FrameCodec::Vp9, 2, 8, (1, 1))).is_err());
+        assert!(select_codec(&frame(FrameCodec::Av1, 1, 8, (1, 1))).is_err());
+        assert!(select_codec(&frame(FrameCodec::Av1, 0, 8, (0, 0))).is_err());
+        let StreamInfo::Frame(mut mono) = frame(FrameCodec::Av1, 0, 8, (1, 1)) else { unreachable!() };
+        mono.mono = true;
+        assert!(select_codec(&StreamInfo::Frame(mono)).is_err());
+    }
+
+    #[test]
+    fn splits_vp9_superframes_and_av1_temporal_units() {
+        let single = [0x82u8, 0x00, 0x01];
+        assert_eq!(split_vp9_superframe(&single), vec![&single[..]]);
+
+        // 2-frame VP9 superframe: lengths 2 and 3, 1-byte lengths, marker 0xc1 (count-1=1, len_bytes-1=0)
+        let sf = [0x11, 0x22, 0x33, 0x44, 0x55, 0xc1, 2, 3, 0xc1];
+        assert_eq!(split_vp9_superframe(&sf), vec![&[0x11u8, 0x22][..], &[0x33u8, 0x44, 0x55][..]]);
+
+        // AV1 sequence header (type 1) + two OBU_FRAME (type 6): splits before the second OBU_FRAME
+        let tu = [0x0a, 0x01, 0xaa, 0x32, 0x01, 0xbb, 0x32, 0x01, 0xcc];
+        assert!(has_av1_sequence_header(&tu));
+        assert!(!has_av1_sequence_header(&[0x32, 0x01, 0xbb]));
+        assert_eq!(split_av1_frames(&tu), vec![&[0x0au8, 0x01, 0xaa, 0x32, 0x01, 0xbb][..], &[0x32u8, 0x01, 0xcc][..]]);
     }
 }
