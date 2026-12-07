@@ -81,7 +81,7 @@ pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
             (None, quality)
         }
         BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("CQP is not supported by the software VP9 encoder".into()))),
-        _ => (Some(s.bitrate_kbps.max(100)), s.quality.clamp(1, 100)),
+        _ => (Some(s.resolve(w, h, rate, 48_000).target_kbps), s.quality.clamp(1, 100)),
     };
     let cfg = craft_video::vp9::EncoderConfig { width: w, height: h, quality, keyframe_interval, target_kbps, frame_rate: fps, ..Default::default() };
     let enc = craft_video::vp9::Vp9Encoder::new(cfg);
@@ -133,8 +133,15 @@ pub(crate) fn opus_factory(format: Format, sample_rate: u32, channels: u32, s: &
     if format != Format::Vp9 {
         return None;
     }
+    if sample_rate != 48_000 {
+        return Some(Err(ExportError::Unsupported(format!("Opus encodes at 48 kHz, not {sample_rate} Hz"))));
+    }
     // Use bitrate from export settings (default to 128 kbps if not set)
-    let bitrate_bps = s.audio.bitrate_kbps.saturating_mul(1000).max(64_000);
+    let kbps = match s.audio.bitrate_kbps {
+        0 => 128,
+        k => k.clamp(6, 510),
+    };
+    let bitrate_bps = kbps * 1000;
     Some(
         craft_audio::opus::Encoder::new(channels as u8, bitrate_bps)
             .map(|enc| Box::new(OpusEncoder { enc, rate: sample_rate, channels }) as Box<dyn AudioEncoder>)

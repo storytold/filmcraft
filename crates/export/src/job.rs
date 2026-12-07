@@ -188,9 +188,8 @@ pub struct Exporter {
     mxf: Option<MxfMux>,
     /// WebM exports write through this muxer (Vp9 video + Opus audio).
     webm: Option<MkvWriter<Out>>,
-    /// Audio track config for WebM (pre-computed Opus head + pre-skip)
+    /// Video ticks written to the WebM track so far.
     webm_video_ticks: u64,
-    webm_audio: Option<(Vec<u8>, u64)>,
 
     /// Session-scoped Opus encoder (created once when WebM+Audio starts).
     opus_encoder: Option<Box<craft_audio::opus::Encoder>>,
@@ -303,6 +302,10 @@ impl Exporter {
         let pipe = q.settings.color;
         let hdr_out = hdr_output(pipe.working.is_hdr(), settings.sdr, settings.video_format(), crate::hdr_available);
         let mut settings = settings.clone();
+        // The WebM audio track is Opus at 48 kHz: the mix is resampled to it.
+        if settings.format == Format::Vp9 {
+            settings.audio.sample_rate = Some(48_000);
+        }
         settings.signal = match (hdr_out, pipe.working) {
             (true, filmcraft_color::WorkingSpace::Rec2100Pq) => ColorSignal::PQ,
             (true, _) => ColorSignal::HLG,
@@ -364,7 +367,6 @@ impl Exporter {
             mxf: None,
             webm: None,
             webm_video_ticks: 0,
-            webm_audio: None,
             opus_encoder: None,
             opus_sample_pos: 0,
             opus_pcm_leftover: Vec::new(),
@@ -544,13 +546,21 @@ impl Exporter {
             return Ok(());
         }
         if self.settings.format == Format::Vp9 {
-            // WebM: create MkvWriter with Vp9 video + Opus audio tracks
+            // WebM: create MkvWriter with Vp9 video + Opus audio tracks. Validate before the
+            // output file is created (it is truncated on create).
+            if self.audio.as_ref().is_some_and(|a| a.channels > 2) {
+                return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
+            }
+            if self.audio.as_ref().is_some_and(|a| a.sr != 48_000) {
+                return Err(ExportError::Encode("WebM Opus requires 48000 Hz audio".into()));
+            }
             let file = Out::create(&self.settings)?;
             let opts = MuxOptions { doc_type: "webm".into(), ..Default::default() };
             let mut video_track = TrackSpec::new(TrackKind::Video, "V_VP9");
             video_track.video_size = Some((self.pipe.w, self.pipe.h));
-            // Write the Matroska Colour element so PQ/HLG VP9 files are not misread as BT.709 (#2925).
-            let signal = self.settings.signal;
+            // The VP9 encoder always converts to 8-bit BT.709 limited-range SDR, whatever the
+            // sequence's working space: the track says that, not an HDR signal it does not carry.
+            let signal = ColorSignal::default();
             video_track.color = Some(Color {
                 bits_per_channel: Some(8),
                 chroma_subsampling_horz: Some(1),
@@ -568,39 +578,31 @@ impl Exporter {
                 range: Some(1),
             });
             let mut audio_track = TrackSpec::new(TrackKind::Audio, "A_OPUS");
-            let mut audio_codec_private = Vec::new();
-            let mut audio_seek_pre_roll_ns: i64 = 0;
             if let Some(a) = &self.audio {
-                if a.channels > 2 {
-                    return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
-                }
                 // Build Opus codec private header and seek pre-roll using session-scoped encoder
                 if self.opus_encoder.is_none() {
-                    let bitrate_bps = self.settings.audio.bitrate_kbps.clamp(6, 510) * 1000;
+                    // An unset bitrate is the 128 kbit/s default, not the 6 kbit/s minimum.
+                    let kbps = match self.settings.audio.bitrate_kbps {
+                        0 => 128,
+                        k => k.clamp(6, 510),
+                    };
+                    let bitrate_bps = kbps * 1000;
                     self.opus_encoder =
                         Some(Box::new(craft_audio::opus::Encoder::new(a.channels as u8, bitrate_bps).map_err(|e| ExportError::Io(e.to_string()))?));
                 }
                 let enc = self.opus_encoder.as_ref().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
-                audio_codec_private = enc.opus_head();
+                audio_track.codec_private = enc.opus_head();
                 let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
-                audio_seek_pre_roll_ns = 80_000_000;
                 audio_track.codec_delay_ns = delay_ns;
                 audio_track.audio = Some((48_000.0, a.channels as u64, None));
+                audio_track.seek_pre_roll_ns = 80_000_000;
             }
-            // Use audio_codec_private before it gets moved below
-            let webm_audio = Some((audio_codec_private.clone(), audio_seek_pre_roll_ns as u64));
-            audio_track.codec_private = audio_codec_private;
-            audio_track.seek_pre_roll_ns = audio_seek_pre_roll_ns as u64;
             let opts = MuxOptions { doc_type: "webm".into(), ..opts };
             let mut tracks = vec![video_track];
             if self.audio.is_some() {
-                if self.settings.audio.sample_rate.unwrap_or(48_000) != 48_000 {
-                    return Err(ExportError::Encode("WebM Opus requires 48000 Hz audio".into()));
-                }
                 tracks.push(audio_track);
             }
             self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Io(e.to_string()))?);
-            self.webm_audio = webm_audio;
             // Reset sample position and video tick counter for a new export
             self.opus_sample_pos = 0;
             self.opus_pcm_leftover.clear();
