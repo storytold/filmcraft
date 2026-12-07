@@ -297,12 +297,16 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad("transcript.search", "`scope` must be sequence or project")),
     }
     let q = str_p(p, "query").ok_or_else(|| bad("transcript.search", "`query` is required"))?;
+    let limit = crate::transcript_search::limit_p(p)?;
     let words = sequence_words(s);
-    let hits: Vec<Value> = tx::search(&words, q)
+    let found = tx::search(&words, q);
+    let incomplete = limit.is_some_and(|n| found.len() > n);
+    let hits: Vec<Value> = found
         .into_iter()
+        .take(limit.unwrap_or(usize::MAX))
         .map(|r| json!({"from": r.start, "to": r.end - 1, "start": words[r.start].start.0, "end": words[r.end - 1].end.0}))
         .collect();
-    Ok(json!({"matches": hits}))
+    Ok(json!({"matches": hits, "incomplete": incomplete}))
 }
 
 /// Timeline range of the words `from..=to` (frame-snapped outward).

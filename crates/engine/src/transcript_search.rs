@@ -11,6 +11,8 @@ use crate::commands::{bad, str_p};
 use crate::{Result, Session};
 
 const MAX_WORDS: usize = 1_000_000;
+/// The longest query, in bytes.
+pub const MAX_QUERY_BYTES: usize = 1024;
 const MAX_ITEMS: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize)]
@@ -32,17 +34,45 @@ pub struct Report {
     pub transcribed_sources: usize,
     pub untranscribed_sources: usize,
     pub scanned_words: usize,
-    /// More matches or sources may exist beyond the result/work limits.
+    /// Words over 8 KB, which are not searched; a phrase that crosses one is not found.
+    pub skipped_words: usize,
+    /// Matches whose times fall outside their source; they are not listed.
+    pub out_of_range_matches: usize,
+    /// The search stopped at the result, item or word limit, or was cancelled: more matches may exist.
     pub incomplete: bool,
 }
 
-fn terms(query: &str) -> std::result::Result<Vec<String>, String> {
-    if query.len() > 1024 {
-        return Err("search query must be at most 1024 bytes".into());
+/// The most words in a query.
+pub const MAX_QUERY_WORDS: usize = 32;
+
+/// Why [`search`] refused a query, so an interface can say it in its own language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryError {
+    /// Longer than [`MAX_QUERY_BYTES`].
+    TooLong,
+    /// More than [`MAX_QUERY_WORDS`] words.
+    TooManyWords,
+    /// A result limit outside 1–500.
+    BadLimit,
+}
+
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QueryError::TooLong => write!(f, "search query must be at most {MAX_QUERY_BYTES} bytes"),
+            QueryError::TooManyWords => write!(f, "search query must contain at most {MAX_QUERY_WORDS} words"),
+            QueryError::BadLimit => f.write_str("search limit must be between 1 and 500"),
+        }
+    }
+}
+
+fn terms(query: &str) -> std::result::Result<Vec<String>, QueryError> {
+    if query.len() > MAX_QUERY_BYTES {
+        return Err(QueryError::TooLong);
     }
     let words: Vec<_> = query.split_whitespace().map(normalize_word).filter(|w| !w.is_empty()).collect();
-    if words.len() > 32 {
-        return Err("search query must contain at most 32 words".into());
+    if words.len() > MAX_QUERY_WORDS {
+        return Err(QueryError::TooManyWords);
     }
     Ok(words)
 }
@@ -64,83 +94,183 @@ fn excerpt(words: &[filmcraft_project::Word]) -> String {
 
 /// Literal word phrases, Unicode lowercase, ignoring punctuation at word edges (as the transcript
 /// editor does). `keep_going` makes background readers cancellable; a cancelled report is incomplete.
-pub fn search(project: &Project, query: &str, limit: usize, mut keep_going: impl FnMut() -> bool) -> std::result::Result<Report, String> {
-    if !(1..=500).contains(&limit) {
-        return Err("search limit must be between 1 and 500".into());
-    }
-    let needle = terms(query)?;
-    let mut report = Report::default();
-    for item in project.items.values().take(MAX_ITEMS) {
-        if matches!(&item.kind, ItemKind::Media(m) if m.info.has_audio()) {
-            if project.transcripts.contains_key(&item.id) {
-                report.transcribed_sources += 1;
-            } else {
-                report.untranscribed_sources += 1;
-            }
+pub fn search(project: &Project, query: &str, limit: usize, mut keep_going: impl FnMut() -> bool) -> std::result::Result<Report, QueryError> {
+    let mut scan = Scan::new(project, query, limit)?;
+    loop {
+        if !keep_going() {
+            scan.report.incomplete = true;
+            break;
+        }
+        if scan.step(project, CANCEL_EVERY) {
+            break;
         }
     }
-    report.incomplete = project.items.len() > MAX_ITEMS;
-    if needle.is_empty() {
-        return Ok(report);
-    }
-    'sources: for item in project.items.values().take(MAX_ITEMS) {
-        let ItemKind::Media(media) = &item.kind else { continue };
-        let Some(transcript) = project.transcripts.get(&item.id) else { continue };
-        let mut window = VecDeque::with_capacity(needle.len());
-        for (index, word) in transcript.words.iter().enumerate() {
-            if report.scanned_words >= MAX_WORDS || !keep_going() {
-                report.incomplete = true;
-                break 'sources;
-            }
-            report.scanned_words += 1;
-            // Do not normalize unbounded hostile strings.
-            if word.text.len() > 8192 {
-                window.clear();
-                report.incomplete = true;
-                continue;
-            }
-            window.push_back(word.normalized());
-            if window.len() > needle.len() {
-                window.pop_front();
-            }
-            if window.len() != needle.len() || !window.iter().eq(needle.iter()) {
-                continue;
-            }
-            let from = index + 1 - needle.len();
-            let Some(first) = transcript.words.get(from) else { continue };
-            if first.start.0 < 0 || word.end <= first.start || word.end > media.duration() {
-                continue;
-            }
-            if report.matches.len() == limit {
-                report.incomplete = true;
-                break 'sources;
-            }
-            let matched = &transcript.words[from..=index];
-            let context = &transcript.words[from.saturating_sub(3)..index.saturating_add(4).min(transcript.words.len())];
-            report.matches.push(Hit {
-                item: item.id,
-                name: item.name.chars().take(256).collect(),
-                from,
-                to: index,
-                start: first.start,
-                end: word.end,
-                text: excerpt(matched),
-                context: excerpt(context),
-            });
+    Ok(scan.into_report())
+}
+
+/// Words a [`search`] reads between checks of `keep_going`.
+const CANCEL_EVERY: usize = 4096;
+
+/// A project search that stops after a bounded amount of work and resumes where it stopped, so a
+/// host without threads (the web build) can spread it over frames and drop it for a newer query.
+/// Every [`Scan::step`] must be given the project the scan was made for.
+pub struct Scan {
+    needle: Vec<String>,
+    limit: usize,
+    /// The item to read next, from word `word`; `None` before the first.
+    at: Option<ItemId>,
+    word: usize,
+    window: VecDeque<String>,
+    items_read: usize,
+    done: bool,
+    report: Report,
+}
+
+impl Scan {
+    /// Check the query and count the sources; no transcript is read yet.
+    pub fn new(project: &Project, query: &str, limit: usize) -> std::result::Result<Self, QueryError> {
+        if !(1..=500).contains(&limit) {
+            return Err(QueryError::BadLimit);
         }
+        let needle = terms(query)?;
+        let mut report = Report::default();
+        for item in project.items.values().take(MAX_ITEMS) {
+            if matches!(&item.kind, ItemKind::Media(m) if m.info.has_audio()) {
+                if project.transcripts.contains_key(&item.id) {
+                    report.transcribed_sources += 1;
+                } else {
+                    report.untranscribed_sources += 1;
+                }
+            }
+        }
+        report.incomplete = project.items.len() > MAX_ITEMS;
+        let done = needle.is_empty();
+        let window = VecDeque::with_capacity(needle.len());
+        Ok(Scan { needle, limit, at: None, word: 0, window, items_read: 0, done, report })
     }
-    Ok(report)
+
+    /// Read up to about `budget` words (each item also counts one); true once the search is finished.
+    pub fn step(&mut self, project: &Project, budget: usize) -> bool {
+        let mut spent = 0;
+        while !self.done {
+            let next = match self.at {
+                None => project.items.iter().next(),
+                Some(id) => project.items.range(id..).next(),
+            };
+            let Some((&id, item)) = next else {
+                self.done = true;
+                break;
+            };
+            if self.items_read >= MAX_ITEMS {
+                self.done = true;
+                break;
+            }
+            self.at = Some(id);
+            if let (ItemKind::Media(media), Some(transcript)) = (&item.kind, project.transcripts.get(&id)) {
+                while self.word < transcript.words.len() {
+                    if spent >= budget {
+                        return false;
+                    }
+                    if self.report.scanned_words >= MAX_WORDS {
+                        self.report.incomplete = true;
+                        self.done = true;
+                        return true;
+                    }
+                    spent += 1;
+                    let index = self.word;
+                    self.word += 1;
+                    if !self.read(item, media, transcript, index) {
+                        self.done = true;
+                        return true;
+                    }
+                }
+            }
+            spent += 1;
+            self.items_read += 1;
+            self.word = 0;
+            self.window.clear();
+            match project.items.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded)).next() {
+                Some((&following, _)) => self.at = Some(following),
+                None => self.done = true,
+            }
+            if spent >= budget && !self.done {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Read word `index` of `item`'s transcript; false when the result limit stops the search.
+    fn read(
+        &mut self,
+        item: &filmcraft_project::ProjectItem,
+        media: &filmcraft_project::MediaClip,
+        transcript: &filmcraft_project::Transcript,
+        index: usize,
+    ) -> bool {
+        let report = &mut self.report;
+        let word = &transcript.words[index];
+        report.scanned_words += 1;
+        // Do not normalize unbounded hostile strings.
+        if word.text.len() > 8192 {
+            self.window.clear();
+            report.skipped_words += 1;
+            return true;
+        }
+        self.window.push_back(word.normalized());
+        if self.window.len() > self.needle.len() {
+            self.window.pop_front();
+        }
+        if self.window.len() != self.needle.len() || !self.window.iter().eq(self.needle.iter()) {
+            return true;
+        }
+        let from = index + 1 - self.needle.len();
+        let Some(first) = transcript.words.get(from) else { return true };
+        // Zero-length words are normal (normalizing clamps overlaps); opening one only seeks.
+        if first.start.0 < 0 || word.end < first.start || word.end > media.duration() {
+            report.out_of_range_matches += 1;
+            return true;
+        }
+        if report.matches.len() == self.limit {
+            report.incomplete = true;
+            return false;
+        }
+        let matched = &transcript.words[from..=index];
+        let context = &transcript.words[from.saturating_sub(3)..index.saturating_add(4).min(transcript.words.len())];
+        report.matches.push(Hit {
+            item: item.id,
+            name: item.name.chars().take(256).collect(),
+            from,
+            to: index,
+            start: first.start,
+            end: word.end,
+            text: excerpt(matched),
+            context: excerpt(context),
+        });
+        true
+    }
+
+    /// The report so far: complete once [`Scan::step`] returned true.
+    pub fn into_report(self) -> Report {
+        self.report
+    }
+}
+
+/// `limit` of `transcript.search`, checked the same way in both scopes.
+pub(crate) fn limit_p(p: &Value) -> Result<Option<usize>> {
+    match p.get("limit") {
+        None => Ok(None),
+        Some(v) => match v.as_u64().filter(|n| (1..=500).contains(n)) {
+            Some(n) => Ok(Some(n as usize)),
+            None => Err(bad("transcript.search", "`limit` must be an integer between 1 and 500")),
+        },
+    }
 }
 
 pub(crate) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let query = str_p(p, "query").ok_or_else(|| bad("transcript.search", "`query` must be a string"))?;
-    let limit = match p.get("limit") {
-        None => 100,
-        Some(v) => {
-            v.as_u64().filter(|n| (1..=500).contains(n)).ok_or_else(|| bad("transcript.search", "`limit` must be an integer between 1 and 500"))? as usize
-        }
-    };
-    let report = search(&s.project, query, limit, || true).map_err(|e| bad("transcript.search", e))?;
+    let limit = limit_p(p)?.unwrap_or(100);
+    let report = search(&s.project, query, limit, || true).map_err(|e| bad("transcript.search", e.to_string()))?;
     serde_json::to_value(report).map_err(|e| bad("transcript.search", e.to_string()))
 }
 
@@ -154,7 +284,7 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let range = words.get(from..=to).filter(|w| !w.is_empty()).ok_or_else(|| bad(cmd, "search result is out of range"))?;
     let (start, end) = (range[0].start, range[range.len() - 1].end);
     let view = crate::clip_ops::source_view(s, item).ok_or_else(|| bad(cmd, "source is gone"))?;
-    if start < view.start || end > view.end || end <= start {
+    if start < view.start || end > view.end || end < start {
         return Err(bad(cmd, "search result is outside the source"));
     }
     s.execute("source.open", json!({"item":item.0}))?;
@@ -218,6 +348,76 @@ mod tests {
         assert!(r.incomplete);
         assert!(search(&s.project, " ", 100, || true).unwrap().matches.is_empty());
         assert!(Arc::ptr_eq(&snapshot, &s.project));
+    }
+
+    #[test]
+    fn a_scan_in_small_steps_finds_what_one_pass_finds() {
+        let (s, _, _) = session();
+        let key = |r: &Report| r.matches.iter().map(|h| (h.item, h.from, h.to)).collect::<Vec<_>>();
+        let whole = search(&s.project, "hello world", 100, || true).unwrap();
+        assert!(!whole.matches.is_empty());
+        // a budget of one word puts a step edge inside every two-word phrase
+        for budget in [1, 2, 3, 7] {
+            let mut scan = Scan::new(&s.project, "hello world", 100).unwrap();
+            let mut steps = 0;
+            while !scan.step(&s.project, budget) {
+                steps += 1;
+                assert!(steps < 10_000, "a scan always finishes");
+            }
+            assert!(steps > 1, "budget {budget} spreads the scan over steps");
+            let stepped = scan.into_report();
+            assert_eq!(key(&stepped), key(&whole), "budget {budget}");
+            assert_eq!(stepped.scanned_words, whole.scanned_words);
+        }
+    }
+
+    #[test]
+    fn a_zero_length_word_is_found_and_opens_at_its_time() {
+        let (mut s, a, _) = session();
+        s.execute("transcript.set", json!({"item":a.0,"transcript":{"words":[{"text":"before","start":0,"end":90},{"text":"blink","start":100,"end":100}]}}))
+            .unwrap();
+        let r = search(&s.project, "blink", 100, || true).unwrap();
+        assert_eq!(r.matches.len(), 1, "a word normalizing left without length is still spoken text");
+        let hit = &r.matches[0];
+        let opened = s.execute("transcript.openSearchResult", json!({"item":a.0,"from":hit.from,"to":hit.to})).unwrap();
+        assert_eq!(opened["start"], hit.start.0);
+        assert_eq!(s.state.source_item, Some(a));
+    }
+
+    #[test]
+    fn skipped_words_and_unplayable_matches_are_reported_apart_from_limits() {
+        let (mut s, a, b) = session();
+        let words = [json!({"text":"x".repeat(9000),"start":0,"end":90}), json!({"text":"hello","start":100,"end":190})];
+        s.execute("transcript.set", json!({"item":a.0,"transcript":{"words":words}})).unwrap();
+        let project = Arc::make_mut(&mut s.project);
+        let beyond = Arc::make_mut(project.transcripts.get_mut(&b).unwrap());
+        let last = beyond.words.iter().rposition(|w| w.normalized() == "hello").unwrap();
+        beyond.words[last].end = Tick(i64::MAX);
+        let r = search(&s.project, "hello", 100, || true).unwrap();
+        assert!(r.skipped_words > 0);
+        assert!(r.out_of_range_matches > 0, "the match ending past its media is counted, not dropped silently");
+        assert!(!r.incomplete, "no limit was reached, so refining the query would not help");
+        assert!(r.matches.iter().all(|hit| hit.end != Tick(i64::MAX)));
+    }
+
+    #[test]
+    fn limit_is_checked_and_applied_in_the_sequence_scope_too() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let clips = &s.active_sequence().unwrap().audio_tracks[0].items;
+        let item = clips[0].item;
+        let at = |seconds: f64| (clips[0].source_in + Tick::from_seconds_f64(seconds)).0;
+        let words: Vec<_> = (0..6).map(|i| json!({"text":"hello","start":at(0.2 + i as f64 * 0.5),"end":at(0.6 + i as f64 * 0.5)})).collect();
+        s.execute("transcript.set", json!({"item":item.0,"transcript":{"words":words}})).unwrap();
+        let all = s.execute("transcript.search", json!({"query":"hello"})).unwrap();
+        let total = all["matches"].as_array().unwrap().len();
+        assert!(total > 1);
+        let capped = s.execute("transcript.search", json!({"query":"hello","limit":1})).unwrap();
+        assert!(capped["matches"].as_array().unwrap().len() < total);
+        assert_eq!(capped["incomplete"], true);
+        for limit in [json!(0), json!(9999), json!(1.5)] {
+            assert!(s.execute("transcript.search", json!({"query":"hello","limit":limit})).is_err());
+        }
     }
 
     #[test]

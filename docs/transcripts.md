@@ -26,7 +26,7 @@ the control channel and MCP agents can do the same.
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
-| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored; the last word may be a prefix). `scope`: `sequence` (default) or `project`, which searches every source's transcript (see below). |
+| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored). `scope`: `sequence` (default; the last word may be a prefix) or `project`, which searches every source's transcript for whole words (see below). `limit` (1–500) caps the matches in both scopes: the project scope defaults to 100, the sequence scope to no cap; `incomplete` says the cap cut matches off. |
 | `transcript.openSearchResult` | Open a project search result's source in the Source monitor at its words. Changes no marks and adds no undo step. |
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
@@ -103,17 +103,21 @@ word phrases. It does not transcribe missing sources automatically; the result s
 transcribed and untranscribed audio-source counts.
 
 `transcript.search {"scope":"project","query":"hello world","limit":100}` returns `matches` (`item`,
-`name`, `from`, `to`, `start`, `end`, `text`, `context`), source counts, `scannedWords` and
-`incomplete`. Times are source ticks; `end` is exclusive. Without `scope` the search is the sequence
+`name`, `from`, `to`, `start`, `end`, `text`, `context`), source counts, `scannedWords`,
+`skippedWords` (words over 8 KB, which are not searched), `outOfRangeMatches` (matches whose times
+fall outside their source, which are not listed) and `incomplete` (the search stopped at a limit or
+was cancelled). Times are source ticks; `end` is exclusive; a match on a zero-length word has
+`start` equal to `end` and opens at that time. Without `scope` the search is the sequence
 search, as before; any `scope` other than `sequence` or `project` (including `null` or a number) is
 refused. Project queries accept up to 1024 bytes / 32 words and 1–500 results; work is capped at
-100,000 project items and one million words. An incomplete result explicitly requests a narrower
-query. `transcript.openSearchResult {"item":id,"from":word,"to":word}` validates the current
+100,000 project items and one million words. The panel asks for a narrower query when a result
+is incomplete, and says separately how many words were skipped or matches left out. `transcript.openSearchResult {"item":id,"from":word,"to":word}` validates the current
 transcript and seeks the Source monitor, snapping its playhead to the source frame rate.
 
 On desktop, typing is debounced and search runs on a cancellable snapshot worker. Project edits,
 undo and project replacement invalidate results; playhead movement does not repeat the search.
-The browser uses the same bounded search synchronously until a browser-worker host is available.
+The browser build has no worker thread yet, so it reads at most 20,000 words per frame and
+a newer query drops an unfinished search; only the latest query's result is shown.
 
 ## Limits
 
