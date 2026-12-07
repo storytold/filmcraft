@@ -1005,6 +1005,27 @@ fn captions_past_the_media_do_not_extend_the_export_range() {
     assert_eq!(inspect["durationFrames"], media_frames, "durationFrames is the frames export renders");
 }
 
+/// Where no media is left after the export's start, the captions still export to their end: an In
+/// point placed in captions that run past the last clip, and a sequence holding only captions.
+#[test]
+fn an_export_that_starts_past_the_media_runs_to_the_captions_end() {
+    let frames = |s: &mut Session, p: Value| s.execute("export.resolve", p).unwrap()["frames"].as_i64().unwrap();
+    let mut s = demo();
+    let media_end = s.active_sequence().unwrap().duration();
+    s.execute("captions.add", json!({"seconds": media_end.seconds() - 0.5, "durationSeconds": 2.0, "text": "Past the end"})).unwrap();
+    let in_frame = s.active_sequence().unwrap().settings.frame_rate.frame_at(media_end) + 10;
+    s.execute("markers.markIn", json!({"frame": in_frame})).unwrap();
+    let resolved = s.execute("export.resolve", json!({"preset": "PNG Sequence"})).unwrap();
+    assert!(resolved["frames"].as_i64().unwrap() > 1, "the In point exports the captions after it, not one frame: {resolved}");
+    let end = resolved["range"]["start"].as_i64().unwrap() + resolved["range"]["duration"].as_i64().unwrap();
+    assert_eq!(end, s.active_sequence().unwrap().duration().0, "to the captions' end");
+
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Titles", "video": 1, "audio": 1})).unwrap();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 2.0, "text": "Only captions"})).unwrap();
+    assert!(frames(&mut s, json!({"preset": "PNG Sequence"})) > 1, "a sequence of only captions exports them");
+}
+
 /// Export mode asks for a default folder as soon as it opens. With no saved project and no
 /// HOME (the web build) this used to reach `std::env::temp_dir()`, which panics on wasm32 and
 /// killed the web app whenever the Export tab was clicked.
