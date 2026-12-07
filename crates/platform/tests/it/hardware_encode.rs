@@ -161,11 +161,22 @@ fn apple_nv12_transfer_matches_cpu_bt709_codes() {
         let rgba = picture(i);
         rgba_to_yuv420_8(&rgba, w, h, &mut y, &mut u, &mut v);
         let [native_y, _, _] = transfer.convert(&rgba);
-        let error = native_y.iter().zip(&y).map(|(a, b)| a.abs_diff(*b)).max().expect("nonempty luma");
-        max_luma_error = max_luma_error.max(error);
-        assert!(error <= 1, "moving frame {i}: Apple and CPU luma differ by {error} codes");
+        let mut histogram = [0usize; 511];
+        let mut examples = Vec::new();
+        for (j, (&apple, &cpu)) in native_y.iter().zip(&y).enumerate() {
+            let delta = i16::from(apple) - i16::from(cpu);
+            histogram[(delta + 255) as usize] += 1;
+            max_luma_error = max_luma_error.max(delta.unsigned_abs());
+            if delta.unsigned_abs() > 1 && examples.len() < 5 {
+                examples.push((j % w, j / w, &rgba[j * 4..j * 4 + 3], apple, cpu));
+            }
+        }
+        let counts: Vec<_> = histogram.iter().enumerate().filter(|(_, count)| **count != 0)
+            .map(|(bin, count)| (bin as i16 - 255, *count)).collect();
+        eprintln!("Moving frame {i}: signed Apple minus CPU luma {counts:?}; first >1 (x,y,rgb,Apple,CPU): {examples:?}");
     }
     eprintln!("Apple limited BT.709: eight swatches (all planes), moving luma max error {max_luma_error} code");
+    assert!(max_luma_error <= 1, "Apple and CPU moving luma differ by {max_luma_error} codes");
 }
 
 /// Compare hardware BGRA submission with an independently Apple-preconverted NV12 path.
