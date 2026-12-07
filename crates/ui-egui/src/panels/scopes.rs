@@ -172,7 +172,16 @@ fn footer(ui: &mut egui::Ui, st: &ScopesState, space: ColorSpace) -> Vec<String>
             let wrench = IconButton::new(IconId::new("wrench")).label(tl!("Scope settings")).automation_key("scopes.wrench").show(ui);
             picked = Menu::new(tl!("Scope settings")).opened_by(&wrench.response, Trigger::Click).show(ui, |ui, _| settings_menu(st, ui)).inner.flatten();
             Checkbox::new(Bind::bound(&mut clamp)).label(tl!("Clamp Signal")).automation_key("scopes.clamp").show(ui);
-            Select::new(tl!("Signal scale"), Bind::bound(&mut scale), &entries).automation_key("scopes.scale").show(ui);
+            // Production's signal scale dropdown stood 76 points wide, roomier than its widest entry.
+            craft::ui::layout_components::Stack::new().sizing(craft::ui::contract::Sizing::RoleWidth(craft::ui::contract::LeastWidth::Points(76))).show(
+                ui,
+                |ui, _| {
+                    Select::new(tl!("Signal scale"), Bind::bound(&mut scale), &entries)
+                        .sizing(craft::ui::contract::Sizing::FillWidth)
+                        .automation_key("scopes.scale")
+                        .show(ui);
+                },
+            );
         })
         .show(ui, |ui, _| {
             Text::new(label.clone()).automation_key("scopes.space").show(ui);

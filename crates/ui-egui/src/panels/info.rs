@@ -1,11 +1,10 @@
 //! Information about the selected item and active sequence.
 
-use craft::ui::contract::{Gap, LabelGap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{CaptionInk, Gap, LabelGap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::with_env;
-use craft::ui::style::TypeRole;
 use filmcraft_time::{TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
@@ -22,16 +21,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let sequence = app.session.active_sequence();
     Stack::new().fill().pad(Pad::Regular).scroll(Scroll::vertical()).show(ui, |ui, _| {
         // One group holds every block, so their captions share one column, and the values stand in a column of their
-        // own apart from the names, as a property list's.
+        // own apart from the names, as a property list's. Production's captions stood back from the values in a quieter
+        // ink, and its lines stood closer than a form's.
         with_env(
             ui,
             |overrides| {
                 overrides.values.set(LabelGap::Section);
+                overrides.values.set(CaptionInk::Faint);
             },
             |ui| {
-                FieldGroup::new(tl!("Info")).gap(Gap::Stack).show(ui, |ui, _| {
+                FieldGroup::new(tl!("Info")).gap(Gap::Row).show(ui, |ui, _| {
                     if let Some(item) = &item {
-                        Text::new(item.name.clone()).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.item").show(ui);
+                        Text::new(item.name.clone()).elide(Elide::End).automation_key("info.item").show(ui);
                         line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
                         if let Some(media) = item.as_media() {
                             if let Some(video) = &media.info.video {
@@ -60,7 +61,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         }
                         let name =
                             app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|item| item.name.clone()).unwrap_or_default();
-                        Text::new(name).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.sequence").show(ui);
+                        Text::new(name).elide(Elide::End).automation_key("info.sequence").show(ui);
                         line(
                             ui,
                             tl!("Settings"),

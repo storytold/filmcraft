@@ -565,10 +565,11 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         }
     }
 
-    /// The sequence tabs take at most two thirds of the line, always, as production capped them, so the group's own
-    /// tabs keep some and wide sequence tabs overflow within their share.
+    /// The sequence tabs follow the group's own tabs, so a sequence's name reads right after "Timeline" (a review asked
+    /// for it over production's tabs at the header's end); where the group's tabs need the room the sequence tabs keep
+    /// at least two thirds of the line, as production capped them, and wide sequence tabs overflow within it.
     fn header_place(&self, panels: &[PanelKind], active: usize) -> HeaderPlace {
-        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::end_capped(2.0 / 3.0) } else { HeaderPlace::Start }
+        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::end(2.0 / 3.0) } else { HeaderPlace::Start }
     }
 
     fn source_key(&self, source: &SourceKind<PanelKind>) -> Option<Arc<str>> {
