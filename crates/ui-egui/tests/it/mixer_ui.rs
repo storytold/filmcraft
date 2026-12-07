@@ -344,8 +344,105 @@ fn audio_gain_dialog_field_takes_a_calculation() {
     d.frames(2);
     d.ok("ui.key", json!({"key": "Enter"}));
     d.frames(2);
-    d.click("audioGain.ok");
+    assert!(d.ids("audioGain.").is_empty(), "Enter closes the Audio Gain dialog");
     assert!((peak(&mut d) - (before + 3.0)).abs() < 0.05, "3 dB louder: {before} -> {}", peak(&mut d));
+}
+
+/// #4928: the Audio Gain shortcut leaves the current value selected and Enter applies it.
+#[test]
+fn audio_gain_dialog_opens_ready_for_keyboard_input() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let peak = |d: &mut Driver| d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
+    let before = peak(&mut d);
+
+    for (typed, gain) in [("3", 3.0), ("-2", 1.0)] {
+        d.ok("ui.key", json!({"key": "G"}));
+        d.frames(3);
+        assert!(d.ids("audioGain.").iter().any(|id| id == "audioGain.ok"), "the shortcut opens Audio Gain");
+        d.ok("ui.type", json!({"text": typed}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(2);
+        assert!(d.ids("audioGain.").is_empty(), "Enter applies the gain and closes the dialog");
+        assert!((peak(&mut d) - (before + gain)).abs() < 0.05, "typing replaces the gain on every open");
+    }
+}
+
+/// #4928: a press several idle frames after Audio Gain opens still drags the number.
+/// The same press just after opening does too.
+#[test]
+fn audio_gain_dialog_still_drags_after_idle_frames() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+
+    let drag_after_idle = |d: &mut Driver, idle: usize| {
+        d.ok("ui.key", json!({"key": "G"}));
+        d.frames(idle);
+        assert!(d.element("audioGain.ok").is_some(), "Audio Gain stays open after {idle} idle frames");
+        let before = d.harness.state().ui.audio_gain.adjust_db;
+        d.drag_frames_by("audioGain.adjust.value", egui::vec2(60.0, 0.0), 6, |_, _| {});
+        assert!(d.element("audioGain.ok").is_some(), "a drag keeps Audio Gain open");
+        let after = d.harness.state().ui.audio_gain.adjust_db;
+        assert_ne!(after, before, "drag after {idle} idle frames changes adjust_db ({before} -> {after})");
+        d.click("audioGain.cancel");
+        assert!(d.element("audioGain.ok").is_none(), "Cancel closes Audio Gain before the next open");
+    };
+    drag_after_idle(&mut d, 60);
+    drag_after_idle(&mut d, 3);
+}
+
+/// #4928: Speed/Duration shares the number-field focus helper with Audio Gain, so a press several
+/// idle frames after it opens (and one just after) still drags the speed.
+#[test]
+fn speed_dialog_still_drags_after_idle_frames() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+
+    let speed = |d: &Driver| d.harness.state().ui.clip_dialog.as_ref().and_then(|g| g.params.get("speed").and_then(Value::as_f64));
+    for idle in [60_usize, 3] {
+        d.ok("ui.key", json!({"key": "Cmd+R"}));
+        d.frames(idle);
+        assert!(d.harness.state().ui.clip_dialog.is_some(), "Speed/Duration stays open after {idle} idle frames");
+        let before = speed(&d);
+        d.drag_frames_by("speedDuration.speed", egui::vec2(60.0, 0.0), 6, |_, _| {});
+        assert!(d.harness.state().ui.clip_dialog.is_some(), "a drag keeps Speed/Duration open");
+        let after = speed(&d);
+        assert_ne!(after, before, "drag after {idle} idle frames changes speed ({before:?} -> {after:?})");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
+        assert!(d.harness.state().ui.clip_dialog.is_none(), "Escape closes Speed/Duration before the next open");
+    }
+}
+
+#[test]
+fn audio_gain_radio_enter_waits_for_the_normalize_target() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "G"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.audio_gain.mode, "normalizeMax");
+    assert!(d.element("audioGain.ok").is_some(), "Enter on the radio keeps Audio Gain open");
+    assert_eq!(d.undo_len(), undo, "selecting a mode must not edit the clip");
+
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.ok("ui.type", json!({"text": "-6"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(d.ids("audioGain.").is_empty());
+    let peak = d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
+    assert!((peak + 6.0).abs() < 0.05, "expected -6 dB, got {peak}");
 }
 
 #[test]
