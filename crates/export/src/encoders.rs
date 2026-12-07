@@ -37,6 +37,64 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: 
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
 }
 
+/// AV1 4:2:0 8-bit via `craft-video`, for the WebM muxer (which writes its own track, not an MP4
+/// entry).
+struct Av1WebmEncoder {
+    enc: craft_video::av1::Encoder,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+}
+
+impl VideoEncoder for Av1WebmEncoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // WebM describes the track with `TrackSpec` (`V_AV1`) and the av1C as CodecPrivate.
+        SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![], vec![], 4), self.w as u16, self.h as u16)
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        let (mut y8, mut u8p, mut v8p) = (Vec::new(), Vec::new(), Vec::new());
+        let (wu, hu) = (f.width as usize, f.height as usize);
+        rgba_to_yuv420_8(f.rgba, wu, hu, &mut y8, &mut u8p, &mut v8p);
+        let y: Vec<u16> = y8.into_iter().map(u16::from).collect();
+        let u: Vec<u16> = u8p.into_iter().map(u16::from).collect();
+        let v: Vec<u16> = v8p.into_iter().map(u16::from).collect();
+        let frame = craft_video::av1::Frame { y: &y, u: &u, v: &v, y_stride: wu, uv_stride: wu.div_ceil(2) };
+        let pkt = self.enc.encode(&frame).map_err(|e| ExportError::Encode(format!("av1 encode: {e}")))?;
+        Ok(vec![EncodedPacket { data: pkt.data, key: pkt.keyframe, duration: self.rate.den as u32, composition_offset: 0 }])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+    fn codec_private(&self) -> Option<Vec<u8>> {
+        Some(self.enc.av1c())
+    }
+}
+
+pub(crate) fn av1_webm_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    if format != Format::WebmAv1 {
+        return None;
+    }
+    let mut cfg = craft_video::av1::EncoderConfig::new(w, h, rate.num.max(1) as u32, rate.den.max(1) as u32);
+    cfg.bit_depth = 8;
+    if let Some(kd) = s.keyframe_distance.filter(|&k| k > 0) {
+        cfg.keyint = kd;
+    }
+    cfg.rate = match s.bitrate_mode {
+        BitrateMode::Cbr | BitrateMode::Vbr1Pass => craft_video::av1::RateControl::Bitrate { kbps: s.bitrate_kbps.max(50) },
+        BitrateMode::Crf => craft_video::av1::RateControl::ConstantQ(s.crf.round().clamp(0.0, 63.0) as u8),
+        BitrateMode::Vbr2Pass => return Some(Err(ExportError::Unsupported("WebM (AV1) does not support 2-pass VBR".into()))),
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("WebM (AV1) does not support CQP".into()))),
+    };
+    Some(
+        craft_video::av1::Encoder::new(cfg)
+            .map(|enc| Box::new(Av1WebmEncoder { enc, w, h, rate }) as Box<dyn VideoEncoder>)
+            .map_err(|e| ExportError::Encode(format!("av1 init: {e}"))),
+    )
+}
+
 /// AAC-LC (our encoder), 320 kbps stereo by default.
 struct AacEncoder {
     enc: craft_audio::aac::Encoder,

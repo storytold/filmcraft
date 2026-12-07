@@ -204,16 +204,6 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             }
             (n, frames)
         }
-        Format::WebmAv1 => super::webm_av1_out::export_webm_av1(super::webm_av1_out::WebmAv1Job {
-            project: project.clone(),
-            seq,
-            range,
-            settings,
-            sources,
-            progress,
-            cancelled: &cancelled,
-            batch,
-        })?,
         f if f.is_image_sequence() || f == Format::Gif => {
             let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
             let batch = pipe.render_batch_limit(batch);

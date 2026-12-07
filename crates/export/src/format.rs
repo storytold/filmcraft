@@ -592,6 +592,9 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("output frame rate must be positive and at most 1000 fps".into()));
         }
         self.validate_audio_settings()?;
+        if self.has_video() && self.format == Format::WebmAv1 && self.pixel_aspect.is_some_and(|(n, d)| n.max(1) != d.max(1)) {
+            return Err(ExportError::Unsupported("WebM AV1 export cannot carry a non-square pixel aspect: set the pixel aspect to 1:1".into()));
+        }
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }
