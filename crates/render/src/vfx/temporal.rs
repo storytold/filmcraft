@@ -199,7 +199,16 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
                 k += step;
             }
-            if acc.2 > 0.0 { (acc.0 / acc.2, acc.1 / acc.2) } else { (0.5, 0.5) }
+            // An environment that can supply no analysis frame at all — an adjustment layer,
+            // whose "media" is the composite it is drawn onto, or media that will not decode —
+            // falls back to the current picture's saliency, as it did before environments
+            // existed, rather than assuming a centred subject.
+            if acc.2 > 0.0 {
+                (acc.0 / acc.2, acc.1 / acc.2)
+            } else {
+                let (u, v) = saliency_centroid(&img.downsample2());
+                (u as f64, v as f64)
+            }
         }
         None => {
             let (u, v) = saliency_centroid(&img.downsample2());
