@@ -1,5 +1,5 @@
 //! FilmCraft's panels in craft-ui's `DockArea`. craft-ui draws the frames, tab strips, floating
-//! windows and drag previews and owns the gestures; FilmCraft draws the panel bodies, the ≡ panel
+//! windows and drag previews and owns the gestures; FilmCraft draws the panel bodies, the â‰¡ panel
 //! menu and the Timeline's sequence tabs in each group's header, and maps its control commands
 //! onto craft-ui's dock commands.
 //!
@@ -78,7 +78,7 @@ pub(crate) fn divider_focused(ctx: &egui::Context) -> bool {
     hits.iter().any(|hit| hit.grip && focused.contains(&Some(hit.widget)))
 }
 
-/// Width of the ≡ panel menu button in each group's header.
+/// Width of the â‰¡ panel menu button in each group's header.
 const MENU_W: f32 = 26.0;
 
 /// FilmCraft's `window.panel.*` control commands: the docking vocabulary of its control channel.
@@ -220,7 +220,7 @@ impl FilmcraftApp {
     }
 
     /// Run one of FilmCraft's `window.panel.*` commands on the current layout, all or nothing.
-    /// Workspaces are FilmCraft's own (Window ▸ Workspaces).
+    /// Workspaces are FilmCraft's own (Window â–¸ Workspaces).
     pub(crate) fn run_panel_command(&mut self, ctx: &egui::Context, id: &str, params: &Value) -> Result<(), String> {
         if id == "window.panel.layout" {
             let value = params.get("action").cloned().ok_or("missing docking action")?;
@@ -375,8 +375,8 @@ impl FilmcraftApp {
     /// Whether a modal dialog is open: Settings, Recovery or Revert (egui `Modal`s), any other
     /// egui `Modal` shown last frame, the Save Project prompt of Quit, Close Project or Open
     /// Project, or a native file dialog. egui's `Modal` blocks input only in the main window, so
-    /// the panels in native windows are disabled meanwhile.
-    fn modal_open(&self, ctx: &egui::Context) -> bool {
+    /// the dock area blocks its native windows meanwhile.
+    pub(crate) fn modal_open(&self, ctx: &egui::Context) -> bool {
         matches!(self.dialog, Some(crate::Dialog::Preferences | crate::Dialog::Recovery | crate::Dialog::RevertConfirm))
             || self.ui.clip_dialog.as_ref().is_some_and(|dialog| matches!(dialog.command.as_str(), "app.quit" | "file.closeProject" | "file.open"))
             || self.native_dialog_open()
@@ -420,7 +420,7 @@ impl FilmcraftApp {
         {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
-        // Known before anything draws, so header elements of a native window (the ≡ menu, the
+        // Known before anything draws, so header elements of a native window (the â‰¡ menu, the
         // Timeline's sequence tabs), drawn before its bodies, carry that window too.
         self.auto.windows = self
             .dock_windows
@@ -466,10 +466,22 @@ impl FilmcraftApp {
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
+        let forwarded_events = if ctx.text_edit_focused() {
+            Vec::new()
+        } else {
+            output
+                .windows
+                .iter()
+                .find_map(|(_, viewport)| ctx.input_for(*viewport, |input| (input.viewport().focused == Some(true)).then(|| input.events.clone())))
+                .unwrap_or_default()
+        };
         let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, pressed, .. } = panels;
         self.dock_specs = specs;
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
+        if !forwarded_events.is_empty() {
+            self.handle_forwarded_keys(&ctx, forwarded_events);
+        }
         self.register_dock_sources(&ctx, &output.sources);
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;
@@ -641,12 +653,12 @@ struct FilmPanels<'a> {
     seq_width: f32,
     tokens: Tokens,
     seq_actions: Vec<SeqAction>,
-    /// The ≡ button clicked: its panel and where its menu opens.
+    /// The â‰¡ button clicked: its panel and where its menu opens.
     menu: Option<(PanelKind, egui::Pos2, egui::ViewportId)>,
     /// The viewport of the Timeline header whose sequence tab menu was opened this pass.
     seq_menu_viewport: egui::ViewportId,
     bodies: Vec<(PanelKind, Rect, egui::LayerId)>,
-    /// The floating OS windows whose ≡ menu was drawn this pass.
+    /// The floating OS windows whose â‰¡ menu was drawn this pass.
     menu_windows: Vec<egui::ViewportId>,
     /// The panel whose body a pointer press landed in this pass.
     pressed: Option<PanelKind>,
@@ -704,6 +716,18 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             }
         }
         panels::show(self.app, &mut child, *panel, rect);
+        if let Some(outline_rect) =
+            alternate_slider_outline_rect(*panel, viewport, self.app.session.state.timeline_ui.alternate_slider_position, cx.rect, ui.ctx().viewport_rect())
+        {
+            // The side sliders move to the other edge in Alternate Slider Position. Mark the
+            // Timeline group when docked and its native viewport when floated, so the setting
+            // remains apparent in either layout without outlining the full application window.
+            let painter = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("timeline-alternate-slider-window-outline")))
+                .with_clip_rect(outline_rect);
+            painter.rect_stroke(outline_rect.shrink(1.0), 0.0, Stroke::new(2.0, t.focus), StrokeKind::Inside);
+        }
         // The end-of-pass IME check of the Program monitor's text editor in its own OS window.
         if *panel == PanelKind::Program && viewport != egui::ViewportId::ROOT {
             self.app.finish_ime_window(ui.ctx());
@@ -717,9 +741,9 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         }
     }
 
-    /// The Timeline's sequence tabs while the Timeline is shown, then the ≡ panel menu of the
+    /// The Timeline's sequence tabs while the Timeline is shown, then the â‰¡ panel menu of the
     /// group's shown panel. The sequence tabs take at most two thirds of the room, so the group's
-    /// own tabs keep some; past that they scroll into their » list.
+    /// own tabs keep some; past that they scroll into their Â» list.
     fn group_header(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         let Some(active) = panels.get(active).copied() else { return };
         crate::framework::app_style(ui);
@@ -732,7 +756,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             return;
         }
         self.block_native(ui);
-        // A press on the header's own widgets (a sequence tab, the ≡ button) is no press on the
+        // A press on the header's own widgets (a sequence tab, the â‰¡ button) is no press on the
         // group's surface in next, so the group does not take the focus: the app focuses the
         // group's shown panel itself, as a press anywhere in the group did in production.
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(header) {
@@ -761,6 +785,10 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
     }
 }
 
+fn alternate_slider_outline_rect(panel: PanelKind, viewport: egui::ViewportId, enabled: bool, dock_group: Rect, viewport_rect: Rect) -> Option<Rect> {
+    (panel == PanelKind::Timeline && enabled).then_some(if viewport == egui::ViewportId::ROOT { dock_group } else { viewport_rect })
+}
+
 /// The panels of the docked tab group holding `panel`, if that group shows one tab at a time and
 /// is expanded: an accordion, a minimized group or an icon-only dock column gives `None`.
 fn tab_group(layout: &Layout<PanelKind>, panel: PanelKind) -> Option<Vec<PanelKind>> {
@@ -785,7 +813,7 @@ mod tests {
     use craft_behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
     use craft_behavior::flow::Axis;
 
-    use super::tab_group;
+    use super::{alternate_slider_outline_rect, tab_group};
     use crate::dock::{Layout, PanelKind};
 
     /// The Timeline beside a dock column holding Properties and Program, that group minimized or
@@ -815,5 +843,17 @@ mod tests {
             {"panel": "Properties", "open": false, "height": null}, {"panel": "Program", "open": false, "height": null}]}}, "floating": []}))
         .unwrap();
         assert_eq!(tab_group(&accordion, PanelKind::Program), None, "an accordion");
+    }
+
+    #[test]
+    fn alternate_slider_outline_follows_the_timeline_group_or_floating_window() {
+        let group = egui::Rect::from_min_max(egui::pos2(20.0, 30.0), egui::pos2(620.0, 430.0));
+        let viewport = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(640.0, 480.0));
+        let floating = egui::ViewportId::from_hash_of("timeline-window");
+
+        assert_eq!(alternate_slider_outline_rect(PanelKind::Timeline, floating, true, group, viewport), Some(viewport));
+        assert_eq!(alternate_slider_outline_rect(PanelKind::Timeline, egui::ViewportId::ROOT, true, group, viewport), Some(group));
+        assert_eq!(alternate_slider_outline_rect(PanelKind::Timeline, floating, false, group, viewport), None);
+        assert_eq!(alternate_slider_outline_rect(PanelKind::Program, floating, true, group, viewport), None);
     }
 }

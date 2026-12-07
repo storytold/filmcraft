@@ -188,4 +188,3 @@ unset_env = ["FILMCRAFT_REQUIRE_WINRES", "CRAFT_FONTS_REQUIRED"]
 # cargo test runs each test on a 2 MiB thread; CI runs every test in its own process under nextest,
 # whose main thread has 8 MiB. The UI integration tests need the same.
 set_env = { RUST_MIN_STACK = "8388608" }
-
