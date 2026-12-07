@@ -53,12 +53,12 @@ pub trait Accel: Send {
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
     ) -> std::result::Result<(), String>;
     /// Decode one VP9 picture (its tile groups: parameters and the frame header as stored) into
-    /// surface `target`.
+    /// surface `target`. The coded frames are borrowed from the input sample.
     fn decode_vp9(
         &mut self,
         target: usize,
         pic: &ffi::VAPictureParameterBufferVP9,
-        slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
+        slices: &[(ffi::VASliceParameterBufferVP9, &[u8])],
     ) -> std::result::Result<(), String>;
     /// The picture in surface `index`, once decoded.
     fn read(&mut self, index: usize) -> std::result::Result<VideoFrame, String>;
@@ -113,6 +113,15 @@ mod linux {
         H264(Box<h264::Front<Session>>),
         Hevc(Box<hevc::Front<Session>>),
         Vp9(Box<vp9::Front<Session>>),
+        /// VP9 whose sample entry may carry defaults (a WebM without `CodecPrivate`): the session
+        /// is selected from the first key frame's own header.
+        Vp9Pending(Box<PendingVp9>),
+    }
+
+    /// A VP9 decoder that has not made its session yet: the sample entry is kept until the first
+    /// key frame says which profile and bit depth the stream really is.
+    struct PendingVp9 {
+        info: FrameStreamInfo,
     }
 
     /// A VA-API decoder for one H.264, HEVC, VP9 or AV1 stream.
@@ -193,29 +202,57 @@ mod linux {
 
         /// A decoder for a frame-coded VP9 / AV1 stream.
         fn new_frame(info: FrameStreamInfo) -> std::result::Result<Self, String> {
-            let bits = info.bit_depth;
-            // VP9/AV1 are 4:2:0 only through VA-API (4:2:2/4:4:4 not taken).
-            if info.subsampling != (1, 1) {
-                return Err(format!("VP9/AV1 chroma subsampling {:?} is not taken", info.subsampling));
-            }
-            let default_color = match info.codec {
-                FrameCodec::Vp9 => filmcraft_color::ColorInfo::REC709,
-                _ => filmcraft_color::ColorInfo::default(),
-            };
-            let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or(default_color), par: (1, 1) };
-            // 8 reference slots + the picture being decoded + one spare.
-            let count = 10;
             match info.codec {
                 FrameCodec::Vp9 => {
-                    let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
-                    let session = Session::new(profiles, info.size, count, geometry)?;
-                    let vendor = session.vendor().to_string();
-                    let front = Front::Vp9(Box::new(vp9::Front::new(session, info.profile, info.size, bits, &[]).map_err(|err| err.to_string())?));
-                    let name = format!("VA-API VP9 ({vendor})");
-                    Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
+                    // Explicitly unsupported parameters fail now, not at the first key frame.
+                    if matches!(info.profile, 1 | 3) {
+                        return Err(format!("VP9 profile {} is not taken", info.profile));
+                    }
+                    if info.subsampling != (1, 1) {
+                        return Err(format!("VP9 chroma subsampling {:?} is not taken", info.subsampling));
+                    }
+                    if info.mono {
+                        return Err("monochrome VP9 is not taken".into());
+                    }
+                    if !matches!(info.bit_depth, 8 | 10) {
+                        return Err(format!("VP9 at {}-bit is not taken", info.bit_depth));
+                    }
+                    super::va::probe().as_ref().map_err(|e| format!("no VA-API: {e}"))?;
+                    if !super::va::supports(ffi::VAProfileVP9Profile0, 8) && !super::va::supports(ffi::VAProfileVP9Profile2, 10) {
+                        return Err("the VA-API driver decodes no VP9 profile".into());
+                    }
+                    // A WebM may omit `CodecPrivate`: the sample entry then carries Profile 0 /
+                    // 8-bit defaults for a Profile 2 / 10-bit stream. Wait for the first key frame
+                    // and select the session from its own header, so a supported Profile 2 stream
+                    // stays in hardware instead of being declined from the defaults.
+                    let front = Front::Vp9Pending(Box::new(PendingVp9 { info: info.clone() }));
+                    Ok(Self { front, info: StreamInfo::Frame(info), name: "VA-API VP9".into(), fed: 0, fail_after: None })
                 }
-                FrameCodec::Av1 => Err(format!("AV1 profile {} at {bits}-bit is not taken", info.profile)),
+                FrameCodec::Av1 => {
+                    // AV1 is 4:2:0 only through VA-API (4:2:2/4:4:4 not taken), and its front end
+                    // comes with the AV1 change.
+                    if info.subsampling != (1, 1) {
+                        return Err(format!("AV1 chroma subsampling {:?} is not taken", info.subsampling));
+                    }
+                    Err(format!("AV1 profile {} at {}-bit is not taken", info.profile, info.bit_depth))
+                }
             }
+        }
+
+        /// The session and front end for a VP9 description (its key frame's own parameters).
+        fn vp9_session(info: &FrameStreamInfo) -> std::result::Result<(Box<vp9::Front<Session>>, String), String> {
+            let bits = info.bit_depth;
+            if info.subsampling != (1, 1) {
+                return Err(format!("VP9 chroma subsampling {:?} is not taken", info.subsampling));
+            }
+            let geometry =
+                Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or(filmcraft_color::ColorInfo::REC709), par: (1, 1) };
+            // 8 reference slots + the picture being decoded + one spare.
+            let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
+            let session = Session::new(profiles, info.size, 10, geometry)?;
+            let vendor = session.vendor().to_string();
+            let front = vp9::Front::new(session, info.profile, info.size, bits, &[]).map_err(|err| err.to_string())?;
+            Ok((Box::new(front), format!("VA-API VP9 ({vendor})")))
         }
 
         /// Test hook: fail every decode call after the first `n` (a GPU lost mid-stream).
@@ -230,10 +267,21 @@ mod linux {
             if self.fail_after.is_some_and(|n| self.fed > n) {
                 return Err(CodecError::Decode("VA-API decoder failed (test hook)".into()));
             }
+            if let Front::Vp9Pending(p) = &self.front {
+                let mut info = p.info.clone();
+                // The key frame's own header is authoritative when the sample entry carries
+                // defaults; a first sample that is not a key frame keeps the entry's metadata.
+                info.absorb_keyframe(sample);
+                let (front, name) = Self::vp9_session(&info).map_err(CodecError::Decode)?;
+                self.info = StreamInfo::Frame(info);
+                self.name = name;
+                self.front = Front::Vp9(front);
+            }
             match &mut self.front {
                 Front::H264(f) => f.decode(sample, pts),
                 Front::Hevc(f) => f.decode(sample, pts),
                 Front::Vp9(f) => f.decode(sample, pts),
+                Front::Vp9Pending(_) => Err(CodecError::Decode("the VA-API VP9 session did not start".into())),
             }
         }
 
@@ -242,6 +290,7 @@ mod linux {
                 Front::H264(f) => f.flush(),
                 Front::Hevc(f) => f.flush(),
                 Front::Vp9(f) => f.flush(),
+                Front::Vp9Pending(_) => Ok(Vec::new()),
             };
             match flushed {
                 Ok(out) => out,
@@ -257,6 +306,7 @@ mod linux {
                 Front::H264(f) => f.reset(),
                 Front::Hevc(f) => f.reset(),
                 Front::Vp9(f) => f.reset(),
+                Front::Vp9Pending(_) => {}
             }
         }
 
@@ -276,6 +326,10 @@ mod linux {
                 StreamInfo::Nal(i) => i.is_disposable(sample),
                 StreamInfo::Frame(_) => false,
             }
+        }
+
+        fn awaits_keyframe(&self) -> bool {
+            matches!(self.front, Front::Vp9Pending(_))
         }
     }
 }

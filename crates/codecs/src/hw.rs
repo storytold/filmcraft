@@ -172,6 +172,16 @@ impl StreamInfo {
         }
     }
 
+    /// Fill a frame-coded stream's missing format metadata from a key frame (a WebM without
+    /// `CodecPrivate`). Returns whether `sample` was such a key frame; NAL streams always return
+    /// `false`.
+    pub fn absorb_keyframe(&mut self, sample: &[u8]) -> bool {
+        match self {
+            Self::Nal(_) => false,
+            Self::Frame(i) => i.absorb_keyframe(sample),
+        }
+    }
+
     /// Whether `sample` carries parameters different from the ones the hardware decoder was set up
     /// with (parameter sets, a sequence header, a key frame of another format).
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {

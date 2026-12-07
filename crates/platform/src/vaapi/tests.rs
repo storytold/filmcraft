@@ -128,12 +128,7 @@ impl Accel for Recorder {
         Ok(())
     }
 
-    fn decode_vp9(
-        &mut self,
-        target: usize,
-        _pic: &ffi::VAPictureParameterBufferVP9,
-        slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
-    ) -> Result<(), String> {
+    fn decode_vp9(&mut self, target: usize, _pic: &ffi::VAPictureParameterBufferVP9, slices: &[(ffi::VASliceParameterBufferVP9, &[u8])]) -> Result<(), String> {
         assert!(!slices.is_empty());
         for (_s, data) in slices {
             assert!(!data.is_empty());

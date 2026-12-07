@@ -197,6 +197,14 @@ impl VideoDecoder for HybridDecoder {
             return Ok(self.merge(frames));
         }
         self.remember(sample, pts);
+        // A WebM may omit `CodecPrivate`: the sample entry then carries Profile 0 / 8-bit defaults
+        // for a Profile 2 / 10-bit stream. Only a decoder still waiting for its first key frame
+        // (a lazily set-up session) may replace those defaults with the key frame's own header;
+        // once it runs, and for sessions made from the entry up front, later key frames must
+        // still be compared with what the session was made for.
+        if self.hw.as_ref().is_some_and(|hw| hw.awaits_keyframe()) {
+            self.info.absorb_keyframe(sample);
+        }
         if self.parameter_sets_changed(sample) {
             return self.fall_back(CodecError::Decode("in-band parameter sets differ from the sample entry".into()));
         }

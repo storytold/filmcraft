@@ -482,7 +482,7 @@ impl<A: Accel> Front<A> {
             va_reserved: [0; ffi::VA_PADDING_LOW],
         };
 
-        self.accel.decode_vp9(target, &pic, &[(slice, sample.to_vec())]).map_err(decode_err)?;
+        self.accel.decode_vp9(target, &pic, &[(slice, sample)]).map_err(decode_err)?;
 
         let refresh_flags = if info.frame_type == 0 { 0xFF } else { info.refresh_frame_flags };
         let target_id = self.accel.surfaces()[target];
