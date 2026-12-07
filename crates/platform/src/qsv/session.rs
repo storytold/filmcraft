@@ -111,8 +111,36 @@ pub struct Config {
 pub struct Packet {
     pub data: Vec<u8>,
     pub key: bool,
+    /// Presentation and decode positions in frames.
     pub pts: i64,
     pub dts: i64,
+}
+
+#[cfg(any(target_os = "windows", test))]
+const MF_TICKS_PER_SECOND: i128 = 10_000_000;
+
+#[cfg(any(target_os = "windows", test))]
+fn rescale_time(value: i64, numerator: i128, denominator: i128) -> Option<i64> {
+    if numerator <= 0 || denominator <= 0 {
+        return None;
+    }
+    let scaled = i128::from(value).checked_mul(numerator)?;
+    let rounded = scaled.checked_add(scaled.signum() * (denominator / 2))? / denominator;
+    i64::try_from(rounded).ok()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn sample_timing(frame: i64, rate: FrameRate) -> Option<(i64, i64)> {
+    let ticks_per_second = MF_TICKS_PER_SECOND * i128::from(rate.den);
+    let time = rescale_time(frame, ticks_per_second, i128::from(rate.num))?;
+    let end = rescale_time(frame.checked_add(1)?, ticks_per_second, i128::from(rate.num))?;
+    let duration = end.checked_sub(time)?;
+    (duration > 0).then_some((time, duration))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn sample_frame(time: i64, rate: FrameRate) -> Option<i64> {
+    rescale_time(time, i128::from(rate.num), MF_TICKS_PER_SECOND * i128::from(rate.den))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -316,19 +344,17 @@ impl QsvSession {
             session.out_buf_size = u32::try_from(frame_bound).unwrap_or(u32::MAX);
         }
 
-        // SAFETY: notify streaming messages.
+        // SAFETY: streaming messages on a live transform.
         unsafe {
-            let _ = session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-            let _ = session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+            session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| format!("cannot start Intel encoder streaming: {e}"))?;
+            session.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| format!("cannot start Intel encoder stream: {e}"))?;
         }
 
         Ok(session)
     }
 
-    fn configure_gop_size(&self) {
-        let Ok(codec_api) = self.transform.cast::<ICodecAPI>() else {
-            return;
-        };
+    fn configure_gop_size(&self) -> Result<(), String> {
+        let codec_api = self.transform.cast::<ICodecAPI>().map_err(|e| format!("Intel encoder has no ICodecAPI for the GOP size: {e}"))?;
         let gop = self.config.keyint.max(1);
         let variant = VARIANT {
             Anonymous: VARIANT_0 {
@@ -336,9 +362,7 @@ impl QsvSession {
             },
         };
         // SAFETY: ICodecAPI::SetValue receives a stack VT_UI4 VARIANT containing a u32 GOP length.
-        if let Err(e) = unsafe { codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant) } {
-            log::info!("Intel encoder MFT declined CODECAPI_AVEncMPVGOPSize={gop}: {e}");
-        }
+        unsafe { codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant) }.map_err(|e| format!("Intel encoder declined the GOP size {gop}: {e}"))
     }
 
     fn configure_media_types(&mut self, mf_api: &MfApi) -> Result<(), String> {
@@ -363,7 +387,7 @@ impl QsvSession {
             self.transform.SetInputType(0, &in_type, 0).map_err(|e| format!("failed to set encoder input type: {e}"))?;
         }
 
-        self.configure_gop_size();
+        self.configure_gop_size()?;
 
         // Read codec sequence header exposed by the MFT after output/input configuration.
         // SAFETY: plain COM query on configured output type.
@@ -416,21 +440,22 @@ impl QsvSession {
 
     fn submit_sample(&mut self, raw_bytes: &[u8], pts: i64) -> Result<Vec<Packet>, String> {
         let mf_api = api()?;
-        let sample = make_sample(mf_api, raw_bytes, pts)?;
-
-        let dts = self.emitted;
-        self.emitted = self.emitted.saturating_add(1);
-        self.pending.push_back((pts, dts));
+        let (time, duration) = sample_timing(pts, self.config.rate).ok_or_else(|| "invalid Intel encoder sample timing".to_string())?;
+        let sample = make_sample(mf_api, raw_bytes, time, duration)?;
 
         if let Some(events) = self.events.clone() {
+            // Queued before the event loop: an output may arrive for this sample within it.
+            self.pending.push_back((pts, self.emitted));
+            self.emitted = self.emitted.saturating_add(1);
             return self.submit_async(mf_api, &events, &sample);
         }
 
+        let mut packets = Vec::new();
         // SAFETY: ProcessInput on synchronous live transform.
         let hr = unsafe { self.transform.ProcessInput(0, &sample, 0) };
-        let mut packets = Vec::new();
         if let Err(e) = hr {
             if e.code() == MF_E_NOTACCEPTING {
+                // Keep what the full queue already produced instead of dropping it.
                 self.drain_sync(mf_api, &mut packets)?;
                 // SAFETY: retry ProcessInput after draining queued outputs.
                 unsafe { self.transform.ProcessInput(0, &sample, 0) }.map_err(|e| format!("Intel encoder ProcessInput failed: {e}"))?;
@@ -438,6 +463,8 @@ impl QsvSession {
                 return Err(format!("Intel encoder ProcessInput failed: {e}"));
             }
         }
+        self.pending.push_back((pts, self.emitted));
+        self.emitted = self.emitted.saturating_add(1);
 
         self.drain_sync(mf_api, &mut packets)?;
         Ok(packets)
@@ -485,9 +512,9 @@ impl QsvSession {
     /// Flush remaining buffered packets at stream end.
     pub fn flush(&mut self) -> Result<Vec<Packet>, String> {
         let mf_api = api()?;
-        // SAFETY: ProcessMessage drain.
+        // SAFETY: ProcessMessage drain on a live transform.
         unsafe {
-            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+            self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).map_err(|e| format!("cannot drain the Intel encoder: {e}"))?;
         }
         let mut packets = Vec::new();
         if let Some(events) = self.events.clone() {
@@ -550,7 +577,7 @@ impl QsvSession {
                 if !data.is_empty() {
                     let (pending_pts, dts) = self.pending.pop_front().unwrap_or((0, 0));
                     // SAFETY: read back presentation timestamp from sample if available.
-                    let pts = unsafe { sample.GetSampleTime() }.unwrap_or(pending_pts);
+                    let pts = unsafe { sample.GetSampleTime() }.ok().and_then(|time| sample_frame(time, self.config.rate)).unwrap_or(pending_pts);
                     let key = is_key_frame(self.config.codec, &data);
                     packets.push(Packet { data, key, pts, dts });
                 }
@@ -631,7 +658,7 @@ fn make_video_type(api: &MfApi, subtype: GUID, w: u32, h: u32, rate: FrameRate) 
 }
 
 #[cfg(target_os = "windows")]
-fn make_sample(api: &MfApi, data: &[u8], time: i64) -> Result<IMFSample, String> {
+fn make_sample(api: &MfApi, data: &[u8], time: i64, duration: i64) -> Result<IMFSample, String> {
     let len = u32::try_from(data.len()).map_err(|_| "input data too large".to_string())?;
     let mut raw_buf = std::ptr::null_mut();
     // SAFETY: CreateMemoryBuffer call.
@@ -659,6 +686,7 @@ fn make_sample(api: &MfApi, data: &[u8], time: i64) -> Result<IMFSample, String>
     unsafe {
         sample.AddBuffer(&buffer).map_err(|e| format!("cannot add buffer to sample: {e}"))?;
         sample.SetSampleTime(time).map_err(|e| format!("cannot set sample time: {e}"))?;
+        sample.SetSampleDuration(duration).map_err(|e| format!("cannot set sample duration: {e}"))?;
     }
     Ok(sample)
 }
@@ -862,6 +890,19 @@ fn find_encoder_activate(api: &MfApi, subtype: GUID) -> Result<Option<IMFActivat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_foundation_sample_times_round_trip_without_drift() {
+        let rate = FrameRate { num: 30_000, den: 1_001 };
+        let (zero, _) = sample_timing(0, rate).unwrap();
+        assert_eq!(zero, 0);
+        for frame in [-1, 0, 1, 2, 29_999, 30_000] {
+            let (time, duration) = sample_timing(frame, rate).unwrap();
+            assert_eq!(sample_frame(time, rate), Some(frame));
+            assert_eq!(time + duration, sample_timing(frame + 1, rate).unwrap().0);
+        }
+        assert_eq!(sample_timing(30_000, rate).unwrap().0, 1_001 * MF_TICKS_PER_SECOND as i64);
+    }
 
     #[test]
     fn key_frame_detection_h264() {
