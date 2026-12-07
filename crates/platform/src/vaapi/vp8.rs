@@ -406,7 +406,7 @@ impl Front {
     fn parse_partition_sizes(frame: &[u8], hdr_offset: usize, first_part_size: usize, num_parts: usize, macroblock_offset: usize) -> Result<[u32; 9], String> {
         let mut part_sizes = [0u32; 9];
         part_sizes[0] =
-            first_part_size.checked_sub(macroblock_offset.div_ceil(8)).ok_or_else(|| "VP8 compressed header exceeds the control partition".to_string())? as u32;
+            first_part_size.checked_sub(macroblock_offset / 8 + 1).ok_or_else(|| "VP8 compressed header exceeds the control partition".to_string())? as u32;
         let mut pos = hdr_offset + first_part_size;
         let mut size_table_pos = pos;
         pos += (num_parts - 1) * 3;
@@ -678,7 +678,7 @@ mod tests {
         for _ in 0..7 {
             assert!(!decoder.read_flag().unwrap());
         }
-        for (offset, count, remaining) in [(7, 1, 3), (8, 0, 3), (9, 7, 2)] {
+        for (offset, count, remaining) in [(7, 1, 3), (8, 0, 2), (9, 7, 2)] {
             assert!(!decoder.read_flag().unwrap());
             assert_eq!(decoder.bit_offset(), offset);
             assert_eq!(decoder.va_context().count, count);
