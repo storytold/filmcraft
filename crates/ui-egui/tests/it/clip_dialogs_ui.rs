@@ -378,6 +378,35 @@ fn the_clip_menu_label_choices_use_the_user_names() {
     assert_eq!(d.v1(0).label, Label::Iris);
 }
 
+/// #5569: in a translated interface, a label name the user set is shown as typed even when it is
+/// a word the catalog translates, while a built-in name, or a built-in preset's, is still translated.
+#[test]
+fn the_clip_menu_shows_user_label_names_untranslated() {
+    let mut d = Driver::demo();
+    let german = filmcraft_ui_egui::i18n::Language::De;
+    assert!(german.has("Music") && german.has("Blue"), "the test needs names the German catalog translates");
+    d.app().ui.language = german;
+    let key = filmcraft_engine::settings::label_id(Label::Iris);
+    d.app().session.prefs.labels.colors.get_mut(&key).unwrap().name = "Music".into();
+    let c = d.v1(0);
+    d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", c.id.0), "button": "right"}));
+    d.frames(3);
+    d.click("timeline.clipMenu.edit.label");
+    let renamed = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Iris"}));
+    assert_eq!(renamed[0]["label"], json!("Music"), "the user's name, as typed: {renamed}");
+    let built_in = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(built_in[0]["label"], json!(german.tr("Blue")), "a built-in name is translated: {built_in}");
+    assert_ne!(built_in[0]["label"], json!("Blue"));
+    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    let blue = filmcraft_engine::settings::label_id(Label::Blue);
+    d.app().session.prefs.labels.colors.get_mut(&blue).unwrap().name = "Music".into();
+    d.frames(3);
+    let preset = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(preset[0]["label"], json!(german.tr("Music")), "a preset's name is translated: {preset}");
+    assert_ne!(preset[0]["label"], json!("Music"));
+}
+
 /// #1018: Scene Edit Detection… is in the clip's right-click menu and opens its dialog.
 #[test]
 fn scene_edit_detection_from_the_clip_menu_opens_the_dialog() {

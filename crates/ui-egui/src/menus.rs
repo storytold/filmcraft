@@ -1579,9 +1579,11 @@ pub fn label_color(labels: &filmcraft_engine::settings::LabelPrefs, l: filmcraft
 /// (menu bar, right-click menus) the same width.
 const GUTTER: &str = "      ";
 
-/// A label choice in a right-click Label menu (Project panel items, Timeline clips; #786), drawn
-/// as Edit ▸ Label draws it: the user's name for the label with a swatch of its colour in the
-/// left gutter. Registered for automation as `<prefix>.<Label>` (the label's built-in name).
+/// A label choice in a right-click Label menu (Project panel items, Timeline track headers,
+/// Timeline clips; #786), drawn as Edit ▸ Label draws it: the user's name for the label with a
+/// swatch of its colour in the left gutter. Registered for automation as `<prefix>.<Label>` (the
+/// label's built-in name). A name the user typed is shown as typed; a name FilmCraft ships (the
+/// built-in one, or one from a built-in preset) is translated (#5569).
 pub fn label_choice(
     ui: &mut egui::Ui,
     auto: &mut crate::automation::Registry,
@@ -1590,7 +1592,7 @@ pub fn label_choice(
     prefix: &str,
 ) -> egui::Response {
     let name = labels.name(l);
-    let text = crate::i18n::t(&name);
+    let text = if filmcraft_engine::settings::is_shipped_label_name(l, &name) { crate::i18n::t(&name) } else { name.as_str() };
     let r = ui.button(format!("{GUTTER}{text}"));
     auto.add(&format!("{prefix}.{}", l.name()), r.rect, text);
     paint_swatch(ui, r.rect, label_color(labels, l));
