@@ -10,21 +10,28 @@
 //! word-by-word reversal would reverse Arabic/Hebrew twice. Text being edited keeps egui's logical
 //! order: `TextEdit` maps the caret by character index.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::OnceLock;
 
+#[cfg(test)]
+use egui::FontData;
 use egui::epaint::text::{LayoutJob, TextDirection, TextFormat};
-use egui::{Align, Color32, FontData, FontDefinitions, FontId, Galley, Painter, Rect, Vec2, pos2};
+use egui::{Align, Color32, FontId, Galley, Painter, Rect, Vec2, pos2};
+#[cfg(test)]
 use filmcraft_text::fonts::{CraftFont, Face};
 use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
 
 /// A right-to-left script: its ISO 15924 code (as in the craft-fonts manifest), letters a face
 /// must cover, and installed families to prefer, best first.
+#[cfg(test)]
 struct Script {
     code: &'static str,
     sample: &'static str,
     preferred: &'static [&'static str],
 }
 
+#[cfg(test)]
 const SCRIPTS: &[Script] = &[
     Script {
         code: "Arab",
@@ -50,12 +57,14 @@ const SCRIPTS: &[Script] = &[
 ];
 
 /// The craft-fonts faces for right-to-left scripts (empty unless built with `CRAFT_FONTS_DIR`).
+#[cfg(test)]
 pub(crate) fn craft_fonts() -> impl Iterator<Item = &'static CraftFont> {
     filmcraft_text::fonts::CRAFT_FONTS.iter().filter(|f| f.scripts.iter().any(|s| SCRIPTS.iter().any(|x| x.code == *s)))
 }
 
 /// Installed faces for the scripts craft-fonts does not cover, looked up once per process (native
 /// builds only). A face that covers several scripts (Segoe UI) is added once.
+#[cfg(test)]
 fn system_fonts() -> &'static [(String, Arc<FontData>)] {
     static FONTS: OnceLock<Vec<(String, Arc<FontData>)>> = OnceLock::new();
     FONTS.get_or_init(|| {
@@ -92,32 +101,7 @@ fn system_fonts() -> &'static [(String, Arc<FontData>)] {
     })
 }
 
-/// Append the right-to-left faces (craft-fonts, else installed ones) after the other fallbacks of
-/// every font family. Their letters are in no other UI font, so their place among the fallbacks
-/// does not matter, and Latin text keeps the interface fonts. Installed faces come last, after
-/// the craft-fonts faces: one may be a broad face (DejaVu Sans, Segoe UI) that should not take
-/// symbols the craft-fonts faces draw.
-pub(crate) fn install(fonts: &mut FontDefinitions) {
-    let mut names = Vec::new();
-    for f in craft_fonts() {
-        let name = format!("craft:{} {}", f.family, f.style);
-        fonts.font_data.insert(name.clone(), Arc::new(FontData::from_static(f.bytes)));
-        names.push(name);
-    }
-    for (name, font) in system_fonts() {
-        fonts.font_data.insert(name.clone(), font.clone());
-        names.push(name.clone());
-    }
-    for stack in fonts.families.values_mut() {
-        for name in &names {
-            if !stack.contains(name) {
-                stack.push(name.clone());
-            }
-        }
-    }
-}
-
-/// Whether `name` is an installed right-to-left face added by [`install`].
+/// Whether `name` is an installed right-to-left face.
 #[cfg(test)]
 pub(crate) fn is_system_face(name: &str) -> bool {
     system_fonts().iter().any(|(n, _)| n == name)
@@ -227,14 +211,18 @@ mod tests {
     #[test]
     fn lines_draw_arabic_in_reading_order() {
         let ctx = egui::Context::default();
-        let mut fonts = FontDefinitions::default();
-        install(&mut fonts);
         if !craft_fonts().any(|f| f.scripts.contains(&"Arab")) && !system_fonts().iter().any(|(name, _)| name == "system-arab") {
             eprintln!("SKIPPED: no craft-fonts or installed Arabic font");
             return;
         }
-        craft_ui::fonts::load(&ctx, fonts);
-        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::default()));
+        for _ in 0..4 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label("كلمة أخرى");
+            })
+            .textures_delta
+            .clear();
+        }
         let painter = Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING);
         let font = FontId::proportional(13.0);
         let lines = Lines::new(&painter, "كلمة أخرى", font.clone(), Color32::WHITE, f32::INFINITY);

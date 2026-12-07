@@ -80,6 +80,7 @@ pub mod source_playback;
 pub mod state;
 pub mod theme;
 mod theme_favorites;
+mod ui_fonts;
 pub mod updates_ui;
 pub mod widgets;
 
@@ -111,6 +112,7 @@ pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::{gpu_compositor_unsupported, software_rasterizer};
 pub use hooks::{AudioDevices, AudioOut, ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
 pub(crate) use raw_input::drop_native_input;
+pub use ui_fonts::ui_fonts;
 
 pub use ime_reset::install_ime_reset_callbacks;
 pub(crate) use native_dialogs::EXPORT_SAVE_DIALOGS;
