@@ -375,6 +375,21 @@ impl Tokens {
         self
     }
 
+    /// The text and icon colour with more WCAG contrast on `fill`: white, or black on light
+    /// colours. One of the two always reaches at least 4.5:1, so a highlight picked in
+    /// Settings ▸ Appearance keeps its label readable.
+    pub fn on_fill(fill: Color32) -> Color32 {
+        let fill = craft_theme::Rgba(fill.to_array());
+        let white = craft_theme::Rgba(Color32::WHITE.to_array());
+        let black = craft_theme::Rgba(Color32::BLACK.to_array());
+        if craft_theme::contrast_ratio(white, fill) >= craft_theme::contrast_ratio(black, fill) { Color32::WHITE } else { Color32::BLACK }
+    }
+
+    /// The text and icon colour for a filled highlight surface, such as a primary button.
+    pub fn on_accent(&self) -> Color32 {
+        Self::on_fill(self.accent)
+    }
+
     /// Mono font for timecode.
     pub fn mono(size: f32) -> FontId {
         FontId::new(size, FontFamily::Monospace)
@@ -777,6 +792,18 @@ mod tests {
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap(JAPANESE.into(), FontId::new(13.0, FontFamily::Proportional), Color32::WHITE));
         assert_eq!(galley.rows.iter().map(|r| r.glyphs.len()).sum::<usize>(), JAPANESE.chars().count());
         assert!(galley.size().x > 13.0 * 4.0, "{:?}", galley.size());
+    }
+
+    /// Whatever highlight a person picks, a primary button's label keeps WCAG AA contrast.
+    #[test]
+    fn text_on_the_highlight_stays_readable_for_any_highlight() {
+        let ratio = |a: Color32, b: Color32| craft_theme::contrast_ratio(craft_theme::Rgba(a.to_array()), craft_theme::Rgba(b.to_array()));
+        for highlight in [[0x2f, 0x6b, 0xdf], [0xff, 0xff, 0xff], [0x00, 0x00, 0x00], [0x80, 0x80, 0x80], [0xff, 0xff, 0x00], [0xe0, 0x45, 0x7b]] {
+            let t = Tokens::for_kind(ThemeKind::Dark).with_appearance(Some(highlight), false);
+            for (fill, ink) in [(t.accent, t.on_accent()), (t.accent_hover, Tokens::on_fill(t.accent_hover))] {
+                assert!(ratio(ink, fill) >= 4.5, "highlight {highlight:?}: {ink:?} on {fill:?} is {:.2}:1", ratio(ink, fill));
+            }
+        }
     }
 
     /// Latin text keeps its UI faces, with or without craft-fonts and system Chinese fonts.

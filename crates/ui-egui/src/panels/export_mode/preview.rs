@@ -310,7 +310,13 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         t.accent
     };
     ui.painter().rect_filled(go, 15.0, fill_color);
-    ui.painter().text(go.center(), Align2::CENTER_CENTER, button_label, Tokens::semibold(13.0), if go_enabled { Color32::WHITE } else { t.text_faint });
+    ui.painter().text(
+        go.center(),
+        Align2::CENTER_CENTER,
+        button_label,
+        Tokens::semibold(13.0),
+        if go_enabled { Tokens::on_fill(fill_color) } else { t.text_faint },
+    );
     reg.add("export.button", go, button_label);
     reg.flush(app);
 
