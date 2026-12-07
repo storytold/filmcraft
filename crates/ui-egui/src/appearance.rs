@@ -155,6 +155,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::choice::SwatchWidth::Wide);
     // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
     env.values.set(craft::ui::text::HexPrefix::Hash);
+    // Its hex field asked for six digits: three ("FF8") were no colour yet.
+    env.values.set(craft::ui::text::HexShorthand::Refused);
     // Production's transform box had small handles and a ringed reference point.
     env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
     // Production's mask paths drew 8 px vertices, and their feather and expansion marks 8 px across on short stems.
@@ -398,6 +400,28 @@ pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool
     let options = StoreOptions::new(concat!("filmcraft ", env!("CARGO_PKG_VERSION"))).last_accepted(saved_accepted(saved));
     let ctx = ctx.clone();
     SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(isolated), options, move || ctx.request_repaint()))
+}
+
+/// Takes a change of the `appearanceMode` preference that came after the start (a script's `prefs.set`) to the
+/// suite's mode, as production's header and theme followed that preference: Auto syncs with the system.
+pub fn follow_mode_pref(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique("filmcraft.appearanceModePref");
+    let now = app.session.prefs.appearance.appearance_mode.clone();
+    let last: Option<String> = ctx.data(|d| d.get_temp(id));
+    if last.as_deref() == Some(now.as_str()) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, now.clone()));
+    if last.is_none() {
+        return;
+    }
+    let mode = match now.as_str() {
+        "auto" => ModeChoice::System,
+        "light" => ModeChoice::Light,
+        _ => ModeChoice::Dark,
+    };
+    app.theme.change(SelectionChange::mode(mode));
+    ctx.request_repaint();
 }
 
 /// The change that seeds a store with no choice from the old appearance prefs: `appearanceMode`
