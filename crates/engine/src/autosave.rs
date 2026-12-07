@@ -12,8 +12,9 @@
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
 //! recovery candidate ("Recover unsaved changes from <time>?").
 //!
-//! **Threading.** The UI thread only hands the worker an `Arc<Project>` (and, for a live `.prproj`,
-//! an `Arc` of the Premiere sidecar); pointer copies and a channel send. Serialization and all file
+//! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
+//! engine already keeps for undo) and, for a live `.prproj`, an `Arc` of the Premiere sidecar — a
+//! pointer copy and a channel send. Serialization and all file
 //! I/O happen on the worker thread, so neither ever stalls the UI.
 
 use std::fs::{self, File};
