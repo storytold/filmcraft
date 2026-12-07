@@ -801,6 +801,11 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     tl!("Angle"),
                                     NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" },
                                 );
+                                cx.number(
+                                    ui,
+                                    tl!("Gradient Position"),
+                                    NumericSpec { id: "gradient_offset", speed: 0.5, range: (-100.0, 100.0), decimals: 0, unit: " %" },
+                                );
                             });
                         }
                         for (on, col, w, kind, label, width_label, type_label) in [

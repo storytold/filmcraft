@@ -200,6 +200,17 @@ const BUILTIN_LABEL_PRESETS: [(&str, [(&str, &str); 16]); 2] = [
     ),
 ];
 
+/// Whether `name` is a name FilmCraft ships for label `l`: its built-in name, or the name a
+/// built-in preset gives it ("Music" for label 9 in "Roles"). A shipped name has a translation; a
+/// name the user typed is shown as typed (#5569).
+pub fn is_shipped_label_name(l: Label, name: &str) -> bool {
+    name == l.name()
+        || Label::ALL
+            .iter()
+            .position(|x| *x == l)
+            .is_some_and(|i| BUILTIN_LABEL_PRESETS.iter().any(|(_, labels)| labels.get(i).is_some_and(|(n, _)| *n == name)))
+}
+
 /// Whether `name` is a built-in preset's (any case): built-ins can't be deleted or replaced.
 pub fn is_builtin_label_preset(name: &str) -> bool {
     name.eq_ignore_ascii_case(DEFAULT_LABEL_PRESET) || BUILTIN_LABEL_PRESETS.iter().any(|(n, _)| name.eq_ignore_ascii_case(n))

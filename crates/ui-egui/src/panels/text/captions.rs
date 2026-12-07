@@ -367,13 +367,19 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
         }
         let size = craft::ui::text::NumberField::new(tl!("Caption size"), Bind::given(Some(f64::from(st.size))))
             .range(8.0..=200.0)
+            // production's size dragged half a pixel per point
+            .scrub_step(0.5)
             // Production wrote the size with one decimal ("54.0 px").
             .fixed_decimals(1)
             .unit("px")
             .automation_key("text.captions.style.size")
             .show(ui);
         for event in &size.events {
-            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event {
+            // a drag back to where it started is no edit (#5479)
+            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                && after.is_finite()
+                && *after != f64::from(st.size)
+            {
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "size": after})));
             }
         }
@@ -395,6 +401,7 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
             }
         }
+        outline_controls(ui, tr, actions);
         // Production's strip: a caption before each group, its segments by their letters, the full word as each
         // segment's hover text and description.
         let aligns = [
@@ -432,4 +439,56 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             }
         }
     });
+}
+
+/// The track's subtitle outline (#5479): a switch, its width and its colour. Off is an outline of 0; turning it on
+/// takes the default width. The width and colour stay shown, greyed out, while the outline is off. A drag on the width
+/// is one edit, committed where it ends (the field's gesture: Escape cancels it).
+fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+    const DEFAULT_WIDTH: f32 = 2.0;
+    let st = &tr.style;
+    let track = tr.id.0;
+    let enabled = st.outline > 0.0;
+    let width = if enabled { st.outline } else { DEFAULT_WIDTH };
+    let on = craft::ui::choice::Checkbox::new(Bind::given(enabled)).label(tl!("Outline")).automation_key("text.captions.style.outline").show(ui);
+    for event in &on.events {
+        if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+            let outline = if *after { width } else { 0.0 };
+            actions.push(("captions.setStyle".into(), json!({"track": track, "outline": outline})));
+        }
+    }
+    let field = craft::ui::text::NumberField::new(tl!("Outline Width"), Bind::given(Some(f64::from(width))))
+        .range(0.1..=40.0)
+        // a fine scrub, as production's outline width dragged 0.2 px per point
+        .scrub_step(0.2)
+        .fixed_decimals(1)
+        .unit("px")
+        .enabled(enabled)
+        .automation_key("text.captions.style.outlineWidth")
+        .show(ui);
+    for event in &field.events {
+        if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+            && after.is_finite()
+            && *after != f64::from(width)
+        {
+            actions.push(("captions.setStyle".into(), json!({"track": track, "outline": after})));
+        }
+    }
+    let [r, g, b, a] = st.outline_color;
+    let channel = |v: u8| f32::from(v) / 255.0;
+    let color = craft::theme::Srgba::new(channel(r), channel(g), channel(b), channel(a));
+    // The popover has no enabled prop of its own: the scope greys it out while there is no outline.
+    let picked = ui
+        .add_enabled_ui(enabled, |ui| {
+            craft::color_ui::ui::ColorPopover::new(tl!("Outline Color"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+                .automation_key("text.captions.style.outlineColor")
+                .picker(|picker| picker.alpha(true).automation_key("text.captions.style.outlineColor.picker"))
+                .show(ui)
+        })
+        .inner;
+    for event in &picked.events {
+        if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+            actions.push(("captions.setStyle".into(), json!({"track": track, "outlineColor": after.color.to_rgba().0})));
+        }
+    }
 }

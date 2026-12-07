@@ -190,13 +190,11 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.ui.export.quick_preset = name;
     }
     if browse && !busy {
-        let path = std::path::Path::new(&app.ui.export.quick_path);
-        let mut request = PickRequest::save("export").title(format).filter(format, &[ext]).suggested_extension(ext);
-        if let Some(dir) = path.parent() {
+        // the shown path's existing folder and its file name (#2018: not a relative or missing folder)
+        let (dir, name) = crate::native_dialogs::save_name_parts(&app.ui.export.quick_path);
+        let mut request = PickRequest::save("export").title(format).filter(format, &[ext]).suggested_extension(ext).file_name(name);
+        if let Some(dir) = dir {
             request = request.directory(dir);
-        }
-        if let Some(name) = path.file_name() {
-            request = request.file_name(name.to_string_lossy());
         }
         app.pick_ui(request, |app, picked| {
             if let Some(path) = picked.first_path() {

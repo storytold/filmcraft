@@ -64,6 +64,7 @@ pub mod source_monitor;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
+pub mod transcript_cache;
 pub mod trim;
 pub mod voiceover;
 
@@ -1642,6 +1643,8 @@ mod tests;
 mod timeline_move_tests;
 #[cfg(test)]
 mod track_params_tests;
+#[cfg(test)]
+mod transcript_cache_tests;
 #[cfg(test)]
 mod transcript_tests;
 #[cfg(test)]

@@ -316,3 +316,126 @@ fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
     d.frames(2);
     assert_eq!(d.app().take_pending_relink(), Some(("media.attachProxies".to_string(), json!({"item": first}))));
 }
+
+/// A file the OS dropped on the window, as the native integration hands it to egui.
+#[derive(Debug)]
+struct OsFile(PathBuf);
+
+impl egui::DroppedFile for OsFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// A native menu bar whose clicks the test queues.
+#[derive(Default)]
+struct MenuBackend(std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>);
+
+impl craft::menu::Backend for MenuBackend {
+    fn sync(&mut self, _bar: &craft::menu::MenuBar) {}
+    fn drain(&mut self) -> Vec<craft::menu::Event> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+    fn attach(&mut self, _dispatch: craft::menu::Dispatch) {}
+}
+
+impl Driver {
+    /// Drops `path` on the window, as the OS does (egui only reports it once).
+    fn drop_file(&mut self, path: &Path) {
+        self.harness.input_mut().dropped_files.push(Arc::new(OsFile(path.to_path_buf())));
+        self.frames(2);
+        self.harness.input_mut().dropped_files.clear();
+        self.frames(3);
+    }
+
+    /// The window was asked to close in the last frames (a native Quit's way out).
+    fn close_sent(&mut self) -> bool {
+        let mut sent = false;
+        for _ in 0..3 {
+            self.frames(1);
+            sent |= self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+        }
+        sent
+    }
+}
+
+/// While a pick is open the app is modal: a file dropped on the window is swallowed (#2018). The
+/// same drop imports once the pick has been answered.
+#[test]
+fn a_drop_while_a_dialog_is_open_is_swallowed_until_the_dialog_closes() {
+    let mut d = Driver::new();
+    let before = d.items();
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    d.drop_file(&wav());
+    assert_eq!(d.items(), before, "the drop is swallowed while the dialog is open");
+    // answered: the dialog's file is imported, and a fresh drop imports again
+    d.answer(Picked::Paths(vec![wav()]));
+    assert!(!d.app().pending_pick());
+    assert_eq!(d.items(), before + 1);
+    d.drop_file(&wav());
+    assert_eq!(d.items(), before + 2, "the drop imports once the dialog is closed");
+}
+
+/// A close request (Cmd+Q, the close button, the OS) while a pick is open is not refused: as on
+/// macOS the app quits, through the unsaved-changes prompt of the normal flow, whose buttons take
+/// real clicks although the pick is still open (#2018).
+#[test]
+fn a_close_request_while_a_dialog_is_open_asks_about_unsaved_changes() {
+    use egui::accesskit::Role;
+    let mut d = Driver::new();
+    d.dirty();
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    d.close();
+    d.prompt();
+    assert!(d.app().pending_pick(), "the file dialog stays open behind the prompt");
+    // Cancel keeps the app and the dialog
+    d.harness.get_by_role_and_label(Role::Button, "Cancel").click();
+    d.frames(3);
+    assert!(!d.app().quit_confirmed, "Cancel closes the prompt, nothing quits");
+    assert!(d.app().pending_pick());
+    // asked again, Don't Save quits
+    d.close();
+    d.prompt();
+    d.harness.get_by_role_and_label(Role::Button, "Don't Save").click();
+    d.frames(3);
+    assert!(d.app().quit_confirmed, "Don't Save quits while the dialog is open");
+}
+
+/// While a pick is open the native menu's commands do nothing, but Quit still goes through the
+/// normal flow (#2018). Once the pick is answered the same command runs.
+#[test]
+fn menu_commands_wait_for_the_dialog_but_quit_does_not() {
+    let mut d = Driver::new();
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    d.app().native_menu = Some(craft::menu::NativeMenu::new(Box::new(MenuBackend(events.clone()))));
+    d.frames(2);
+    let click = |d: &mut Driver, command: &str| {
+        events.borrow_mut().push(craft::menu::Event::Click(craft::menu::CommandRef::new(command)));
+        d.frames(2);
+    };
+    d.dirty();
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    click(&mut d, "playback.reverse");
+    assert!(!d.app().playback.playing, "a menu command is ignored while the dialog is open");
+    assert!(d.app().pending_pick());
+    click(&mut d, "app.quit");
+    assert!(d.close_sent(), "Quit asks the window to close");
+    d.close();
+    d.prompt();
+    // the prompt's Cancel, then the pick answered: menu commands run again
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "cancel"}));
+    d.frames(3);
+    d.answer(Picked::Cancelled);
+    assert!(!d.app().pending_pick());
+    click(&mut d, "playback.reverse");
+    assert!(d.app().playback.playing, "the same command runs once the dialog is closed");
+}

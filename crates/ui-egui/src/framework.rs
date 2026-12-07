@@ -208,7 +208,9 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         if let Some(host) = host {
             input = input.host(host);
         }
-        if app.control_input_only {
+        // An agent-driven session, or a file dialog that holds the app modal (#2018): the window system's input is
+        // dropped, injected input and window facts (a close request: Quit works) stay.
+        if app.control_input_only || app.dialog_holds_input() {
             input = input.window_input(WindowInput::Dropped);
         }
         input
@@ -402,6 +404,8 @@ fn keyboard_taken(ctx: &Context) -> bool {
         return false;
     }
     match craft::ui::runtime::focus::focused_rec(ctx) {
+        // The runtime gives each of the app's own focusable widgets a stop of its own (`Stop::automatic`), which
+        // still reads its keys from egui, as it did when it had no stop.
         Some(rec) => rec.stop.automatic() || craft::ui::runtime::focus::takes_letters(&rec.stop.keys),
         None => true,
     }

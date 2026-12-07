@@ -73,6 +73,7 @@ mod tests {
         for argv in [args(&[]), args(&["--demo", "a.fcproj"]), args(&["--", "--launch-profile", "file.fcproj"])] {
             let launch = parse_startup(BuildFlavor::Stable, argv.clone()).unwrap();
             // field by field: the framework's Launch has private fields beside these
+            assert!(!launch.has_launcher_separator());
             assert_eq!((launch.profile, launch.passthrough_args, launch.leading_flags), (Profile::Stable, argv, Vec::new()));
         }
         assert!(matches!(parse_startup(BuildFlavor::Stable, nightly()), Err(ProfileError::NightlyFlagsInStableBuild)));

@@ -493,7 +493,7 @@ pub(super) static CATEGORIES: &[Category] = &[
         title: "Media Analysis & Transcription",
         columns: Columns::Stacked,
         rows: &[
-            f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), false),
+            f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), true),
             Row::Note(
                 "Media analysis and transcriptions will be cached in the Media Cache folder. Reanalysis won't be required if the media is imported into another project on this computer.",
             ),

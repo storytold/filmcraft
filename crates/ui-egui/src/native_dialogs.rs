@@ -17,6 +17,8 @@
 //! file service (`ExtensionPolicy`, `ReplaceGuard`).
 //!
 //! One pick is pending at a time; asking for another one meanwhile is refused.
+//! While a pick is open the app is modal ([`FilmcraftApp::dialog_holds_input`], #2018): the window system's input is
+//! dropped, so nothing outside the dialog starts or changes work; Quit still quits.
 
 use std::time::Duration;
 
@@ -100,6 +102,16 @@ impl FilmcraftApp {
         self.pending_pick()
     }
 
+    /// Whether an open file dialog holds the app modal (#2018): the runtime drops the window system's input
+    /// (`WindowInput::Dropped`, as under `--control-input-only`), so clicks, keys, drops onto any window and native-menu
+    /// commands other than Quit do nothing while it is up. A close request still runs the close path, so Quit works,
+    /// and the save prompt it opens takes input again, or Quit could not be answered. Agents keep working: injected
+    /// input and the control channel are untouched. Not on the web: a browser's file chooser may never report a
+    /// cancel, and a page whose input waits for that answer could not be used again.
+    pub(crate) fn dialog_holds_input(&self) -> bool {
+        cfg!(not(target_arch = "wasm32")) && self.native_dialog_open() && self.save_prompt.is_none()
+    }
+
     /// Submits a queued request to the host's `Files` and runs the continuation once the answer is
     /// there (called first thing every frame). While the pick is open the frame loop polls at a low rate.
     pub(crate) fn poll_native_dialog(&mut self, ctx: &egui::Context) {
@@ -147,6 +159,27 @@ pub(crate) fn browser_export_path(ctx: &egui::Context, file_name: &str) -> Optio
     let host = craft::host::Host::try_of_ctx(ctx)?;
     let files = host.files();
     (!files.can_pick() && files.browser_saves()).then(|| format!("/exports/{file_name}"))
+}
+
+/// A save dialog's suggested `name` may be a full path (Quick Export's): the basename is the suggested file name and,
+/// when the parent is an absolute folder that exists, the dialog starts there (#2018). A folder (`/tmp/`), a root or
+/// an empty name has no file name to suggest and is kept as typed; a relative parent would resolve against the app's
+/// working folder, not the user's, so it is left out.
+pub(crate) fn save_name_parts(name: &str) -> (Option<std::path::PathBuf>, String) {
+    let path = std::path::Path::new(name);
+    let Some(file) = path.file_name().filter(|_| !name.ends_with(std::path::MAIN_SEPARATOR)) else { return (None, name.to_string()) };
+    let dir = path.parent().filter(|dir| dir.is_absolute() && dir.is_dir()).map(std::path::Path::to_path_buf);
+    (dir, file.to_string_lossy().into_owned())
+}
+
+/// `request` suggesting `name`, split by [`save_name_parts`].
+fn suggest_save_name(request: PickRequest, name: &str) -> PickRequest {
+    let (dir, file) = save_name_parts(name);
+    let request = request.file_name(file);
+    match dir {
+        Some(dir) => request.directory(dir),
+        None => request,
+    }
 }
 
 /// Export entries that run from the menus through the save panel: command, filter label,
@@ -237,11 +270,11 @@ impl FileDialog {
             Self::OpenFile { filter, exts } => with_filter(PickRequest::open("import"), &filter, &exts),
             Self::OpenProject => PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]),
             Self::SaveProject { name } => {
-                PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(name).suggested_extension("fcproj").save_as(true)
+                suggest_save_name(PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]), &name).suggested_extension("fcproj").save_as(true)
             }
             Self::SaveAs { filter, exts, name, adds_ext } => {
                 let first = exts.iter().find(|e| !e.is_empty() && e.as_str() != "*").cloned();
-                let request = with_filter(PickRequest::save("export"), &filter, &exts).file_name(name);
+                let request = suggest_save_name(with_filter(PickRequest::save("export"), &filter, &exts), &name);
                 match first {
                     Some(ext) if adds_ext => request.suggested_extension(ext),
                     _ => request,
@@ -281,5 +314,29 @@ impl FilmcraftApp {
     /// [`Self::pick_ui`] for a [`FileDialog`]: `then` gets the chosen paths (none when cancelled).
     pub fn pick_ui_file_dialog(&mut self, dialog: FileDialog, then: impl FnOnce(&mut FilmcraftApp, Vec<String>) + Send + 'static) {
         self.pick_ui(dialog.request(), move |app, picked| then(app, path_strings(&picked)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::save_name_parts;
+
+    /// The save dialogs' suggestion is split into the existing parent folder and the basename (#2018).
+    #[test]
+    fn save_name_splits_a_full_path_into_directory_and_basename() {
+        let in_tmp = std::env::temp_dir().join("clip.mp4");
+        let (dir, file) = save_name_parts(&in_tmp.to_string_lossy());
+        assert_eq!(file, "clip.mp4");
+        assert_eq!(dir.as_deref(), in_tmp.parent());
+        // a parent that doesn't exist must not be suggested
+        assert_eq!(save_name_parts("/no/such/dir/clip.mp4"), (None, "clip.mp4".to_string()));
+        // a bare name stays as-is
+        assert_eq!(save_name_parts("clip.mp4"), (None, "clip.mp4".to_string()));
+        // a folder, a root, an empty name and a relative parent suggest no folder; the first three keep the text
+        let tmp_dir = format!("{}{}", std::env::temp_dir().to_string_lossy().trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR);
+        for name in [tmp_dir.as_str(), "/", ""] {
+            assert_eq!(save_name_parts(name), (None, name.to_string()), "{name:?}");
+        }
+        assert_eq!(save_name_parts("src/clip.mp4"), (None, "clip.mp4".to_string()));
     }
 }

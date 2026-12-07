@@ -454,11 +454,10 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
     let mut children: Vec<Node> = filmcraft_project::Label::ALL
         .into_iter()
         .map(|l| {
-            let name = prefs.name(l);
             Node::from(
                 Item::new(
                     CommandRef::with_params("projectPanel.forItems", json!({"items": [id.0], "command": "edit.label", "params": {"label": l.name()}})),
-                    I18N.t(lang(), &name).to_string(),
+                    super::labels::menu_name(prefs, l),
                 )
                 .swatch(super::labels::rgba(prefs, l, None))
                 .key(format!("{prefix}.{}", l.name())),
