@@ -480,7 +480,26 @@ impl FilmcraftApp {
         let last_focused = ctx.data(|data| data.get_temp::<Option<PanelKind>>(key_focus_id())).flatten();
         ctx.data_mut(|data| data.insert_temp(key_focus_id(), output.focused));
         let focus_moved = output.focused.filter(|panel| last_focused != Some(*panel));
-        if let Some(panel) = pressed.or(output.picked).or(focus_moved) {
+        // A click on a tab leaves key focus where it is, and one on the tab already in front picks
+        // nothing: the app focuses the clicked tab's panel itself, as a click on a tab did in production.
+        // The tabs are items of their group's tab strip, one egui widget: the click is the strip's,
+        // at a point inside the tab. A floating panel's OS window has ended its pass, which moved
+        // its widgets to `prev_pass`.
+        let tab_clicked = output.sources.iter().find_map(|source| {
+            let SourceKind::Tab(panel) = source.kind else { return None };
+            let ended = source.viewport != ctx.viewport_id();
+            ctx.viewport_for(source.viewport, |viewport| {
+                let widgets = if ended { &viewport.prev_pass.widgets } else { &viewport.this_pass.widgets };
+                // A middle click closes the tab and a secondary click opens its menu: only a primary click focuses.
+                if !viewport.input.pointer.button_clicked(egui::PointerButton::Primary) {
+                    return None;
+                }
+                let strip = viewport.interact_widgets.clicked.and_then(|id| widgets.get(id))?;
+                let at = viewport.input.pointer.interact_pos()?;
+                (strip.rect.contains_rect(source.rect) && source.rect.contains(at)).then_some(panel)
+            })
+        });
+        if let Some(panel) = pressed.or(output.picked).or(tab_clicked).or(focus_moved) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
                 self.raise_program_for_timeline();
@@ -488,7 +507,7 @@ impl FilmcraftApp {
         }
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
-        self.window_files.extend(output.window_files);
+        self.window_files.extend(output.window_files.into_iter().flat_map(|drop| drop.files));
         if !self.window_files.is_empty() {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }

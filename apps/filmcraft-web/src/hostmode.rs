@@ -10,16 +10,13 @@ pub const DEFAULT_OPEN_NAME: &str = "Untitled.fcproj";
 /// file dropped on the page.
 pub const PROJECT_EXT: &str = ".fcproj";
 
-/// The name `craft-web-host` gives an open request that carries no usable one (it cleans a host's
-/// name and falls back to this).
-const NAMELESS: &str = "document";
-
 /// A usable file name for an open request: the cleaned name the crate hands over, or
-/// [`DEFAULT_OPEN_NAME`] when the host sent none. `/` and `\` become `_`, as
-/// [`crate::fs::register_blob`] does for dropped names — the name becomes a path in the virtual
-/// file table.
+/// [`DEFAULT_OPEN_NAME`] when the host sent none (`craft-web-host` gives `None` for a missing
+/// name or one that cleans to nothing, and the bridge passes that on as an empty name). `/` and
+/// `\` become `_`, as [`crate::fs::register_blob`] does for dropped names — the name becomes a
+/// path in the virtual file table.
 pub fn open_name(name: &str) -> String {
-    let name = if name == NAMELESS || name.trim().is_empty() { DEFAULT_OPEN_NAME } else { name };
+    let name = if name.trim().is_empty() { DEFAULT_OPEN_NAME } else { name };
     name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect()
 }
 

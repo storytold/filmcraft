@@ -25,6 +25,7 @@ pub mod mask;
 pub mod mixer;
 pub mod multicam;
 pub mod narration;
+pub mod script;
 pub mod transcript;
 pub mod vtransition;
 pub mod workflow;
@@ -46,6 +47,10 @@ pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
 pub use narration::{Narration, VocalPitch};
+pub use script::{
+    ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
+    ScriptTakeId,
+};
 pub use transcript::{Speaker, Transcript, Word};
 
 macro_rules! id_type {
@@ -64,7 +69,7 @@ mod source;
 mod track;
 mod view;
 
-pub use item::{AudioChannelMap, Bin, BinEntry, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
+pub use item::{AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
 pub use label::Label;
 pub(crate) use sequence::bounded_time_range;
 pub use sequence::{
@@ -76,7 +81,7 @@ pub use source::resolve_auto_points;
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
-pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, SequenceView};
+pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView};
 id_type!(ItemId);
 id_type!(BinId);
 id_type!(TrackId);
@@ -109,7 +114,7 @@ pub struct Project {
     /// Schema v11.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_bins: Vec<SearchBin>,
-    /// Source graphics (Graphics and Titles ▸ Upgrade to Source Graphic): shared layers by
+    /// Source graphics (Graphics ▸ Upgrade to Source Graphic): shared layers by
     /// project item. Schema v12.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub source_graphics: BTreeMap<ItemId, SourceGraphic>,
@@ -124,6 +129,23 @@ pub struct Project {
     /// Source import provenance; guarded by a distinct .fcproj format tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<std::sync::Arc<workflow::Workflow>>,
+    /// Where media and proxy files were when the project was saved, by media item: the absolute
+    /// path of each one the file stores relative to itself (#5568). Opening tries both, in the
+    /// order Settings ▸ Media ▸ Find media picks, so a project file copied away from its media
+    /// still finds it. Written on save and used up on open, so a loaded project has none. Builds
+    /// that don't know it ignore it, which costs only the fallback.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+}
+
+/// The absolute paths a project file keeps beside a media item's relative ones
+/// ([`Project::saved_media_paths`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMediaPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 impl Default for Project {
@@ -154,6 +176,7 @@ impl Project {
             narrations: BTreeMap::new(),
             notes: String::new(),
             workflow: None,
+            saved_media_paths: BTreeMap::new(),
         }
     }
 
@@ -412,13 +435,14 @@ impl Project {
         if delta == Tick::ZERO {
             return;
         }
-        let mut users = vec![item];
+        // Resolve each subclip's complete (bounded) parent chain. A direct-parent test misses
+        // subclips of subclips and leaves their source references in the old media frame space.
+        let users: Vec<ItemId> = self.items.keys().copied().filter(|id| self.resolve_media(*id).is_some_and(|(root, _, _)| root == item)).collect();
         for it in self.items.values_mut() {
-            if let ItemKind::Subclip { parent, range, .. } = &mut it.kind
-                && *parent == item
+            if let ItemKind::Subclip { range, .. } = &mut it.kind
+                && users.contains(&it.id)
             {
                 range.start -= delta;
-                users.push(it.id);
             }
         }
         for it in self.items.values_mut() {
@@ -440,6 +464,9 @@ impl Project {
                     }
                 }
             }
+            if let ItemKind::Script(doc) = &mut it.kind {
+                std::sync::Arc::make_mut(doc).shift_source_time(&users, delta);
+            }
         }
         if let Some(m) = self.item_mut(item).and_then(|i| i.as_media_mut()) {
             m.mark_in = m.mark_in.map(|t| t - delta);
@@ -451,6 +478,9 @@ impl Project {
     /// Build a track item for `item` placed at `start` covering `source` range (media time).
     pub fn make_track_item(&mut self, item: ItemId, kind: TrackKind, start: Tick, source: TimeRange, seq_rate: FrameRate) -> Option<TrackItem> {
         let it = self.items.get(&item)?;
+        if matches!(it.kind, ItemKind::Script(_)) {
+            return None;
+        }
         let name = it.name.clone();
         let label = it.label;
         let mut effects = match kind {

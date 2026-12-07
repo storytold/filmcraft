@@ -5,6 +5,8 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, Launch, driver};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use filmcraft_engine::project::{ItemKind, Label};
 use serde_json::{Value, json};
 
@@ -31,6 +33,19 @@ impl Driver {
     /// The app sent `cmd` to the window in the last frame.
     fn sent(&self, cmd: &egui::ViewportCommand) -> bool {
         self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(cmd))
+    }
+
+    /// Answer the quit prompt, then deliver the close that the answer requested.
+    fn confirm_quit(&mut self, answer: &str) {
+        self.harness.get_by_role_and_label(Role::Button, answer).click();
+        self.frames(1);
+        assert!(self.sent(&egui::ViewportCommand::Close), "confirming Quit requests a window close");
+        assert!(self.app().quit_confirmed && !self.app().session.is_dirty());
+        self.request_close();
+        assert!(self.app().ui.clip_dialog.is_none());
+        assert!(!self.sent(&egui::ViewportCommand::Minimized(false)), "a confirmed close must not raise the window to ask again");
+        // On macOS the runtime keeps the window alive until AppKit terminates the process.
+        assert_eq!(self.sent(&egui::ViewportCommand::CancelClose), cfg!(target_os = "macos"));
     }
 
     /// Make an unsaved change.
@@ -363,6 +378,35 @@ fn the_clip_menu_label_choices_use_the_user_names() {
     assert_eq!(d.v1(0).label, Label::Iris);
 }
 
+/// #5569: in a translated interface, a label name the user set is shown as typed even when it is
+/// a word the catalog translates, while a built-in name, or a built-in preset's, is still translated.
+#[test]
+fn the_clip_menu_shows_user_label_names_untranslated() {
+    let mut d = Driver::demo();
+    let german = filmcraft_ui_egui::i18n::Language::De;
+    assert!(german.has("Music") && german.has("Blue"), "the test needs names the German catalog translates");
+    d.app().ui.language = german;
+    let key = filmcraft_engine::settings::label_id(Label::Iris);
+    d.app().session.prefs.labels.colors.get_mut(&key).unwrap().name = "Music".into();
+    let c = d.v1(0);
+    d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", c.id.0), "button": "right"}));
+    d.frames(3);
+    d.click("timeline.clipMenu.edit.label");
+    let renamed = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Iris"}));
+    assert_eq!(renamed[0]["label"], json!("Music"), "the user's name, as typed: {renamed}");
+    let built_in = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(built_in[0]["label"], json!(german.tr("Blue")), "a built-in name is translated: {built_in}");
+    assert_ne!(built_in[0]["label"], json!("Blue"));
+    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    let blue = filmcraft_engine::settings::label_id(Label::Blue);
+    d.app().session.prefs.labels.colors.get_mut(&blue).unwrap().name = "Music".into();
+    d.frames(3);
+    let preset = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(preset[0]["label"], json!(german.tr("Music")), "a preset's name is translated: {preset}");
+    assert_ne!(preset[0]["label"], json!("Music"));
+}
+
 /// #1018: Scene Edit Detection… is in the clip's right-click menu and opens its dialog.
 #[test]
 fn scene_edit_detection_from_the_clip_menu_opens_the_dialog() {
@@ -396,11 +440,7 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     assert!(d.sent(&egui::ViewportCommand::CancelClose), "asks again");
     d.frames(2);
     // Don't Save discards the changes (and their recovery snapshot) and closes the window
-    d.click("quit.dontSave");
-    assert!(d.app().quit_confirmed && !d.app().session.is_dirty());
-    assert!(d.app().ui.clip_dialog.is_none());
-    d.request_close();
-    assert!(!d.sent(&egui::ViewportCommand::CancelClose), "the confirmed quit goes through");
+    d.confirm_quit("Don't Save");
 }
 
 /// #1943: the macOS menu bar's Quit (Cmd+Q) sends `app.quit` to the command inbox; with unsaved
@@ -439,12 +479,9 @@ fn quit_save_on_a_new_project_uses_the_save_dialog_and_scripted_quit_does_not_as
     d.click("quit.save");
     assert!(d.app().ui.clip_dialog.is_some() && !d.app().quit_confirmed);
     // saved: the project is written and the window closes
-    d.click("quit.save");
-    assert!(d.app().quit_confirmed && !d.app().session.is_dirty());
+    d.confirm_quit("Save");
     assert!(path.exists(), "saved to the chosen file");
     let _ = std::fs::remove_file(&path);
-    d.request_close();
-    assert!(!d.sent(&egui::ViewportCommand::CancelClose));
     // the control channel's app.quit quits without the prompt
     let mut d = Driver::demo();
     d.edit();
