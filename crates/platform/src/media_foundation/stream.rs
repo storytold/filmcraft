@@ -220,7 +220,7 @@ impl Stream {
                 }
             }
             Self::Frame(info) => {
-                let base_attrs = color_attrs(&info.color.unwrap_or(filmcraft_color::ColorInfo::REC709));
+                let base_attrs = info.color.as_ref().map_or_else(Vec::new, color_attrs);
                 match info.codec {
                     FrameCodec::Vp9 => Spec {
                         subtype: MFVideoFormat_VP90,
@@ -500,12 +500,11 @@ mod tests {
 
     #[test]
     fn spec_includes_color_attrs_for_frame_streams() {
-        let info = frame(FrameCodec::Vp9, 0, 8, (1, 1));
-        let stream: Stream = info.into();
-        let spec = stream.spec(SurfaceFormat::Nv12);
-        // Should have 4 color attributes
+        let mut info = FrameStreamInfo::for_tests(FrameCodec::Vp9, 0, 8, (1, 1), (1920, 1080));
+        assert!(Stream::Frame(info.clone()).spec(SurfaceFormat::Nv12).attrs.is_empty());
+        info.color = Some(filmcraft_color::ColorInfo::REC709);
+        let spec = Stream::Frame(info).spec(SurfaceFormat::Nv12);
         assert_eq!(spec.attrs.len(), 4);
-        // Check all 4 color attributes present
         assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES));
         assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION));
         assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_YUV_MATRIX));
@@ -514,10 +513,9 @@ mod tests {
 
     #[test]
     fn spec_includes_color_attrs_for_av1_streams() {
-        let info = frame(FrameCodec::Av1, 0, 10, (1, 1));
-        let stream: Stream = info.into();
-        let spec = stream.spec(SurfaceFormat::P010);
-        // Should have 4 color attributes
+        let mut info = FrameStreamInfo::for_tests(FrameCodec::Av1, 0, 10, (1, 1), (1920, 1080));
+        info.color = Some(filmcraft_color::ColorInfo::REC709);
+        let spec = Stream::Frame(info).spec(SurfaceFormat::P010);
         assert_eq!(spec.attrs.len(), 4);
         assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES));
         assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION));
