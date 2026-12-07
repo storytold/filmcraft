@@ -143,7 +143,12 @@ impl FilmcraftApp {
             }
         }
         let job = running?;
-        if job.label.starts_with("Rendering ") && !job.label.contains("audio") && self.watched_render.is_none_or(|w| w.0 != job.id) {
+        if self.ui.mode != state::Mode::Export
+            && job.id > self.preview_playback_after_job
+            && job.label.starts_with("Rendering ")
+            && !job.label.contains("audio")
+            && self.watched_render.is_none_or(|w| w.0 != job.id)
+        {
             let from = self.session.active_sequence().and_then(|q| q.mark_in).unwrap_or(Tick::ZERO);
             self.watched_render = Some((job.id, from));
         }

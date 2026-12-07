@@ -134,6 +134,7 @@ impl FilmcraftApp {
             stale_clipboard_media: None,
             gpu: None,
             watched_render: None,
+            preview_playback_after_job: 0,
             job_text: None,
             steady_texts: Default::default(),
             applied_prefs: None,
