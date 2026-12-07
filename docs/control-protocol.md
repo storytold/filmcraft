@@ -235,8 +235,13 @@ authenticates once with the challenge handshake (`auth.challenge {clientNonce}` 
 (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
 
 ## MCP
-`filmcraft-cli mcp` serves MCP on stdio: headless (in-process session; `--demo` / `--project p.fcproj`)
-or `--bridge 127.0.0.1:9886` to drive the running app. Tools: `command_list`, `command_run`,
+`filmcraft-cli mcp` serves MCP on stdio: plain `mcp` (with the suite's `AI-MCP` flag) drives the
+open app while the ArtCraft Launcher's AI agents switch allows it and otherwise an in-process
+session (without the flag, or headless `--demo` / `--project p.fcproj`, it is always the latter),
+or `--bridge 127.0.0.1:9886` (deprecated) to drive an app
+started with `--control`. Tools: `session_info` (which backend/target this session drives; call
+first), `command_list` (in the window it also lists frontend-only commands, `surface: frontend`),
+`command_run`,
 `command_batch`, `doc_inspect`, `render_preview`, `project_inspect`, `sequence_inspect`, `media_import`,
 `render_frame`, `ui_inspect`, `ui_elements`, `ui_click`, `ui_drag`, `ui_key`, `ui_type`, `ui_screenshot`,
 `ui_control`; resources `filmcraft://document` and `filmcraft://commands`. `.mcp.json` registers both.
