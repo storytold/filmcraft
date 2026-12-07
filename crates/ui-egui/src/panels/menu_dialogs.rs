@@ -15,18 +15,20 @@
 //! Automation ids (`<p>` = the dialog prefix, `<key>` = a parameter): `<p>.ok`, `<p>.cancel` and
 //! `<p>.<key>` for each control; radio buttons `<p>.<key>.<value>`; Find rows
 //! `find.row.<n>.column|operator|text`; Project Settings tabs `projectSettings.tab.<general|scratchDisks|ingest>`,
-//! scratch rows `projectSettings.scratch.<key>` / `.browse` / `.same`.
+//! scratch rows `projectSettings.scratch.<key>` / `.browse` / `.same`. The Color Matte dialogs add
+//! `<p>.eyedropper` and, while picking, `<p>.pickCenter`.
 
 use crate::widgets::CenteredDialog as _;
+use craft_ui::contract::{Politeness, announce};
 use egui::{Align2, RichText};
 use filmcraft_project::{FindOp, find::COLUMNS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::dock::PanelKind;
+use crate::dock::{LayoutExt as _, PanelKind};
 use crate::native_dialogs::FileDialog;
-use crate::state::ClipDialogDraft;
+use crate::state::{ClipDialogDraft, Eyedropper, Mode};
 
 fn find_columns(app: &FilmcraftApp) -> Vec<(String, String)> {
     let mut columns = pairs(&COLUMNS);
@@ -44,6 +46,9 @@ fn find_columns(app: &FilmcraftApp) -> Vec<(String, String)> {
 pub struct Extras {
     /// The open dialog (None = closed).
     pub dialog: Option<ClipDialogDraft>,
+    /// Return keyboard focus to the matte eyedropper when the dialog next draws.
+    #[serde(skip)]
+    pub(super) matte_pick_finished: bool,
     /// View ▸ Dynamic Audio Waveforms: logarithmic (dB) waveform display; off = linear amplitude.
     pub dynamic_waveforms: bool,
     /// Paths handed to the operating system's opener (Edit Original, Reveal Log Files), newest last.
@@ -52,7 +57,7 @@ pub struct Extras {
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { dialog: None, dynamic_waveforms: true, opened: Vec::new() }
+        Extras { dialog: None, matte_pick_finished: false, dynamic_waveforms: true, opened: Vec::new() }
     }
 }
 
@@ -312,6 +317,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         Ok(x) => x,
         Err(e) => return Some(Err(e)),
     };
+    clear_matte_pick(app, ctx);
+    app.ui.extras.matte_pick_finished = false;
     app.ui.extras.dialog = Some(ClipDialogDraft { command: cmd.into(), params, info, error: String::new() });
     Some(Ok(json!({"dialog": meta(cmd).map(|m| m.1)})))
 }
@@ -585,8 +592,98 @@ fn pairs(v: &[&str]) -> Vec<(String, String)> {
     v.iter().map(|x| (x.to_string(), x.to_string())).collect()
 }
 
+fn matte_picture_unavailable(app: &FilmcraftApp) -> Option<&'static str> {
+    if super::slip_monitor::active(app) {
+        return Some(tl!("Finish the slip edit to sample a color."));
+    }
+    if !app.session.state.edit_points.is_empty() {
+        return Some(tl!("Clear the edit point selection to sample a color."));
+    }
+    (app.ui.mode != Mode::Edit || app.session.active_sequence().is_none() || (app.ui.program.multicam && !app.session.state.multicam_view.show_preview))
+        .then(|| tl!("Show the Program picture to sample a color."))
+}
+
+fn matte_program_hidden_by_maximize(app: &FilmcraftApp) -> bool {
+    app.ui.keys.maximized.is_some_and(|p| p != PanelKind::Program && app.ui.dock.is_docked(p) && app.ui.dock.is_docked(PanelKind::Program))
+}
+
+pub(super) fn matte_pick_is_current(app: &FilmcraftApp, command: &str, document_epoch: u64) -> bool {
+    app.session.document_epoch == document_epoch
+        && app.ui.extras.dialog.as_ref().is_some_and(|draft| draft.command == command)
+        && matte_picture_unavailable(app).is_none()
+        && app.ui.dock.is_visible(PanelKind::Program)
+        && !matte_program_hidden_by_maximize(app)
+}
+
+fn clear_matte_pick(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
+    if !matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. })) {
+        return false;
+    }
+    super::monitor::set_eyedropper(app, ctx, None);
+    true
+}
+
+/// Ends an armed Color Matte pick because the Program picture can no longer be sampled (or the
+/// dialog or document it belonged to is gone). An open dialog gets the reason as a live-region
+/// announcement and its Eyedropper button takes the focus back, when it is enabled.
+pub(super) fn cancel_matte_pick(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if !clear_matte_pick(app, ctx) || app.ui.extras.dialog.is_none() {
+        return;
+    }
+    app.ui.extras.matte_pick_finished = true;
+    let program_hidden = !app.ui.dock.is_visible(PanelKind::Program) || matte_program_hidden_by_maximize(app);
+    let reason = matte_picture_unavailable(app).or_else(|| program_hidden.then(|| tl!("Show the Program picture to sample a color.")));
+    match reason {
+        Some(reason) => announce(ctx, tlf!("Color picking stopped. {reason}", reason), Politeness::Polite),
+        None => announce(ctx, tl!("Color picking stopped."), Politeness::Polite),
+    }
+}
+
+fn matte_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, command: &str) {
+    let active = matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. }));
+    let unavailable = matte_picture_unavailable(app);
+    ui.horizontal(|ui| {
+        let label = tl!("Eyedropper");
+        let button = ui.add_enabled(unavailable.is_none(), egui::Button::selectable(active, label));
+        app.auto.add_response(&format!("{pre}.eyedropper"), &button, label);
+        if std::mem::take(&mut app.ui.extras.matte_pick_finished) && unavailable.is_none() {
+            button.request_focus();
+        }
+        if button.clicked() {
+            if active {
+                clear_matte_pick(app, ui.ctx());
+            } else {
+                if !app.ui.dock.is_visible(PanelKind::Program) {
+                    app.show_panel(PanelKind::Program);
+                }
+                if matte_program_hidden_by_maximize(app) {
+                    app.ui.keys.maximized = None;
+                }
+                let target = Eyedropper::Matte { command: command.to_owned(), document_epoch: app.session.document_epoch, center: false };
+                super::monitor::set_eyedropper(app, ui.ctx(), Some(target));
+            }
+        }
+        if let Some(Eyedropper::Matte { center, .. }) = app.ui.eyedropper.as_mut() {
+            let label = tl!("Pick center color");
+            let sample = ui.button(label);
+            app.auto.add_response(&format!("{pre}.pickCenter"), &sample, label);
+            *center |= sample.clicked();
+        }
+    });
+    if let Some(reason) = unavailable {
+        ui.label(reason);
+    } else if matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. })) {
+        ui.label(tl!("Click a color in the Program monitor, or press Esc to cancel picking."));
+    }
+}
+
 /// Draw the open dialog, if any.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if let Some(Eyedropper::Matte { command, document_epoch, .. }) = &app.ui.eyedropper
+        && !matte_pick_is_current(app, command, *document_epoch)
+    {
+        cancel_matte_pick(app, ctx);
+    }
     let Some(mut d) = app.ui.extras.dialog.clone() else { return };
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("menu-dialog-before-drag"), &mut d);
     let Some((title, pre, ok_text)) = meta(&d.command) else {
@@ -955,6 +1052,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             _ => {}
         }
+        if matches!(d.command.as_str(), "file.newColorMatte" | "project.matteColor") {
+            matte_picker(app, ui, pre, &d.command);
+        }
         if !d.error.is_empty() {
             ui.colored_label(egui::Color32::from_rgb(0xe0, 0x60, 0x60), &d.error);
         }
@@ -989,16 +1089,23 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         });
     }
     if crate::widgets::escape_closes(ctx) {
-        action = Some("cancel");
+        if clear_matte_pick(app, ctx) {
+            app.ui.extras.matte_pick_finished = true;
+            ctx.request_repaint();
+        } else {
+            action = Some("cancel");
+        }
     }
     match action {
         Some("cancel") => {
+            clear_matte_pick(app, ctx);
             app.ui.extras.dialog = None;
             return;
         }
         Some("ok") => match run(app, &d) {
             Ok(Some(info)) => d.info["result"] = json!(info),
             Ok(None) => {
+                clear_matte_pick(app, ctx);
                 app.ui.extras.dialog = None;
                 return;
             }

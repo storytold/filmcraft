@@ -7,6 +7,7 @@
 //! failing that the frame asked for a refresh earlier, so the picture follows a scrub or a value
 //! that is dragged instead of waiting for the mouse to rest.
 
+use craft_ui::contract::{Politeness, announce};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_project::ItemKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
@@ -687,46 +688,74 @@ struct EyedropperPick {
     uv: (f32, f32),
     key: FrameKey,
     time: Tick,
-    /// The project with the armed effect switched off, so a colour that effect keys out can be picked.
+    /// The project at the time of the pick, with the destination effect switched off when present.
     project: std::sync::Arc<filmcraft_project::Project>,
 }
 
 /// Output scale of the frame an eyedropper samples (half size is plenty and quick to render).
 const EYEDROPPER_SCALE: f32 = 0.5;
 
-/// Eyedropper: while a colour parameter's eyedropper is armed (Effect Controls), the Program picture
-/// takes a crosshair and a click fills that parameter with the colour under the pointer. The colour is
-/// read from a render of the sequence at the playhead with the armed effect switched off (an Ultra Key
-/// has already removed the green it is asked to key); Esc disarms.
+pub(crate) fn set_eyedropper(app: &mut FilmcraftApp, ctx: &egui::Context, target: Option<crate::state::Eyedropper>) {
+    ctx.data_mut(|d| d.remove::<EyedropperPick>(egui::Id::unique("eyedropper-pending")));
+    app.ui.eyedropper = target;
+}
+
+/// Sample the color under the pointer, from a render of the sequence at the playhead. For
+/// Effect Controls the destination effect is switched off, so its keyed-out color can be picked.
 fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, pic: Rect, target: Target, rate: filmcraft_time::FrameRate, time: Tick) {
+    use super::menu_dialogs;
+    use crate::state::Eyedropper;
+
     let Some(armed) = app.ui.eyedropper.clone() else { return };
     let ctx = ui.ctx().clone();
     let pending_id = egui::Id::unique("eyedropper-pending");
+    if let Eyedropper::Matte { command, document_epoch, .. } = &armed
+        && !menu_dialogs::matte_pick_is_current(app, command, *document_epoch)
+    {
+        menu_dialogs::cancel_matte_pick(app, &ctx);
+        return;
+    }
     if crate::framework::escape_pressed(&ctx) {
-        app.ui.eyedropper = None;
-        ctx.data_mut(|d| d.remove::<EyedropperPick>(pending_id));
+        if matches!(armed, Eyedropper::Effect { .. }) {
+            set_eyedropper(app, &ctx, None);
+        }
         return;
     }
     if resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     }
-    if resp.clicked()
-        && let (Some(pos), Target::Sequence(seq)) = (resp.interact_pointer_pos(), target)
-        && pic.width() > 0.0
-        && pic.height() > 0.0
+    let pointer = if resp.clicked() { resp.interact_pointer_pos() } else { None };
+    let sequence = match target {
+        Target::Sequence(seq) if pic.width() > 0.0 && pic.height() > 0.0 => Some(seq),
+        _ => None,
+    };
+    // A center request waits for a picture it can sample.
+    let center = sequence.is_some()
+        && match app.ui.eyedropper.as_mut() {
+            Some(Eyedropper::Matte { center, .. }) => std::mem::take(center),
+            _ => false,
+        };
+    if (pointer.is_some() || center)
+        && let Some(seq) = sequence
     {
-        let uv = (((pos.x - pic.min.x) / pic.width()).clamp(0.0, 1.0), ((pos.y - pic.min.y) / pic.height()).clamp(0.0, 1.0));
-        let mut project = (*app.session.project).clone();
-        if let Some(e) =
-            project.sequence_mut(seq).and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip))).and_then(|(_, it)| it.effects.get_mut(armed.effect))
-        {
-            e.enabled = false;
-        }
+        let uv = pointer.map_or((0.5, 0.5), |pos| (((pos.x - pic.min.x) / pic.width()).clamp(0.0, 1.0), ((pos.y - pic.min.y) / pic.height()).clamp(0.0, 1.0)));
+        let (project, revision) = match &armed {
+            Eyedropper::Effect { clip, effect, .. } => {
+                let mut project = (*app.session.project).clone();
+                if let Some(e) =
+                    project.sequence_mut(seq).and_then(|q| q.find_item_mut(filmcraft_project::ClipId(*clip))).and_then(|(_, it)| it.effects.get_mut(*effect))
+                {
+                    e.enabled = false;
+                }
+                // This render never replaces the normal monitor frame in the cache.
+                let revision = app.session.revision ^ 0x5eed_d70b_0000_0000 ^ clip.rotate_left(17) ^ *effect as u64;
+                (std::sync::Arc::new(project), revision)
+            }
+            Eyedropper::Matte { .. } => (app.session.project.clone(), app.session.revision),
+        };
         let frame = rate.frame_at(time);
-        // a revision of its own, so this render never replaces what the monitor caches
-        let revision = app.session.revision ^ 0x5eed_d70b_0000_0000 ^ armed.clip.rotate_left(17) ^ armed.effect as u64;
         let key = FrameKey { target, frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision, draft: false };
-        ctx.data_mut(|d| d.insert_temp(pending_id, EyedropperPick { uv, key, time: rate.tick_of(frame), project: std::sync::Arc::new(project) }));
+        ctx.data_mut(|d| d.insert_temp(pending_id, EyedropperPick { uv, key, time: rate.tick_of(frame), project }));
     }
     let Some(pick) = ctx.data(|d| d.get_temp::<EyedropperPick>(pending_id)) else { return };
     app.frames.request(pick.key, pick.time, EYEDROPPER_SCALE, &pick.project, 0);
@@ -734,18 +763,43 @@ fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, 
         ctx.request_repaint();
         return;
     };
-    ctx.data_mut(|d| d.remove::<EyedropperPick>(pending_id));
-    app.ui.eyedropper = None;
-    let Some(rgb) = sample_rgb(&img, pick.uv) else {
-        app.ui.status = tl!("Eyedropper: no picture to sample").to_string();
+    finish_pick(app, &ctx, armed, pick.uv, &img);
+}
+
+/// Ends the armed pick with the rendered frame: the sampled color goes to its destination. A frame
+/// that cannot be sampled ends a Color Matte pick with an announcement, so it is not silent.
+fn finish_pick(app: &mut FilmcraftApp, ctx: &egui::Context, armed: crate::state::Eyedropper, uv: (f32, f32), img: &crate::frames::Rgba) {
+    use crate::state::Eyedropper;
+
+    set_eyedropper(app, ctx, None);
+    if matches!(armed, Eyedropper::Matte { .. }) {
+        app.ui.extras.matte_pick_finished = true;
+    }
+    let Some(rgb) = sample_rgb(img, uv) else {
+        let message = tl!("Eyedropper: no picture to sample");
+        app.ui.status = message.to_string();
+        if matches!(armed, Eyedropper::Matte { .. }) {
+            announce(ctx, message, Politeness::Polite);
+        }
         return;
     };
-    let mut params = json!({"clip": armed.clip, "effect": armed.effect, "param": armed.param, "value": eyedropper_value(rgb)});
-    if let Some(k) = armed.mask {
-        params["mask"] = json!(k);
-    }
-    if let Err(e) = app.session.execute("effects.setParam", params) {
-        app.ui.status = e.to_string();
+    match armed {
+        Eyedropper::Effect { clip, effect, param, mask } => {
+            let mut params = json!({"clip": clip, "effect": effect, "param": param, "value": eyedropper_value(rgb)});
+            if let Some(k) = mask {
+                params["mask"] = json!(k);
+            }
+            if let Err(e) = app.session.execute("effects.setParam", params) {
+                app.ui.status = e.to_string();
+            }
+        }
+        Eyedropper::Matte { .. } => {
+            if let Some(draft) = app.ui.extras.dialog.as_mut() {
+                let hex = filmcraft_color::to_hex(eyedropper_value(rgb));
+                draft.params["color"] = json!(hex);
+                announce(ctx, tlf!("Sampled color {color}", color = hex), Politeness::Polite);
+            }
+        }
     }
 }
 
@@ -1431,6 +1485,44 @@ mod tests {
         assert!(transport_is_lit("media.toggleProxies", true, false));
 
         assert!(!transport_is_lit("playback.toggle", true, true));
+    }
+
+    /// A Color Matte pick whose frame cannot be sampled ends with a polite announcement, not only
+    /// the status-bar text, and the dialog's Eyedropper button takes the keyboard focus back.
+    #[test]
+    fn color_matte_pick_that_cannot_be_sampled_is_announced_and_returns_focus() {
+        use crate::state::{ClipDialogDraft, Eyedropper};
+        use egui::accesskit::{Live, Role};
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session);
+        let command = "file.newColorMatte".to_owned();
+        app.ui.extras.dialog = Some(ClipDialogDraft { command: command.clone(), params: json!({"color": "#102030"}), info: json!({}), error: String::new() });
+        app.ui.eyedropper = Some(Eyedropper::Matte { command, document_epoch: app.session.document_epoch, center: false });
+        let mut harness =
+            egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+                |ui, (app, fire): &mut (FilmcraftApp, bool)| {
+                    super::super::menu_dialogs::show(app, ui.ctx());
+                    if std::mem::take(fire) {
+                        let blank = Rgba { w: 0, h: 0, px: Vec::new() };
+                        let armed = app.ui.eyedropper.clone().expect("armed");
+                        finish_pick(app, ui.ctx(), armed, (0.5, 0.5), &blank);
+                    }
+                },
+                (app, false),
+            );
+        harness.run_steps(2);
+        assert!(!harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
+        harness.state_mut().1 = true;
+        harness.step();
+        let message = tl!("Eyedropper: no picture to sample");
+        assert_eq!(harness.get_by_role_and_label(Role::Status, message).accesskit_node().live(), Live::Polite);
+        harness.run_steps(3);
+        assert!(harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
+        assert!(harness.state().0.ui.eyedropper.is_none());
+        assert_eq!(harness.state().0.ui.extras.dialog.as_ref().unwrap().params["color"], "#102030", "a failed sample leaves the color alone");
     }
 
     #[test]

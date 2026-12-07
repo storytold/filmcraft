@@ -417,13 +417,11 @@ pub enum GuideDialog {
     },
 }
 
-/// The colour parameter an armed eyedropper fills (`effects.setParam` arguments).
+/// The destination for a color sampled from the Program monitor.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Eyedropper {
-    pub clip: u64,
-    pub effect: usize,
-    pub param: String,
-    pub mask: Option<usize>,
+pub enum Eyedropper {
+    Effect { clip: u64, effect: usize, param: String, mask: Option<usize> },
+    Matte { command: String, document_epoch: u64, center: bool },
 }
 
 /// A keyframe selected in the Effect Controls keyframe lane: clip, effect index, parameter (of an
@@ -506,8 +504,7 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
-    /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
-    /// monitor (Esc or a click elsewhere disarms it). Never saved.
+    /// An armed eyedropper waiting for a color from the Program monitor. Never saved.
     #[serde(skip)]
     pub eyedropper: Option<Eyedropper>,
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
