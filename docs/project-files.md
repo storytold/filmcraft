@@ -361,7 +361,7 @@ opens the dialog on a page.
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
@@ -405,6 +405,18 @@ have no identity, so relinking them skips the fingerprint check.
   `craft-docpath`); a relative path is taken from the document's folder. Other paths (another
   computer, a device) count as missing: the item shows the offline slate, the open says why, and
   the Link Media dialog lists it. A file imported or linked in this session is opened as given.
+- **Relative and saved locations.** A project file stores a media or proxy path relative to its
+  own folder when it can, so a project and the media beside it can move together (#3067). For
+  each path stored that way it also keeps the file's absolute path (`project.saved_media_paths`,
+  by media item). Opening tries both and uses the first that names a file, so a project file
+  copied away from its media, such as a template duplicated for each video, still finds it
+  (#5568). Settings ▸ Media ▸ Find media picks the order (`media.findMedia`:
+  `relativeFirst`, the default, or `savedLocationFirst`). It matters only when both paths name a
+  file, for example a template folder copied whole while the original is still in place:
+  relative first uses the copy's media. Both paths follow the rules above. The field is
+  optional and needs no schema step: a build that does not know it opens the file and only
+  loses the fallback. Files saved by v0.21.0 have relative paths only; a copy of one that has
+  lost its media needs Link Media once, and saving it again stores both.
 
 ### Link Media
 
