@@ -59,6 +59,7 @@ pub mod sequence_tools;
 pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
+pub mod silence;
 pub mod slip;
 pub mod source_monitor;
 pub mod still_migration;
@@ -580,6 +581,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// In-flight or completed silence preview for the active document.
+    pub(crate) silence_preview: Option<silence::PendingPreview>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -693,6 +696,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            silence_preview: None,
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
