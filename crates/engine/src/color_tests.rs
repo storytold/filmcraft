@@ -193,6 +193,18 @@ fn interpret_footage_and_sequence_colour_settings() {
     let spaces = s.execute("color.spaces", json!({})).unwrap();
     assert_eq!(spaces["colorSpaces"].as_array().unwrap().len(), filmcraft_color::ColorSpace::ALL.len());
     assert!(s.execute("sequence.colorSettings", json!({"workingSpace": "xyz"})).is_err());
+    // the HLG to SDR choice: a wrong type or name is refused and keeps the stored choice
+    let hlg = |s: &Session| s.active_sequence().unwrap().settings.color.hlg_sdr;
+    assert_eq!(s.execute("sequence.colorSettings", json!({"hlgSdr": "bt2446"})).unwrap()["hlgSdr"], "bt2446");
+    for bad in [json!({"hlgSdr": 2446}), json!({"hlgSdr": "nope"})] {
+        assert!(s.execute("sequence.colorSettings", bad.clone()).is_err(), "{bad}");
+        assert!(s.execute("sequence.settings", bad.clone()).is_err(), "{bad}");
+        assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "{bad}");
+    }
+    s.execute("sequence.colorSettings", json!({"hlgSdr": null})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "null leaves it unchanged");
+    s.execute("sequence.settings", json!({"hlgSdr": "ootf"})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Ootf);
 }
 
 #[test]
