@@ -243,6 +243,8 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         overrides.values.set(UncaptionedRows::ControlColumn);
         overrides.values.set(craft::ui::contract::CaptionAlign::Centre);
         overrides.values.set(craft::ui::contract::CaptionColon::Bare);
+        // Production's caption column stood about 140 points wide, its values well clear of the longest caption.
+        overrides.values.set(craft::ui::contract::FormLabelColumn::at_least(EXPORT_CAPTIONS));
     };
     craft::ui::runtime::env::with_env(ui, column, |ui| {
         FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
@@ -943,14 +945,21 @@ fn text_overlay(ui: &mut egui::Ui, key: &str, o: &mut TextOverlay, text_label: &
     });
 }
 
+/// The least width of the export form's caption column, as production's settings grid stood.
+const EXPORT_CAPTIONS: f32 = 140.0;
+
 /// A row's value written as text, centred in a control's height as production's grid stood its read-only values level
 /// with the selects of the rows round them.
 fn readout(ui: &mut egui::Ui, text: impl Into<craft::ui::runtime::env::Label>) {
     let text: craft::ui::runtime::env::Label = text.into();
-    let height = craft::ui::runtime::env::Env::of(ui).tokens.size.control.md;
-    Row::new().least_height(craft::ui::contract::LeastHeight::Points(height)).show(ui, |ui, _| {
-        Text::new(text.clone()).show(ui);
-    });
+    // A control's pad above and below the text, so the row stands as high as the selects round it and its caption
+    // level with the text.
+    craft::ui::layout_components::Stack::new()
+        .pad(craft::ui::contract::Pad::Control)
+        .pad_edges(craft::ui::contract::PadEdges::Block)
+        .show(ui, |ui, _| {
+            Text::new(text.clone()).show(ui);
+        });
 }
 
 fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {

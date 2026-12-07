@@ -213,7 +213,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let env = craft::ui::runtime::env::Env::of(ui);
         craft::ui::contract::LeastWidth::DockColumn.points(craft::ui::style::StyleCx::of_env(ui.ctx(), &env).tokens)
     };
-    let columns = vec![ColumnWidth::fill_at_least(2.0, sidebar), ColumnWidth::fill(3.8), ColumnWidth::fill(4.0)];
+    // In a narrow window the settings form gives way, cut at its pane's edge, and the preview keeps its column, as
+    // production's did.
+    let columns = vec![ColumnWidth::fill_at_least(2.0, sidebar), ColumnWidth::fill(3.8).giving_way(), ColumnWidth::fill(4.0)];
     // The three panes stand apart as the edit page's docked panels do, a pane gap of the window's background between them.
     Grid::of_columns(columns).gap(Gap::Pane).fill().show(ui, |ui, _| {
         // The sidebar holds still, as production's: only the queue's list scrolls, and its Start Queue, Stop and Clear
