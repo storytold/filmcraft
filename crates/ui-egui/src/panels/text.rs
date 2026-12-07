@@ -396,10 +396,18 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let sel_layers = app.session.state.graphic_layers.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(4.0)).id_salt("graphics-text-list"));
     let follow_id = child.make_persistent_id("follow-selection");
-    let primary_clip = sel_clips.iter().copied().find(|&clip| entries.iter().any(|g| g.clip == clip));
+    let listed = |clip: &filmcraft_project::ClipId| entries.iter().any(|g| g.clip == *clip);
+    // Selected layers belong to the first selected graphic clip, the one graphics commands act on.
+    let primary_clip = sel_clips.iter().copied().find(listed);
     let layer_clip = primary_clip.filter(|&clip| entries.iter().any(|g| g.clip == clip && sel_layers.contains(&g.layer)));
-    let mut follow = primary_clip.map(|clip| (sequence, clip));
-    let last_followed = child.data(|d| d.get_temp(follow_id));
+    // Follow a graphic clip that joined the selection (a click, or one added with Shift), else
+    // the followed clip while it stays selected, else the first selected one.
+    let previous_id = follow_id.with("previous-selection");
+    let previous: Vec<filmcraft_project::ClipId> = child.data(|d| d.get_temp(previous_id)).unwrap_or_default();
+    let last_followed: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId)> = child.data(|d| d.get_temp(follow_id));
+    let added = sel_clips.iter().copied().filter(|clip| !previous.contains(clip)).find(listed);
+    let kept = last_followed.filter(|&(seq, clip)| seq == sequence && sel_clips.contains(&clip)).map(|(_, clip)| clip);
+    let mut follow = added.or(kept).or(primary_clip).map(|clip| (sequence, clip));
     if follow == last_followed {
         follow = None;
     } else {
@@ -499,6 +507,10 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             );
         }
     });
+    // A deferred follow keeps the clip counted as newly selected until its row is revealed.
+    if follow.is_none() {
+        child.data_mut(|d| d.insert_temp(previous_id, sel_clips));
+    }
     run(app, ui, actions);
 }
 

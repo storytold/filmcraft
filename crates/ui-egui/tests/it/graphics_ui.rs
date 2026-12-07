@@ -648,7 +648,7 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
     let announcement = format!("Selected graphic on V{track} at {label}");
     let playhead = d.app().session.playhead();
     let focus = d.harness.ctx.memory(|m| m.focused());
-    d.exec("timeline.select", json!({"clips": [last]}));
+    d.exec("timeline.select", json!({"clips": [last], "add": true}));
     let status = d.harness.get_by_role_and_label(Role::Status, announcement.as_str());
     assert_eq!(status.accesskit_node().live(), Live::Polite);
     let announced = |d: &Driver| d.harness.query_all_by_label_contains(announcement.as_str()).any(|n| n.accesskit_node().role() == Role::Status);
@@ -667,6 +667,13 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
     d.frames(30);
     assert!(center(&mut d) > bottom, "manual scrolling stays put while selection is unchanged");
     assert!(!announced(&d), "manual scrolling does not announce again");
+
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": [last]}));
+    assert!(announced(&d), "selecting the clip again after a deselection announces it again");
+    d.frames(30);
+    assert!((top..bottom).contains(&center(&mut d)), "and brings it into view again");
 }
 
 #[test]
