@@ -12,7 +12,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft::ui::runtime::open::{OpenRequest, request_open, run as run_open};
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::text::TextField;
+use craft::ui::text::SelectableText;
 
 /// The app's short name, used in the website and repository URLs.
 pub const APP: &str = "filmcraft";
@@ -137,8 +137,8 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
         .opened(Bind::bound(&mut still_open))
         .extras(move |ui| {
             Row::new().show(ui, |ui, _| {
-                // A read-only field of its own width: a long address scrolls inside it and Copy stays beside it.
-                let _ = TextField::new(tl!("Link address"), Bind::given(url.to_owned())).read_only(true).automation_key("failedLink.url").show(ui);
+                // The whole address, selectable and wrapping where it runs long, as production showed it; Copy beside it.
+                let _ = SelectableText::new(tl!("Link address"), url).multiline().automation_key("failedLink.url").show(ui);
                 if Button::new(tl!("Copy")).automation_key("failedLink.copy").show(ui).clicked() {
                     ClipboardHandle::of(ui.ctx()).put(&[ClipItem::Text(Arc::from(url))]);
                 }

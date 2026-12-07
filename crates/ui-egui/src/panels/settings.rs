@@ -977,6 +977,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
         |overrides| {
             overrides.values.set(craft::ui::sections::DialogFooterLook::End);
             overrides.values.set(craft::ui::sections::DialogButtonLook::Pill);
+            overrides.values.set(craft::ui::buttons::DialogButtonSize::new(82.0, 30.0));
             overrides.values.set(craft::ui::style::ModalBackdrop::Shade(PREFERENCES_SHADE));
         },
         |ui| {

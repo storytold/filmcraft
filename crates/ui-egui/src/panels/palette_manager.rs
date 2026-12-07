@@ -168,75 +168,79 @@ impl StackDialog for PaletteManagerDialog {
             });
         }
         // Production's was a plain modal: its bold heading at the start, no title bar.
-        let shown = craft::ui::runtime::env::with_env(ui, super::custom_colors::plain_modal, |ui| dialog.show(ui, |ui, _| {
-            if self.editing {
-                // The name's caption stands over its field, as production's.
-                let name = self.name.clone();
-                Field::new(tl!("Name")).layout(FieldLayout::Above).show(ui, |ui, _| {
-                    TextField::new(tl!("Name"), Bind::bound(&mut self.name)).automation_key("palette.name").sizing(Sizing::FillWidth).show(ui);
-                });
-                // a new name alone is an edit to save, as a new colour is
-                if self.name != name {
-                    self.edited = true;
-                    self.error = None;
-                }
-                if let Some(error) = &self.panel_error {
-                    Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key("palette.panelError").show(ui);
-                }
-                let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
-                if !picker.events.is_empty() {
-                    self.edited = true;
-                    self.error = None;
-                }
-                if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
-                    self.event = Some(event);
-                }
-                parsed.set(craft::ui::runtime::focus::open_scope(ui.ctx()).is_none_or(|scope| craft::ui::contract::drafts_parse(ui.ctx(), scope)));
-            } else {
-                let rows = Rows(&self.entries);
-                let events = List::new(tl!("Project Colors"))
-                    .select(SelectMode::Single)
-                    .selection(Bind::bound(&mut self.selection))
-                    .empty(tl!("No saved colors"))
-                    .show_items(ui, &rows, &mut |at, _| {
-                        let entry = &self.entries[*at];
-                        let [r, g, b] = entry.color.0;
-                        let hex = entry.color.hex();
-                        let (row, edit_at, remove_at) = (*at, &edit_at, &remove_at);
-                        ListRow::new(entry.name.clone())
-                            .automation_key(format!("palette.row.{hex}"))
-                            .thumb(ThumbSize::Small, move |cx, rect| {
-                                let radius = UiTokens::corner(cx.style_cx().tokens.shape.radius.sm);
-                                cx.with_draw(|draw| draw.swatch_well(rect, radius, WellFill::Color(egui::Color32::from_rgb(r, g, b).into())));
-                            })
-                            .thumb_key(format!("palette.swatch.{hex}"))
-                            // Edit and Remove are buttons, Edit first, as production's; the trailing slots fill from the end edge.
-                            .trailing_field(Button::new(tl!("Remove")).automation_key(format!("palette.remove.{hex}")), move |out| {
-                                if out.clicks > 0 {
-                                    remove_at.set(Some(row));
-                                }
-                            })
-                            .trailing_field(Button::new(tl!("Edit")).automation_key(format!("palette.edit.{hex}")), move |out| {
-                                if out.clicks > 0 {
-                                    edit_at.set(Some(row));
-                                }
-                            })
-                    })
-                    .events;
-                for event in events {
-                    if let CollectionEvent::Item(at, RowEvent::ThumbClicked { .. }) = event {
+        let shown = craft::ui::runtime::env::with_env(ui, super::custom_colors::plain_modal, |ui| {
+            dialog.show(ui, |ui, _| {
+                if self.editing {
+                    // The name's caption stands over its field, as production's.
+                    let name = self.name.clone();
+                    Field::new(tl!("Name")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                        TextField::new(tl!("Name"), Bind::bound(&mut self.name)).automation_key("palette.name").sizing(Sizing::FillWidth).show(ui);
+                    });
+                    // a new name alone is an edit to save, as a new colour is
+                    if self.name != name {
+                        self.edited = true;
+                        self.error = None;
+                    }
+                    if let Some(error) = &self.panel_error {
+                        Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key("palette.panelError").show(ui);
+                    }
+                    let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
+                    if !picker.events.is_empty() {
+                        self.edited = true;
+                        self.error = None;
+                    }
+                    if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
+                        self.event = Some(event);
+                    }
+                    parsed.set(craft::ui::runtime::focus::open_scope(ui.ctx()).is_none_or(|scope| craft::ui::contract::drafts_parse(ui.ctx(), scope)));
+                } else {
+                    let rows = Rows(&self.entries);
+                    let events = List::new(tl!("Project Colors"))
+                        .select(SelectMode::Single)
+                        .selection(Bind::bound(&mut self.selection))
+                        .empty(tl!("No saved colors"))
+                        .show_items(ui, &rows, &mut |at, _| {
+                            let entry = &self.entries[*at];
+                            let [r, g, b] = entry.color.0;
+                            let hex = entry.color.hex();
+                            let (row, edit_at, remove_at) = (*at, &edit_at, &remove_at);
+                            ListRow::new(entry.name.clone())
+                                .automation_key(format!("palette.row.{hex}"))
+                                .thumb(ThumbSize::Small, move |cx, rect| {
+                                    let radius = UiTokens::corner(cx.style_cx().tokens.shape.radius.sm);
+                                    cx.with_draw(|draw| draw.swatch_well(rect, radius, WellFill::Color(egui::Color32::from_rgb(r, g, b).into())));
+                                })
+                                .thumb_key(format!("palette.swatch.{hex}"))
+                                // Edit and Remove are buttons right after the name, Edit first, as production's; the trailing
+                                // slots fill from their end.
+                                .trailing_after_label(true)
+                                .trailing_field(Button::new(tl!("Remove")).automation_key(format!("palette.remove.{hex}")), move |out| {
+                                    if out.clicks > 0 {
+                                        remove_at.set(Some(row));
+                                    }
+                                })
+                                .trailing_field(Button::new(tl!("Edit")).automation_key(format!("palette.edit.{hex}")), move |out| {
+                                    if out.clicks > 0 {
+                                        edit_at.set(Some(row));
+                                    }
+                                })
+                        })
+                        .events;
+                    for event in events {
+                        if let CollectionEvent::Item(at, RowEvent::ThumbClicked { .. }) = event {
+                            edit = self.entries.get(at).cloned();
+                        }
+                    }
+                    if let Some(at) = edit_at.get() {
                         edit = self.entries.get(at).cloned();
                     }
+                    if let Some(at) = remove_at.get() {
+                        remove = self.entries.get(at).map(|e| e.color);
+                    }
+                    Text::new(tl!("Editing or removing a swatch leaves assigned colors unchanged.")).shade(Shade::Muted).show(ui);
                 }
-                if let Some(at) = edit_at.get() {
-                    edit = self.entries.get(at).cloned();
-                }
-                if let Some(at) = remove_at.get() {
-                    remove = self.entries.get(at).map(|e| e.color);
-                }
-                Text::new(tl!("Editing or removing a swatch leaves assigned colors unchanged.")).shade(Shade::Muted).show(ui);
-            }
-        }));
+            })
+        });
         if let Some(entry) = edit {
             self.edit(Some(entry));
         }

@@ -57,6 +57,8 @@ pub(crate) fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, pa
         .button(PromptChoice::Proceed, tl!("Change Sequence Settings"))
         .button(PromptChoice::Alternate, tl!("Keep Existing Settings"))
         .automation_key("clipMismatch")
+        // Production's message box stood 502 points across, less its margins.
+        .box_width(craft::ui::contract::LeastWidth::Points(446))
         .tag(Held { command: command.to_owned(), params: params.clone(), item, sequence, shown: (clip, settings) })
         .instance(instance);
     let id = super::dialogs::host(ctx).with(|host| host.open(prompt));

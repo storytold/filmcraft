@@ -61,7 +61,11 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     };
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
-        dialog = dialog.title(tl!("Save Project")).message(tlf!("Save changes to “{name}” before closing?", name));
+        // Production's Save Project stood 360 points across, less its margins.
+        dialog = dialog
+            .title(tl!("Save Project"))
+            .message(tlf!("Save changes to “{name}” before closing?", name))
+            .box_width(craft::ui::contract::LeastWidth::Points(344));
     }
     if let Some(reason) = reason {
         dialog = dialog.reason(reason);
