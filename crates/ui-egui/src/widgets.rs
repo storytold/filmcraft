@@ -460,12 +460,35 @@ pub fn letter_toggle_clipped(ui: &mut Ui, rect: Rect, clip: Rect, letter: &str, 
 /// A flat icon toggle inside a rect.
 pub fn icon_toggle(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, t: &Tokens, id: egui::Id, on_color: Option<Color32>) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 2.0, t.hover);
+    paint_icon_toggle(ui.painter(), rect, icon, on, resp.hovered(), t, on_color);
+    resp
+}
+
+/// Paint and hit-test a toggle only where it is visible, keeping the icon at its original size.
+pub(crate) fn icon_toggle_clipped(
+    ui: &mut Ui,
+    (rect, clip): (Rect, Rect),
+    icon: Icon,
+    on: bool,
+    t: &Tokens,
+    id: egui::Id,
+    on_color: Option<Color32>,
+) -> Option<Response> {
+    let visible = rect.intersect(clip).intersect(ui.clip_rect());
+    if !visible.is_positive() {
+        return None;
+    }
+    let resp = ui.interact(visible, id, Sense::click());
+    paint_icon_toggle(&ui.painter().with_clip_rect(visible), rect, icon, on, resp.hovered(), t, on_color);
+    Some(resp)
+}
+
+fn paint_icon_toggle(painter: &egui::Painter, rect: Rect, icon: Icon, on: bool, hovered: bool, t: &Tokens, on_color: Option<Color32>) {
+    if hovered {
+        painter.rect_filled(rect, 2.0, t.hover);
     }
     let col = if on { on_color.unwrap_or(t.icon) } else { t.text_faint };
-    icons::paint(ui.painter(), rect.shrink(rect.width() * 0.16), icon, col);
-    resp
+    icons::paint(painter, rect.shrink(rect.width() * 0.16), icon, col);
 }
 
 /// Search field with a magnifier icon.

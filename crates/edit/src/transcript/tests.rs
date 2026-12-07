@@ -83,7 +83,7 @@ fn words_map_through_the_clip() {
     let mut q = seq();
     // media 3.5 s – 6.5 s at timeline 2 s
     q.audio_tracks[0].items.push(clip(100, 2.0, 3.0, 3.5));
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     assert_eq!(texts(&w), ["Um,", "today", "we", "talk", "about", "rivers."]);
     assert_eq!(w[0].start, s(2.2));
     assert_eq!(w[0].end, s(2.5));
@@ -98,7 +98,7 @@ fn a_cut_word_is_kept_by_its_midpoint_and_clamped() {
     let mut q = seq();
     // cut inside "show." (1.20–1.70, midpoint 1.45): the clip starts at media 1.4
     q.audio_tracks[0].items.push(clip(100, 0.0, 1.0, 1.4));
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     assert_eq!(texts(&w), ["show."]);
     assert_eq!(w[0].start, Tick::ZERO);
     assert_eq!(w[0].end, s(0.3));
@@ -110,7 +110,7 @@ fn speed_scales_word_times() {
     let mut c = clip(100, 0.0, 5.0, 0.0);
     c.speed = 2.0;
     q.audio_tracks[0].items.push(c);
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     assert_eq!(w.len(), 20);
     assert_eq!((w[3].start, w[3].end), (s(0.6), s(0.85)));
 }
@@ -119,15 +119,15 @@ fn speed_scales_word_times() {
 fn duplicate_tracks_read_once_and_disabled_or_reversed_clips_are_silent() {
     let mut q = whole();
     q.audio_tracks[1].items.push(clip(101, 0.0, 10.0, 0.0));
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     assert_eq!(w.len(), 20);
     assert!(w.iter().all(|x| x.track == 0));
     q.audio_tracks[0].items[0].enabled = false;
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     assert_eq!(w.len(), 20);
     assert!(w.iter().all(|x| x.track == 1));
     q.audio_tracks[1].items[0].reverse = true;
-    assert!(sequence_words(&q, &transcripts()).is_empty());
+    assert!(sequence_words(&q, &transcripts(), Some).is_empty());
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn two_clips_of_the_same_media_repeat_words_in_edit_order() {
     // "rivers." twice: media 5.3–5.9 at 0 s and again at 1 s
     q.audio_tracks[0].items.push(clip(100, 0.0, 1.0, 5.2));
     q.audio_tracks[0].items.push(clip(101, 1.0, 1.0, 5.2));
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     assert_eq!(texts(&w), ["rivers.", "rivers."]);
     assert_eq!(w[1].start, s(1.1));
     assert_eq!(w[1].clip, ClipId(101));
@@ -144,7 +144,7 @@ fn two_clips_of_the_same_media_repeat_words_in_edit_order() {
 
 #[test]
 fn search_word_at_and_paragraphs() {
-    let w = sequence_words(&whole(), &transcripts());
+    let w = sequence_words(&whole(), &transcripts(), Some);
     assert_eq!(search(&w, "rivers"), vec![9..10, 17..18]);
     assert_eq!(search(&w, "YOU kn"), vec![18..20]);
     assert_eq!(search(&w, "talk about"), vec![7..9]);
@@ -158,7 +158,7 @@ fn search_word_at_and_paragraphs() {
 
 #[test]
 fn word_ranges_snap_outward() {
-    let w = sequence_words(&whole(), &transcripts());
+    let w = sequence_words(&whole(), &transcripts(), Some);
     // "Welcome to the show." 0.50–1.70 → frames 12..43 (0.48–1.72)
     let r = word_range(&w, 3, 0, R).unwrap();
     assert_eq!((r.start, r.end()), (s(0.48), s(1.72)));
@@ -170,14 +170,14 @@ fn word_ranges_snap_outward() {
 #[test]
 fn extract_text_closes_the_gap() {
     let mut q = whole();
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     let r = word_range(&w, 0, 3, R).unwrap();
     let mut next = 1000;
     let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
     let tracks: Vec<TrackId> = q.all_tracks().map(|t| t.id).collect();
     crate::extract(&mut q, &tracks, r, &mut ctx);
     q.check().unwrap();
-    let w2 = sequence_words(&q, &transcripts());
+    let w2 = sequence_words(&q, &transcripts(), Some);
     assert_eq!(w2.len(), 16);
     assert_eq!(w2[0].text, "Um,");
     assert_eq!(w2[0].start, s(3.70) - r.duration);
@@ -186,7 +186,7 @@ fn extract_text_closes_the_gap() {
 #[test]
 fn pauses_are_found_and_removed_in_one_pass() {
     let mut q = whole();
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     // only the 2 s pause after "show." is ≥ 1 s; 0.1 s is kept on each side
     let p = find_pauses(&w, s(1.0), s(0.1), R);
     assert_eq!(p.len(), 1);
@@ -199,7 +199,7 @@ fn pauses_are_found_and_removed_in_one_pass() {
     let removed = ripple_delete_ranges(&mut q, p2.clone(), &mut ctx);
     q.check().unwrap();
     assert_eq!(removed, p2.iter().map(|r| r.duration).fold(Tick::ZERO, |a, b| a + b));
-    let w2 = sequence_words(&q, &transcripts());
+    let w2 = sequence_words(&q, &transcripts(), Some);
     assert_eq!(texts(&w2), texts(&w));
     // the long pause is now 0.2 s
     assert_eq!(w2[4].start - w2[3].end, s(0.2));
@@ -210,7 +210,7 @@ fn pauses_are_found_and_removed_in_one_pass() {
 #[test]
 fn fillers_are_found_with_phrases_and_removed() {
     let mut q = whole();
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     let defaults: Vec<String> = DEFAULT_FILLERS.iter().map(|x| x.to_string()).collect();
     let hits = find_fillers(&w, &defaults);
     assert_eq!(hits, vec![4..5, 15..16]);
@@ -225,7 +225,7 @@ fn fillers_are_found_with_phrases_and_removed() {
     let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
     ripple_delete_ranges(&mut q, ranges, &mut ctx);
     q.check().unwrap();
-    let w2 = sequence_words(&q, &transcripts());
+    let w2 = sequence_words(&q, &transcripts(), Some);
     assert_eq!(w2.len(), 18);
     assert!(find_fillers(&w2, &defaults).is_empty());
     assert_eq!(q.audio_tracks[0].items.len(), 3);
@@ -254,7 +254,7 @@ fn check_blocks(b: &[CaptionBlock], rules: &CaptionRules) {
 
 #[test]
 fn captions_follow_line_length_speaker_and_pause_rules() {
-    let w = sequence_words(&whole(), &transcripts());
+    let w = sequence_words(&whole(), &transcripts(), Some);
     let rules = CaptionRules::default();
     let b = caption_blocks(&w, &rules, R);
     check_blocks(&b, &rules);
