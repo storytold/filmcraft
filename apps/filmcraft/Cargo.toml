@@ -19,6 +19,9 @@ neural-voices = ["filmcraft-engine/neural-voices"]
 
 [dependencies]
 craft-control-protocol = { workspace = true }
+# Agents in the open window: the agent link and the ArtCraft Launcher's switch (`agents`).
+craft-automation = { workspace = true, features = ["ui", "agents"] }
+craft-nightly = { workspace = true }
 filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
 # The durable no-follow session record (nightly_session.rs).
@@ -52,6 +55,8 @@ pollster = "1"
 glob = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# run_dialog_sheet: the dialog thread blocks on the rfd sheet future (#2018).
+pollster = "1"
 muda = "0.21"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSArray"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace"] }

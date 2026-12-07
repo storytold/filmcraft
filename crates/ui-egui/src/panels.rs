@@ -142,7 +142,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::Program if slip_monitor::active(app) => slip_monitor::show(app, ui, rect),
         PanelKind::Program if !app.session.state.edit_points.is_empty() => trim_monitor::show(app, ui, rect),
         PanelKind::Program => monitor::show(app, ui, rect, monitor::Which::Program),
-        PanelKind::Source => monitor::show(app, ui, rect, monitor::Which::Source),
+        PanelKind::Source => {
+            if script::with_example_monitor(app, |preview| monitor::show(preview, ui, rect, monitor::Which::Source)).is_none() {
+                monitor::show(app, ui, rect, monitor::Which::Source);
+            }
+        }
         PanelKind::Timeline => timeline::show(app, ui, rect),
         PanelKind::Project => project::show(app, ui, rect),
         PanelKind::Tools => tools::show(app, ui, rect),
@@ -471,7 +475,7 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
     }
     if p == PanelKind::Source {
         ui.separator();
-        close |= monitor::source_panel_menu(app, ui);
+        close |= script::with_example_monitor(app, |preview| monitor::source_panel_menu(preview, ui)).unwrap_or_else(|| monitor::source_panel_menu(app, ui));
     }
     if p == PanelKind::LumetriColor {
         ui.separator();

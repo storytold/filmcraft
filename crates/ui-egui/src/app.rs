@@ -19,10 +19,14 @@ mod window;
 impl FilmcraftApp {
     /// Build the app around one shared `FrameServer`, falling back to the default language on an unparsable preference, loading workspaces from the prefs
     /// directory and seeding IME epoch/sequence identity.
-    pub fn new(mut session: Session) -> Self {
+    pub fn new(session: Session) -> Self {
+        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
+        Self::with_frames(session, frames)
+    }
+
+    pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>) -> Self {
         session.shortcuts.register_external(menus::external_commands());
         let recovery = !session.recovery_candidates().is_empty();
-        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
         let workspaces =
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
@@ -30,6 +34,7 @@ impl FilmcraftApp {
         let ime_active_sequence = session.state.active_sequence;
         Self {
             session,
+            script_practice: None,
             ui: UiState { language, ..UiState::default() },
             tokens: Tokens::for_kind(ThemeKind::Dark),
             frames,
@@ -62,6 +67,8 @@ impl FilmcraftApp {
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: Default::default(),
             control_notice: None,
             control_status: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
@@ -79,6 +86,7 @@ impl FilmcraftApp {
             synthetic_pending_step: None,
             synthetic_step_offered: false,
             synthetic_modifiers_offered: false,
+            synthetic_pass: false,
             pasted_image: None,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
@@ -300,6 +308,7 @@ impl FilmcraftApp {
                     let _ = self.apply_dock(craft_behavior::dock::Action::activate(PanelKind::Timeline));
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
+                    panels::script::close_example(self);
                     let cue = matches!(ev, filmcraft_engine::Event::CueSource(_));
                     let focused = self.ui.focused;
                     // a closed Source panel reopens, and another panel's maximize would hide it
@@ -328,6 +337,10 @@ impl FilmcraftApp {
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
+        // while the dialog is open the app is modal (#2018): the raw-input hook dropped the main
+        // window's input, dock-panel windows' accumulated drops go, and `logic_command_inbox`
+        // refuses native-menu commands.
+        self.modal_gate();
         self.logic_theme(ctx);
         let now = self.logic_clock(ctx);
         self.logic_control(ctx);
@@ -335,7 +348,9 @@ impl FilmcraftApp {
         self.logic_session_events();
         self.logic_command_inbox(ctx);
         self.advance_playback(ctx);
-        self.advance_source_playback(ctx);
+        if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
+            self.advance_source_playback(ctx);
+        }
         self.poll_jobs(ctx);
         capture::drain(self, ctx);
         capture::request_hidden_paint(self, ctx);
@@ -375,7 +390,11 @@ impl FilmcraftApp {
         // Only an actual pass counts toward screenshot settlement; hidden logic ticks do not draw.
         self.timeline_still = if self.ui.timeline.animating() { 0 } else { self.timeline_still.saturating_add(1) };
         // This is a real UI pass: the one synthetic step offered to raw_input_hook has been fed to
-        // egui now. A hidden logic tick never reaches this point and keeps it pending.
+        // egui now. A hidden logic tick never reaches this point and keeps it pending. Later passes
+        // of the same frame get no new events, so they keep the first pass's answer.
+        if ctx.current_pass_index() == 0 {
+            self.synthetic_pass = self.control_input_only || (self.synthetic_pending_step.is_some() && self.synthetic_step_offered);
+        }
         self.synthetic_pending_step = None;
         self.synthetic_step_offered = false;
         self.synthetic_modifiers_offered = false;
@@ -386,7 +405,7 @@ impl FilmcraftApp {
             self.auto.begin_frame();
             self.apply_prefs(&ctx);
             self.sync_timeline_view();
-            self.ui.script.sync_project(&self.session.project_instance);
+            self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             panels::metadata::follow_selection(self);
             self.handle_drops(&ctx);
             panels::script::finish_edit_on_click_away(self, &ctx);
@@ -407,6 +426,12 @@ impl FilmcraftApp {
             self.playback.playing = false;
         }
         if !ctx.will_discard() {
+            if self.auto.find_current("script.tabs").is_none() {
+                self.ui.script.leave_practice();
+            }
+            if !self.ui.script.is_practicing() && panels::script::example_monitor(self).is_none() {
+                self.script_practice = None;
+            }
             self.cancel_value_drag(&ctx);
         }
         self.error_window(ui.ctx());
@@ -459,6 +484,18 @@ impl eframe::App for FilmcraftApp {
         // hosted window's input under `--control-input-only`; the main window's is the app's to drop)
         if self.control_input_only {
             drop_native_input(raw_input);
+        }
+        // While a native file dialog is open the app is modal (#2018): the window system's input
+        // is dropped exactly as in `--control-input-only` mode, so drops, clicks and shortcuts
+        // outside the sheet do nothing. Agent-driven synthetic input below and the control channel
+        // keep working, and a close request (not an event) still reaches `intercept_quit`: Quit works.
+        // The Quit prompt that request opens stays clickable, or Quit could not be answered.
+        if self.native_dialog_open() && self.ui.clip_dialog.as_ref().is_none_or(|d| d.command != "app.quit") {
+            drop_native_input(raw_input);
+            // A synthetic step a hidden logic tick offered is carried in the integration's pending raw
+            // input, not in the event queue the app appends to. Dropping it would lose a control click
+            // for good (`synthetic_step_offered` stays set), so offer it again below, after the gate.
+            self.synthetic_step_offered = false;
         }
         if self.control_input_only || !self.synthetic.is_empty() || self.synthetic_pending_step.is_some() {
             // Native modifiers cannot replace those requested by a control gesture. A queued

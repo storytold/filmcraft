@@ -47,7 +47,8 @@ pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
 pub use narration::{Narration, VocalPitch};
 pub use script::{
-    ScriptColor, ScriptDocument, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId,
+    ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
+    ScriptTakeId,
 };
 pub use transcript::{Speaker, Transcript, Word};
 
@@ -67,7 +68,7 @@ mod source;
 mod track;
 mod view;
 
-pub use item::{AudioChannelMap, Bin, BinEntry, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
+pub use item::{AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
 pub use label::Label;
 pub(crate) use sequence::bounded_time_range;
 pub use sequence::{
@@ -79,7 +80,7 @@ pub use source::resolve_auto_points;
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
-pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, SequenceView};
+pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView};
 id_type!(ItemId);
 id_type!(BinId);
 id_type!(TrackId);
@@ -124,6 +125,23 @@ pub struct Project {
     /// instructions for whoever opens it next, frame numbers and the like. Schema v15.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Where media and proxy files were when the project was saved, by media item: the absolute
+    /// path of each one the file stores relative to itself (#5568). Opening tries both, in the
+    /// order Settings ▸ Media ▸ Find media picks, so a project file copied away from its media
+    /// still finds it. Written on save and used up on open, so a loaded project has none. Builds
+    /// that don't know it ignore it, which costs only the fallback.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+}
+
+/// The absolute paths a project file keeps beside a media item's relative ones
+/// ([`Project::saved_media_paths`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMediaPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 impl Default for Project {
@@ -153,6 +171,7 @@ impl Project {
             source_graphics: BTreeMap::new(),
             narrations: BTreeMap::new(),
             notes: String::new(),
+            saved_media_paths: BTreeMap::new(),
         }
     }
 
