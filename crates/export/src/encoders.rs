@@ -68,11 +68,22 @@ impl VideoEncoder for Vp9Encoder {
     }
 }
 
-pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, _s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     if format != Format::Vp9 {
         return None;
     }
-    let cfg = craft_video::vp9::EncoderConfig { width: w, height: h, ..Default::default() };
+    let fps = rate.num as f64 / rate.den.max(1) as f64;
+    let keyframe_interval = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
+    let (target_kbps, quality) = match s.bitrate_mode {
+        BitrateMode::Crf => {
+            let crf = if s.crf.is_finite() { s.crf.clamp(0.0, 51.0) } else { DEFAULT_CRF };
+            let quality = (100.0 - crf * (99.0 / 51.0)).round().clamp(1.0, 100.0) as u8;
+            (None, quality)
+        }
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("CQP is not supported by the software VP9 encoder".into()))),
+        _ => (Some(s.bitrate_kbps.max(100)), s.quality.clamp(1, 100)),
+    };
+    let cfg = craft_video::vp9::EncoderConfig { width: w, height: h, quality, keyframe_interval, target_kbps, frame_rate: fps, ..Default::default() };
     let enc = craft_video::vp9::Vp9Encoder::new(cfg);
     Some(Ok(Box::new(Vp9Encoder { enc, w, h, rate }) as Box<dyn VideoEncoder>))
 }
@@ -669,5 +680,36 @@ mod mjpeg_adapter_tests {
                 assert!(encoder.flush().unwrap().is_empty());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod vp9_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn vp9_factory_rejects_cqp_and_respects_crf_quality() {
+        let cqp = ExportSettings { bitrate_mode: BitrateMode::Cqp, ..Default::default() };
+        assert!(matches!(vp9_factory(Format::Vp9, 64, 64, FrameRate::FPS_24, &cqp), Some(Err(ExportError::Unsupported(_)))));
+
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (i % 64) as u8;
+            let y = (i / 64) as u8;
+            px[0] = x.wrapping_mul(7) ^ y.wrapping_mul(3);
+            px[1] = y.wrapping_mul(11);
+            px[2] = x.wrapping_add(y).wrapping_mul(5);
+            px[3] = 255;
+        }
+        let frame = EncoderFrame { width: 64, height: 64, rgba: &rgba, hdr: None, index: 0 };
+
+        let low_crf = ExportSettings { bitrate_mode: BitrateMode::Crf, crf: 6.0, ..Default::default() };
+        let high_crf = ExportSettings { bitrate_mode: BitrateMode::Crf, crf: 45.0, ..Default::default() };
+        let mut low_enc = vp9_factory(Format::Vp9, 64, 64, FrameRate::FPS_24, &low_crf).unwrap().unwrap();
+        let mut high_enc = vp9_factory(Format::Vp9, 64, 64, FrameRate::FPS_24, &high_crf).unwrap().unwrap();
+
+        let low_size = low_enc.encode(&frame).unwrap().into_iter().map(|p| p.data.len()).sum::<usize>();
+        let high_size = high_enc.encode(&frame).unwrap().into_iter().map(|p| p.data.len()).sum::<usize>();
+        assert!(low_size > high_size, "expected low CRF ({low_size}) > high CRF ({high_size})");
     }
 }

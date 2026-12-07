@@ -451,13 +451,11 @@ impl Exporter {
                         interleaved.extend_from_slice(channel);
                     }
                 } else {
-                    // Stereo: interleave LRLR...
+                    // Stereo: interleave LRLR..., padding shorter channels with silence
                     let max_len = buf.iter().map(|c| c.len()).max().unwrap_or(0);
                     for frame_idx in 0..max_len {
                         for channel in &buf {
-                            if frame_idx < channel.len() {
-                                interleaved.push(channel[frame_idx]);
-                            }
+                            interleaved.push(channel.get(frame_idx).copied().unwrap_or(0.0));
                         }
                     }
                 }
@@ -467,7 +465,8 @@ impl Exporter {
                 let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
                 while self.opus_pcm_leftover.len() >= frame_floats {
                     let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
-                    let pts_ns = (self.opus_sample_pos * 1_000_000_000 / 48_000) as i64;
+                    let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
+                        .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
                     let duration_ns = 20_000_000u64;
                     m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
                     self.opus_pcm_leftover.drain(..frame_floats);
@@ -712,7 +711,8 @@ impl Exporter {
                         self.opus_pcm_leftover.resize(frame_floats, 0.0);
                         let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
                         let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
-                        let pts_ns = (self.opus_sample_pos * 1_000_000_000 / 48_000) as i64;
+                        let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
+                            .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
                         m.write_frame(1, pts_ns, true, &encoded, Some(20_000_000)).map_err(|e| ExportError::Io(e.to_string()))?;
                         self.opus_pcm_leftover.clear();
                         self.opus_sample_pos += 960;

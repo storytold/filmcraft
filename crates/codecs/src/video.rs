@@ -332,18 +332,16 @@ impl VideoDecoder for H264Decoder {
         h264_disposable(sample, self.length_size)
     }
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
-        if self.length_size == 0 {
-            // Annex B samples carry their parameter sets: an IDR access unit is a starting point, and
-            // so is a non-IDR one with a recovery point SEI of recovery_frame_cnt 0 (open GOP), the
-            // same rule as the transport stream splitter's `key`.
-            return Some(filmcraft_bitstream::annexb_nals(sample).iter().any(|n| match n.first().map(|h| h & 0x1f) {
+        // Annex B samples carry their parameter sets: an IDR access unit is a starting point, and
+        // so is a non-IDR one with a recovery point SEI of recovery_frame_cnt 0 (open GOP), the
+        // same rule as the transport stream splitter's `key`.
+        (self.length_size == 0).then(|| {
+            filmcraft_bitstream::annexb_nals(sample).iter().any(|n| match n.first().map(|h| h & 0x1f) {
                 Some(5) => true,
                 Some(6) => craft_media::mpegts::sei_has_recovery_point(n),
                 _ => false,
-            }));
-        }
-        // Length-prefixed (avcC): an IDR slice (NAL type 5) is a random-access point.
-        Some(nal_headers(sample, self.length_size).any(|(h, _)| h & 0x1f == 5))
+            })
+        })
     }
 }
 
@@ -452,13 +450,10 @@ impl VideoDecoder for HevcDecoder {
         self.dec.set_draft(on);
     }
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
-        if self.length_size == 0 {
-            // Annex B samples carry their parameter sets: an IDR / CRA / BLA access unit is a
-            // starting point.
-            return Some(filmcraft_bitstream::annexb_nals(sample).iter().any(|n| n.first().is_some_and(|h| (16..=21).contains(&((h >> 1) & 0x3F)))));
-        }
-        // Length-prefixed (hvcC): BLA / IDR / CRA (NAL types 16-21) are random-access points.
-        Some(nal_headers(sample, self.length_size).any(|(h0, _)| (16..=21).contains(&((h0 >> 1) & 0x3f))))
+        // Annex B samples carry their parameter sets: an IDR / CRA / BLA access unit is a
+        // starting point.
+        (self.length_size == 0)
+            .then(|| filmcraft_bitstream::annexb_nals(sample).iter().any(|n| n.first().is_some_and(|h| (16..=21).contains(&((h >> 1) & 0x3F)))))
     }
 }
 
