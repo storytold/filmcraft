@@ -272,9 +272,9 @@ impl FrameStreamInfo {
             // provisional sequence header in `av1C` whose coding tool flags (CDEF, restoration,
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
             FrameCodec::Av1 => obus(sample).into_iter().any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
-            FrameCodec::Vp9 => {
-                self.picture_params(sample).is_some_and(|p| p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling)
-            }
+            FrameCodec::Vp9 => self.picture_params(sample).is_some_and(|p| {
+                p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling || p.color != self.color.unwrap_or(ColorInfo::REC709)
+            }),
         }
     }
 }

@@ -288,3 +288,18 @@ above hold:
   (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, a colour other than BT.709 SDR or
   BT.2020 PQ / HLG) is declined before a session opens, and on a machine with both, H.264 and
   H.265 go to NVENC.
+
+## Addendum (2026-12-07): VideoToolbox VP9 / AV1 decoding
+
+`videotoolbox` also decodes VP9 and AV1 from `vpcC` / `av1C` sample entries. Two points of the
+decision above need saying for these frame codecs:
+
+- **The session is made from the first sample when the entry may be provisional.** A WebM may
+  omit `CodecPrivate`, leaving Profile 0 / 8-bit / BT.709 defaults in the sample entry for a
+  Profile 2 / 10-bit / BT.2020 stream. For VP9 the session is therefore created on the first
+  sample, whose key frame header is authoritative (profile, size, bit depth, chroma format, colour
+  and full range), and the `vpcC` handed to CoreMedia is the container's record with that picture
+  format and range filled in. NAL and AV1 streams keep the eager session from `avcC` / `hvcC` / `av1C`.
+- **Shown pictures of both codecs come out in presentation order**, so the reorder buffer adds no
+  depth of its own beyond VideoToolbox's: it only holds a picture back while an earlier access
+  unit is still in flight. H.264 / HEVC keep the reorder depth their SPS declares.

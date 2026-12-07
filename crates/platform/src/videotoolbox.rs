@@ -641,8 +641,8 @@ impl VtDecoder {
         out
     }
 
-    /// Reorder depth for the stream: H.264 / HEVC from the SPS, VP9 / AV1 from the config (zero
-    /// means no extra reordering beyond what VideoToolbox does internally).
+    /// Reorder depth for the stream: H.264 / HEVC from the SPS; VP9 / AV1 need no extra
+    /// reordering (shown pictures come out in presentation order), only the in-flight check.
     fn reorder_depth(&self) -> usize {
         match &self.info {
             StreamInfo::Nal(info) => info.reorder,
