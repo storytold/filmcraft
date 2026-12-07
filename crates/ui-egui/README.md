@@ -108,6 +108,21 @@ clip outline. `timeline.transitionDropPreview` exposes the span and alignment to
 hover without project edits, the committed span and undo. Set `FILMCRAFT_UI_SNAPSHOT_DIR` to
 render screenshots with wgpu.
 
+## Effect drops onto a selection
+
+Dragging an effect, effect preset or Lumetri preset onto a selected Timeline clip applies it to
+all selected clips in one undo step and preserves the selection. The hover outlines show only
+the compatible recipients (`timeline.effectDropPreview.<clip id>`): video effects and Lumetri
+presets outline video clips, audio effects outline audio clips and linked audio recipients
+(deduplicated when audio clips are already selected), and effect presets outline clips matching
+the preset's video/audio tracks. Outlines are clipped to the Timeline content and to each
+clip's own visible track pane, including after vertical scrolling, and fully hidden outlines
+are omitted. Dropping onto an unselected clip targets and selects only that clip. Transitions
+continue to target one edit point. `effect_drop_ui` covers real pointer drags, mixed video and
+audio selections, group/single targets, linked audio recipients, vertical and horizontal
+clipping, hover feedback, selection and undo/redo; `FILMCRAFT_UI_SNAPSHOT_DIR` enables rendered
+snapshots.
+
 ## Localisation
 
 Edit > Language offers English, Japanese, Spanish, Brazilian Portuguese, Ukrainian, Simplified
