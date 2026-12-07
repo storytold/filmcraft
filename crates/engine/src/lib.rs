@@ -718,6 +718,9 @@ impl Session {
                 Ok(filmcraft_export::Step::Progress) => {}
                 Ok(filmcraft_export::Step::Pending) => return true,
                 Ok(filmcraft_export::Step::Done(r)) => {
+                    if let Some(offline) = self.export_offline.get(&j.job) {
+                        *offline.lock().unwrap_or_else(|e| e.into_inner()) = j.provider.offline_used();
+                    }
                     *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
                     self.stepped.remove(0);
                 }
@@ -1391,8 +1394,7 @@ impl Session {
         self.render_program_with(scale, t, &self.media.provider(self.project.clone(), self.services.clone()))
     }
 
-    /// [`Session::try_render_program_at`], also naming the offline items the frame drew the slate
-    /// for (#1054).
+    /// [`Session::try_render_program_at`], also naming the items whose picture was unavailable.
     pub fn try_render_program_with_offline_at(&self, scale: f32, t: Tick) -> Result<(filmcraft_render::Image, Vec<media_pool::OfflineMedia>)> {
         let provider = self.media.provider(self.project.clone(), self.services.clone()).recording();
         let img = self.render_program_with(scale, t, &provider)?;
