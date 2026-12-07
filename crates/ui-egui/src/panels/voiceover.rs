@@ -41,6 +41,11 @@ fn draft_id() -> egui::Id {
     egui::Id::unique("voiceover-settings-draft")
 }
 
+/// Whether the Voice-Over Record Settings dialog is open.
+pub(crate) fn settings_open(ctx: &egui::Context) -> bool {
+    ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())).flatten().is_some()
+}
+
 /// The microphone button of an audio track header. Returns the requested action.
 pub fn header_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: TrackId, r: Rect, visible: Rect, label: &str, t: &Tokens) -> Option<Action> {
     let recording_here = app.session.voiceover.rec.as_ref().is_some_and(|x| x.track == track);

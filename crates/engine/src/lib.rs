@@ -71,7 +71,7 @@ pub mod voiceover;
 use std::sync::Arc;
 
 use filmcraft_edit::EditCtx;
-use filmcraft_project::{ClipId, ItemId, Project, Sequence, TrackId, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Project, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1359,6 +1359,14 @@ impl Session {
             video_dest: seq.and_then(|s| s.video_tracks.first().map(|t| t.id)),
             audio_dest: seq.and_then(|s| s.audio_tracks.first().map(|t| t.id)),
         }
+    }
+
+    /// The clip under the playhead on a targeted track, from top video track down, then audio.
+    pub fn targeted_clip_at_playhead(&self) -> Option<(&Track, &TrackItem)> {
+        let seq = self.active_sequence()?;
+        let t = self.playhead();
+        let targeted = self.targeting().targeted;
+        seq.video_tracks.iter().rev().chain(&seq.audio_tracks).filter(|tr| targeted.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|clip| (tr, clip)))
     }
 
     /// The media source for an item (creating it on first use).

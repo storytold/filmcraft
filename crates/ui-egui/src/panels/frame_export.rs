@@ -67,6 +67,11 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     Ok(json!({"dialog":"exportFrame"}))
 }
 
+/// Whether the dialog is open.
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())).flatten().is_some()
+}
+
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) else { return };
     let mut close = false;

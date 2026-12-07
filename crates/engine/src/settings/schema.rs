@@ -572,6 +572,10 @@ pub(super) static CATEGORIES: &[Category] = &[
                 ],
             ),
             b("timeline.focusTimelineOnEdit", "Set focus on the Timeline when performing Insert/Overwrite edits", false),
+            b("timeline.rippleDeleteClipUnderPlayhead", "Ripple Delete Clip Under Playhead", true),
+            Row::Note(
+                "Shift+Delete ripple deletes the clip under the playhead on the targeted tracks when nothing is selected. On Windows the key repeat cannot be told apart from new presses, so holding Shift+Delete deletes one more clip per repeat: press it once.",
+            ),
             b("timeline.snapPlayhead", "Snap playhead in Timeline when Snap is enabled", true),
             b("timeline.returnToBeginning", "At playback end, return to beginning when restarting playback", true),
             b("timeline.outOfSyncUnlinked", "Display out of sync indicators for unlinked clips", false),

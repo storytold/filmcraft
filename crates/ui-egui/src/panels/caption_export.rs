@@ -33,6 +33,11 @@ fn draft_id() -> egui::Id {
     egui::Id::unique("caption-export-draft")
 }
 
+/// Whether the dialog is open.
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())).flatten().is_some()
+}
+
 /// Open the dialog with `captions.export`'s parameters (no `path`). A `format` among them is
 /// selected; otherwise the format chosen last, or SRT.
 pub fn open(app: &FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
