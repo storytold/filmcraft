@@ -235,3 +235,134 @@ fn a_transcript_made_from_proxy_audio_is_not_cached() {
     assert_eq!(entries(&cache).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A file that went missing while the project used it plays the offline slate's silence until the
+/// item is refreshed, even once the file is back. A transcript of that silence is kept in the
+/// project, never stored under the file's identity for other projects to reuse.
+#[test]
+fn a_transcript_of_the_offline_slate_is_not_cached_when_the_file_returns() {
+    let dir = tmp_dir("transcript-cache-slate");
+    let cache = dir.join("cache");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let away = dir.join("Take.wav.away");
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &file);
+    std::fs::rename(&file, &away).unwrap();
+    // As when the project is opened while the file is missing: the pool opens it afresh.
+    s.media.remove(item);
+    assert!(s.source(item).is_some());
+    assert!(s.media.offline_status(item).is_some(), "the pool opened the slate");
+    std::fs::rename(&away, &file).unwrap();
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])));
+    assert!(s.project.transcripts.contains_key(&item), "the project keeps its transcript");
+    assert!(entries(&cache).is_empty(), "the slate's silence was cached under the file's identity");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The item's file as decoded, except that each audio read reports itself deferred, as a web read
+/// of bytes the host is still fetching does.
+struct Deferred(filmcraft_media::SharedSource);
+
+impl filmcraft_media::MediaSource for Deferred {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        filmcraft_media::pending::mark();
+        self.0.audio(start, frames, sample_rate)
+    }
+}
+
+/// Audio read while the host was still fetching the file is not stored, and the deferral stays
+/// flagged for the caller that retries; the same file read in full is stored.
+#[test]
+fn a_transcript_of_a_deferred_read_is_not_cached() {
+    let dir = tmp_dir("transcript-cache-deferred");
+    let cache = dir.join("cache");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &file);
+    let src = s.source(item).unwrap();
+    s.media.insert_keyed(item, String::new(), Arc::new(Deferred(src)));
+    generate(&mut s, item, json!({}));
+    assert!(filmcraft_media::pending::take(), "the deferral is still flagged for the caller");
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert!(entries(&cache).is_empty(), "a deferred read's transcript was cached");
+    s.media.remove(item);
+    generate(&mut s, item, json!({}));
+    assert_eq!(entries(&cache).len(), 1, "the file read in full is cached");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A recording that is silent throughout is the file's own audio, not a placeholder.
+#[test]
+fn a_silent_recording_is_cached() {
+    let dir = tmp_dir("transcript-cache-silent");
+    let cache = dir.join("cache");
+    let file = dir.join("Room tone.wav");
+    std::fs::write(&file, crate::voiceover::write_wav_f32(&[0.0; 96_000], 48_000)).unwrap();
+    let (mut s, _) = project(&cache, "whisper-base");
+    let item = import(&mut s, &file.to_string_lossy());
+    generate(&mut s, item, json!({}));
+    assert_eq!(entries(&cache).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A recogniser whose transcript is too large to read back from the cache.
+struct Oversized;
+
+impl Transcriber for Oversized {
+    fn id(&self) -> String {
+        "whisper-base".into()
+    }
+    fn transcribe(&self, _: &[f32], _: &Options, _: ProgressFn) -> Result<Transcript, SpeechError> {
+        let text = "a".repeat(crate::transcript_cache::MAX_ENTRY_BYTES as usize + 1);
+        let sec = Tick::from_seconds_f64;
+        Ok(Transcript { language: "en".into(), source: self.id(), words: vec![Word::new(text, sec(0.2), sec(0.5))], ..Default::default() })
+    }
+}
+
+/// An entry too large for the cache's reader is refused before anything is written, so the entry
+/// already stored under that name stays readable.
+#[test]
+fn storing_an_entry_too_large_to_read_back_keeps_the_stored_one() {
+    use crate::transcript_cache::{Key, MAX_ENTRY_BYTES, load, store};
+    let dir = tmp_dir("transcript-cache-store-cap");
+    let key = Key {
+        identity: filmcraft_project::MediaIdentity { size: 96_044, fingerprint: 7 },
+        duration: Tick::from_seconds_f64(2.0).0,
+        model: "whisper-base".into(),
+        language: None,
+        diarize: false,
+        max_speakers: 0,
+    };
+    let sec = Tick::from_seconds_f64;
+    let small = Transcript { language: "en".into(), source: "whisper-base".into(), words: vec![Word::new("Hello", sec(0.2), sec(0.5))], ..Default::default() };
+    store(&dir, &key, &small).unwrap();
+    let mut large = small.clone();
+    large.words[0].text = "a".repeat(MAX_ENTRY_BYTES as usize + 1);
+    assert!(store(&dir, &key, &large).is_err());
+    assert_eq!(load(&dir, &key), Some(small));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When the cache refuses a transcript as too large, `transcript.generate` still succeeds and the
+/// project keeps the transcript.
+#[test]
+fn a_transcript_too_large_for_the_cache_is_kept_in_the_project() {
+    let dir = tmp_dir("transcript-cache-oversized");
+    let cache = dir.join("cache");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, _) = project(&cache, "whisper-base");
+    s.transcriber = Some(Arc::new(Oversized));
+    let item = import(&mut s, &file);
+    generate(&mut s, item, json!({}));
+    let kept = s.project.transcripts.get(&item).expect("the project keeps its transcript");
+    assert!(kept.words[0].text.len() as u64 > crate::transcript_cache::MAX_ENTRY_BYTES);
+    assert!(entries(&cache).is_empty(), "an entry the reader refuses was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -115,11 +115,18 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
 }
 
 /// Mono 16 kHz audio of a media item (None: no audio).
-fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
-    let dur = match &s.project.item(item)?.kind {
-        ItemKind::Media(m) => m.duration(),
-        _ => return None,
-    };
+/// An item's audio for the recogniser, and whether it was decoded from the file itself.
+struct ItemAudio {
+    samples: Vec<f32>,
+    /// Not a stand-in: neither the offline slate's silence (the file was missing, unreadable or
+    /// made offline when the pool opened it, and the pool keeps that source until the item is
+    /// refreshed) nor a read the host deferred while it was still fetching the file's bytes (the
+    /// web build). Decided from where the audio came from, never from the samples, so a recording
+    /// that is silent is still the file's own audio.
+    from_file: bool,
+}
+
+fn decode_audio(s: &Session, item: ItemId, dur: Tick) -> Option<Vec<f32>> {
     let src = s.source(item)?;
     if !src.info().has_audio() {
         return None;
@@ -128,6 +135,22 @@ fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
     let len = dur.to_units_floor(sr as i64).max(0) as usize;
     let buf = src.audio(0, len, sr).ok()?;
     Some(filmcraft_speech::downmix(&buf.channels))
+}
+
+fn item_audio(s: &Session, item: ItemId) -> Option<ItemAudio> {
+    let dur = match &s.project.item(item)?.kind {
+        ItemKind::Media(m) => m.duration(),
+        _ => return None,
+    };
+    // A deferral flagged before this read is not this read's; keep it for whoever set it.
+    let earlier = filmcraft_media::pending::take();
+    let audio = decode_audio(s, item, dur);
+    let deferred = filmcraft_media::pending::take();
+    if earlier || deferred {
+        filmcraft_media::pending::mark();
+    }
+    let samples = audio?;
+    Some(ItemAudio { samples, from_file: !deferred && s.media.offline_status(item).is_none() })
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -237,19 +260,27 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             done.push((item, tr));
             continue;
         }
-        let Some(audio) = item_audio(s, item) else {
+        // The recogniser is loaded before the audio is decoded, so a model that fails to load
+        // fails before a long recording is read.
+        if !s.source(item).is_some_and(|src| src.info().has_audio()) {
             skipped.push(item.0);
             continue;
-        };
+        }
         let rec = match &t {
             Some(t) => t.clone(),
             None => t.insert(transcriber(s, &model)?).clone(),
         };
-        let mut tr = rec.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
+        let Some(audio) = item_audio(s, item) else {
+            skipped.push(item.0);
+            continue;
+        };
+        let mut tr = rec.transcribe(&audio.samples, &opts, &mut |_, _| true).map_err(speech_err)?;
         tr.normalize();
-        // Stored only if the file still is what the key says after decoding (a cheap guard: the
-        // fingerprint covers the size and both ends, not every byte).
+        // Stored only if the audio came from the file itself, and the file still is what the key
+        // says after decoding (a cheap guard: the fingerprint covers the size and both ends, not
+        // every byte).
         if let (Some(dir), Some(key)) = (&cache, &key)
+            && audio.from_file
             && may_store(s, item)
             && current_identity(s, item) == Some(key.identity)
             && let Err(e) = crate::transcript_cache::store(dir, key, &tr)

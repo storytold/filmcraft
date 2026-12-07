@@ -11,9 +11,12 @@
 //!   recognition options (requested language or auto-detect, speaker labelling and its speaker
 //!   limit). The whole key is stored in the entry and compared on read, so a different model,
 //!   language or option never reuses an entry, even if two keys share a file name.
-//! - **Safety.** Entries are written to a temporary file and renamed into place. A read stops at
-//!   [`MAX_ENTRY_BYTES`]; an entry that is too large, cannot be parsed, has another version or key,
-//!   lacks a transcript field, or is not a normalized, well-formed transcript ([`Transcript::normalize`],
+//! - **What is stored.** Only a transcript of the file's own audio: not one made from a proxy, from
+//!   the offline slate's silence, or from a read the host deferred while still fetching the file.
+//! - **Safety.** Entries are written to a temporary file and renamed into place. An entry over
+//!   [`MAX_ENTRY_BYTES`] is not written (the project keeps its transcript), and a read stops
+//!   there; an entry that is too large, cannot be parsed, has another version or key, lacks a
+//!   transcript field, or is not a normalized, well-formed transcript ([`Transcript::normalize`],
 //!   [`Transcript::check`]) is a miss and is written again after transcribing.
 //! - **Cleaning.** The folder is part of the media cache, so Media Cache ▸ Delete… and the
 //!   automatic deletion policy remove its entries like any other cache file.
@@ -127,16 +130,21 @@ pub fn load(cache: &Path, key: &Key) -> Option<Transcript> {
 }
 
 /// Store `t` for `key`, replacing any entry of the same name. Nothing is left behind on failure.
+/// An entry larger than [`MAX_ENTRY_BYTES`], which [`load`] would never read back, is refused
+/// before anything is written, so an existing entry of that name stays as it was.
 pub fn store(cache: &Path, key: &Key, t: &Transcript) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = file_name(key).ok_or_else(|| std::io::Error::other("the cache key cannot be encoded"))?;
+    let entry = Entry { version: VERSION, key, transcript: t };
+    let bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(std::io::Error::other(format!("the entry is {} bytes, over the {MAX_ENTRY_BYTES}-byte limit", bytes.len())));
+    }
     let dir = dir(cache);
     std::fs::create_dir_all(&dir)?;
     if !real_dir(&dir) {
         return Err(std::io::Error::other(format!("{} is not a folder", dir.display())));
     }
-    let name = file_name(key).ok_or_else(|| std::io::Error::other("the cache key cannot be encoded"))?;
-    let entry = Entry { version: VERSION, key, transcript: t };
-    let bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(&bytes)).and_then(|()| std::fs::rename(&tmp, dir.join(&name)));
     if written.is_err() {

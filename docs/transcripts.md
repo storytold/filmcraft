@@ -32,12 +32,17 @@ the control channel and MCP agents can do the same.
   record is updated when the file is imported or linked, and when a file that changes while the
   project is open is refreshed (Settings ▸ Media ▸ Automatically refresh growing files, or
   `media.refreshChanged`). A file that changed while the project was closed is therefore not
-  cached until it is refreshed or relinked, and items from projects older than identity records
-  are not cached. A transcript is not stored when proxies are on and the item has a proxy
-  attached, since the proxy's audio may differ from the original. A damaged, unreadable,
-  incomplete or oversized entry is a miss; it is replaced when the new transcript may be stored
-  and the write succeeds. The folder is part of the media cache, so Media Cache ▸ Delete… and the automatic deletion policy
-  remove its entries. **In the project** keeps transcripts in the `.fcproj` only: nothing is read
+  cached until it is relinked (a refresh alone does not update the record, since it only notices
+  changes made while the project is open), and items from projects older than identity records
+  are not cached. Only a transcript of the file's own audio is stored: not one made when proxies
+  are on and the item has a proxy attached (the proxy's audio may differ from the original), nor
+  one of the offline slate's silence (the file was missing or unreadable when the project opened
+  it, even if it is back now), nor one read while the browser was still loading the file. A
+  recording that is silent is still stored. A damaged, unreadable, incomplete or oversized entry
+  is a miss; it is replaced when the new transcript may be stored and the write succeeds. A
+  transcript too large to read back is not written, and the project keeps it. The folder is part
+  of the media cache, so Media Cache ▸ Delete… and the automatic deletion policy remove its
+  entries. **In the project** keeps transcripts in the `.fcproj` only: nothing is read
   from or written to the cache. Transcripts brought with `transcript.set` and later edits (renamed
   speakers) are not cached; the cache holds the recogniser's results.
 
