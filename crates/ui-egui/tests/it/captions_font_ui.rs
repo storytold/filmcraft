@@ -166,6 +166,10 @@ fn caption_style_drags_commit_once_on_release() {
         let undo = |d: &mut Driver| d.app().session.history.undo.len();
         let [x, y, w, h] = d.expect_rect(id);
         let at = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        // The last field's drag left it with the keyboard focus, and Escape first takes that focus away: press it
+        // once here, as a user would see the focus ring go, so the Escape below is the drag's.
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
         let (before, steps) = (value(&mut d), undo(&mut d));
         // a drag that comes back to where it started changes nothing
         pointer_drag_path(&mut d, at, &[20.0, 45.0, 20.0, 0.0], 2, false);
