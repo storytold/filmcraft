@@ -239,6 +239,17 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// Edit ▸ Copy, Cut and Paste while Effect Controls has focus act on its effects. A Copy or Cut there also marks the
+/// media on the OS clipboard as stale and puts the effects' names there, as a clip copy does.
+fn route_effect_controls(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let r = crate::panels::effect_controls::route(app, id, params)?;
+    if r.is_ok() && matches!(id, "edit.copy" | "edit.cut") {
+        remember_stale_clipboard_media(app);
+        put_clip_names_on_system_clipboard(app, ctx);
+    }
+    Some(r)
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
@@ -450,11 +461,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if let Some(r) = crate::panels::keyboard::route(app, ctx, id, &params) {
         return r;
     }
-    if let Some(r) = crate::panels::effect_controls::route(app, id, &params) {
-        if r.is_ok() && matches!(id, "edit.copy" | "edit.cut") {
-            remember_stale_clipboard_media(app);
-            put_clip_names_on_system_clipboard(app, ctx);
-        }
+    if let Some(r) = route_effect_controls(app, ctx, id, &params) {
         return r;
     }
     if !targets_source(app, &params)
