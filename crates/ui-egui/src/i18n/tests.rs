@@ -567,17 +567,24 @@ fn locales(tags: &[&str]) -> Language {
     Language::from_locales(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>())
 }
 
-/// Hindi locales (`hi`, `hi-IN`, POSIX `hi_IN.UTF-8`) select Hindi. A longer primary tag does not.
+/// Hindi has no catalog yet, so System Language skips it and uses the next preference that has one.
+/// A lone Hindi tag falls through to English. An explicit `hi` preference still parses.
 #[test]
-fn system_language_picks_hindi() {
+fn system_language_skips_hindi_for_a_later_translated_preference() {
     let l = locales;
+    assert_eq!(l(&["hi-IN", "fr-FR"]), Language::Fr);
+    assert_eq!(l(&["hi-IN", "de-DE"]), Language::De);
+    assert_eq!(l(&["HI", "es"]), Language::Es);
+    assert_eq!(l(&["hi_IN.UTF-8", "ja-JP"]), Language::Ja);
     for tag in ["hi", "HI", "hi-IN", "hi_IN.UTF-8", "hi-Latn"] {
-        assert_eq!(l(&[tag]), Language::Hi, "{tag}");
+        assert_eq!(l(&[tag]), Language::En, "{tag}");
     }
     assert_eq!(l(&["en-IN", "hi-IN"]), Language::En);
+    assert_eq!(l(&["hi-IN", "en-US", "fr-FR"]), Language::En);
     for none in [&["hin"][..], &["h"], &["-hi"]] {
         assert_eq!(l(none), Language::En, "{none:?}");
     }
+    assert_eq!(Language::parse("hi"), Some(Language::Hi));
 }
 
 /// Hindi switches and persists when a Devanagari face is installed, and is refused without one.
