@@ -14,7 +14,7 @@ jobs:
       timeout-minutes: 80
       command: |
         set -euo pipefail
-        git cat-file -p HEAD | grep -Fx "parent fb4668b10ae90a84bfefd5848c902fd991906d67"
+        git cat-file -p HEAD | grep -Fx "parent bb03566dd57cff174ad061bd35f86932edfe2369"
         export CARGO_TERM_COLOR=never
         transfer_status=0
         hardware_status=0

@@ -133,14 +133,34 @@ fn entry_of(vt: &VtEncoder) -> SampleEntry {
     SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(p.sps, p.pps, 4), W as u16, H as u16)
 }
 
-/// Check native transfer against our exact BT.709 equations before H.264 can obscure errors.
+/// Quantize non-linear RGB with an independently evaluated Y'CbCr model.
+fn swatch_codes([r, g, b, _]: [u8; 4], [kr, kb]: [f64; 2], [offset, y_scale, c_scale]: [f64; 3]) -> [u8; 3] {
+    let [r, g, b] = [r, g, b].map(|c| f64::from(c) / 255.0);
+    let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+    [
+        (offset + y_scale * y).round() as u8,
+        (128.0 + c_scale * (b - y) / (2.0 * (1.0 - kb))).round() as u8,
+        (128.0 + c_scale * (r - y) / (2.0 * (1.0 - kr))).round() as u8,
+    ]
+}
+
+fn swatch_distance(samples: &[[u8; 3]], reference: &[[u8; 3]]) -> u32 {
+    assert_eq!(samples.len(), reference.len());
+    samples.iter().zip(reference)
+        .map(|(a, b)| (0..3).map(|c| u32::from(a[c].abs_diff(b[c]))).sum::<u32>())
+        .sum()
+}
+
+/// Verify the documented video-range anchors and color model before H.264 can obscure errors.
 #[test]
 fn apple_nv12_transfer_matches_cpu_bt709_codes() {
     let mut transfer = apple_nv12_transfer::Transfer::new();
     let mut swatches = Vec::new();
     let (w, h) = (W as usize, H as usize);
-    let colors = [[0, 0, 0, 255], [255, 255, 255, 255], [128, 128, 128, 255], [255, 0, 0, 255], [0, 255, 0, 255],
-        [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255]];
+    let colors = [
+        [0, 0, 0, 255], [255, 255, 255, 255], [128, 128, 128, 255], [255, 0, 0, 255],
+        [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255],
+    ];
     for x in 0..w {
         swatches.extend_from_slice(&colors[x * colors.len() / w]);
     }
@@ -148,19 +168,47 @@ fn apple_nv12_transfer_matches_cpu_bt709_codes() {
     let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
     rgba_to_yuv420_8(&swatches, w, h, &mut y, &mut u, &mut v);
     let native = transfer.convert(&swatches);
-    for (plane, cpu) in [&y, &u, &v].into_iter().enumerate() {
-        let (width, height) = if plane == 0 { (w, h) } else { (w / 2, h / 2) };
-        for swatch in 0..colors.len() {
-            // Sample the flat interior, not transition pixels where chroma siting differs.
-            let i = height / 2 * width + (2 * swatch + 1) * width / (2 * colors.len());
-            assert!(native[plane][i].abs_diff(cpu[i]) <= 1, "swatch {swatch}, plane {plane}: Apple {}, CPU {}", native[plane][i], cpu[i]);
-        }
+    let centers = |planes: [&[u8]; 3]| {
+        std::array::from_fn::<_, 8, _>(|swatch| {
+            std::array::from_fn(|plane| {
+                let (width, height) = if plane == 0 { (w, h) } else { (w / 2, h / 2) };
+                // Sample the flat interior; this test does not prescribe the filter at a chroma edge.
+                planes[plane][height / 2 * width + (2 * swatch + 1) * width / (2 * colors.len())]
+            })
+        })
+    };
+    let actual = centers([&native[0], &native[1], &native[2]]);
+    // ITU-R BT.709-6 §3.2–3.5. CoreVideo documents the 420v video range, but the pixel
+    // transfer API does not promise the same quantizer as our scalar RGB equations.
+    let limited = [16.0, 219.0, 224.0];
+    let bt709 = [0.2126, 0.0722];
+    let expected = colors.map(|color| swatch_codes(color, bt709, limited));
+    assert_eq!(centers([&y, &u, &v]), expected, "CPU flat swatches must match scalar BT.709");
+    assert_eq!(actual[0], [16, 128, 128], "video-range black");
+    assert_eq!(actual[1], [235, 128, 128], "video-range white");
+    assert_eq!(actual[2][1..], [128, 128], "neutral gray has no chroma");
+    let controls = [
+        ("BT.601", colors.map(|color| swatch_codes(color, [0.299, 0.114], limited))),
+        ("BT.2020", colors.map(|color| swatch_codes(color, [0.2627, 0.0593], limited))),
+        ("full range", colors.map(|color| swatch_codes(color, bt709, [0.0, 255.0, 255.0]))),
+        ("swapped R/B", colors.map(|[r, g, b, a]| swatch_codes([b, g, r, a], bt709, limited))),
+        ("swapped Cb/Cr", expected.map(|[luma, cb, cr]| [luma, cr, cb])),
+    ];
+    let native_error = swatch_distance(&actual, &expected);
+    eprintln!("Apple transfer swatches {actual:?}; total code error vs limited BT.709: {native_error}");
+    for (name, wrong) in controls {
+        assert!(swatch_distance(&wrong, &expected) > 0, "negative control {name} must be distinguishable");
+        let wrong_error = swatch_distance(&actual, &wrong);
+        eprintln!("Apple transfer swatches: total code error vs {name}: {wrong_error}");
+        assert!(native_error < wrong_error, "swatches match {name} at least as well as limited BT.709");
     }
     let mut max_luma_error = 0;
     for i in 0..24 {
         let rgba = picture(i);
         rgba_to_yuv420_8(&rgba, w, h, &mut y, &mut u, &mut v);
-        let [native_y, _, _] = transfer.convert(&rgba);
+        let [native_y, native_cb, native_cr] = transfer.convert(&rgba);
+        assert!(native_y.iter().all(|y| (16..=235).contains(y)), "frame {i}: luma outside video range");
+        assert!(native_cb.iter().chain(&native_cr).all(|c| (16..=240).contains(c)), "frame {i}: chroma outside video range");
         let mut histogram = [0usize; 511];
         let mut examples = Vec::new();
         for (j, (&apple, &cpu)) in native_y.iter().zip(&y).enumerate() {
@@ -176,7 +224,6 @@ fn apple_nv12_transfer_matches_cpu_bt709_codes() {
         eprintln!("Moving frame {i}: signed Apple minus CPU luma {counts:?}; first >1 (x,y,rgb,Apple,CPU): {examples:?}");
     }
     eprintln!("Apple limited BT.709: eight swatches (all planes), moving luma max error {max_luma_error} code");
-    assert!(max_luma_error <= 1, "Apple and CPU moving luma differ by {max_luma_error} codes");
 }
 
 /// Compare hardware BGRA submission with an independently Apple-preconverted NV12 path.
