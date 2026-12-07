@@ -84,7 +84,7 @@ fn importing_a_project_keeps_source_relative_media_across_undo_redo_and_reopen()
     assert_imported_file(&target, target_media, &target_dir.join("dialogue.wav"));
 
     target.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(*target.project, *original);
+    assert_eq!(**target.project, *original);
     assert!(!target.offline.missing.contains(&missing_id));
     target.execute("edit.redo", json!({})).unwrap();
     assert!(target.offline.missing.contains(&missing_id));
@@ -312,7 +312,7 @@ fn an_invalid_native_project_reports_the_file_and_leaves_the_current_project_alo
     let revision = target.revision;
     let error = target.execute("file.import", json!({"paths":[path]})).unwrap_err().to_string();
     assert!(error.contains("invalid.fcproj") && error.contains("newer version of FilmCraft"), "{error}");
-    assert_eq!(*target.project, *original);
+    assert_eq!(**target.project, *original);
     assert_eq!(target.revision, revision);
 }
 
@@ -349,7 +349,7 @@ fn media_only_commands_leave_the_current_project_alone_when_given_a_project_file
         ("edit.pasteMedia", json!({"paths":[path],"place":true})),
     ] {
         let result = target.execute(command, params);
-        assert_eq!(*target.project, *original, "{command} changed the current project");
+        assert_eq!(**target.project, *original, "{command} changed the current project");
         assert!(result.unwrap_err().to_string().contains("Other.fcproj"));
     }
 }
@@ -369,7 +369,7 @@ fn importing_a_project_refuses_a_media_path_with_conflicting_provenance() {
     let original = target.project.clone();
     let error = target.execute("file.import", json!({"paths":[project_path]})).unwrap_err().to_string();
     assert!(error.contains("different access context"), "{error}");
-    assert_eq!(*target.project, *original);
+    assert_eq!(**target.project, *original);
     assert_eq!(target.media.follow(path).as_deref(), Ok(path));
 }
 
