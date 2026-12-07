@@ -9,7 +9,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 5
     steps:
-      - name: Measure decoded luma codes before compression
+      - name: Measure standalone native encoding residuals
         shell: bash
         run: |
           set -eu
@@ -22,59 +22,138 @@ jobs:
           #include <math.h>
           #include <stdio.h>
           #include <stdlib.h>
-          enum { W = 256, H = 64 };
-          static void check(const char *op, OSStatus status) {
-            if (status != 0) { fprintf(stderr, "%s returned %d\n", op, (int)status); exit(1); }
+          #include <string.h>
+          enum { W=640,H=360,N=24 };
+          static void ck(const char *op, OSStatus s) { if(s){fprintf(stderr,"%s: %d\n",op,(int)s);exit(1);} }
+          static void tags(CVPixelBufferRef pb, bool yuv) {
+           CVBufferSetAttachment(pb,kCVImageBufferColorPrimariesKey,kCVImageBufferColorPrimaries_ITU_R_709_2,kCVAttachmentMode_ShouldPropagate);
+           CVBufferSetAttachment(pb,kCVImageBufferTransferFunctionKey,kCVImageBufferTransferFunction_ITU_R_709_2,kCVAttachmentMode_ShouldPropagate);
+           if(yuv) CVBufferSetAttachment(pb,kCVImageBufferYCbCrMatrixKey,kCVImageBufferYCbCrMatrix_ITU_R_709_2,kCVAttachmentMode_ShouldPropagate);
           }
-          static void tag(CVPixelBufferRef p, bool yuv) {
-            CVBufferSetAttachment(p, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-            CVBufferSetAttachment(p, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-            if (yuv) CVBufferSetAttachment(p, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+          static void rgb(int x,int y,int i,int *r,int *g,int *b) {
+           int bar=i*7%(W-40);
+           if(x>=bar&&x<bar+40&&y>H/3&&y<2*H/3){*r=*g=*b=255;}
+           else {*r=(x*255/W+i*3)%256;*g=y*255/H;*b=((x+y)/2+i*5)%256;}
           }
-          static void rgb(int x, int y, int *r, int *g, int *b) {
-            const int swatch[8][3] = {{0,0,0},{255,255,255},{128,128,128},{255,0,0},{0,255,0},{0,0,255},{255,255,0},{80,140,200}};
-            if (y < H/2) { *r=swatch[x/32][0]; *g=swatch[x/32][1]; *b=swatch[x/32][2]; }
-            else { *r=x; *g=255-x; *b=(x+2*y)&255; }
+          static void cpu(int x,int y,int i,float *yy,float *u,float *v) {
+           int r,g,b;rgb(x,y,i,&r,&g,&b);
+           float rr=r/255.0f,gg=g/255.0f,bb=b/255.0f;
+           *yy=0.2126f*rr+0.7152f*gg+0.0722f*bb;
+           *u=(bb-*yy)/1.8556f;*v=(rr-*yy)/1.5748f;
           }
-          static int reference(int r, int g, int b) {
-            float yy = 0.2126f*(r/255.0f) + 0.7152f*(g/255.0f) + 0.0722f*(b/255.0f);
-            return (int)lroundf(16.0f + 219.0f * yy);
+          static int refY(int x,int y,int i){float yy,u,v;cpu(x,y,i,&yy,&u,&v);return (int)lroundf(16.0f+219.0f*yy);}
+          static CVPixelBufferRef pixel(OSType fmt) {
+           CVPixelBufferRef p=NULL;
+           NSDictionary *a=@{(__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+           ck("create pixel buffer",CVPixelBufferCreate(NULL,W,H,fmt,(__bridge CFDictionaryRef)a,&p));
+           tags(p,fmt!=kCVPixelFormatType_32BGRA);return p;
           }
-          int main(void) { @autoreleasepool {
-            CVPixelBufferRef src=NULL, dst=NULL;
-            VTPixelTransferSessionRef session=NULL;
-            NSDictionary *attrs=@{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
-            check("create BGRA", CVPixelBufferCreate(NULL,W,H,kCVPixelFormatType_32BGRA,(__bridge CFDictionaryRef)attrs,&src));
-            check("create video range NV12", CVPixelBufferCreate(NULL,W,H,kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,(__bridge CFDictionaryRef)attrs,&dst));
-            tag(src,false); tag(dst,true);
-            check("lock BGRA", CVPixelBufferLockBaseAddress(src,0));
-            for (int y=0;y<H;y++) for(int x=0;x<W;x++) {
-              int r,g,b; rgb(x,y,&r,&g,&b);
-              UInt8 *p = (UInt8 *)CVPixelBufferGetBaseAddress(src)+y*CVPixelBufferGetBytesPerRow(src)+4*x;
-              p[0]=b; p[1]=g; p[2]=r; p[3]=255;
+          static void fill(CVPixelBufferRef p,int i,bool yuv) {
+           ck("lock input",CVPixelBufferLockBaseAddress(p,0));
+           if(yuv){
+            UInt8 *y=CVPixelBufferGetBaseAddressOfPlane(p,0),*uv=CVPixelBufferGetBaseAddressOfPlane(p,1);
+            size_t ys=CVPixelBufferGetBytesPerRowOfPlane(p,0),us=CVPixelBufferGetBytesPerRowOfPlane(p,1);
+            for(int j=0;j<H;j++) for(int x=0;x<W;x++) y[j*ys+x]=refY(x,j,i);
+            for(int j=0;j<H;j+=2) for(int x=0;x<W;x+=2) {
+             float s=0,t=0;
+             for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++){float q,u,v;cpu(x+dx,j+dy,i,&q,&u,&v);s+=u;t+=v;}
+             uv[j/2*us+x]=(UInt8)lroundf(128.0f+224.0f*s/4.0f);
+             uv[j/2*us+x+1]=(UInt8)lroundf(128.0f+224.0f*t/4.0f);
             }
-            check("unlock BGRA", CVPixelBufferUnlockBaseAddress(src,0));
-            check("create transfer", VTPixelTransferSessionCreate(NULL,&session));
-            check("set matrix", VTSessionSetProperty(session,kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,kCVImageBufferYCbCrMatrix_ITU_R_709_2));
-            check("transfer BGRA to NV12", VTPixelTransferSessionTransferImage(session,src,dst));
-            check("lock luma", CVPixelBufferLockBaseAddress(dst,kCVPixelBufferLock_ReadOnly));
-            const UInt8 *luma = CVPixelBufferGetBaseAddressOfPlane(dst,0);
-            size_t stride = CVPixelBufferGetBytesPerRowOfPlane(dst,0);
-            if (!luma || stride<W) { fprintf(stderr,"invalid luma plane\n"); return 2; }
-            for (int i=0;i<8;i++) {
-              int x=i*32+16,r,g,b; rgb(x,16,&r,&g,&b);
-              printf("RGB %d,%d,%d: native %u, CPU %d\n",r,g,b,(unsigned)luma[16*stride+x],reference(r,g,b));
+           }else{
+            UInt8 *b=CVPixelBufferGetBaseAddress(p);size_t s=CVPixelBufferGetBytesPerRow(p);
+            for(int j=0;j<H;j++)for(int x=0;x<W;x++){
+             int r,g,v;rgb(x,j,i,&r,&g,&v);UInt8 *q=b+j*s+x*4;q[0]=v;q[1]=g;q[2]=r;q[3]=255;
             }
-            double absSum=0, sqSum=0, signedSum=0; int max=0, over1=0, n=0;
-            for(int y=H/2;y<H;y++) for(int x=0;x<W;x++) {
-              int r,g,b; rgb(x,y,&r,&g,&b);
-              int d=(int)luma[y*stride+x]-reference(r,g,b), a=abs(d);
-              absSum+=a; sqSum+=d*d; signedSum+=d; if(a>max)max=a; if(a>1)over1++; n++;
+           }
+           ck("unlock input",CVPixelBufferUnlockBaseAddress(p,0));
+          }
+          typedef struct {CMSampleBufferRef sample[N];size_t bytes;} Capture;
+          static void encoded(void *ctx,void *unused,OSStatus s,VTEncodeInfoFlags flags,CMSampleBufferRef b) {
+           (void)unused;(void)flags;ck("compression callback",s);
+           if(!b||!CMSampleBufferDataIsReady(b))exit(2);
+           int64_t i=CMTimeConvertScale(CMSampleBufferGetPresentationTimeStamp(b),30,kCMTimeRoundingMethod_Default).value;
+           Capture *c=ctx;
+           if(i<0||i>=N||c->sample[i])exit(3);
+           c->sample[i]=(CMSampleBufferRef)CFRetain(b);c->bytes+=CMSampleBufferGetTotalSampleSize(b);
+          }
+          typedef struct {UInt8 *out;size_t count;} Decode;
+          static void decoded(void *ctx,void *unused,OSStatus s,VTDecodeInfoFlags flags,CVImageBufferRef b,CMTime pts,CMTime duration) {
+           (void)unused;(void)flags;(void)duration;ck("decode callback",s);
+           int64_t i=CMTimeConvertScale(pts,30,kCMTimeRoundingMethod_Default).value;
+           if(!b||i<0||i>=N||CVPixelBufferGetPixelFormatType(b)!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)exit(4);
+           ck("lock decoded",CVPixelBufferLockBaseAddress(b,kCVPixelBufferLock_ReadOnly));
+           Decode *d=ctx;const UInt8 *l=CVPixelBufferGetBaseAddressOfPlane(b,0);
+           size_t srow=CVPixelBufferGetBytesPerRowOfPlane(b,0);
+           if(!l||srow<W)exit(5);
+           for(int j=0;j<H;j++)memcpy(d->out+(i*H+j)*W,l+j*srow,W);
+           d->count++;
+           ck("unlock decoded",CVPixelBufferUnlockBaseAddress(b,kCVPixelBufferLock_ReadOnly));
+          }
+          static void set(VTCompressionSessionRef s,CFStringRef k,CFTypeRef v){ck("compression property",VTSessionSetProperty(s,k,v));}
+          static void arm(int a,UInt8 *out){
+           OSType f=a==0?kCVPixelFormatType_32BGRA:kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+           NSDictionary *spec=@{(__bridge NSString*)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder:@YES};
+           NSDictionary *attr=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(f)};
+           VTCompressionSessionRef s=NULL;Capture cap={0};
+           ck("create hardware encoder",VTCompressionSessionCreate(NULL,W,H,kCMVideoCodecType_H264,(__bridge CFDictionaryRef)spec,(__bridge CFDictionaryRef)attr,NULL,encoded,&cap,&s));
+           set(s,kVTCompressionPropertyKey_ProfileLevel,kVTProfileLevel_H264_High_AutoLevel);
+           set(s,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse);
+           set(s,kVTCompressionPropertyKey_AllowOpenGOP,kCFBooleanFalse);
+           set(s,kVTCompressionPropertyKey_RealTime,kCFBooleanFalse);
+           set(s,kVTCompressionPropertyKey_ExpectedFrameRate,(__bridge CFNumberRef)@30);
+           set(s,kVTCompressionPropertyKey_MaxKeyFrameInterval,(__bridge CFNumberRef)@30);
+           set(s,kVTCompressionPropertyKey_AverageBitRate,(__bridge CFNumberRef)@8000000);
+           set(s,kVTCompressionPropertyKey_DataRateLimits,(__bridge CFArrayRef)@[@1500000,@1]);
+           set(s,kVTCompressionPropertyKey_ColorPrimaries,kCVImageBufferColorPrimaries_ITU_R_709_2);
+           set(s,kVTCompressionPropertyKey_TransferFunction,kCVImageBufferTransferFunction_ITU_R_709_2);
+           set(s,kVTCompressionPropertyKey_YCbCrMatrix,kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+           ck("prepare",VTCompressionSessionPrepareToEncodeFrames(s));
+           VTPixelTransferSessionRef t=NULL;
+           if(a==1){ck("transfer create",VTPixelTransferSessionCreate(NULL,&t));ck("transfer matrix",VTSessionSetProperty(t,kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,kCVImageBufferYCbCrMatrix_ITU_R_709_2));}
+           for(int i=0;i<N;i++){
+            CVPixelBufferRef p=pixel(f);
+            if(a==1){CVPixelBufferRef rgbp=pixel(kCVPixelFormatType_32BGRA);fill(rgbp,i,false);ck("native pretransfer",VTPixelTransferSessionTransferImage(t,rgbp,p));CFRelease(rgbp);}
+            else fill(p,i,a==2);
+            ck("submit",VTCompressionSessionEncodeFrame(s,p,CMTimeMake(i,30),CMTimeMake(1,30),NULL,NULL,NULL));
+            CFRelease(p);
+           }
+           ck("flush compression",VTCompressionSessionCompleteFrames(s,kCMTimeInvalid));
+           for(int i=0;i<N;i++)if(!cap.sample[i])exit(6);
+           printf("arm %d encoded %zu bytes\n",a,cap.bytes);
+           Decode d={.out=out};VTDecompressionOutputCallbackRecord call={decoded,&d};
+           VTDecompressionSessionRef dec=NULL;
+           NSDictionary *da=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
+           ck("create decoder",VTDecompressionSessionCreate(NULL,CMSampleBufferGetFormatDescription(cap.sample[0]),NULL,(__bridge CFDictionaryRef)da,&call,&dec));
+           for(int i=0;i<N;i++)ck("decode submit",VTDecompressionSessionDecodeFrame(dec,cap.sample[i],0,NULL,NULL));
+           ck("finish decode",VTDecompressionSessionFinishDelayedFrames(dec));
+           ck("wait decode",VTDecompressionSessionWaitForAsynchronousFrames(dec));
+           if(d.count!=N)exit(7);
+           VTDecompressionSessionInvalidate(dec);CFRelease(dec);
+           for(int i=0;i<N;i++)CFRelease(cap.sample[i]);
+           if(t){VTPixelTransferSessionInvalidate(t);CFRelease(t);}
+           VTCompressionSessionInvalidate(s);CFRelease(s);
+          }
+          int main(void){@autoreleasepool {
+           printf("Standalone H264 VideoToolbox: 640x360, 24 frames, 30 fps, High, 8/12 Mbit/s, no reorder; native decoded NV12\n");
+           UInt8 *o[3]={calloc(N*W*H,1),calloc(N*W*H,1),calloc(N*W*H,1)};
+           for(int a=0;a<3;a++){if(!o[a])return 8;arm(a,o[a]);}
+           double worst[3]={99,99,99},gap[3]={0},pair[3]={0};
+           for(int i=0;i<N;i++){
+            double mse[3]={0},mad[3]={0};
+            for(int y=0;y<H;y++)for(int x=0;x<W;x++){
+             int off=(i*H+y)*W+x,ref=refY(x,y,i),v[3]={o[0][off],o[1][off],o[2][off]};
+             for(int a=0;a<3;a++){int d=v[a]-ref;mse[a]+=d*d;mad[a]+=abs(v[a]-v[(a+1)%3]);}
             }
-            printf("gradient N=%d mean_abs=%.6f MSE=%.6f signed_mean=%.6f max_abs=%d >1=%d\n",n,absSum/n,sqSum/n,signedSum/n,max,over1);
-            check("unlock luma",CVPixelBufferUnlockBaseAddress(dst,kCVPixelBufferLock_ReadOnly));
-            VTPixelTransferSessionInvalidate(session); CFRelease(session); CFRelease(src); CFRelease(dst);
-          } return 0; }
+            double p[3];
+            for(int a=0;a<3;a++){p[a]=mse[a]?10*log10(65025.0*W*H/mse[a]):99;if(p[a]<worst[a])worst[a]=p[a];if(mad[a]/(W*H)>pair[a])pair[a]=mad[a]/(W*H);}
+            for(int a=0;a<3;a++)if(p[(a+1)%3]-p[a]>gap[a])gap[a]=p[(a+1)%3]-p[a];
+           }
+           printf("worst PSNR BGRA/native-NV12/CPU-NV12: %.3f %.3f %.3f dB\n",worst[0],worst[1],worst[2]);
+           printf("worst relative deficit BGRA:native/native:CPU/CPU:BGRA: %.3f %.3f %.3f dB\n",gap[0],gap[1],gap[2]);
+           printf("max frame mean absolute pair residual BGRA:native/native:CPU/CPU:BGRA: %.6f %.6f %.6f codes\n",pair[0],pair[1],pair[2]);
+           for(int a=0;a<3;a++)free(o[a]);
+           }return 0;}
           EOF
-          xcrun clang -Wall -Wextra -Werror -fobjc-arc -ffp-contract=off -framework Foundation -framework CoreVideo -framework VideoToolbox "${RUNNER_TEMP}/transfer.m" -o "${RUNNER_TEMP}/transfer"
+          xcrun clang -Wall -Wextra -Werror -fobjc-arc -ffp-contract=off -framework Foundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox "${RUNNER_TEMP}/transfer.m" -o "${RUNNER_TEMP}/transfer"
           "${RUNNER_TEMP}/transfer"
