@@ -3781,3 +3781,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passe, cible 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passe, cible 35 Mbps, AAC 320 kbps
+	Send to Export Queue	Envoyer vers la file d'attente d'exportation
+	Select a bin in the Project panel	Sélectionnez un chutier dans le panneau Projet
+	{added} added to the export queue	{added} ajoutés à la file d'attente d'exportation
+	{added} added to the export queue, {skipped} skipped: {details}	{added} ajoutés à la file d'attente d'exportation, {skipped} ignorés : {details}
+	bin must be a Project bin id, not {value}	Le chutier doit être un identifiant de chutier du projet, et non {value}

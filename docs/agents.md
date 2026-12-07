@@ -206,6 +206,42 @@ progress and stop it:
   "Exporting… NN%" in its status bar) and the call returns when it is written, however long it
   takes. `filmcraft-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
 
+### Export a Project bin
+
+After splitting footage on the timeline, select each shot and choose **Clip ▸ Make Subclip**
+to keep its source range. Use **Sequence ▸ Make Subsequence** to keep a timeline edit with its
+effects and linked audio. Select the resulting items in the Project panel and choose
+**File ▸ New ▸ Bin From Selection**. Scene Edit Detection can also create a bin of subclips.
+
+Right-click the bin, or focus it and press **Shift+F10**, then choose **Send to Export Queue**.
+The batch uses the current Export mode settings and Location. If no Location is set, it uses
+the default export directory. Each media clip, subclip or nonempty sequence in the bin or its
+sub-bins gets its own output name. FilmCraft uses the item's range and adds a suffix if the
+name is already in use. Video formats require picture and audio-only formats require sound.
+Open **Export** and choose **Start Queue** to render the jobs. If a file appears at a queued
+destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
+name when the old destination is occupied. A job that fails or is cancelled removes the caption
+sidecar it wrote (in the browser, a sidecar already offered as a download cannot be recalled).
+Choose another destination for any individual queue export whose output would overlap a queued
+bin export. The status bar names each skipped item and the reason.
+
+In the browser, each output is offered as a download. The browser's `/opfs` storage cannot
+create files exclusively, as bin exports require, so a destination under `/opfs` is refused when
+the batch is added; choose `/exports` instead. Without a `path`, the command uses the project's
+folder, or `/exports` when the project is unsaved or stored under `/opfs`.
+
+The equivalent command is `export.queue.addBin`. Pass `bin` from the Project tree, an optional
+directory `path`, and the usual `preset` or export settings. Each item exports its own range, so
+`range`, `ranges` and start or end times are refused. This works even when no sequence is open.
+Pass `start: true` to start the queue immediately and `wait: true` to wait for it. The response
+lists new queue IDs in `added` and gives the ID and reason of each skipped entry in `skipped`,
+with its `name` when the item still exists. Unrenderable and empty bins return an error. For media clips and subclips,
+`sourceItem` is the item's ID in the Project tree and `sequence` is the ID used in the export snapshot.
+
+```sh
+filmcraft-cli --project cuts.fcproj exec export.queue.addBin bin=14 path=renders preset="Apple ProRes 422 HQ" start=true wait=true
+```
+
 ## 2. Control channel
 
 `filmcraft --control 9886` (or `FILMCRAFT_CONTROL_PORT=9886`) listens on `127.0.0.1` only. Send one

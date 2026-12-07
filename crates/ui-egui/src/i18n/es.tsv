@@ -3792,3 +3792,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 paso, objetivo 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 paso, objetivo 35 Mbps, AAC 320 kbps
+	Send to Export Queue	Enviar a la cola de exportación
+	Select a bin in the Project panel	Selecciona una bandeja en el panel Proyecto
+	{added} added to the export queue	{added} añadidos a la cola de exportación
+	{added} added to the export queue, {skipped} skipped: {details}	{added} añadidos a la cola de exportación, {skipped} omitidos: {details}
+	bin must be a Project bin id, not {value}	La bandeja debe ser un id de bandeja del proyecto, no {value}

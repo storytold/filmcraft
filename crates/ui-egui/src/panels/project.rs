@@ -917,6 +917,48 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
     Some(match op {
         "markIn" | "markOut" => hover_mark(app, ctx, op == "markIn"),
         "rename" => start_rename(app, params),
+        "queueBin" => {
+            let target = match params.get("bin").filter(|value| !value.is_null()) {
+                Some(value) => match value.as_u64() {
+                    Some(bin) => Some(bin),
+                    None => return Some(Err(tlf!("bin must be a Project bin id, not {value}", value))),
+                },
+                None => app.ui.project_panel.selected_bin,
+            };
+            let Some(bin) = target else {
+                return Some(Err(tl!("Select a bin in the Project panel").into()));
+            };
+            let ex = &app.ui.export;
+            let mut queue_params = json!({"bin": bin, "settings": ex.settings});
+            if !ex.location.is_empty() {
+                queue_params["path"] = json!(ex.location);
+            }
+            if ex.preset != crate::panels::export_mode::CUSTOM {
+                queue_params["preset"] = json!(ex.preset);
+            }
+            app.session.execute("export.queue.addBin", queue_params).map_err(|e| e.to_string()).inspect(|result| {
+                let added = result["added"].as_array().map_or(0, Vec::len);
+                let skipped = result["skipped"].as_array().map(Vec::as_slice).unwrap_or_default();
+                app.ui.status = if skipped.is_empty() {
+                    tlf!("{added} added to the export queue", added)
+                } else {
+                    // name each skipped item and why, as the command reports them
+                    let details = skipped
+                        .iter()
+                        .map(|entry| {
+                            let reason = entry["reason"].as_str().unwrap_or_default();
+                            match entry["name"].as_str() {
+                                Some(name) => format!("{name} ({reason})"),
+                                None => reason.to_string(),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let skipped = skipped.len();
+                    tlf!("{added} added to the export queue, {skipped} skipped: {details}", added, skipped, details)
+                };
+            })
+        }
         "openBin" => {
             let Some(bin) = params.get("bin").and_then(Value::as_u64).or(app.ui.project_panel.selected_bin) else {
                 return Some(Err("need `bin` (or select a bin)".into()));

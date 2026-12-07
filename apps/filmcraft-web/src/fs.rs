@@ -374,6 +374,10 @@ impl Services for WebServices {
         Ok(())
     }
 
+    fn exclusive_writes(&self, dir: &str) -> bool {
+        dir != "/opfs" && !dir.starts_with("/opfs/")
+    }
+
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
@@ -390,6 +394,26 @@ impl Services for WebServices {
             h(path, data);
         }
         Ok(())
+    }
+
+    /// Drop a file the app wrote into the virtual table, so a retry can take its name again. A file
+    /// handed to the browser as a download (or to a host) earlier cannot be called back; imported
+    /// files and `/opfs` entries are not the app's exports and stay.
+    fn remove_file(&self, path: &str) -> io::Result<()> {
+        if path.starts_with("/opfs/") {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "OPFS files are not removed here"));
+        }
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            match fs.entries.get(path) {
+                Some(Entry::Mem(_)) => {
+                    fs.entries.remove(path);
+                    Ok(())
+                }
+                Some(Entry::Blob { .. }) => Err(io::Error::new(io::ErrorKind::PermissionDenied, "imported files are not removed")),
+                None => Err(not_found(path)),
+            }
+        })
     }
 
     fn file_size(&self, path: &str) -> io::Result<u64> {
@@ -506,6 +530,33 @@ mod exclusive_write_tests {
             let mut fs = fs.borrow_mut();
             fs.entries.remove(existing);
             fs.entries.remove(fresh);
+        });
+    }
+
+    #[test]
+    fn removing_a_written_file_frees_its_name_and_keeps_imported_and_opfs_files() {
+        let host = WebServices;
+        let written = "/exports/remove-test.srt";
+        let imported = "/files/remove-test-imported.mp4";
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.entries.remove(written);
+            fs.entries.insert(imported.into(), Entry::Blob { id: 0, size: 1 });
+        });
+        host.write_file_new(written, b"caption").unwrap();
+        host.remove_file(written).unwrap();
+        assert_eq!(host.read_file(written).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(host.remove_file(written).unwrap_err().kind(), io::ErrorKind::NotFound);
+        // the name is free again for a retry
+        host.write_file_new(written, b"caption").unwrap();
+        assert_eq!(host.remove_file(imported).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(FS.with(|fs| fs.borrow().entries.contains_key(imported)));
+        assert_eq!(host.remove_file("/opfs/media/x.wav").unwrap_err().kind(), io::ErrorKind::Unsupported);
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.entries.remove(written);
+            fs.entries.remove(imported);
         });
     }
 }

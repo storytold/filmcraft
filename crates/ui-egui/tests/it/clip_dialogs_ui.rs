@@ -149,6 +149,63 @@ fn remove_attributes_dialog_leaves_out_essential_sound_effects() {
 }
 
 #[test]
+fn make_subclip_uses_the_focused_timeline_cut_over_the_loaded_source() {
+    let mut d = Driver::demo();
+    let original = d.v1(0);
+    let other = d.app().session.project.items.values().find(|item| item.id != original.item && item.as_media().is_some()).unwrap().id;
+    d.exec("source.open", json!({"item": other.0}));
+    let split = original.start + d.app().session.sequence_rate().tick_of(5);
+    d.exec("timeline.razor", json!({"clip": original.id.0, "time": split.0}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    for (index, name) in ["First split", "Second split"].into_iter().enumerate() {
+        let clip = d.v1(index);
+        d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+        d.menu("clip.makeSubclip");
+        d.ok("ui.set", json!({"clipDialog": {"name": name}}));
+        d.click("makeSubclip.ok");
+        let id = filmcraft_engine::project::ItemId(d.item_named(name));
+        let item = d.app().session.project.item(id).unwrap();
+        let ItemKind::Subclip { parent, range, .. } = &item.kind else { panic!("expected a subclip") };
+        assert_eq!((*parent, range.start, range.end()), (original.item, clip.source_in, clip.source_out()));
+    }
+    // a selected clip that cannot be subclipped leaves Make Subclip on the Source monitor's clip
+    let first = d.v1(0).id.0;
+    d.exec("timeline.select", json!({"clips": [first]}));
+    d.exec("clip.nest", json!({"name": "Nest"}));
+    let nest = d.v1(0).id.0;
+    d.exec("timeline.select", json!({"clips": [nest]}));
+    d.menu("clip.makeSubclip");
+    d.ok("ui.set", json!({"clipDialog": {"name": "From the source"}}));
+    d.click("makeSubclip.ok");
+    let id = filmcraft_engine::project::ItemId(d.item_named("From the source"));
+    let item = d.app().session.project.item(id).unwrap();
+    let ItemKind::Subclip { parent, .. } = &item.kind else { panic!("expected a subclip") };
+    assert_eq!(*parent, other);
+}
+
+/// The subclip is the range the dialog showed, even when the Timeline clip was trimmed while the
+/// dialog was open (the control channel and the Timeline keep working with it up).
+#[test]
+fn make_subclip_confirms_the_bounds_the_dialog_shows_after_the_clip_was_trimmed() {
+    let mut d = Driver::demo();
+    let clip = d.v1(0);
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+    d.menu("clip.makeSubclip");
+    let shown = d.app().ui.clip_dialog.as_ref().unwrap().params.clone();
+    let rate = d.app().session.sequence_rate();
+    assert_eq!((shown["startFrame"].as_i64(), shown["endFrame"].as_i64()), (Some(rate.frame_at(clip.source_in)), Some(rate.frame_at(clip.source_out()))));
+    d.exec("timeline.trim", json!({"clip": clip.id.0, "edge": "out", "deltaFrames": -3}));
+    assert!(d.v1(0).source_out() < clip.source_out(), "the clip is shorter than the dialog shows");
+    d.ok("ui.set", json!({"clipDialog": {"name": "As shown"}}));
+    d.click("makeSubclip.ok");
+    let id = filmcraft_engine::project::ItemId(d.item_named("As shown"));
+    let item = d.app().session.project.item(id).unwrap();
+    let ItemKind::Subclip { range, .. } = &item.kind else { panic!("expected a subclip") };
+    assert_eq!((range.start, range.end()), (clip.source_in, clip.source_out()));
+}
+
+#[test]
 fn make_subclip_frame_hold_and_audio_channel_dialogs() {
     let mut d = Driver::demo();
     let ocean = d.item_named("Ocean_Sunset.mp4");

@@ -3720,3 +3720,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 Durchgang, Ziel 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 Durchgang, Ziel 35 Mbps, AAC 320 kbps
+	Send to Export Queue	An Exportwarteschlange senden
+	Select a bin in the Project panel	Wähle im Projektfenster eine Ablage aus
+	{added} added to the export queue	{added} zur Exportwarteschlange hinzugefügt
+	{added} added to the export queue, {skipped} skipped: {details}	{added} zur Exportwarteschlange hinzugefügt, {skipped} übersprungen: {details}
+	bin must be a Project bin id, not {value}	Die Ablage muss eine Ablage-ID des Projekts sein, nicht {value}

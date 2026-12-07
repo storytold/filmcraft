@@ -226,8 +226,17 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
         "clip.nest" => (json!({"name": filmcraft_engine::commands::next_nested_name(s)}), Value::Null),
         "clip.rename" => (rename_target(app).unwrap_or(Value::Null), Value::Null),
         "clip.makeSubclip" => {
-            let d = filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}));
-            (json!({"name": d["name"], "startFrame": d["startFrame"], "endFrame": d["endFrame"], "restrictTrims": true}), json!({"fps": d["fps"]}))
+            let clip = s.state.selection.first().filter(|_| app.ui.focused == crate::dock::PanelKind::Timeline);
+            // A selected clip that cannot be subclipped (a nest, title or adjustment layer) leaves
+            // the dialog on the Source monitor's clip, as without a Timeline selection.
+            let timeline = clip.map(|id| json!({"clip": id.0})).and_then(|p| filmcraft_engine::clip_ops::subclip_defaults(s, &p).map(|d| (p, d)));
+            let (mut params, defaults) =
+                timeline.unwrap_or_else(|| (json!({}), filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}))));
+            params["name"] = defaults["name"].clone();
+            params["startFrame"] = defaults["startFrame"].clone();
+            params["endFrame"] = defaults["endFrame"].clone();
+            params["restrictTrims"] = json!(true);
+            (params, json!({"fps": defaults["fps"], "startFrame": defaults["startFrame"], "endFrame": defaults["endFrame"]}))
         }
         "clip.editSubclip" => {
             let sub = s.state.project_selection.iter().find_map(|i| s.project.item(*i).filter(|it| matches!(it.kind, ItemKind::Subclip { .. })));
@@ -727,7 +736,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             return;
         }
         Some("ok") => {
-            let params = finish(&d);
+            let mut params = finish(&d);
+            keep_displayed_subclip_bounds(&app.session, &d, &mut params);
             match app.session.execute(&d.command, params) {
                 Ok(_) => {
                     app.ui.clip_dialog = None;
@@ -833,10 +843,37 @@ fn edit_after_open(app: &mut FilmcraftApp, prompt: &ClipDialogDraft) {
     }
 }
 
+/// Make Subclip for a Timeline clip leaves out the frame fields the user did not change, so the
+/// clip's exact source times apply. If the clip was trimmed while the dialog was open, those times
+/// are no longer the range the dialog shows: send the displayed frames, so the subclip is what the
+/// user confirmed.
+fn keep_displayed_subclip_bounds(s: &filmcraft_engine::Session, d: &ClipDialogDraft, params: &mut Value) {
+    if d.command != "clip.makeSubclip" || !params["clip"].is_number() {
+        return;
+    }
+    let now = filmcraft_engine::clip_ops::subclip_defaults(s, &json!({"clip": params["clip"]}));
+    for key in ["startFrame", "endFrame"] {
+        let trimmed = now.as_ref().is_some_and(|now| now.get(key) != d.info.get(key));
+        if let (true, Some(fields)) = (trimmed, params.as_object_mut()) {
+            fields.insert(key.into(), d.params[key].clone());
+        }
+    }
+}
+
 /// The parameters sent on OK (dialog-only fields dropped or converted).
 fn finish(d: &ClipDialogDraft) -> Value {
     let mut p = d.params.clone();
     match d.command.as_str() {
+        "clip.makeSubclip" if p["clip"].is_number() => {
+            // Unchanged frame fields use the clip's exact timeline-derived source times.
+            if let Some(fields) = p.as_object_mut() {
+                for key in ["startFrame", "endFrame"] {
+                    if fields.get(key) == d.info.get(key) {
+                        fields.remove(key);
+                    }
+                }
+            }
+        }
         "clip.speedDuration" => {
             if let Some(m) = p.as_object_mut() {
                 m.remove("duration");
