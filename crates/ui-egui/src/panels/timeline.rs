@@ -95,6 +95,8 @@ pub struct TlState {
     pub pressed: Option<Pressed>,
     /// A drag or press aborted with Escape; ignores release until the button comes up (#580).
     pub cancelled: bool,
+    /// Pending animated track slider geometry.
+    pub track_anim: Option<[f32; 4]>,
     /// Last layout (for hit-testing from the control channel).
     pub layout: Option<Layout>,
     /// Snap indicator x (screen) this frame.
