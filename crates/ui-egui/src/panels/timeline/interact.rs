@@ -1000,16 +1000,46 @@ fn drop_released(ctx: &egui::Context) -> bool {
 /// Project items, graphics templates, effects and OS files dragged over the Timeline: the
 /// preview of where they would land while hovering, and the command that places them on
 /// release.
+/// A pointer over the track headers, beside the track content, counts as at the content's left
+/// edge (the start of the visible time).
+fn over_tracks(app: &FilmcraftApp, layout: &Layout, p: egui::Pos2) -> egui::Pos2 {
+    let headers = layout.content.min.x - app.ui.timeline.header_w;
+    if p.x < layout.content.min.x && p.x >= headers && (layout.content.min.y..=layout.content.max.y).contains(&p.y) {
+        pos2(layout.content.min.x, p.y)
+    } else {
+        p
+    }
+}
+
+/// While something is dragged in to be dropped, the Timeline scrolls when the pointer is near its
+/// left or right edge, as it does while clips are dragged: later or earlier time can be reached
+/// when the sequence fills the view.
+fn drop_edge_scroll(app: &mut FilmcraftApp, ctx: &egui::Context, layout: &Layout, p: egui::Pos2) {
+    let v = &mut app.ui.timeline;
+    if p.x > layout.content.max.x - 20.0 {
+        v.target_scroll += 6.0 / v.pps;
+        v.scroll = v.target_scroll;
+        ctx.request_repaint();
+    } else if p.x <= layout.content.min.x + 10.0 && v.scroll > 0.0 {
+        v.target_scroll = (v.target_scroll - 6.0 / v.pps).max(0.0);
+        v.scroll = v.target_scroll;
+        ctx.request_repaint();
+    }
+}
+
 fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout) {
     let ctx = ui.ctx().clone();
     let rate = seq.settings.frame_rate;
     let mods = ctx.input(|i| i.modifiers);
     // ---- drops: project items and effects
+    // over the track headers a drop goes to the start of the visible time (0 when not scrolled):
+    // with the sequence zoomed to fit, its start is the content's edge and hard to hit exactly
     if let Some(item) = crate::panels::dragged_project_item(ui)
-        && let Some(p) = drop_pointer(&ctx)
+        && let Some(p) = drop_pointer(&ctx).map(|p| over_tracks(app, layout, p))
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
+        drop_edge_scroll(app, &ctx, layout, p);
         let source = crate::panels::dragged_source(ui);
         let row = layout.row_at(p.y).cloned().filter(|r| {
             source.is_none_or(|s| match r.kind {
@@ -1038,8 +1068,23 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
             ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
             app.auto.add(id, r, "tracks");
-            if mods.command && k == 0 {
-                ui.painter().text(r.left_top() + vec2(4.0, -2.0), Align2::LEFT_BOTTOM, tl!("Insert"), Tokens::ui(10.0), Color32::WHITE);
+            if k == 0 {
+                // say what the drop does: Insert pushes later clips along, Overwrite replaces what it covers
+                let covers = !mods.command
+                    && row
+                        .as_ref()
+                        .and_then(|row| seq.all_tracks().find(|tr| tr.id == row.track))
+                        .is_some_and(|tr| tr.items.iter().any(|c| c.start < t + dur && t < c.start + c.duration));
+                let label = if mods.command {
+                    Some(tl!("Insert").to_string())
+                } else if covers {
+                    Some(if cfg!(target_os = "macos") { tl!("Overwrite (hold ⌘ to insert)") } else { tl!("Overwrite (hold Ctrl to insert)") }.to_string())
+                } else {
+                    None
+                };
+                if let Some(label) = label {
+                    ui.painter().text(r.left_top() + vec2(4.0, -2.0), Align2::LEFT_BOTTOM, label, Tokens::ui(10.0), Color32::WHITE);
+                }
             }
         }
         let target = match (&row, new_track) {
@@ -1079,10 +1124,11 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     }
     // graphics templates from Essential Graphics ▸ Browse: placed on the video track under the pointer
     if let Some(template) = crate::panels::dragged_template(ui)
-        && let Some(p) = drop_pointer(&ctx)
+        && let Some(p) = drop_pointer(&ctx).map(|p| over_tracks(app, layout, p))
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
+        drop_edge_scroll(app, &ctx, layout, p);
         let t = snap(app, seq, layout, rate.snap_nearest(layout.tick_at(p.x).max(Tick::ZERO)), &[]);
         let row = layout.row_at(p.y).cloned().filter(|r| r.kind == TrackKind::Video);
         if let Some(row) = &row {
@@ -1129,6 +1175,7 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
+        drop_edge_scroll(app, &ctx, layout, p);
         let row = layout.row_at(p.y).cloned().or_else(|| layout.rows.iter().find(|r| r.kind == TrackKind::Video).cloned());
         if let Some(row) = row {
             let t = snap(app, seq, layout, rate.snap_nearest(layout.tick_at(p.x).max(Tick::ZERO)), &[]);

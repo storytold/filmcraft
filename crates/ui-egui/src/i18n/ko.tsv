@@ -3744,3 +3744,5 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1패스, 목표 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1패스, 목표 35 Mbps, AAC 320 kbps
+	Overwrite (hold Ctrl to insert)	덮어쓰기 (Ctrl을 누르면 삽입)
+	Overwrite (hold ⌘ to insert)	덮어쓰기 (⌘를 누르면 삽입)
