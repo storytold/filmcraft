@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::play_ahead;
-use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, frames, json, panels, shuttle};
+use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, json, panels, shuttle};
 use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
@@ -268,7 +268,7 @@ impl FilmcraftApp {
         if let Some(since) = self.playback.preroll {
             let since = if since < 0.0 { now } else { since };
             self.playback.preroll = Some(since);
-            if self.playback.preroll_ready || now - since >= frames::PREROLL_TIMEOUT_S {
+            if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
                 self.end_preroll(now);
             } else {
                 ctx.request_repaint();
@@ -434,6 +434,34 @@ mod clock_tests {
         assert_eq!(app.now(), 2_000.0, "an egui clock ahead of host+offset still wins");
         app.set_now_for_test(7.0);
         assert_eq!(app.now(), 7.0, "the deterministic test override keeps precedence");
+    }
+}
+
+#[cfg(test)]
+mod preroll_tests {
+    use super::*;
+
+    /// The UI clock starts after the configured wait when no frame is ready.
+    #[test]
+    fn play_starts_its_clock_at_the_start_cap_when_no_frame_is_ready() {
+        for cap in [0.5, 0.1] {
+            let mut session = Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            session.execute("prefs.set", json!({"key": "playback.startWaitSeconds", "value": cap})).unwrap();
+            let ctx = egui::Context::default();
+            let mut app = FilmcraftApp::new(session);
+            app.audio = None;
+            app.play(1.0);
+            let mut frames = 0;
+            while app.playback.preroll.is_some() && frames < 120 {
+                app.set_now_for_test(10.0 + f64::from(frames) / 60.0);
+                app.advance_playback(&ctx);
+                frames += 1;
+            }
+            assert!(app.playback.preroll.is_none(), "the clock never started");
+            let waited = f64::from(frames - 1) / 60.0;
+            assert!(waited >= cap && waited < cap + 2.0 / 60.0, "cap {cap}, waited {waited:.3} s");
+        }
     }
 }
 

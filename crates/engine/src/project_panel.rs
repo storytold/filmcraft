@@ -522,7 +522,7 @@ pub fn bin_children(p: &Project, bin: &Bin, sort: &SortSpec) -> (Vec<BinId>, Vec
 /// Metadata key of a card's Freeform position and size: `"x,y"` or `"x,y,size"` (points).
 pub const FREEFORM_POS: &str = "Freeform Position";
 /// Metadata key of a card's stack (the id of the stack's first item).
-pub const FREEFORM_STACK: &str = "Freeform Stack";
+pub use filmcraft_project::FREEFORM_STACK;
 /// Prefix of saved arrangements: `"Freeform Arrangement: <name>"` = `"x,y[,size]"`.
 pub const ARRANGEMENT_PREFIX: &str = "Freeform Arrangement: ";
 
