@@ -8,9 +8,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
     D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
 };
-use windows::Win32::Media::MediaFoundation::{
-    MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP80, MFVideoFormat_VP90,
-};
+use windows::Win32::Media::MediaFoundation::{MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90};
 use windows::core::GUID;
 
 use super::gpu::SurfaceFormat;
@@ -135,11 +133,11 @@ impl Stream {
     }
 
     /// The decoder MFT request.
-    pub fn spec(&self, format: SurfaceFormat) -> Spec {
+    pub fn spec(&self, format: SurfaceFormat) -> std::result::Result<Spec, String> {
         match self {
             Self::Nal(info) => {
                 let (_, _, w, h) = info.crop;
-                match info.codec {
+                Ok(match info.codec {
                     NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: Vec::new() },
                     NalCodec::Hevc => Spec {
                         subtype: MFVideoFormat_HEVC,
@@ -151,26 +149,26 @@ impl Stream {
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
                         attrs: vec![(MF_MT_MPEG2_PROFILE, Attr::U32(if format == SurfaceFormat::P010 { 2 } else { 1 }))],
                     },
-                }
+                })
             }
             Self::Frame(info) => match info.codec {
-                FrameCodec::Vp9 => Spec {
+                FrameCodec::Vp9 => Ok(Spec {
                     subtype: MFVideoFormat_VP90,
                     label: "VP9",
                     missing: " (the VP9 Video Extensions are not installed)",
                     size: info.size,
                     format,
                     attrs: Vec::new(),
-                },
-                FrameCodec::Av1 => Spec {
+                }),
+                FrameCodec::Av1 => Ok(Spec {
                     subtype: MFVideoFormat_AV1,
                     label: "AV1",
                     missing: " (the AV1 Video Extension is not installed)",
                     size: info.size,
                     format,
                     attrs: Vec::new(),
-                },
-                FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP80, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
+                }),
+                FrameCodec::Vp8 => Err("Media Foundation does not support VP8".into()),
             },
         }
     }

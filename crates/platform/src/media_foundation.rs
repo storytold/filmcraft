@@ -151,7 +151,8 @@ impl MfDecoder {
         let gpu = Gpu::shared(api)?;
         gpu.supports(plan.profile, plan.format, plan.size)?;
         let format = plan.format;
-        let mft = Mft::new(api, &gpu, &stream.spec(format))?;
+        let spec = stream.spec(format)?;
+        let mft = Mft::new(api, &gpu, &spec)?;
         log::info!("hardware decoding: {} on {}", mft.name(), gpu.name());
         let geometry = stream.first_geometry(format);
         Ok(Self {
@@ -304,7 +305,8 @@ impl VideoDecoder for MfDecoder {
         }
         let annex_b = self.stream.input(sample, self.need_headers).map_err(CodecError::Decode)?;
         if self.mft.is_none() {
-            let mft = Mft::new(self.api, &self.gpu, &self.stream.spec(self.format)).map_err(CodecError::Decode)?;
+            let spec = self.stream.spec(self.format).map_err(CodecError::Decode)?;
+            let mft = Mft::new(self.api, &self.gpu, &spec).map_err(CodecError::Decode)?;
             self.mft = Some(mft);
             self.size_checked = false;
             self.need_headers = true;
