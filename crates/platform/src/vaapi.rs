@@ -53,12 +53,12 @@ pub trait Accel: Send {
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
     ) -> std::result::Result<(), String>;
     /// Decode one AV1 picture (its tile groups: parameters and the OBU as stored) into
-    /// surface `target`.
+    /// surface `target`. The coded data is borrowed from the input sample.
     fn decode_av1(
         &mut self,
         target: usize,
         pic: &ffi::VAPictureParameterBufferAV1,
-        slices: &[(ffi::VASliceParameterBufferAV1, Vec<u8>)],
+        slices: &[(ffi::VASliceParameterBufferAV1, &[u8])],
     ) -> std::result::Result<(), String>;
     /// The picture in surface `index`, once decoded.
     fn read(&mut self, index: usize) -> std::result::Result<VideoFrame, String>;
@@ -193,9 +193,14 @@ mod linux {
         /// A decoder for a frame-coded AV1 stream.
         fn new_frame(info: FrameStreamInfo) -> std::result::Result<Self, String> {
             let bits = info.bit_depth;
+            // Monochrome is one plane, not the three-plane 4:2:0 layout this path decodes; the
+            // software decoder supplies the neutral chroma instead.
+            if info.mono {
+                return Err("monochrome AV1 is not taken".into());
+            }
             // AV1 is 4:2:0 only through VA-API (4:2:2/4:4:4 not taken).
             if info.subsampling != (1, 1) {
-                return Err(format!("VP9/AV1 chroma subsampling {:?} is not taken", info.subsampling));
+                return Err(format!("AV1 chroma subsampling {:?} is not taken", info.subsampling));
             }
             let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or_default(), par: (1, 1) };
             // 8 reference slots + the picture being decoded + one spare.

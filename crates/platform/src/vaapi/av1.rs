@@ -15,6 +15,10 @@ use super::ffi::{self, VADecPictureParameterBufferAV1, VASliceParameterBufferAV1
 /// AV1 reference frame slots (spec 5.9): LAST, GOLDEN, BWDREF, ALTREF2, ALTREF and 3 more.
 const NUM_REFS: usize = 8;
 
+/// Reference frames an inter frame names (`REFS_PER_FRAME`, spec 5.9.2): LAST, LAST2, LAST3,
+/// GOLDEN, BWDREF, ALTREF2, ALTREF.
+const REFS_PER_FRAME: usize = 7;
+
 /// Parsed fields of an AV1 frame header that VA-API needs.
 struct FrameInfo {
     show_existing_frame: bool,
@@ -27,7 +31,19 @@ struct FrameInfo {
     allow_screen_content_tools: bool,
     force_integer_mv: bool,
     refresh_frame_flags: u8,
+    /// The coded picture size from this frame's own header (`frame_size`), not the sequence's
+    /// maximum: a frame may override it smaller.
+    frame_width: u32,
+    frame_height: u32,
 }
+
+/// AV1 spec constants the header parser needs.
+const KEY_FRAME: u8 = 0;
+const INTRA_ONLY_FRAME: u8 = 2;
+const SWITCH_FRAME: u8 = 3;
+const SELECT_SCREEN_CONTENT_TOOLS: u32 = 2;
+const SELECT_INTEGER_MV: u32 = 2;
+const PRIMARY_REF_NONE: u32 = 7;
 
 /// AV1 front end of a stateless hardware decoder.
 ///
@@ -64,33 +80,35 @@ fn parse_sequence_header(data: &[u8]) -> Result<SequenceHeader> {
     SequenceHeader::parse(data).map_err(decode_err)
 }
 
-/// Parse an AV1 frame header OBU (spec 5.9). Returns the fields VA-API needs.
-fn parse_frame_header(data: &[u8], seq: Option<&SequenceHeader>) -> Result<FrameInfo> {
+/// Parse an AV1 frame header OBU (spec 5.9.2) up to its coded size. Returns the fields VA-API
+/// needs. `temporal_id` / `spatial_id` come from the OBU extension header and select the buffer
+/// removal times to skip.
+fn parse_frame_header(data: &[u8], seq: &SequenceHeader, temporal_id: u8, spatial_id: u8) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
-    let reduced = seq.is_some_and(|s| s.reduced_still_picture_header);
-    if reduced {
+    if seq.reduced_still_picture_header {
         return Ok(FrameInfo {
             show_existing_frame: false,
             frame_to_show_map_idx: 0,
-            frame_type: 0,
+            frame_type: KEY_FRAME,
             show_frame: true,
             showable_frame: false,
             error_resilient_mode: false,
             disable_cdf_update: false,
             allow_screen_content_tools: false,
-            force_integer_mv: false,
+            force_integer_mv: true,
             refresh_frame_flags: 0xff,
+            frame_width: seq.max_frame_width,
+            frame_height: seq.max_frame_height,
         });
     }
     let show_existing_frame = r.read_flag().map_err(decode_err)?;
-
     if show_existing_frame {
-        // frame_to_show_map_idx (3 bits)
+        // frame_to_show_map_idx (3 bits); the shown picture keeps the session's size.
         let frame_to_show_map_idx = r.read_bits(3).map_err(decode_err)?;
         return Ok(FrameInfo {
             show_existing_frame: true,
             frame_to_show_map_idx,
-            frame_type: 0,
+            frame_type: KEY_FRAME,
             show_frame: true,
             showable_frame: false,
             error_resilient_mode: false,
@@ -98,18 +116,108 @@ fn parse_frame_header(data: &[u8], seq: Option<&SequenceHeader>) -> Result<Frame
             allow_screen_content_tools: false,
             force_integer_mv: false,
             refresh_frame_flags: 0,
+            frame_width: seq.max_frame_width,
+            frame_height: seq.max_frame_height,
         });
     }
 
     let frame_type = r.read_bits(2).map_err(decode_err)? as u8;
+    let frame_is_intra = frame_type == KEY_FRAME || frame_type == INTRA_ONLY_FRAME;
     let show_frame = r.read_flag().map_err(decode_err)?;
-    let showable_frame = if show_frame { false } else { r.read_flag().map_err(decode_err)? };
-    let frame_is_intra = frame_type == 0 || frame_type == 2;
-    let error_resilient_mode = if frame_type == 3 || (frame_is_intra && show_frame) { frame_type == 3 } else { r.read_flag().map_err(decode_err)? };
+    if show_frame && seq.decoder_model_info_present && !seq.equal_picture_interval {
+        r.read_bits(seq.frame_presentation_time_length_minus_1 + 1).map_err(decode_err)?;
+    }
+    let showable_frame = if show_frame { frame_type != KEY_FRAME } else { r.read_flag().map_err(decode_err)? };
+    let error_resilient_mode = if frame_type == SWITCH_FRAME || (frame_type == KEY_FRAME && show_frame) { true } else { r.read_flag().map_err(decode_err)? };
     let disable_cdf_update = r.read_flag().map_err(decode_err)?;
-    let allow_screen_content_tools = r.read_flag().map_err(decode_err)?;
-    let force_integer_mv = if allow_screen_content_tools { r.read_flag().map_err(decode_err)? } else { false };
-    let refresh_frame_flags = if frame_type == 0 && show_frame { 0xff } else { r.read_bits(8).map_err(decode_err)? as u8 };
+    let allow_screen_content_tools = if seq.seq_force_screen_content_tools == SELECT_SCREEN_CONTENT_TOOLS {
+        r.read_flag().map_err(decode_err)?
+    } else {
+        seq.seq_force_screen_content_tools != 0
+    };
+    let force_integer_mv = if allow_screen_content_tools {
+        if seq.seq_force_integer_mv == SELECT_INTEGER_MV { r.read_flag().map_err(decode_err)? } else { seq.seq_force_integer_mv != 0 }
+    } else {
+        false
+    };
+    // An intra frame never uses motion vectors.
+    let force_integer_mv = force_integer_mv || frame_is_intra;
+
+    // current_frame_id
+    if seq.frame_id_numbers_present {
+        let id_len = seq.additional_frame_id_length_minus_1 + seq.delta_frame_id_length_minus_2 + 3;
+        r.read_bits(id_len).map_err(decode_err)?;
+    }
+
+    let frame_size_override_flag = if frame_type == SWITCH_FRAME { true } else { r.read_flag().map_err(decode_err)? };
+    let _order_hint = if seq.enable_order_hint { r.read_bits(seq.order_hint_bits).map_err(decode_err)? } else { 0 };
+    let _primary_ref_frame = if frame_is_intra || error_resilient_mode { PRIMARY_REF_NONE } else { r.read_bits(3).map_err(decode_err)? };
+
+    // buffer_removal_times: one per operating point that applies to this layer.
+    if seq.decoder_model_info_present && r.read_flag().map_err(decode_err)? {
+        for op in 0..=seq.operating_points_cnt_minus_1 {
+            if seq.decoder_model_present_for_this_op[op] {
+                let idc = seq.operating_point_idc[op];
+                let in_t = (idc >> u32::from(temporal_id)) & 1;
+                let in_s = (idc >> (u32::from(spatial_id) + 8)) & 1;
+                if idc == 0 || (in_t == 1 && in_s == 1) {
+                    r.read_bits(seq.buffer_removal_time_length_minus_1 + 1).map_err(decode_err)?;
+                }
+            }
+        }
+    }
+
+    let refresh_frame_flags =
+        if frame_type == SWITCH_FRAME || (frame_type == KEY_FRAME && show_frame) { 0xff } else { r.read_bits(8).map_err(decode_err)? as u8 };
+
+    // ref_order_hint[ ] of an error-resilient frame.
+    if (!frame_is_intra || refresh_frame_flags != 0xff) && error_resilient_mode && seq.enable_order_hint {
+        for _ in 0..8 {
+            r.read_bits(seq.order_hint_bits).map_err(decode_err)?;
+        }
+    }
+
+    // The coded size this picture actually signals (frame_size / frame_size_with_refs).
+    let (frame_width, frame_height) = if frame_is_intra {
+        frame_size(&mut r, seq, frame_size_override_flag)?
+    } else {
+        // frame_refs_short_signaling, ref_frame_idx[ ] and the frame-id deltas.
+        let mut short = false;
+        if seq.enable_order_hint {
+            short = r.read_flag().map_err(decode_err)?;
+            if short {
+                r.read_bits(3).map_err(decode_err)?;
+                r.read_bits(3).map_err(decode_err)?;
+            }
+        }
+        for _ in 0..REFS_PER_FRAME {
+            if !short {
+                r.read_bits(3).map_err(decode_err)?;
+            }
+            if seq.frame_id_numbers_present {
+                r.read_bits(seq.delta_frame_id_length_minus_2 + 2).map_err(decode_err)?;
+            }
+        }
+        if frame_size_override_flag && !error_resilient_mode {
+            // frame_size_with_refs( ): a reference's size or an explicit one. Every decoded
+            // reference is at the session size, so a copied size is the session size.
+            let mut from_ref = false;
+            for _ in 0..REFS_PER_FRAME {
+                if r.read_flag().map_err(decode_err)? {
+                    from_ref = true;
+                    break;
+                }
+            }
+            if from_ref {
+                superres_params(&mut r, seq)?;
+                (seq.max_frame_width, seq.max_frame_height)
+            } else {
+                frame_size(&mut r, seq, true)?
+            }
+        } else {
+            frame_size(&mut r, seq, frame_size_override_flag)?
+        }
+    };
 
     Ok(FrameInfo {
         show_existing_frame: false,
@@ -122,11 +230,38 @@ fn parse_frame_header(data: &[u8], seq: Option<&SequenceHeader>) -> Result<Frame
         allow_screen_content_tools,
         force_integer_mv,
         refresh_frame_flags,
+        frame_width,
+        frame_height,
     })
 }
 
-/// Split an AV1 sample into OBUs: returns (type, payload) pairs.
-fn split_obus(data: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
+/// frame_size( ) and superres_params( ): the coded picture size. Super-resolution is not taken
+/// (the picture buffer is always described without it).
+fn frame_size(r: &mut BitReader, seq: &SequenceHeader, override_flag: bool) -> Result<(u32, u32)> {
+    let width = if override_flag { r.read_bits(seq.frame_width_bits).map_err(decode_err)? + 1 } else { seq.max_frame_width };
+    let height = if override_flag { r.read_bits(seq.frame_height_bits).map_err(decode_err)? + 1 } else { seq.max_frame_height };
+    superres_params(r, seq)?;
+    Ok((width, height))
+}
+
+/// superres_params( ): a super-resolved picture is coded narrower than it is displayed.
+fn superres_params(r: &mut BitReader, seq: &SequenceHeader) -> Result<()> {
+    if seq.enable_superres && r.read_flag().map_err(decode_err)? {
+        return Err(unsupported("AV1 super-resolution"));
+    }
+    Ok(())
+}
+
+/// One OBU of an AV1 sample, its payload borrowed from the sample.
+struct Obu<'a> {
+    ty: u8,
+    temporal_id: u8,
+    spatial_id: u8,
+    payload: &'a [u8],
+}
+
+/// Split an AV1 sample into OBUs. The payloads borrow `data`.
+fn split_obus(data: &[u8]) -> Result<Vec<Obu<'_>>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < data.len() {
@@ -134,7 +269,14 @@ fn split_obus(data: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
         let obu_type = (h >> 3) & 0xf;
         let ext = h & 4 != 0;
         let has_size = h & 2 != 0;
-        let mut p = pos + 1 + usize::from(ext);
+        let mut p = pos + 1;
+        let (mut temporal_id, mut spatial_id) = (0u8, 0u8);
+        if ext {
+            let e = data.get(p).ok_or_else(|| decode_err("truncated OBU extension header"))?;
+            temporal_id = (e >> 5) & 0x7;
+            spatial_id = (e >> 3) & 0x3;
+            p += 1;
+        }
         let rest = data.get(p..).ok_or_else(|| decode_err("truncated OBU header"))?;
         let size = if has_size {
             let (v, n) = leb128_u64(rest)?;
@@ -145,7 +287,7 @@ fn split_obus(data: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
         };
         let end = p.checked_add(size).ok_or_else(|| decode_err("OBU size overflow"))?;
         let payload = data.get(p..end).ok_or_else(|| decode_err("truncated OBU payload"))?;
-        out.push((obu_type, payload.to_vec()));
+        out.push(Obu { ty: obu_type, temporal_id, spatial_id, payload });
         pos = end;
     }
     Ok(out)
@@ -171,9 +313,9 @@ impl<A: Accel> Front<A> {
         let mut seq = None;
         for ps in parameter_sets {
             if let Ok(obus) = split_obus(ps)
-                && let Some((_, p)) = obus.iter().find(|(t, _)| *t == 1)
+                && let Some(obu) = obus.iter().find(|o| o.ty == 1)
             {
-                seq = Some(parse_sequence_header(p)?);
+                seq = Some(parse_sequence_header(obu.payload)?);
                 break;
             }
         }
@@ -190,8 +332,8 @@ impl<A: Accel> Front<A> {
         let obus = split_obus(sample)?;
 
         // Find the sequence header (OBU type 1) if present and validate against the session.
-        if let Some((_, p)) = obus.iter().find(|(t, _)| *t == 1) {
-            let s = parse_sequence_header(p)?;
+        if let Some(obu) = obus.iter().find(|o| o.ty == 1) {
+            let s = parse_sequence_header(obu.payload)?;
             if s.profile != self.profile
                 || u32::from(s.color.bit_depth) != self.bits
                 || (s.max_frame_width, s.max_frame_height) != self.size
@@ -201,16 +343,19 @@ impl<A: Accel> Front<A> {
             }
             self.seq = Some(s);
         }
-        let seq_info = self.seq.as_ref();
-
         // Reject multi-frame temporal units so HybridDecoder handles hidden/alt-ref chains in software.
-        let frame_header_count = obus.iter().filter(|(t, _)| *t == 3 || *t == 6).count();
+        let frame_header_count = obus.iter().filter(|o| o.ty == 3 || o.ty == 6).count();
         if frame_header_count > 1 {
             return Err(unsupported("multi-frame AV1 temporal unit"));
         }
 
-        let frame_info = if let Some((_, header_obu)) = obus.iter().find(|(t, _)| *t == 3 || *t == 6) {
-            parse_frame_header(header_obu, seq_info)?
+        // A frame header cannot be read without the sequence header that defines its layout.
+        let Some(seq_info) = self.seq.as_ref() else {
+            return Err(unsupported("AV1 without a sequence header"));
+        };
+
+        let frame_info = if let Some(obu) = obus.iter().find(|o| o.ty == 3 || o.ty == 6) {
+            parse_frame_header(obu.payload, seq_info, obu.temporal_id, obu.spatial_id)?
         } else {
             return Err(decode_err("no frame header OBU in sample"));
         };
@@ -231,8 +376,9 @@ impl<A: Accel> Front<A> {
             return Ok(frames);
         }
 
-        // If the frame size differs from the session's, we cannot decode.
-        if seq_info.is_some_and(|s| (s.max_frame_width, s.max_frame_height) != self.size) {
+        // The frame's own header may override the sequence's maximum smaller; the session was
+        // made for `self.size`, so a different coded size has to go to software.
+        if (frame_info.frame_width, frame_info.frame_height) != self.size {
             return Err(unsupported("a picture size change"));
         }
 
@@ -247,14 +393,14 @@ impl<A: Accel> Front<A> {
         };
         let mut pic = VADecPictureParameterBufferAV1 {
             profile: self.profile,
-            order_hint_bits_minus_1: seq_info.map_or(0, |s| s.order_hint_bits.saturating_sub(1) as u8),
+            order_hint_bits_minus_1: seq_info.order_hint_bits.saturating_sub(1) as u8,
             bit_depth_idx,
-            matrix_coefficients: seq_info.map_or(2, |s| s.color.matrix_coefficients),
-            seq_info_fields: pack_av1_seq_fields(seq_info),
+            matrix_coefficients: seq_info.color.matrix_coefficients,
+            seq_info_fields: pack_av1_seq_fields(Some(seq_info)),
             current_frame: target_id,
             current_display_picture: target_id,
-            frame_width_minus1: u16::try_from(self.size.0.saturating_sub(1)).map_err(|_| decode_err("width too large"))?,
-            frame_height_minus1: u16::try_from(self.size.1.saturating_sub(1)).map_err(|_| decode_err("height too large"))?,
+            frame_width_minus1: u16::try_from(frame_info.frame_width.saturating_sub(1)).map_err(|_| decode_err("width too large"))?,
+            frame_height_minus1: u16::try_from(frame_info.frame_height.saturating_sub(1)).map_err(|_| decode_err("height too large"))?,
             ref_frame_map: self.refs,
             tile_cols: 1,
             tile_rows: 1,
@@ -265,7 +411,7 @@ impl<A: Accel> Front<A> {
         pic.loop_restoration_fields = 0;
 
         // Collect tile group / frame OBUs and build per-tile slice parameters.
-        let tile_obus: Vec<(u8, &[u8])> = obus.iter().filter(|(t, _)| *t == 4 || *t == 6).map(|(t, p)| (*t, p.as_slice())).collect();
+        let tile_obus: Vec<(u8, &[u8])> = obus.iter().filter(|o| o.ty == 4 || o.ty == 6).map(|o| (o.ty, o.payload)).collect();
         if tile_obus.is_empty() {
             return Err(decode_err("no tile group OBU in sample"));
         }
@@ -288,7 +434,7 @@ impl<A: Accel> Front<A> {
                 }]
             };
             for s in parsed {
-                slices.push((s, payload.to_vec()));
+                slices.push((s, payload));
             }
         }
 
@@ -458,10 +604,53 @@ mod tests {
         // Frame header payload (without OBU wrapper): show_existing_frame=1, map_idx=3
         // Conforming AV1: show_existing_frame(1)=1 | frame_to_show_map_idx(3)=011 -> 1011_0000 = 0xB0
         let frame_data: &[u8] = &[0xB0];
-        let info = parse_frame_header(frame_data, None).unwrap();
+        let info = parse_frame_header(frame_data, &SequenceHeader::default(), 0, 0).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
         assert!(split_obus(&[0x1e]).is_err());
+    }
+
+    #[test]
+    fn av1_frame_size_override_is_read_from_the_frame_header() {
+        // A 320x184 session whose key frame codes 160x92: the frame's own header wins.
+        let seq = SequenceHeader { max_frame_width: 320, max_frame_height: 184, frame_width_bits: 9, frame_height_bits: 9, ..Default::default() };
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(u32::from(KEY_FRAME), 2);
+        w.write_bit(true); // show_frame
+        w.write_bit(true); // disable_cdf_update
+        w.write_bit(true); // frame_size_override_flag
+        w.write_bits(160 - 1, seq.frame_width_bits);
+        w.write_bits(92 - 1, seq.frame_height_bits);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0).unwrap();
+        assert_eq!((info.frame_width, info.frame_height), (160, 92));
+    }
+
+    #[test]
+    fn av1_inter_frame_reads_all_seven_references() {
+        // frame_refs_short_signaling = 0: seven ref_frame_idx (3 bits each) precede
+        // frame_size_with_refs's seven found_ref flags. Reading fewer would shift the size.
+        let seq = SequenceHeader { max_frame_width: 320, max_frame_height: 184, frame_width_bits: 9, frame_height_bits: 9, ..Default::default() };
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(1, 2); // frame_type = INTER
+        w.write_bit(true); // show_frame
+        w.write_bit(false); // error_resilient_mode
+        w.write_bit(false); // disable_cdf_update
+        w.write_bit(true); // frame_size_override_flag
+        w.write_bits(0, 3); // primary_ref_frame
+        w.write_bits(0x01, 8); // refresh_frame_flags
+        for i in 0..REFS_PER_FRAME as u32 {
+            w.write_bits(i, 3); // ref_frame_idx[i]
+        }
+        for _ in 0..REFS_PER_FRAME {
+            w.write_bit(false); // found_ref: no size copied from a reference
+        }
+        w.write_bits(160 - 1, seq.frame_width_bits);
+        w.write_bits(92 - 1, seq.frame_height_bits);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0).unwrap();
+        assert!(!info.show_existing_frame);
+        assert_eq!((info.frame_width, info.frame_height), (160, 92));
     }
 
     #[test]
@@ -518,6 +707,8 @@ mod tests {
             allow_screen_content_tools: false,
             force_integer_mv: false,
             refresh_frame_flags: 0xff,
+            frame_width: 320,
+            frame_height: 184,
         };
         let fields = pack_av1_pic_fields(&info);
         // bits 0-1 = frame_type = 0
