@@ -93,6 +93,22 @@ pub enum TrimMode {
 /// `links` maps old link groups to the new group for right-hand pieces (so linked partners split
 /// in the same operation stay linked to each other).
 pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    let (old_id, new_id) = split_track_item(track, t, ctx, links)?;
+    // transitions: those after the cut that referenced the left piece now reference the right one;
+    // a transition spanning the cut on this clip's interior is removed.
+    track
+        .transitions
+        .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
+    for tr in &mut track.transitions {
+        if tr.start >= t && tr.from == Some(old_id) {
+            tr.from = Some(new_id);
+        }
+    }
+    Some(new_id)
+}
+
+/// Split the clip and its link group. The caller places any transitions on the resulting edges.
+fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<(ClipId, ClipId)> {
     let idx = track.items.iter().position(|i| i.start < t && t < i.end())?;
     let left = &mut track.items[idx];
     let mut right = left.clone();
@@ -116,19 +132,9 @@ pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut
         let nl = *links.entry(l).or_insert_with(|| ctx.alloc());
         right.link = Some(nl);
     }
-    // transitions: those after the cut that referenced the left piece now reference the right one;
-    // a transition spanning the cut on this clip's interior is removed.
     let old_id = track.items[idx].id;
-    track
-        .transitions
-        .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
-    for tr in &mut track.transitions {
-        if tr.start >= t && tr.from == Some(old_id) {
-            tr.from = Some(new_id);
-        }
-    }
     track.items.insert(idx + 1, right);
-    Some(new_id)
+    Some((old_id, new_id))
 }
 
 /// Remove all material in `range` on a track (splitting items at the boundaries).

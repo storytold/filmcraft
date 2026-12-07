@@ -153,7 +153,7 @@
 	Go to Previous Caption Segment	Перейти до попереднього сегмента субтитрів
 	Go to Previous Marker	Перейти до попереднього маркера
 	Go to Split	Перейти до розділеної позначки
-	Graphics and Titles	Графіка й титри
+	Graphics	Графіка
 	Graphics…	Графіка…
 	Green	Зелений
 	Group	Згрупувати
@@ -362,6 +362,7 @@
 	Zoom to Sequence	Умістити секвенцію
 	Project Notes	Нотатки проєкту
 
+	Set Playhead	Установити курсор відтворення
 # Marker editing and shared custom colors
 	A range marker needs a positive duration	Тривалість маркера діапазону має бути додатною
 	Add Custom Color	Додати власний колір
@@ -441,6 +442,16 @@
 	Next	Наступний
 	Options	Параметри
 	Enter a valid HH:MM:SS:FF timecode	Введіть коректний таймкод ГГ:ХХ:СС:КК (HH:MM:SS:FF)
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (постійний квантувач)
+	Quantizer (QP)	Квантувач (QP)
+	Multipass	Багатопрохідний режим
+	Spatial AQ	Просторове AQ
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Увімкнути апаратний двопрохідний / багатопрохідний контроль бітрейту
+	Enable spatial adaptive quantization	Увімкнути просторову адаптивну квантизацію
+	Enable lookahead frame analysis	Увімкнути аналіз кадрів lookahead
 	Ultra Key	Хромакей
 	Warp Stabilizer	Стабілізатор деформації
 	Morph Cut	Морф-перехід
@@ -454,3 +465,9 @@
 	Toggle Color Grading Section	Перемкнути розділ кольорокорекції
 	Color Grading Section	Розділ кольорокорекції
 	Read Video Scopes	Зчитати дані відеоскопів
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 прохід, цільовий 14 Мбіт/с, AAC 320 кбіт/с
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 прохід, цільовий 35 Мбіт/с, AAC 320 кбіт/с

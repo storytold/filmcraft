@@ -103,14 +103,23 @@ fn initialize_nightly_process_identity() -> Result<(), process_identity::Identit
     process_identity::initialize(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, app_id)
 }
 
-/// Say why a nightly launch profile was refused: in the log, and on a desktop session also in a
-/// native dialog (a Dock or Start Menu start has no console to read).
+/// Whether a refusal may also open a native message box. Standard error always carries the reason;
+/// this only adds a box where one renders without the app's event loop. Never on macOS: rfd's alert
+/// there needs the AppKit run loop this start has not reached, so a refused nightly launch hung in
+/// an invisible modal instead of exiting (GridCraft Mac smoke, 2026-11-26).
+fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, macos: bool) -> bool {
+    build_flavor::needs_native_error(flavor, desktop_session) && !macos
+}
+
+/// Say why a nightly launch profile was refused: in the log, and on a Windows or X11/Wayland desktop
+/// also in a native dialog (a Dock or Start Menu start has no console to read). macOS keeps the log
+/// and standard error: a modal before its event loop never appears.
 fn report_launch_profile_error(error: &str) {
     eprintln!("{} launch profile: {error}", filmcraft_ui_egui::os_window::name());
     let desktop_session = cfg!(windows)
         || cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
-    if build_flavor::needs_native_error(build_flavor::COMPILED, desktop_session) {
+    if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
         if let Err(error) = initialize_nightly_process_identity() {
             eprintln!("filmcraft launch profile: {error}");
             return;
@@ -130,9 +139,8 @@ fn report_launch_profile_error(error: &str) {
 /// Returns the arguments the rest of the start parses, or `None` when this was a version query.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, logging or any window.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
+    // Bare version queries do not resolve a profile or depend on HOME/LOCALAPPDATA.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && matches!(argv.as_slice(), [arg] if arg == "--version" || arg == "-V") {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
         return None;
@@ -141,33 +149,25 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     // (`--test-graphics-start <mode>` [profile tokens]): its mode and root come from the parent,
     // never from the environment.
     let internal = argv.first().is_some_and(|arg| arg == graphics::probe::CHILD_ARG);
-    let early = if internal {
-        let tail = argv.get(2..).unwrap_or_default().to_vec();
-        launch_profile::parse(tail).unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        })
-    } else {
-        let retry = std::env::var_os("FILMCRAFT_GRAPHICS_RELAUNCHED").is_some();
-        launch_profile::parse_startup(argv.clone(), retry).unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        })
-    };
-    let early = build_flavor::require_profile(build_flavor::COMPILED, &early.profile)
-        .and_then(|()| initialize_nightly_process_identity().map_err(|error| error.to_string()))
-        .and_then(|()| {
-            launch_profile::prepare(early, |root| launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref()))
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let startup_args = if internal { argv.get(2..).unwrap_or_default().to_vec() } else { argv.clone() };
+    let early = launch_profile::prepare_launch(build_flavor::COMPILED, startup_args).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
+    // -- --version`: answered before process identity, logging or any window.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && !internal && early.is_version_query() {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let identity =
         if early.profile.is_nightly() { filmcraft_ui_egui::os_window::LaunchIdentity::NightlyV1 } else { filmcraft_ui_egui::os_window::LaunchIdentity::Stable };
-    // Read the launch's own arguments before `install` takes the profile: `runnable_argv` borrows it.
-    let runnable = runnable_argv(internal, argv, &early);
-    if let Err(error) = launch_profile::install(early.profile).and_then(|()| filmcraft_ui_egui::os_window::select_identity(identity)) {
+    if let Err(error) = filmcraft_ui_egui::os_window::select_identity(identity) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
@@ -183,16 +183,36 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         build_flavor::BuildFlavor::Stable => version_text().to_owned(),
         build_flavor::BuildFlavor::NightlyV1 => build_flavor::version(build_flavor::COMPILED, version_text()),
     });
-    Some(runnable)
+    Some(runnable_argv(internal, argv, &early))
 }
 
-/// What `main` parses once the profile is selected. A Launcher start gets the profile's own tail
-/// (`--` and the file names): the raw argv still holds `--launch-profile`/`--profile-root`, which
+/// What `main` parses once the profile is selected. A Launcher start gets the profile's own
+/// passthrough arguments: the raw argv still holds `--launch-profile`/`--profile-root`, which
 /// `args::parse` refuses as unknown options, so every Nightly GUI start would exit 2. The graphics
 /// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
 /// it ([`graphics::probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.args.clone() }
+    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
+}
+
+fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
+    if !nightly {
+        return None;
+    }
+    if launch.control_port.is_some() || launch.control_input_only {
+        return Some("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
+    }
+    if launch.data_dir.is_some() {
+        return Some("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
+    }
+    None
+}
+
+fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
+    if let Some(error) = nightly_cli_override_error(nightly, launch) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
 }
 
 fn main() -> eframe::Result {
@@ -236,10 +256,7 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
-    if nightly && (launch.control_port.is_some() || launch.control_input_only) {
-        eprintln!("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
-        std::process::exit(2);
-    }
+    reject_nightly_cli_overrides(nightly, &launch);
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
     let log_dir = data_root.as_ref().map(|d| d.join(logging::LOG_DIR));
     log::info!("{} {} ({} {})", filmcraft_ui_egui::os_window::name(), version_text(), std::env::consts::OS, std::env::consts::ARCH);
@@ -512,6 +529,14 @@ fn app_creator(
                 }
             }),
         );
+        // macOS colour-matches the picture to each display once its Metal layer says what it is
+        // (sRGB); wgpu leaves it untagged and resets it on resize, so this runs every frame (#2115)
+        cc.egui_ctx.on_end_pass(
+            "display-color",
+            Arc::new(|_| {
+                filmcraft_platform::display_color::tag_windows_srgb();
+            }),
+        );
         let mut session = Session::default();
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
@@ -590,13 +615,10 @@ fn app_creator(
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
         app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
         app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
-            rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts))
-                .pick_files()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
+            let dialog = rfd::FileDialog::new().add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts));
+            // A system without the FilmCraft MIME type can still show projects for import.
+            let dialog = if exts.contains(&"fcproj") { dialog.add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files()) } else { dialog };
+            dialog.pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
         }));
         // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: one path, not imported.
         app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], _hint| {
@@ -639,8 +661,10 @@ fn app_creator(
         // that waits for the browser never freezes the UI.
         app.hooks.open_url = Some(Box::new(|url: &str| open::that_detached(url).map_err(|e| e.to_string())));
         app.hooks.clipboard_media = Some(Box::new(clipboard_media));
+        app.hooks.clipboard_text = Some(Box::new(|| arboard::Clipboard::new().ok()?.get_text().ok()));
         // Settings ▸ General ▸ Interface Language ▸ System Language (#218).
         app.hooks.cursor_screen_position = Some(Box::new(filmcraft_platform::cursor::cursor_screen_position));
+        app.hooks.cursor_in_points = filmcraft_platform::cursor::CURSOR_IN_POINTS;
         app.hooks.system_languages = Some(Box::new(|| sys_locale::get_locales().collect()));
         // Settings ▸ Appearance ▸ Appearance Mode ▸ Sync with system on Linux desktops whose
         // compositor reports no theme to winit (no polling: see appearance.rs).
@@ -672,18 +696,52 @@ fn app_creator(
             app.ui.show_menu_bar = false;
         }
         if let Some((rx, ready, disabled)) = control {
+            // A listener that never came up is reported where a user or agent will see it:
+            // the status bar and `ui.inspect` → `control` (#3313).
+            if let Some(port) = control_port {
+                app.control_status = Some(filmcraft_ui_egui::ControlStatus { port, error: disabled.as_ref().map(control_server::DisabledWhy::reason) });
+            }
             app = if control_input_only { app.with_control_input_only(rx) } else { app.with_control(rx) };
-            // The token cause is shown in the app as a fully translated sentence (the English
-            // `reason()` stays for the log and the input-only error); a bind failure stays in the
-            // log for now — port-collision reporting is #3318's rework.
-            if let Some(control_server::DisabledWhy::Token) = &disabled {
-                app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Token);
+            // Each cause is shown in the app as a fully translated sentence (the English
+            // `reason()` stays for the log and the input-only error).
+            match &disabled {
+                Some(control_server::DisabledWhy::Token) => {
+                    app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Token);
+                }
+                Some(control_server::DisabledWhy::Bind { port, error }) => {
+                    app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Bind { port: *port, error: error.clone() });
+                }
+                None => {}
             }
             // From here the app drains the queue on its first pass: stop rejecting requests.
             ready.store(true, Ordering::Relaxed);
         }
+        app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })
+}
+
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// FilmCraft, the agent link serves the control channel for `filmcraft-cli mcp` and publishes
+/// `agent-connection.json` in the data folder (`filmcraft_ui_egui::agents`). `--control` manages its
+/// own server for the whole run instead. A Nightly build is not the app the launcher's switch names,
+/// so it takes no agents this way.
+fn agents(control_port: Option<u16>, data_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> filmcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if launch_profile::current().is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &data_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names FilmCraft by its catalog id, the same as the Nightly profile's.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => filmcraft_ui_egui::agents::Agents::managed_by_launch(port, switch),
+        None => filmcraft_ui_egui::agents::Agents::new(AgentLink::new(data_dir, format!("FilmCraft {}", version_text())), switch),
+    }
 }
 
 /// Files copied in the file manager, else an image, on the system clipboard (Paste, #611).
@@ -822,7 +880,9 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
             let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
             match dialog {
                 FileDialog::OpenFiles { exts } => {
-                    rfd::FileDialog::new().add_filter(&media, &exts).pick_files().unwrap_or_default().into_iter().map(path).collect()
+                    let dialog = rfd::FileDialog::new().add_filter(&media, &exts);
+                    let dialog = if exts.iter().any(|ext| project_exts.contains(ext)) { dialog.add_filter(&all_files, &all_files_exts) } else { dialog };
+                    dialog.pick_files().unwrap_or_default().into_iter().map(path).collect()
                 }
                 FileDialog::OpenFile { filter, exts } => rfd::FileDialog::new().add_filter(&filter, &exts).pick_file().map(path).into_iter().collect(),
                 FileDialog::Relink { exts, .. } => rfd::FileDialog::new().add_filter(&media, &exts).pick_file().map(path).into_iter().collect(),
@@ -896,23 +956,54 @@ mod tests {
         let os = |v: &[&str]| v.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         let root = if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" };
         let argv = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "cut.fcproj", "clip with spaces.mp4"]);
-        let launch = crate::launch_profile::parse(argv.clone()).unwrap();
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, argv.clone()).unwrap();
         let tail = super::runnable_argv(false, argv.clone(), &launch);
-        assert_eq!(tail, launch.args);
+        assert_eq!(tail, launch.passthrough_args);
         match crate::args::parse(None, tail) {
             Ok(crate::args::Cli::Run(l)) => assert_eq!(l.files, ["cut.fcproj", "clip with spaces.mp4"]),
             other => panic!("a nightly launch should start the app, got {other:?}"),
         }
-        // A `--version` the Launcher appends after `--` stays a file name, as for stable.
+        // Launcher version queries are handled before startup; a direct `-- --version` stays a file name.
         let query = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "--version"]);
-        let launch = crate::launch_profile::parse(query.clone()).unwrap();
-        assert!(matches!(crate::args::parse(None, super::runnable_argv(false, query, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"]));
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, query).unwrap();
+        assert!(launch.is_version_query());
+        let direct_file = os(&["--", "--version"]);
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
+        assert!(!launch.is_version_query());
+        assert!(
+            matches!(crate::args::parse(None, super::runnable_argv(false, direct_file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"])
+        );
         // The graphics test child keeps its re-entry head (`--test-graphics-start <mode>` first);
         // the raw Launcher line stays what `args::parse` refuses.
         let child = os(&["--test-graphics-start", "default", "--launch-profile", "nightly-v1", "--profile-root", root, "--"]);
-        let launch = crate::launch_profile::parse(child[2..].to_vec()).unwrap();
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, child[2..].to_vec()).unwrap();
         assert_eq!(super::runnable_argv(true, child.clone(), &launch), child);
         assert!(crate::args::parse(None, argv).is_err(), "the raw Launcher line is not a FilmCraft command line");
+    }
+
+    #[test]
+    fn nightly_cli_overrides_are_refused_only_for_nightly_launches() {
+        let parse_run = |argv: &[&str]| match crate::args::parse(None, argv.iter().map(std::ffi::OsString::from)) {
+            Ok(crate::args::Cli::Run(launch)) => launch,
+            other => panic!("expected Run launch, got {other:?}"),
+        };
+        let plain = parse_run(&["--empty"]);
+        assert_eq!(super::nightly_cli_override_error(true, &plain), None);
+        super::reject_nightly_cli_overrides(true, &plain);
+
+        let stable_overrides = parse_run(&["--control", "9886", "--control-input-only", "--data-dir", "/tmp/stable"]);
+        assert_eq!(super::nightly_cli_override_error(false, &stable_overrides), None);
+        super::reject_nightly_cli_overrides(false, &stable_overrides);
+
+        let control = parse_run(&["--control", "9886"]);
+        assert!(super::nightly_cli_override_error(true, &control).unwrap().contains("control server"));
+
+        let mut input_only = plain.clone();
+        input_only.control_input_only = true;
+        assert!(super::nightly_cli_override_error(true, &input_only).unwrap().contains("control server"));
+
+        let data_dir = parse_run(&["--data-dir", "/tmp/custom"]);
+        assert!(super::nightly_cli_override_error(true, &data_dir).unwrap().contains("--data-dir"));
     }
 
     /// The new start after a graphics panic keeps the arguments and picks the next mode, replacing a
@@ -982,5 +1073,19 @@ mod tests {
         assert!(project.iter().any(|e| e == "[fF][cC][pP][rR][oO][jJ]"), "{project:?}");
         // #1644: the Open Project dialog's "All files" fallback is a single `*`.
         assert_eq!(super::file_filters::all_files(), ["*"]);
+    }
+}
+
+#[cfg(test)]
+mod refusal_dialog_tests {
+    use super::refusal_dialog;
+    use crate::build_flavor::BuildFlavor;
+
+    #[test]
+    fn a_refusal_never_blocks_on_a_modal_before_the_event_loop_on_macos() {
+        assert!(refusal_dialog(BuildFlavor::NightlyV1, true, false), "a desktop refusal still shows the box where one renders");
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
+        assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }
