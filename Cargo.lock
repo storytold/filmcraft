@@ -2169,6 +2169,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-prproj"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3509e578ce1c5aa2e133346212502dadf204711b#3509e578ce1c5aa2e133346212502dadf204711b"
+dependencies = [
+ "base64 0.23.1",
+ "craft-timeline",
+ "flate2",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-psd"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3509e578ce1c5aa2e133346212502dadf204711b#3509e578ce1c5aa2e133346212502dadf204711b"
@@ -3994,6 +4008,7 @@ version = "0.21.1"
 dependencies = [
  "craft-aaf",
  "craft-audio",
+ "craft-prproj",
  "craft-timeline",
  "filmcraft-cfb",
  "filmcraft-color",
