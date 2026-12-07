@@ -1,8 +1,8 @@
 use super::layout::Row;
 use super::menus::{run_track_menu, track_column_menu, track_header_popup};
 use super::{
-    Align2, Color32, CursorIcon, FilmcraftApp, Icon, MASTER_H, Rect, Sense, Sequence, Stroke, StrokeKind, TRACK_HEADER_TINT, Tokens, TrackKind, Value, json,
-    label_color, pos2, vec2,
+    Align2, Color32, FilmcraftApp, Icon, MASTER_H, Rect, Sense, Sequence, Stroke, StrokeKind, TRACK_HEADER_TINT, Tokens, TrackKind, Value, json, label_color,
+    pos2, vec2,
 };
 
 /// A Premiere track-header button (patch / target): highlight-blue fill when on, full track height.
@@ -34,6 +34,13 @@ fn patch_button(ui: &mut egui::Ui, button: PatchButton<'_>) -> egui::Response {
     resp
 }
 
+fn add_clipped_automation_target(registry: &mut crate::automation::Registry, id: &str, rect: Rect, clip: Rect, label: &str) {
+    let visible = rect.intersect(clip);
+    if visible.is_positive() {
+        registry.add(id, visible, label);
+    }
+}
+
 /// Draw only the visible track headers, including colour label, targeting, lock and header controls clipped to each row.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows: &[Row], rect: Rect, vclip: Rect, aclip: Rect, t: &Tokens) {
@@ -59,6 +66,31 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         let p = ui.painter().with_clip_rect(visible);
         p.rect_filled(hrect, 0.0, t.tl_header_bg);
         let label = format!("{}{}", if r.kind == TrackKind::Video { "V" } else { "A" }, r.index + 1);
+        let resize_band = 4.0_f32.min(hrect.height());
+        let resize_top = Rect::from_min_max(hrect.min, pos2(hrect.max.x, hrect.min.y + resize_band)).intersect(visible);
+        let resize_bottom = Rect::from_min_max(pos2(hrect.min.x, hrect.max.y - resize_band), hrect.max).intersect(visible);
+        for (edge, band) in [("resizeTop", resize_top), ("resize", resize_bottom)] {
+            let id = ui.make_persistent_id(("timeline-track-header-resize", r.track.0, edge));
+            let response = ui.interact(band, id, Sense::drag());
+            app.auto.add_response(&format!("timeline.track.{label}.{edge}"), &response, "Resize Track Height");
+            if response.drag_started() {
+                let height = if r.kind == TrackKind::Video { app.ui.timeline.video_track_h } else { app.ui.timeline.audio_track_h };
+                let start_y = ui.input(|input| input.pointer.press_origin().map(|point| point.y));
+                ui.data_mut(|data| data.insert_temp(id.with("start"), start_y.zip(Some(height))));
+            }
+            if response.dragged() {
+                let start = ui.data(|data| data.get_temp::<Option<(f32, f32)>>(id.with("start"))).flatten();
+                let current_y = ui.input(|input| input.pointer.interact_pos().map(|point| point.y));
+                if let (Some((start_y, start_height)), Some(current_y)) = (start, current_y) {
+                    let direction = if r.kind == TrackKind::Video { -1.0 } else { 1.0 };
+                    let height = (start_height + direction * (current_y - start_y)).clamp(16.0, 10_000.0);
+                    if r.kind == TrackKind::Video { app.ui.timeline.video_track_h = height } else { app.ui.timeline.audio_track_h = height }
+                }
+            }
+            if response.drag_stopped() {
+                ui.data_mut(|data| data.remove_temp::<Option<(f32, f32)>>(id.with("start")));
+            }
+        }
         // right-click anywhere on the header: add or delete tracks, here or through the dialogs of
         // Sequence ▸ Add Tracks… / Delete Tracks… (#1117). Added before the colour strip and the
         // buttons so they win where they overlap; a right-click on one still opens the menu, since it
@@ -94,9 +126,13 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
                 }
             }
         });
-        p.line_segment([pos2(hrect.min.x, hrect.max.y - 0.5), pos2(hrect.max.x, hrect.max.y - 0.5)], Stroke::new(1.0, t.separator));
+        ui.painter()
+            .with_clip_rect(clip_rect)
+            .line_segment([pos2(hrect.min.x, hrect.max.y - 0.5), pos2(hrect.max.x, hrect.max.y - 0.5)], Stroke::new(1.0, t.separator));
         if r.kind == TrackKind::Video && r.index + 1 == seq.video_tracks.len() {
-            p.line_segment([pos2(hrect.min.x, hrect.min.y + 0.5), pos2(hrect.max.x, hrect.min.y + 0.5)], Stroke::new(1.0, t.separator));
+            ui.painter()
+                .with_clip_rect(clip_rect)
+                .line_segment([pos2(hrect.min.x, hrect.min.y + 0.5), pos2(hrect.max.x, hrect.min.y + 0.5)], Stroke::new(1.0, t.separator));
         }
         let btn_rect = |x0: f32| Rect::from_min_max(pos2(hrect.min.x + x0, hrect.min.y + 1.0), pos2(hrect.min.x + x0 + 24.0, hrect.max.y - 2.0));
         // 1. source patch (absent when unpatched)
@@ -121,17 +157,22 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         }
         // 2. track lock
         let small = |x: f32, y: f32| Rect::from_center_size(pos2(hrect.min.x + x, y), vec2(18.0, 18.0));
-        let lock_r = small(49.0, hrect.center().y);
-        let lresp = crate::widgets::icon_toggle(
+        // Keep the lock with the row's upper control line. Centering it in the whole row made
+        // the icon drift vertically whenever the track height changed, even when the opposite
+        // timeline viewport edge was anchored in place.
+        let lock_y = r.rect.min.y + 11.0;
+        let lock_r = small(49.0, lock_y);
+        let lresp = crate::widgets::icon_toggle_clipped(
             ui,
-            lock_r.intersect(visible),
+            lock_r,
+            visible,
             if tr.locked { Icon::Lock } else { Icon::Unlock },
             true,
             t,
             egui::Id::unique(("locked", r.track.0)),
             Some(if tr.locked { t.icon_active } else { t.text_dim }),
         );
-        app.auto.add(&format!("timeline.track.{label}.locked"), lock_r, "Toggle Track Lock");
+        add_clipped_automation_target(&mut app.auto, &format!("timeline.track.{label}.locked"), lock_r, visible, "Toggle Track Lock");
         if lresp.clicked() {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "locked": !tr.locked})));
         }
@@ -165,36 +206,16 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         if hrect.height() >= 40.0 {
             p.text(pos2(hrect.min.x + 94.0, hrect.min.y + 34.0), Align2::LEFT_CENTER, &tr.name, Tokens::ui(11.0), t.text_dim);
         }
-        // resize track height by dragging the header's bottom edge, or the outer edge of the top video
-        // track or the last audio track, which also reaches into the empty space past it
-        let header_column = Rect::from_min_max(pos2(hrect.min.x, clip_rect.min.y), pos2(hrect.max.x, clip_rect.max.y));
-        let last_audio = r.kind == TrackKind::Audio && r.index + 1 == seq.audio_tracks.len();
-        let bottom = Rect::from_min_max(pos2(hrect.min.x, hrect.max.y - 3.0), pos2(hrect.max.x, hrect.max.y + 2.0));
-        let top = (r.kind == TrackKind::Video && r.index + 1 == seq.video_tracks.len())
-            .then(|| ("resizeTop", Rect::from_min_max(pos2(hrect.min.x, hrect.min.y - 2.0), pos2(hrect.max.x, hrect.min.y + 3.0)).intersect(header_column)));
-        for (name, edge) in std::iter::once(("resize", bottom.intersect(if last_audio { header_column } else { visible }))).chain(top) {
-            if edge.height() <= 0.0 {
-                continue;
-            }
-            app.auto.add(&format!("timeline.track.{label}.{name}"), edge, "Drag to change the track height");
-            let eresp = ui.interact(edge, egui::Id::unique(("trackh", name, r.track.0)), Sense::drag());
-            if eresp.hovered() || eresp.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
-            }
-            if eresp.dragged() {
-                let d = eresp.drag_delta().y * if r.kind == TrackKind::Video { -1.0 } else { 1.0 };
-                let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
-                *h = (*h + d).clamp(22.0, 220.0);
-            }
-        }
+        // track height is zoomed by the side sliders' end circles now: the old header-edge drag
+        // (whose zone for the top video track reached over the A/V divider) kept firing by
+        // accident and broke the sliders
         let resp = ui.interact(
             Rect::from_min_max(pos2(hrect.min.x + 90.0, hrect.min.y + 26.0), hrect.max).intersect(visible),
             egui::Id::unique(("hdr", r.track.0)),
             Sense::click(),
         );
         if resp.double_clicked() {
-            let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
-            *h = if *h < 50.0 { 64.0 } else { 30.0 };
+            toggle_track_height(app, r.kind);
         }
     }
     // column separator
@@ -208,6 +229,12 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
     if let Some(a) = vo_action {
         crate::panels::voiceover::run(app, &ui.ctx().clone(), a);
     }
+}
+
+fn toggle_track_height(app: &mut FilmcraftApp, kind: TrackKind) {
+    app.tl.track_anim = None;
+    let height = if kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
+    *height = if *height < 50.0 { 64.0 } else { 30.0 };
 }
 
 /// A track header's upper line: sync-lock, then output enable for a video track, or mute,
@@ -226,12 +253,12 @@ fn header_line_buttons(
     actions: &mut Vec<(String, Value)>,
     vo_action: &mut Option<crate::panels::voiceover::Action>,
 ) {
-    let upper_y = hrect.min.y + (16.0f32).min(hrect.height() / 2.0);
+    let upper_y = r.rect.min.y + 11.0;
     let small = |x: f32, y: f32| Rect::from_center_size(pos2(hrect.min.x + x, y), vec2(18.0, 18.0));
     let mut x = 102.0;
     let sr = small(x, upper_y);
     let sresp =
-        crate::widgets::icon_toggle(ui, sr.intersect(visible), Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim));
+        crate::widgets::icon_toggle_clipped(ui, sr, visible, Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim));
     app.auto.add(&format!("timeline.track.{label}.syncLock"), sr, "Toggle Sync Lock");
     if sresp.clicked() {
         actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "syncLock": !tr.sync_lock})));
@@ -239,9 +266,10 @@ fn header_line_buttons(
     x += 24.0;
     if r.kind == TrackKind::Video {
         let er = small(x, upper_y);
-        let eresp = crate::widgets::icon_toggle(
+        let eresp = crate::widgets::icon_toggle_clipped(
             ui,
-            er.intersect(visible),
+            er,
+            visible,
             if tr.enabled { Icon::Eye } else { Icon::EyeOff },
             true,
             t,
@@ -281,5 +309,52 @@ fn header_line_buttons(
         }
         let kr = small(x + 64.0, upper_y);
         crate::panels::timeline_automation::header_button(app, ui, seq, r, kr, visible, label, t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use filmcraft_engine::Session;
+    use filmcraft_project::TrackKind;
+
+    use super::{Rect, add_clipped_automation_target, toggle_track_height};
+    use crate::FilmcraftApp;
+
+    #[test]
+    fn header_height_toggle_cancels_stale_track_slider_animation() {
+        let mut session = Session::default();
+        assert!(session.execute("file.openDemoProject", serde_json::json!({})).is_ok());
+        let mut app = FilmcraftApp::new(session);
+        app.ui.timeline.video_track_h = 30.0;
+        app.tl.track_anim = Some([90.0, 8.0, 40.0, 2.0]);
+
+        toggle_track_height(&mut app, TrackKind::Video);
+
+        assert_eq!(app.ui.timeline.video_track_h, 64.0);
+        assert_eq!(app.tl.track_anim, None);
+    }
+
+    #[test]
+    fn clipped_lock_automation_target_stays_inside_its_visible_hit_area() {
+        let mut registry = crate::automation::Registry::default();
+        let lock = Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(28.0, 18.0));
+        let visible = Rect::from_min_max(egui::pos2(0.0, 10.0), egui::pos2(100.0, 60.0));
+
+        add_clipped_automation_target(&mut registry, "timeline.track.A2.locked", lock, visible, "Toggle Track Lock");
+
+        let target = registry.elements.first().expect("partly visible locks remain automation targets");
+        assert_eq!(target.rect, [10.0, 10.0, 18.0, 8.0]);
+        let center_y = target.rect[1] + target.rect[3] / 2.0;
+        assert!(center_y >= visible.min.y && center_y < visible.max.y, "script clicks stay in the visible lock area");
+
+        registry.elements.clear();
+        add_clipped_automation_target(
+            &mut registry,
+            "timeline.track.A2.locked",
+            lock,
+            Rect::from_min_max(egui::pos2(0.0, 20.0), egui::pos2(100.0, 60.0)),
+            "Toggle Track Lock",
+        );
+        assert!(registry.elements.is_empty(), "fully clipped locks are not offered as clickable automation targets");
     }
 }
