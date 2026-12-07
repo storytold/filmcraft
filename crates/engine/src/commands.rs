@@ -4086,7 +4086,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"spatial":"linear"|"bezier"?,"spatialIn":[x,y]?,"spatialOut":[x,y]?,"resetSpatial":bool?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "set")
         ),
@@ -4458,7 +4458,10 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
             "set" => {
                 let at = mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?;
-                let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
+                let idx_k = prm.keyframes.iter().position(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
+                let prev_pt = idx_k.checked_sub(1).and_then(|j| prm.keyframes.get(j)).and_then(|k| k.value.as_vec2());
+                let next_pt = prm.keyframes.get(idx_k + 1).and_then(|k| k.value.as_vec2());
+                let k = &mut prm.keyframes[idx_k];
                 if let Some(v) = p.get("value") {
                     k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
                 }
@@ -4467,6 +4470,54 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 }
                 if let Some(x) = f64_p(p, "outInfluence") {
                     k.out_influence = x.clamp(0.01, 1.0);
+                }
+                if let Some(mode) = str_p(p, "spatial") {
+                    match mode {
+                        "linear" | "Linear" => {
+                            k.spatial = filmcraft_project::SpatialInterpolation::Linear;
+                        }
+                        "bezier" | "Bezier" | "Spatial Bezier" => {
+                            k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                            if k.spatial_in.is_none()
+                                && k.spatial_out.is_none()
+                                && let Some(cur) = k.value.as_vec2()
+                            {
+                                let (ti, to) = filmcraft_project::keyframe::default_spatial_tangents(prev_pt, cur, next_pt);
+                                k.spatial_in = Some(ti);
+                                k.spatial_out = Some(to);
+                            }
+                        }
+                        other => return Err(bad("keyframe", format!("unknown spatial interpolation `{other}`"))),
+                    }
+                }
+                if bool_p(p, "resetSpatial").unwrap_or(false)
+                    && let Some(cur) = k.value.as_vec2()
+                {
+                    let (ti, to) = filmcraft_project::keyframe::default_spatial_tangents(prev_pt, cur, next_pt);
+                    k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                    k.spatial_in = Some(ti);
+                    k.spatial_out = Some(to);
+                }
+                let parse_vec2 = |key: &str| -> Result<Option<filmcraft_geom::Vec2>> {
+                    let Some(v) = p.get(key) else { return Ok(None) };
+                    let Some(arr) = v.as_array().filter(|a| a.len() == 2) else {
+                        return Err(bad("keyframe", format!("`{key}` must be [x, y]")));
+                    };
+                    let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) else {
+                        return Err(bad("keyframe", format!("`{key}` coordinates must be finite numbers")));
+                    };
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(bad("keyframe", format!("`{key}` coordinates must be finite")));
+                    }
+                    Ok(Some(filmcraft_geom::Vec2::new(x, y)))
+                };
+                if let Some(ti) = parse_vec2("spatialIn")? {
+                    k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                    k.spatial_in = Some(ti);
+                }
+                if let Some(to) = parse_vec2("spatialOut")? {
+                    k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                    k.spatial_out = Some(to);
                 }
             }
             _ => {

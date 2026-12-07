@@ -702,25 +702,13 @@ fn paint_bucket_fills_the_connected_region() {
 
 #[test]
 fn write_on_follows_the_animated_brush() {
-    use filmcraft_project::{Interpolation, Keyframe};
+    use filmcraft_project::Keyframe;
     let img = solid(40, 20, [0.0, 0.0, 0.0]);
     let mut e = inst("write_on");
     let p = e.params.get_mut("brush").unwrap();
     p.keyframes = vec![
-        Keyframe {
-            time: Tick::ZERO,
-            value: ParamValue::Vec2(Vec2::new(5.0, 10.0)),
-            interp: Interpolation::Linear,
-            out_influence: 1.0 / 3.0,
-            in_influence: 1.0 / 3.0,
-        },
-        Keyframe {
-            time: Tick::from_seconds_f64(1.0),
-            value: ParamValue::Vec2(Vec2::new(35.0, 10.0)),
-            interp: Interpolation::Linear,
-            out_influence: 1.0 / 3.0,
-            in_influence: 1.0 / 3.0,
-        },
+        Keyframe::new(Tick::ZERO, ParamValue::Vec2(Vec2::new(5.0, 10.0))),
+        Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Vec2(Vec2::new(35.0, 10.0))),
     ];
     // half way: painted from x=5 to x=20, not beyond
     let c = FxCtx { t: Tick::from_seconds_f64(0.5), seconds: 0.5, ..cx() };
@@ -1515,17 +1503,11 @@ mod hostile_work {
 
     #[test]
     fn write_on_with_a_long_off_canvas_path_is_bounded() {
-        use filmcraft_project::{Interpolation, Keyframe};
+        use filmcraft_project::Keyframe;
         let mut e = inst("write_on");
         setf(&mut e, "spacing", 0.001);
         setf(&mut e, "size", 2.0);
-        let key = |t: f64, x: f64| Keyframe {
-            time: Tick::from_seconds_f64(t),
-            value: ParamValue::Vec2(Vec2::new(x, -1e7)),
-            interp: Interpolation::Linear,
-            out_influence: 1.0 / 3.0,
-            in_influence: 1.0 / 3.0,
-        };
+        let key = |t: f64, x: f64| Keyframe::new(Tick::from_seconds_f64(t), ParamValue::Vec2(Vec2::new(x, -1e7)));
         e.params.get_mut("brush").unwrap().keyframes = vec![key(0.0, -1e7), key(20.0, 1e7)];
         let c = FxCtx { t: Tick::from_seconds_f64(20.0), seconds: 20.0, ..cx() };
         finishes_quickly("write_on", &e, &c);
