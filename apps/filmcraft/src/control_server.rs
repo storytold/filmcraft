@@ -162,9 +162,22 @@ fn serve_with_timeout(
             return Some(json!({"ok": false, "error": "FilmCraft is still starting; send the request again"}));
         }
         let (req, rrx) = ControlRequest::new(method, params);
-        tx.send(req).ok()?;
+        if tx.send(req).is_err() {
+            log::warn!("control request dropped: the app no longer receives requests");
+            return None;
+        }
         ctx.request_repaint();
-        Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"})))
+        Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
+            match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => {
+                    log::warn!("control request got no reply within 60s: {e}");
+                }
+                std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                    log::warn!("control request reply channel closed before a response arrived: {e}");
+                }
+            }
+            json!({"ok": false, "error": "timeout"})
+        }))
     });
     Ok(())
 }
