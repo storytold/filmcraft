@@ -194,3 +194,206 @@ fn volume_keyframes_on_the_timeline() {
     d.click(&format!("{id}.kf.0.delete"));
     assert_eq!(d.level(pair.audio).1, keys[1..]);
 }
+
+fn double_click_pos(d: &mut Driver, pos: egui::Pos2) {
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            d.frames(1);
+        }
+    }
+    d.frames(2);
+}
+
+fn double_click_drag_pos(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(from));
+    d.frames(1);
+    for pressed in [true, false, true] {
+        d.harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        d.frames(1);
+    }
+    for i in 1..=6 {
+        let f = i as f32 / 6.0;
+        let p = egui::pos2(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(p));
+        d.frames(1);
+    }
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(2);
+}
+
+fn cmd_drag_pos(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
+    let mods = egui::Modifiers::COMMAND;
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(mods));
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(from));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+    d.frames(1);
+    for i in 1..=5 {
+        let f = i as f32 / 5.0;
+        let p = egui::pos2(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(p));
+        d.frames(1);
+    }
+    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(2);
+}
+
+/// On-timeline keyframing: double-click adds a keyframe directly on the curve, Cmd-click+drag adds
+/// and pulls only the new keyframe, track-header `‹ ◆ ›` & lane bar work on both Audio and Video,
+/// Left/Right arrows step across keyframes, and Delete removes only the selected keyframe.
+#[test]
+fn timeline_keyframes_double_click_arrow_nav_and_delete() {
+    let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0)).with_step_dt(1.0 / 60.0)));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let v = &seq["video"][0]["items"][0];
+    let a = seq["audio"][0]["items"].as_array().unwrap().iter().find(|a| a["link"] == v["link"]).expect("linked audio").clone();
+    let pair = Pair { video: v["clip"].as_u64().unwrap(), audio: a["clip"].as_u64().unwrap() };
+    d.ok("ui.set", json!({"timeline": {"pps": 80.0, "videoTrackHeight": 56.0, "audioTrackHeight": 56.0}, "focused": "Timeline"}));
+    d.frames(3);
+
+    // 1. Double-click the audio Volume line -> adds 1 keyframe and activates timeline keyframe focus.
+    let clip_r = d.rect(&format!("timeline.clip.{}", pair.audio));
+    let vol_line = d.rect(&format!("timeline.clip.{}.volume", pair.audio));
+    let line_y = centre(vol_line).1;
+    double_click_pos(&mut d, egui::pos2((clip_r[0] + clip_r[2] * 0.25) as f32, line_y as f32));
+    assert_eq!(d.level(pair.audio).1.len(), 1, "double-click on Volume line added 1st keyframe");
+    assert!(d.harness.state().ui.timeline_keyframe_focus, "adding a keyframe activates timeline keyframe focus");
+
+    // 2. Select audio clip; track-header faded diamond illuminates on click (revealing ‹ ◆ › and
+    // Volume bar), and clicking the illuminated ◆ adds a 2nd keyframe at playhead (at 50% of clip).
+    d.exec("timeline.select", json!({"clips": [pair.audio], "linked": false}));
+    d.frames(2);
+    assert!(d.find("timeline.track.A1.kfPrev").is_none(), "A1 header shows only faded diamond until clicked");
+    assert!(d.find("timeline.track.A1.clipLane").is_none(), "A1 lane bar hidden until illuminated");
+    let a_start = d.item(pair.audio).start;
+    let a_dur = d.item(pair.audio).duration;
+    let rate = d.harness.state().session.sequence_rate();
+    let mid_tick = rate.snap_nearest(a_start + filmcraft_time::Tick(a_dur.0 / 2));
+    d.exec("playhead.set", json!({"time": mid_tick.0}));
+    d.frames(2);
+    d.click("timeline.track.A1.kfToggle");
+    assert!(d.find("timeline.track.A1.kfPrev").is_some(), "illuminating A1 reveals ‹ › arrows");
+    assert!(d.find("timeline.track.A1.clipLane").is_some(), "illuminating A1 reveals Volume bar underneath");
+    d.click("timeline.track.A1.kfAdd");
+    let keys_two = d.level(pair.audio).1;
+    assert_eq!(keys_two.len(), 2, "illuminated header ◆ added 2nd keyframe at playhead");
+
+    // 3. Cmd-click + drag on the Volume line adds a 3rd keyframe and pulls ONLY that new keyframe down.
+    let from = egui::pos2((clip_r[0] + clip_r[2] * 0.78) as f32, line_y as f32);
+    cmd_drag_pos(&mut d, from, egui::pos2(from.x, from.y + 18.0));
+    let keys_three = d.level(pair.audio).1;
+    assert_eq!(keys_three.len(), 3, "Cmd-drag added a 3rd keyframe instead of shifting the flat line");
+    assert!((keys_three[0].1 - keys_two[0].1).abs() < 0.05, "earlier keyframe untouched by Cmd-drag");
+    assert!(keys_three[2].1 < keys_three[0].1 - 1.0, "newly added keyframe was pulled down: {keys_three:?}");
+
+    // 4. Left/Right arrow keys step playhead & selection through keyframes on the Timeline.
+    let ph_last = d.harness.state().session.playhead();
+    d.ok("ui.key", json!({"key": "Left"}));
+    d.frames(2);
+    let ph_mid = d.harness.state().session.playhead();
+    assert!(ph_mid <= ph_last && ph_mid == mid_tick, "Left arrow stepped to middle keyframe: {ph_mid:?} vs {mid_tick:?}");
+    d.ok("ui.key", json!({"key": "Left"}));
+    d.frames(2);
+    let ph_first = d.harness.state().session.playhead();
+    assert!(ph_first < ph_mid, "Left arrow stepped backward through keyframes: {ph_mid:?} -> {ph_first:?}");
+    d.ok("ui.key", json!({"key": "Right"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().session.playhead(), ph_mid, "Right arrow stepped forward back to middle keyframe");
+
+    // 5. Delete removes the selected timeline keyframe WITHOUT deleting the audio clip.
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(2);
+    assert_eq!(d.level(pair.audio).1.len(), 2, "Timeline Delete removed only the selected keyframe");
+    assert!(d.harness.state().session.active_sequence().unwrap().find_item(ClipId(pair.audio)).is_some(), "clip stays intact");
+
+    // 6. Video track header illuminates ‹ ◆ › + Opacity bar; double-click+drag adds & lowers an
+    // Opacity keyframe; Delete removes only the keyframe; deselecting collapses the header.
+    assert!(d.find("timeline.track.V1.clipLane").is_none(), "V1 lane bar hidden until illuminated");
+    d.exec("timeline.select", json!({"clips": [pair.video]}));
+    d.frames(2);
+    d.click("timeline.track.V1.kfToggle");
+    assert!(d.find("timeline.track.V1.kfPrev").is_some(), "illuminated V1 shows ‹ › arrows");
+    assert!(d.find("timeline.track.V1.clipLane").is_some(), "illuminated V1 shows Opacity bar");
+    assert!(d.find(&format!("timeline.clip.{}.opacity", pair.video)).is_some(), "illuminating V1 enabled Opacity curve");
+    let v_op_line = d.rect(&format!("timeline.clip.{}.opacity", pair.video));
+    let v_clip_r = d.rect(&format!("timeline.clip.{}", pair.video));
+    let v_from = egui::pos2((v_clip_r[0] + v_clip_r[2] * 0.45) as f32, centre(v_op_line).1 as f32);
+    double_click_drag_pos(&mut d, v_from, egui::pos2(v_from.x, v_from.y + 18.0));
+    let v_kfs = d.item(pair.video).effect("opacity").unwrap().param("opacity").unwrap().keyframes.clone();
+    assert_eq!(v_kfs.len(), 1, "double-click+drag on video Opacity line added 1 keyframe");
+    assert!(v_kfs[0].value.as_f64().unwrap() < 85.0, "double-click+drag pulled Opacity below 100%: {v_kfs:?}");
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(2);
+    let v_keys_after = d.item(pair.video).effect("opacity").unwrap().param("opacity").unwrap().keyframes.len();
+    assert_eq!(v_keys_after, 0, "Timeline Delete removed the video Opacity keyframe without deleting clip");
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(2);
+    assert!(d.find("timeline.track.V1.clipLane").is_none(), "deselecting collapses V1 back to faded diamond");
+}
+
+/// Audio Panner keyframing, single audio header diamond (no duplicate when clip is selected), and
+/// unified "Keyframes" clip right-click menu for both Audio and Video clips.
+#[test]
+fn audio_panner_keyframes_and_clip_keyframes_context_menu() {
+    let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0)).with_step_dt(1.0 / 60.0)));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let v = &seq["video"][0]["items"][0];
+    let a = seq["audio"][0]["items"].as_array().unwrap().iter().find(|a| a["link"] == v["link"]).expect("linked audio").clone();
+    let pair = Pair { video: v["clip"].as_u64().unwrap(), audio: a["clip"].as_u64().unwrap() };
+    d.ok("ui.set", json!({"timeline": {"pps": 80.0, "videoTrackHeight": 56.0, "audioTrackHeight": 56.0}, "focused": "Timeline"}));
+    d.frames(3);
+
+    // 1. Selecting an audio clip shows only the single clip-keyframe diamond (no duplicate track diamond).
+    d.exec("timeline.select", json!({"clips": [pair.audio], "linked": false}));
+    d.frames(2);
+    assert!(d.find("timeline.track.A1.keyframes").is_none(), "no duplicate track diamond when audio clip is selected");
+    assert!(d.find("timeline.track.A1.kfToggle").is_some(), "single faded white diamond shown for selected audio clip");
+
+    // 2. Right-clicking an unlinked audio clip opens "Keyframes" with Volume & Panner, illuminates A1, and shows Panner curve.
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", pair.audio), "button": "right"}));
+    d.frames(3);
+    let menu = d.rect("timeline.clipMenu.clip.showKeyframes");
+    d.ok("ui.move", json!({"x": menu[0] + menu[2] / 2.0, "y": menu[1] + menu[3] / 2.0}));
+    d.frames(4);
+    d.click("timeline.clipMenu.clipKeyframes.panner");
+    d.frames(3);
+    assert!(d.find("timeline.track.A1.clipLane").is_some(), "choosing Keyframes -> Panner illuminated A1 header");
+    let pan_line = d.rect(&format!("timeline.clip.{}.panner", pair.audio));
+    let clip_r = d.rect(&format!("timeline.clip.{}", pair.audio));
+
+    // 3. Double-click+drag on the Panner curve adds a panner balance keyframe and pulls it right (+R).
+    let p_from = egui::pos2((clip_r[0] + clip_r[2] * 0.4) as f32, centre(pan_line).1 as f32);
+    double_click_drag_pos(&mut d, p_from, egui::pos2(p_from.x, p_from.y + 12.0));
+    let pan_kfs = d.item(pair.audio).effect("panner").unwrap().param("balance").unwrap().keyframes.clone();
+    assert_eq!(pan_kfs.len(), 1, "double-click+drag on Panner line added 1 keyframe");
+    assert!(pan_kfs[0].value.as_f64().unwrap() > 10.0, "pulling Panner curve down panned Right (+): {pan_kfs:?}");
+
+    // 4. Delete removes only the selected Panner keyframe without deleting the clip.
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(2);
+    assert_eq!(d.item(pair.audio).effect("panner").unwrap().param("balance").unwrap().keyframes.len(), 0);
+    assert!(d.harness.state().session.active_sequence().unwrap().find_item(ClipId(pair.audio)).is_some());
+
+    // 5. Clicking the A1 single lane bar cycles Panner ▾ back to Volume ▾.
+    d.click("timeline.track.A1.clipLane");
+    assert!(d.find(&format!("timeline.clip.{}.volume", pair.audio)).is_some(), "single bar cycled back to Volume");
+}

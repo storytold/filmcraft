@@ -215,12 +215,46 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+    /// Per-clip video keyframe lane shown directly on the Timeline (`Opacity` or `None`).
+    #[serde(default)]
+    pub video_clip_lanes: std::collections::BTreeMap<u64, VideoClipLane>,
+    /// Per-clip audio keyframe lane shown directly on the Timeline (`Volume` or `Panner`).
+    #[serde(default)]
+    pub audio_clip_lanes: std::collections::BTreeMap<u64, AudioClipLane>,
+}
+
+/// Which parameter curve is drawn and edited directly on a video clip in the Timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VideoClipLane {
+    #[default]
+    None,
+    Opacity,
+}
+
+/// Which parameter curve is drawn and edited directly on an audio clip in the Timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioClipLane {
+    #[default]
+    Volume,
+    Panner,
 }
 
 impl TimelineView {
     /// The zoom / scroll animation is still running (element rects are moving).
     pub fn animating(&self) -> bool {
         self.pps != self.target_pps || self.scroll != self.target_scroll
+    }
+
+    /// Effective on-clip keyframe lane for an audio clip (defaults to `Volume`).
+    pub fn audio_clip_lane(&self, it: &filmcraft_project::TrackItem) -> AudioClipLane {
+        self.audio_clip_lanes.get(&it.id.0).copied().unwrap_or(AudioClipLane::Volume)
+    }
+
+    /// Effective on-clip keyframe lane for a video clip.
+    pub fn video_clip_lane(&self, it: &filmcraft_project::TrackItem) -> VideoClipLane {
+        self.video_clip_lanes.get(&it.id.0).copied().unwrap_or(VideoClipLane::None)
     }
 }
 
@@ -247,6 +281,8 @@ impl Default for TimelineView {
             seen_playhead: None,
             fit_empty: None,
             track_lanes: Default::default(),
+            video_clip_lanes: Default::default(),
+            audio_clip_lanes: Default::default(),
         }
     }
 }
@@ -513,6 +549,13 @@ pub struct UiState {
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
     #[serde(default)]
     pub keyframe_selection: Vec<KeyframeRef>,
+    /// True while a keyframe was selected/added directly on the Timeline so Left/Right step
+    /// through keyframes and Delete/Backspace removes the selected keyframe rather than the clip.
+    #[serde(skip)]
+    pub timeline_keyframe_focus: bool,
+    /// Tracks whose compact header keyframe controls (`‹ ◆ ›` + lane bar) are expanded.
+    #[serde(skip)]
+    pub expanded_kf_tracks: std::collections::BTreeSet<u64>,
     /// Essential Sound sub-tab: "Edit" or "Browse".
     #[serde(default)]
     pub essential_sound_tab: String,
@@ -1056,6 +1099,8 @@ impl Default for UiState {
             failed_link: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
+            timeline_keyframe_focus: false,
+            expanded_kf_tracks: Default::default(),
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),
