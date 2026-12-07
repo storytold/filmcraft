@@ -10,7 +10,66 @@ use std::{
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::menus::{MENUS, MenuItem as Item, NATIVE_APP_MENU, menu_items};
 use muda::accelerator::Accelerator;
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+
+/// A native menu row: either a plain command or a checkable toggle/panel item.
+#[derive(Clone)]
+enum NativeItem {
+    Plain(MenuItem),
+    Check(CheckMenuItem),
+}
+
+impl NativeItem {
+    fn from_item(it: &Item, label: &str) -> Self {
+        let accel = it.shortcut.as_deref().and_then(accel);
+        match it.checked {
+            Some(checked) => Self::Check(CheckMenuItem::with_id(it.id.clone(), label, it.enabled, checked, accel)),
+            None => Self::Plain(MenuItem::with_id(it.id.clone(), label, it.enabled, accel)),
+        }
+    }
+
+    fn append_to(&self, parent: &Submenu) {
+        match self {
+            Self::Plain(mi) => {
+                let _ = parent.append(mi);
+            }
+            Self::Check(cmi) => {
+                let _ = parent.append(cmi);
+            }
+        }
+    }
+
+    fn set_text(&self, text: &str) {
+        match self {
+            Self::Plain(mi) => mi.set_text(text),
+            Self::Check(cmi) => cmi.set_text(text),
+        }
+    }
+
+    fn set_accelerator(&self, accel: Option<Accelerator>) {
+        match self {
+            Self::Plain(mi) => {
+                let _ = mi.set_accelerator(accel);
+            }
+            Self::Check(cmi) => {
+                let _ = cmi.set_accelerator(accel);
+            }
+        }
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        match self {
+            Self::Plain(mi) => mi.set_enabled(enabled),
+            Self::Check(cmi) => cmi.set_enabled(enabled),
+        }
+    }
+
+    fn set_checked(&self, checked: bool) {
+        if let Self::Check(cmi) = self {
+            cmi.set_checked(checked);
+        }
+    }
+}
 
 fn accel(s: &str) -> Option<Accelerator> {
     // Only shortcuts with a modifier become native key equivalents (single keys stay in-app so
@@ -42,7 +101,7 @@ pub type NativeTextMenu = Rc<dyn Fn(bool) -> Result<(), String>>;
 pub fn install(app: &FilmcraftApp, ctx: egui::Context) -> (Receiver<String>, MenuUpdater, NativeTextMenu) {
     let items = menu_items(app);
     // each native item with the menu entry it currently shows, so updates touch only what changed
-    let mut native: Vec<(Item, MenuItem)> = Vec::new();
+    let mut native: Vec<(Item, NativeItem)> = Vec::new();
     let mut titles: Vec<(String, Submenu)> = Vec::new();
     let bar = Menu::new();
     let app_menu = Submenu::new("FilmCraft", true);
@@ -52,9 +111,9 @@ pub fn install(app: &FilmcraftApp, ctx: egui::Context) -> (Receiver<String>, Men
     titles.push((settings_label.into(), settings.clone()));
     for it in items.iter().filter(|i| i.id.starts_with("app.settings.")) {
         let label = it.label.trim_end_matches('…').to_string();
-        let mi = MenuItem::with_id(it.id.clone(), label, it.enabled, it.shortcut.as_deref().and_then(accel));
+        let mi = NativeItem::Plain(MenuItem::with_id(it.id.clone(), label, it.enabled, it.shortcut.as_deref().and_then(accel)));
         native.push((it.clone(), mi.clone()));
-        let _ = settings.append(&mi);
+        mi.append_to(&settings);
     }
     // About and Discord repeat Help menu commands: same translated labels, updated with them
     let label = |id: &str, english: &str| items.iter().find(|i| i.id == id).map_or_else(|| english.to_string(), |i| i.label.clone());
@@ -63,7 +122,7 @@ pub fn install(app: &FilmcraftApp, ctx: egui::Context) -> (Receiver<String>, Men
     for (id, mi) in [("app.about", &about), ("help.discord", &discord)] {
         if let Some(it) = items.iter().find(|i| i.id == id) {
             // recorded as built (enabled, no shortcut), so the first update applies the real state
-            native.push((Item { enabled: true, shortcut: None, ..it.clone() }, mi.clone()));
+            native.push((Item { enabled: true, shortcut: None, ..it.clone() }, NativeItem::Plain(mi.clone())));
         }
     }
     // the predefined items keep their native actions; our text lets them follow the language
@@ -97,7 +156,7 @@ pub fn install(app: &FilmcraftApp, ctx: egui::Context) -> (Receiver<String>, Men
         // their first item appears
         let mut subs: Vec<(Vec<String>, Submenu)> = Vec::new();
         for it in mine {
-            let mi = MenuItem::with_id(it.id.clone(), &it.label, it.enabled, it.shortcut.as_deref().and_then(accel));
+            let mi = NativeItem::from_item(it, &it.label);
             native.push(((*it).clone(), mi.clone()));
             let mut parent = sub.clone();
             for depth in 1..it.path.len() {
@@ -113,7 +172,7 @@ pub fn install(app: &FilmcraftApp, ctx: egui::Context) -> (Receiver<String>, Men
                     }
                 };
             }
-            let _ = parent.append(&mi);
+            mi.append_to(&parent);
         }
         if top == "Edit" {
             edit_menu = Some(sub.clone());
@@ -224,10 +283,13 @@ pub fn install(app: &FilmcraftApp, ctx: egui::Context) -> (Receiver<String>, Men
                 mi.set_text(if it.id.starts_with("app.settings.") { it.label.trim_end_matches('…') } else { &it.label });
             }
             if it.shortcut != shown.shortcut {
-                let _ = mi.set_accelerator(it.shortcut.as_deref().and_then(accel));
+                mi.set_accelerator(it.shortcut.as_deref().and_then(accel));
             }
             if it.enabled != shown.enabled {
                 mi.set_enabled(it.enabled);
+            }
+            if it.checked != shown.checked {
+                mi.set_checked(it.checked == Some(true));
             }
             *shown = it.clone();
         }
