@@ -45,8 +45,18 @@ fn system_han_available() -> bool {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            use std::sync::mpsc;
+            use std::time::Duration;
+
             use craft_ui::fonts::{FontCandidates as _, I18nScripts, LanguageScripts as _, SystemCandidates};
             let candidates = SystemCandidates;
+            if candidates.pending() {
+                let (tx, rx) = mpsc::channel();
+                candidates.wake_when_ready(craft_host::Wake::new(move || {
+                    let _ = tx.send(());
+                }));
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
             candidates
                 .files("Hani", I18nScripts.han("zh-CN"))
                 .into_iter()

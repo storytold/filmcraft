@@ -63,6 +63,24 @@ mod tests {
             return;
         }
         assert_covers(&ui_fonts().stack(), [Sample::new("hi", "hindi", HINDI)]);
+        let ctx = egui::Context::default();
+        ui_fonts().install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|f| {
+            for family in crate::theme::font_families() {
+                let font = FontId::new(13.0, family);
+                let missing = f.layout_no_wrap("\u{fffd}".into(), font.clone(), Color32::WHITE);
+                let missing_uv = missing.rows[0].glyphs[0].uv_rect;
+                let galley = f.layout_no_wrap(HINDI.into(), font.clone(), Color32::WHITE);
+                let glyphs: Vec<_> = galley.rows.iter().flat_map(|r| &r.glyphs).filter(|g| !g.chr.is_whitespace()).collect();
+                assert!(!glyphs.is_empty(), "expected laid out glyphs in {font:?}");
+                assert!(glyphs.iter().any(|g| !g.uv_rect.is_nothing() && g.uv_rect != missing_uv), "no rendered Devanagari glyphs in {font:?}");
+                for glyph in glyphs {
+                    assert_ne!(glyph.uv_rect, missing_uv, "missing {} in {font:?}", glyph.chr);
+                }
+            }
+        });
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
     }
 
     /// Without `CRAFT_FONTS_DIR`, Hindi text resolves on demand via `SystemCandidates` and renders
