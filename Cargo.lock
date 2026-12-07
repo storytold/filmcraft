@@ -1557,7 +1557,7 @@ dependencies = [
 [[package]]
 name = "craft-fcproj-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=33fb95c7189686cab2fc0a6dbc1882ce7237e2c2#33fb95c7189686cab2fc0a6dbc1882ce7237e2c2"
+source = "git+https://github.com/storytold/craft-libs?rev=69c746e9a8e2865d1664fe498b141790cf0da77b#69c746e9a8e2865d1664fe498b141790cf0da77b"
 dependencies = [
  "serde",
  "serde_json",
@@ -4442,7 +4442,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.54.0",
 ]
 
 [[package]]

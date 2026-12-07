@@ -66,7 +66,7 @@ craft-dpx = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 # Shared YUV4MPEG2 parser and frame index.
 craft-jsonrpc = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "69c746e9a8e2865d1664fe498b141790cf0da77b", features = ["async-lines"] }
 # Schema v19 remains pinned until FilmCraft implements the v20 mask fields.
-craft-fcproj-format = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33fb95c7189686cab2fc0a6dbc1882ce7237e2c2" }
+craft-fcproj-format = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "69c746e9a8e2865d1664fe498b141790cf0da77b" }
 craft-font-catalog = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "69c746e9a8e2865d1664fe498b141790cf0da77b", default-features = false }
 craft-control-protocol = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "69c746e9a8e2865d1664fe498b141790cf0da77b" }
 # Agents in the open window: the ArtCraft Launcher's switch, the connection file and the CLI's live client
