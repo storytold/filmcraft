@@ -1069,22 +1069,27 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
             app.auto.add(id, r, "tracks");
             if k == 0 {
-                // say what the drop does: Insert pushes later clips along, Overwrite replaces what it covers
-                let covers = !mods.command
-                    && row
-                        .as_ref()
-                        .and_then(|row| seq.all_tracks().find(|tr| tr.id == row.track))
-                        .is_some_and(|tr| tr.items.iter().any(|c| c.start < t + dur && t < c.start + c.duration));
-                let label = if mods.command {
-                    Some(tl!("Insert").to_string())
-                } else if covers {
-                    Some(if cfg!(target_os = "macos") { tl!("Overwrite (hold ⌘ to insert)") } else { tl!("Overwrite (hold Ctrl to insert)") }.to_string())
-                } else {
-                    None
+                // always say what the drop does and how to get the other one: Insert pushes later
+                // clips along (to put a clip in front of others), Overwrite replaces what it covers
+                let covers = row
+                    .as_ref()
+                    .and_then(|row| seq.all_tracks().find(|tr| tr.id == row.track))
+                    .is_some_and(|tr| tr.items.iter().any(|c| c.start < t + dur && t < c.start + c.duration));
+                let mac = cfg!(target_os = "macos");
+                let label = match (mods.command, covers) {
+                    (true, _) => tl!("Insert: later clips move along"),
+                    (false, true) if mac => tl!("Overwrite. Hold ⌘ to insert in front instead"),
+                    (false, true) => tl!("Overwrite. Hold Ctrl to insert in front instead"),
+                    (false, false) if mac => tl!("Hold ⌘ to insert (later clips move along)"),
+                    (false, false) => tl!("Hold Ctrl to insert (later clips move along)"),
                 };
-                if let Some(label) = label {
-                    ui.painter().text(r.left_top() + vec2(4.0, -2.0), Align2::LEFT_BOTTOM, label, Tokens::ui(10.0), Color32::WHITE);
-                }
+                let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(12.0), Color32::WHITE);
+                let at = pos2(r.left() + 4.0, r.top() - 4.0 - galley.size().y);
+                let back = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 2.0));
+                let fill = if mods.command { Color32::from_rgb(40, 110, 200) } else { Color32::from_black_alpha(200) };
+                ui.painter().rect_filled(back, 3.0, fill);
+                ui.painter().galley(at, galley, Color32::WHITE);
+                app.auto.add("timeline.dropHint", back, label);
             }
         }
         let target = match (&row, new_track) {
