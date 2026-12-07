@@ -11,14 +11,15 @@ use filmcraft_project::{ClipId, EffectInstance, Sequence, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, bad, clip_p, clips_p, has_seq, with_links};
+use crate::commands::{CommandSpec, bad, has_seq, target_clips_p, with_links};
 use crate::{EngineError, Result, Session};
 
-/// Effects on the clipboard and the clip they came from (its media range retimes keyframes).
+/// Effects on the clipboard and the source In point of the clip they came from (keyframes keep
+/// their offset from it on the clip they are pasted on).
 #[derive(Clone, Debug)]
 pub struct CopiedEffects {
     pub kind: TrackKind,
-    pub from: TrackItem,
+    pub source_in: Tick,
     pub effects: Vec<EffectInstance>,
 }
 
@@ -65,10 +66,14 @@ pub(crate) fn has_effects(s: &Session) -> std::result::Result<(), String> {
     if s.state.effect_clipboard.is_some() { Ok(()) } else { Err("copy an effect first".into()) }
 }
 
-/// The clip and effect index a call names, or the effect selected in Effect Controls.
+/// The clip and effect index a call names, or the effect selected in Effect Controls. A key that
+/// is present must be valid (`null` or a wrong type is an error), so a malformed call never falls
+/// back to the selected effect.
 fn target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
-    let named = p.get("effect").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
-    match (clip_p(p, "clip"), named) {
+    let clip = p.get("clip").map(|v| v.as_u64().map(ClipId).ok_or_else(|| bad(cmd, "`clip` must be an integer clip id"))).transpose()?;
+    let named =
+        p.get("effect").map(|v| v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "`effect` must be an effect index"))).transpose()?;
+    match (clip, named) {
         (Some(c), Some(i)) => Ok((c, i)),
         (None, None) => {
             let sel = s.state.selected_effect.as_ref().ok_or_else(|| bad(cmd, "select an effect in Effect Controls"))?;
@@ -95,12 +100,17 @@ fn copy(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
         return Err(bad(cmd, "this effect belongs to the Essential Sound panel"));
     }
     let intrinsic = effect.def().is_some_and(|d| d.intrinsic);
-    let copied = CopiedEffects { kind, from: it.clone(), effects: vec![effect.clone()] };
-    // the effect selected in Effect Controls, and where it is once the cut effect is gone
-    let effects = it.effects.clone();
-    let sel = s.state.selected_effect.clone().filter(|e| e.clip == clip).and_then(|e| e.index(&effects));
+    let copied = CopiedEffects { kind, source_in: it.source_in, effects: vec![effect.clone()] };
     // Motion, Opacity, Volume… belong to every clip: Cut copies them and leaves them in place
     let removed = cut && !intrinsic;
+    // the effect selected in Effect Controls, and where it is once the cut effect is gone
+    let (effects, sel) = if removed {
+        let effects = it.effects.clone();
+        let sel = s.state.selected_effect.clone().filter(|e| e.clip == clip).and_then(|e| e.index(&effects));
+        (effects, sel)
+    } else {
+        (Vec::new(), None)
+    };
     if removed {
         s.edit_sequence("Cut Effect", |q, _, _| {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
@@ -135,8 +145,8 @@ fn insert_at(it: &TrackItem, kind: TrackKind) -> usize {
 }
 
 /// Keyframes keep their offset from the clip's In point on the clip they are pasted on.
-fn retime(e: &mut EffectInstance, from: &TrackItem, to: &TrackItem) {
-    let shift = |k: Tick| to.source_in + (k - from.source_in);
+fn retime(e: &mut EffectInstance, from_in: Tick, to: &TrackItem) {
+    let shift = |k: Tick| to.source_in + (k - from_in);
     for p in e.params.values_mut() {
         for k in &mut p.keyframes {
             k.time = shift(k.time);
@@ -154,7 +164,8 @@ fn retime(e: &mut EffectInstance, from: &TrackItem, to: &TrackItem) {
 pub(crate) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "effects.paste";
     let copied = s.state.effect_clipboard.clone().ok_or_else(|| bad(CMD, "copy an effect first"))?;
-    let named = clips_p(s, p);
+    // explicit `clip` / `clips` are validated strictly; only when neither is given do the selected clips take it
+    let named = target_clips_p(s, p, CMD)?.unwrap_or_else(|| s.state.selection.clone());
     if named.is_empty() {
         return Err(bad(CMD, "select the clips to paste on"));
     }
@@ -189,7 +200,7 @@ fn paste_on(q: &mut Sequence, c: ClipId, copied: &CopiedEffects) -> bool {
     let before = dst.clone();
     for e in &copied.effects {
         let mut e = e.clone();
-        retime(&mut e, &copied.from, &before);
+        retime(&mut e, copied.source_in, &before);
         if e.def().is_some_and(|d| d.intrinsic) {
             // Motion, Opacity… replace the clip's own
             match dst.effects.iter_mut().find(|x| x.effect == e.effect) {

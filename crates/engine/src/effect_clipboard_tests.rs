@@ -200,3 +200,22 @@ fn graphic_layers_and_bad_targets_are_refused() {
     assert!(s.execute("effects.copy", json!({"clip": v1(&s)[0].id.0, "effect": 999})).is_err());
     assert!(s.execute("effects.paste", json!({})).is_err(), "nothing copied");
 }
+
+#[test]
+fn malformed_explicit_targets_are_refused_and_leave_the_selection_alone() {
+    let mut s = demo();
+    let a = graded(&mut s);
+    let before = clip(&s, a).effects.len();
+    for p in [json!({"clip": null, "effect": null}), json!({"clip": null}), json!({"effect": "lumetri"}), json!({"clip": "x", "effect": 0})] {
+        assert!(s.execute("effects.cut", p.clone()).is_err(), "cut with {p}");
+        assert_eq!(clip(&s, a).effects.len(), before, "cut with {p} removed the selected effect");
+    }
+    s.execute("effects.copy", json!({})).unwrap();
+    let b = v1(&s)[1].id;
+    s.execute("timeline.select", json!({"clips": [b.0]})).unwrap();
+    let on_b = clip(&s, b).effects.len();
+    for p in [json!({"clips": null}), json!({"clips": 7}), json!({"clips": []}), json!({"clip": null})] {
+        assert!(s.execute("effects.paste", p.clone()).is_err(), "paste with {p}");
+        assert_eq!(clip(&s, b).effects.len(), on_b, "paste with {p} fell back to the selection");
+    }
+}
