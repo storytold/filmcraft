@@ -14,13 +14,17 @@ jobs:
       timeout-minutes: 80
       command: |
         set -euo pipefail
-        git cat-file -p HEAD | grep -Fx "parent 7577d8977d56149bba8999853bfb0d63dd2bc541"
+        git cat-file -p HEAD | grep -Fx "parent 4fd7f4fa19f957740ff975380e5d85e02d231431"
         export CARGO_TERM_COLOR=never
+        fmt_status=0
+        cargo fmt --all --check || fmt_status=$?
+        clippy_status=0
+        cargo clippy --locked -p filmcraft-platform --all-targets -- -D warnings || clippy_status=$?
         transfer_status=0
         hardware_status=0
-        cargo test --locked -p filmcraft-platform --test it -- apple_nv12_transfer_matches_cpu_bt709_codes --nocapture 2>&1 | tee "${RUNNER_TEMP}/bt709.log" || transfer_status=$?
-        cargo test --locked -p filmcraft-platform --test it -- rgba_pictures_encode_like_the_cpu_conversion --nocapture 2>&1 | tee "${RUNNER_TEMP}/hardware.log" || hardware_status=$?
+        cargo test --locked -p filmcraft-platform --lib -- apple_nv12_transfer_matches_cpu_bt709_codes --nocapture 2>&1 | tee "${RUNNER_TEMP}/bt709.log" || transfer_status=$?
+        cargo test --locked -p filmcraft-platform --lib -- rgba_pictures_encode_like_the_cpu_conversion --nocapture 2>&1 | tee "${RUNNER_TEMP}/hardware.log" || hardware_status=$?
         grep -F 'moving luma max error' "${RUNNER_TEMP}/bt709.log" || transfer_status=1
         grep -F 'luma gap vs Apple-planar' "${RUNNER_TEMP}/hardware.log" || hardware_status=1
         printf 'Transfer test status: %s | Hardware comparison status: %s\n' "$transfer_status" "$hardware_status"
-        (( transfer_status == 0 && hardware_status == 0 ))
+        (( fmt_status == 0 && clippy_status == 0 && transfer_status == 0 && hardware_status == 0 ))
