@@ -273,7 +273,8 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
                 out["warnings"] = json!([w]);
             }
         }
-        poll(s);
+        let only = s.background_edits_held().then_some(id);
+        apply_finished_jobs(s, only);
     } else {
         std::thread::Builder::new().name("filmcraft-scene-detect".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
@@ -286,9 +287,17 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
 /// Apply finished jobs (one undo step each) and drop finished / cancelled ones. Called once per UI
 /// frame from [`Session::poll_persistence`] and after synchronous runs.
 pub fn poll(s: &mut Session) {
+    apply_finished_jobs(s, None);
+}
+
+fn apply_finished_jobs(s: &mut Session, only: Option<u64>) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
     while i < s.scene_jobs.len() {
+        if only.is_some_and(|job| s.scene_jobs[i].job != job) {
+            i += 1;
+            continue;
+        }
         let job = s.jobs.iter().find(|j| j.id == s.scene_jobs[i].job);
         let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
         // cancelled before the results were applied: nothing changes

@@ -146,7 +146,14 @@ impl FilmcraftApp {
         match ctx.input(|i| i.pointer.press_start_time().filter(|_| i.pointer.any_down())) {
             None => self.value_press = None,
             Some(p) if self.value_press.is_some_and(|(q, _)| q == p) => {}
-            Some(p) => self.value_press = Some((p, self.session.undo_mark())),
+            Some(p) => self.value_press = Some((p, Some(self.session.undo_mark()))),
+        }
+    }
+
+    /// Keep this press recorded until release while delegating its cleanup to its drag owner.
+    pub(crate) fn disown_value_press(&mut self) {
+        if let Some((_, mark)) = &mut self.value_press {
+            *mark = None;
         }
     }
 
@@ -161,15 +168,19 @@ impl FilmcraftApp {
     /// drags (one merged step or one step per change), color picks, anything committed on the
     /// Escape frame. Called once after the final non-discarded UI pass; the latch outlives a
     /// discarded pass, and pass 1+ has no Escape key event to re-read.
-    pub(super) fn cancel_value_drag(&mut self, _ctx: &egui::Context) {
+    pub(super) fn cancel_value_drag(&mut self, ctx: &egui::Context) {
         if !self.escape_cancel {
             return;
         }
         self.escape_cancel = false;
-        if let Some((press, mark)) = self.value_press
+        if crate::panels::media_browser::cancel_pending_import(self, ctx) {
+            crate::panels::cancel_document_drags(ctx, true);
+            return;
+        }
+        if let Some((press, Some(mark))) = self.value_press
             && self.session.revert_to(mark) > 0
         {
-            self.value_press = Some((press, self.session.undo_mark()));
+            self.value_press = Some((press, Some(self.session.undo_mark())));
         }
     }
 }

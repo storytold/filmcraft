@@ -731,7 +731,8 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = crate::commands::bool_p(p, "wait").unwrap_or(false);
     if wait || cfg!(target_arch = "wasm32") {
         run();
-        poll(s);
+        let only = s.background_edits_held().then_some(id);
+        apply_results(s, only);
     } else {
         std::thread::Builder::new().name("filmcraft-mask-track".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
@@ -758,9 +759,17 @@ pub fn discard_jobs(s: &mut Session) {
 /// drop finished jobs. Called from [`Session::poll_persistence`] (once per UI frame), before each
 /// top-level [`Session::execute`] (headless sessions) and after synchronous runs.
 pub fn poll(s: &mut Session) {
+    apply_results(s, None);
+}
+
+fn apply_results(s: &mut Session, only: Option<u64>) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
     while i < s.mask_jobs.len() {
+        if only.is_some_and(|job| s.mask_jobs[i].job != job) {
+            i += 1;
+            continue;
+        }
         if s.mask_jobs[i].epoch != s.document_epoch {
             // the project was replaced under the job: its result belongs to a document that is gone
             s.error_toast("masks.track", "the project was replaced; mask tracking stopped");
