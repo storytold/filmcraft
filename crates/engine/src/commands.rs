@@ -4331,21 +4331,30 @@ fn link_edit_in_enabled(s: &Session) -> std::result::Result<(), String> {
     if !video {
         return Err("select a video clip in the timeline".into());
     }
-    // A linked clip reopens its link and an unlinked one is nested. Both at once is neither.
-    // The same string as `filmcraft_link::reopen::MIXED_SELECTION`.
-    let (mut linked, mut plain) = (false, false);
+    // A linked clip reopens its link and an unlinked one is nested. Both at once is neither, and
+    // neither are clips of two links or a link record that cannot be read. The strings are those of
+    // `filmcraft_link::reopen` (`MIXED_SELECTION`, `MORE_THAN_ONE_LINK`) and `link_ops::record_of`.
+    let (mut link, mut plain) = (None::<String>, false);
     for clip in &s.state.selection {
         let Some((track_id, item)) = sequence.find_item(*clip) else { continue };
         if sequence.track(track_id).is_none_or(|track| track.kind != TrackKind::Video) {
             continue;
         }
-        if s.project.item(item.item).is_some_and(|entry| entry.metadata.contains_key("craft.link")) {
-            linked = true;
-        } else {
+        let Some(text) = s.project.item(item.item).and_then(|entry| entry.metadata.get("craft.link")) else {
             plain = true;
+            continue;
+        };
+        let id = serde_json::from_str::<Value>(text).ok().and_then(|record| record.get("link_id").and_then(Value::as_str).map(str::to_string));
+        let Some(id) = id else {
+            return Err(format!("the link record on item {} is damaged", item.item.0));
+        };
+        match &link {
+            Some(first) if *first != id => return Err("the selection holds clips of more than one link".into()),
+            Some(_) => {}
+            None => link = Some(id),
         }
     }
-    if linked && plain { Err("the selection mixes linked and unlinked clips".into()) } else { Ok(()) }
+    if link.is_some() && plain { Err("the selection mixes linked and unlinked clips".into()) } else { Ok(()) }
 }
 
 fn link_edit_in_run(s: &mut Session, params: &Value) -> Result<Value> {
