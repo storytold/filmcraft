@@ -24,7 +24,7 @@
 //! Commands the frontend owns (tools, transport, panels, workspaces) are registered with
 //! [`Shortcuts::register_external`] so they can be listed, bound and resolved here too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -776,6 +776,45 @@ impl Shortcuts {
         Ok(reassigned)
     }
 
+    /// Assign a pointer gesture to a command exposed by a Controls binding.
+    /// Keyboard chords continue to use [`Self::set`], which validates them as `Chord`s.
+    pub fn set_gesture(&mut self, command: &str, gesture: &str) -> std::result::Result<(), String> {
+        if self.command(command).is_none() {
+            return Err(format!("unknown command `{command}`"));
+        }
+        if !is_controls_gesture(gesture) {
+            return Err(format!("invalid Controls gesture `{gesture}`"));
+        }
+        let before = self.snapshot();
+        let binding = Binding { command: command.to_string(), keys: gesture.trim().to_string(), panel: None };
+        if self.bindings.iter().any(|current| same_shortcut_command(&current.command, command) && current.panel.is_none() && current.keys == binding.keys) {
+            return Ok(());
+        }
+        self.bindings.retain(|current| !(same_shortcut_command(&current.command, command) && current.panel.is_none()));
+        self.bindings.push(binding);
+        self.modified = true;
+        self.changed(before);
+        Ok(())
+    }
+
+    /// Restore one command's declared default bindings, including pointer gestures that are not
+    /// keyboard chords and therefore cannot be passed through [`Self::set`].
+    pub fn reset_command_to_default(&mut self, command: &str) -> std::result::Result<(), String> {
+        let info = self.command(command).ok_or_else(|| format!("unknown command `{command}`"))?;
+        let defaults: Vec<Binding> = info.defaults.iter().map(|(keys, panel)| Binding::new(command, keys, panel.as_deref())).collect();
+        let current: Vec<Binding> = self.bindings.iter().filter(|binding| same_shortcut_command(&binding.command, command)).cloned().collect();
+        if current == defaults {
+            return Ok(());
+        }
+
+        let before = self.snapshot();
+        self.bindings.retain(|binding| !same_shortcut_command(&binding.command, command));
+        self.bindings.extend(defaults);
+        self.modified = true;
+        self.changed(before);
+        Ok(())
+    }
+
     /// Remove shortcuts of `command` (one key, or all; in one context, or all).
     pub fn clear(&mut self, command: &str, keys: Option<&str>, panel: Option<&str>) -> std::result::Result<usize, String> {
         let chord = keys.map(Chord::parse).transpose()?;
@@ -1028,6 +1067,39 @@ impl Shortcuts {
     }
 }
 
+fn is_controls_gesture(gesture: &str) -> bool {
+    if gesture.len() > 96 {
+        return false;
+    }
+    let mut parts = gesture.split(" + ").collect::<Vec<_>>();
+    let modifiers = parts.iter().take_while(|part| matches!(**part, "Ctrl" | "Shift" | "Alt")).copied().collect::<Vec<_>>();
+    for _ in 0..modifiers.len() {
+        parts.remove(0);
+    }
+    if parts.is_empty() {
+        return modifiers.len() >= 2 && modifiers.len() <= 3 && modifiers.iter().copied().collect::<HashSet<_>>().len() == modifiers.len();
+    }
+    let body = parts.join(" + ");
+    matches!(
+        body.as_str(),
+        "Left Click"
+            | "Right Click"
+            | "Middle Click"
+            | "Extra Click"
+            | "Double Click"
+            | "Triple Click"
+            | "Middle Double Click"
+            | "Middle Triple Click"
+            | "Extra Double Click"
+            | "Extra Triple Click"
+            | "Scroll"
+            | "Drag"
+            | "Left Drag"
+            | "Right Drag"
+            | "Middle Drag"
+    )
+}
+
 fn panel_opt(p: &str) -> Option<&str> {
     if p.is_empty() { None } else { Some(p) }
 }
@@ -1210,7 +1282,17 @@ pub fn commands() -> Vec<CommandSpec> {
             let conflicts: Vec<Value> = s.shortcuts.conflicts(plat).into_iter().map(|(c, k, v)| json!({"context": c, "keys": k, "commands": v})).collect();
             Ok(json!({"keys": normalize(keys).unwrap_or_default(), "reassigned": r, "conflicts": conflicts}))
         }),
-        sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
+        sc!("shortcuts.setGesture", "Assign Pointer Gesture", r#"{"command":id,"gesture":str}"#, true, |s, p| {
+            let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.setGesture", "need `command`"))?;
+            let gesture = str_p(p, "gesture").ok_or_else(|| bad("shortcuts.setGesture", "need `gesture`"))?;
+            s.shortcuts.set_gesture(id, gesture).map_err(err("shortcuts.setGesture"))?;
+            Ok(json!({"command": id, "gesture": gesture}))
+        }),
+        sc!("shortcuts.resetCommandToDefault", "Reset Shortcut to Default", r#"{"command":id}"#, true, |s, p| {
+            let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.resetCommandToDefault", "need `command`"))?;
+            s.shortcuts.reset_command_to_default(id).map_err(err("shortcuts.resetCommandToDefault"))?;
+            Ok(json!({"command": id, "shortcuts": s.shortcuts.for_command(id).iter().map(|binding| binding.keys.clone()).collect::<Vec<_>>()}))
+        }),        sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.clear", "need `command`"))?;
             let n = s.shortcuts.clear(id, str_p(p, "keys"), str_p(p, "panel")).map_err(err("shortcuts.clear"))?;
             Ok(json!({"removed": n}))
@@ -1296,5 +1378,60 @@ mod naming_tests {
             assert_eq!(bindings.len(), 1);
             assert_eq!(bindings[0].panel.as_deref(), Some("Color Grading"));
         }
+    }
+}
+
+#[cfg(test)]
+mod reset_default_tests {
+    use super::{CommandInfo, Shortcuts};
+
+    #[test]
+    fn reset_command_restores_a_declared_pointer_gesture_and_is_undoable() {
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.register_external(vec![CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click"))]);
+        shortcuts.set("timeline.sliderCenter", "Ctrl+K", None, false, true).expect("assign a keyboard shortcut");
+
+        shortcuts.reset_command_to_default("timeline.sliderCenter").expect("restore the declared gesture default");
+        assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+        assert!(shortcuts.undo(), "resetting a binding should remain undoable");
+        assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Ctrl+K"));
+    }
+
+    #[test]
+    fn reset_command_clears_bindings_when_the_declared_default_is_unbound() {
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.register_external(vec![CommandInfo::new("timeline.fastScroll", "Fast Scroll", &["Timeline"], None)]);
+        shortcuts.set("timeline.fastScroll", "Ctrl+K", None, false, true).expect("assign a keyboard shortcut");
+
+        shortcuts.reset_command_to_default("timeline.fastScroll").expect("restore the unbound default");
+        assert_eq!(shortcuts.primary("timeline.fastScroll"), None);
+    }
+
+    #[test]
+    fn controls_can_assign_double_and_triple_click_gestures() {
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.register_external(vec![CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click"))]);
+        shortcuts.set_gesture("timeline.sliderCenter", "Double Click").expect("keep the double-click gesture");
+        assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+        shortcuts.set_gesture("timeline.sliderCenter", "Triple Click").expect("assign the triple-click gesture");
+        assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"));
+        assert!(shortcuts.undo());
+        assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+    }
+
+    #[test]
+    fn controls_gesture_assignment_rejects_unrecognized_input() {
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.register_external(vec![
+            CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click")),
+            CommandInfo::new("timeline.fastScroll", "Fast Scroll", &["Timeline"], None),
+        ]);
+        assert!(shortcuts.set_gesture("timeline.sliderCenter", "Ctrl + Ctrl").is_err());
+        assert!(shortcuts.set_gesture("timeline.sliderCenter", &"x".repeat(128)).is_err());
+        shortcuts.set_gesture("timeline.sliderCenter", "Ctrl + Shift + Alt").expect("a modifiers-only shortcut can be saved");
+        assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Ctrl + Shift + Alt"));
+        shortcuts.set_gesture("timeline.fastScroll", "Double Click").expect("a command without a default gesture can accept one");
+        shortcuts.set_gesture("timeline.fastScroll", "Triple Click").expect("triple-click is available for Fast Scroll too");
+        assert_eq!(shortcuts.primary("timeline.fastScroll").as_deref(), Some("Triple Click"));
     }
 }
