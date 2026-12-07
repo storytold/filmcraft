@@ -171,17 +171,42 @@ impl FilmcraftApp {
         p.rect_filled(bar, 3.0, t.separator);
         p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * f, bar.height())), 3.0, t.accent);
         let (now, font) = (self.now(), Tokens::ui(11.0));
+        // The hint gets its share of the bar: a long job label may shorten itself, never the hint
+        // down to nothing. This depends on the window, so a resize refits even inside the
+        // once-a-second throttle below.
+        let hint_room = 160.0_f32.min(sb.width() * 0.25);
+        let limit = (bar.min.x - 8.0 - (sb.min.x + 10.0) - hint_room).max(0.0);
         let shown = match self.job_text.take().filter(|s| s.job == job.id) {
-            Some(s) if (s.at..s.at + panels::JobText::EVERY).contains(&now) => s,
+            Some(s) if (s.at..s.at + panels::JobText::EVERY).contains(&now) && (s.limit - limit).abs() <= 0.5 => s,
             old => {
-                let verb = if job.label.starts_with("Rendering") { crate::i18n::t(&job.label).to_string() } else { tl!("Exporting").to_string() };
+                // The job's own verb: an export says "Exporting", while ingesting, proxies,
+                // scene detection and mask tracking say what they are. Calling every one of them
+                // "Exporting" told the user the wrong thing was running (#4394 reported the
+                // tracking job as "Exporting 0%").
+                let verb = job_verb(&job.label);
                 let label = format!("{:.0}%{}", f * 100.0, eta.map(panels::left_text).unwrap_or_default());
-                let text = format!("{verb}… {label}");
                 // room from the start for 100 % and the longest time shown (99:59:59), so no estimate
                 // moves the start of the text
-                let room = format!("{verb}… 100%{}", panels::left_text(std::time::Duration::from_secs(100 * 3600 - 1)));
-                let width = [&text, &room].map(|s| widgets::tabular_text(p, s, &font, t.text_dim).1).into_iter().fold(old.map_or(0.0, |o| o.width), f32::max);
-                panels::JobText { job: job.id, at: now, text, label, width }
+                let room_tail = format!("… 100%{}", panels::left_text(std::time::Duration::from_secs(100 * 3600 - 1)));
+                let tail = format!("… {label}");
+                let tail_width = [&tail, &room_tail].map(|s| widgets::tabular_text(p, s, &font, t.text_dim).1).into_iter().fold(0.0_f32, f32::max);
+                let (text, room) = if limit >= tail_width {
+                    let verb = fit_text(p, &verb, limit - tail_width, &font, t.text_dim);
+                    // A verb that already ends in an ellipsis does not need a second one.
+                    let sep = if verb.ends_with('…') { " " } else { "… " };
+                    let room_tail = room_tail.trim_start_matches('…').trim_start();
+                    (format!("{verb}{sep}{label}"), format!("{verb}{sep}{room_tail}"))
+                } else {
+                    // Narrower than the progress label itself: keep what fits of the label.
+                    let tail = fit_text(p, &label, limit, &font, t.text_dim);
+                    (tail.clone(), tail)
+                };
+                let width = [&text, &room]
+                    .map(|s| widgets::tabular_text(p, s, &font, t.text_dim).1)
+                    .into_iter()
+                    .fold(old.map_or(0.0, |o| o.width), f32::max)
+                    .min(limit);
+                panels::JobText { job: job.id, at: now, text, label, width, limit }
             }
         };
         let start = bar.min.x - 8.0 - shown.width;
@@ -266,6 +291,76 @@ impl FilmcraftApp {
     }
 }
 
+/// The verb the status bar shows for a running job. Export jobs say "Exporting" even when their
+/// label names the file; other jobs translate a stable English template before its arguments are
+/// filled in, because a formatted label never matches the exact-match catalog.
+fn job_verb(label: &str) -> String {
+    if label == "Exporting" || ["Export ", "Quick Export ", "Queue: "].iter().any(|p| label.starts_with(p)) {
+        return tl!("Exporting").to_string();
+    }
+    if let Some(clips) = label.strip_prefix("Ingest: transcode ").and_then(|r| r.strip_suffix(" clip(s)")) {
+        return tlf!("Ingest: transcode {clips} clip(s)", clips = clips);
+    }
+    if let Some(rest) = label.strip_prefix("Scene Edit Detection (") {
+        if let Some(n) = rest.strip_suffix(" clips)") {
+            return tlf!("Scene Edit Detection ({clips} clips)", clips = n);
+        }
+        if let Some(n) = rest.strip_suffix(" clip)") {
+            return tlf!("Scene Edit Detection ({clips} clip)", clips = n);
+        }
+    }
+    if let Some(rest) = label.strip_prefix("Create Proxies (") {
+        if let Some(n) = rest.strip_suffix(" clips)") {
+            return tlf!("Create Proxies ({clips} clips)", clips = n);
+        }
+        if let Some(n) = rest.strip_suffix(" clip)") {
+            return tlf!("Create Proxies ({clips} clip)", clips = n);
+        }
+    }
+    if let Some(rest) = label.strip_prefix("Rendering ") {
+        if let Some(n) = rest.strip_suffix(" preview segments") {
+            return tlf!("Rendering {segments} preview segments", segments = n);
+        }
+        if let Some(n) = rest.strip_suffix(" preview segment") {
+            return tlf!("Rendering {segments} preview segment", segments = n);
+        }
+    }
+    if let Some(rest) = label.strip_prefix("Track ")
+        && let Some((mask, direction)) = rest.rsplit_once(" (")
+        && let Some(direction) = direction.strip_suffix(')')
+    {
+        let direction = match direction {
+            "backward" => tl!("backward").to_string(),
+            "forward" => tl!("forward").to_string(),
+            _ => crate::i18n::t(label).to_string(),
+        };
+        return tlf!("Track {mask} ({direction})", mask = mask, direction = direction.as_str());
+    }
+    if let Some(name) = label.strip_prefix("Project Manager: ") {
+        return tlf!("Project Manager: {name}", name = name);
+    }
+    if let Some(package) = label.strip_prefix("Downloading ") {
+        return tlf!("Downloading {package}", package = package);
+    }
+    crate::i18n::t(label).to_string()
+}
+
+/// `text` shortened with a trailing ellipsis until it fits `room` points.
+fn fit_text(p: &egui::Painter, text: &str, room: f32, font: &egui::FontId, color: egui::Color32) -> String {
+    if widgets::tabular_text(p, text, font, color).1 <= room {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let candidate = format!("{out}{ch}…");
+        if widgets::tabular_text(p, &candidate, font, color).1 > room {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() { String::new() } else { format!("{out}…") }
+}
+
 #[cfg(test)]
 mod job_status_tests {
     use std::sync::atomic::Ordering;
@@ -310,5 +405,111 @@ mod job_status_tests {
         let (later, label) = draw(&mut app, 11.0);
         assert_eq!(label.as_deref(), Some("77% · 23:15 left"));
         assert_eq!(later, start, "the shorter text starts where the longer one did");
+    }
+
+    /// Narrowing the window refits the running job at once: the cached label must not keep its
+    /// old width until the once-a-second progress refresh and cover the hint.
+    #[test]
+    fn narrowing_a_running_job_refits_before_the_progress_throttle_expires() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let job = filmcraft_engine::Job {
+            id: 11,
+            label: "Ingest: transcode a clip whose name takes a lot of room".into(),
+            progress: Default::default(),
+            result: Default::default(),
+        };
+        let progress = job.progress.clone();
+        progress.total.store(1_000_000, Ordering::Relaxed);
+        progress.done.store(460_000, Ordering::Relaxed);
+        app.session.jobs.push(job);
+        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let draw = |app: &mut FilmcraftApp, sb: egui::Rect, now: f64| {
+            app.set_now_for_test(now);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.job_status(ui, sb, &t);
+            })
+            .textures_delta
+            .clear();
+        };
+        let wide = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 24.0));
+        draw(&mut app, wide, 10.0);
+        let wide_width = app.job_text.as_ref().expect("wide label").width;
+        // Inside JobText::EVERY: the throttle alone would reuse the wide fit.
+        let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 24.0));
+        draw(&mut app, narrow, 10.5);
+        let limit = {
+            let cancel_x = narrow.max.x - 14.0;
+            let bar_min = cancel_x - 128.0;
+            let hint_room = 160.0_f32.min(narrow.width() * 0.25);
+            (bar_min - 8.0 - (narrow.min.x + 10.0) - hint_room).max(0.0)
+        };
+        let shown = app.job_text.as_ref().expect("the narrow label");
+        assert!(wide_width > limit, "the fixture must start with a label wider than the narrow room: {wide_width} vs {limit}");
+        assert!(shown.width <= limit + 0.01, "the label still covers the hint: {} > {limit}", shown.width);
+    }
+
+    /// A background job that is not an export says what it is doing. Mask tracking, ingest,
+    /// proxies and scene detection all run as jobs; the status bar called every one "Exporting".
+    #[test]
+    fn a_background_job_that_is_not_an_export_shows_its_own_label() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.session.jobs.push(filmcraft_engine::Job {
+            id: 9,
+            label: "Ingest: transcode 2 clip(s)".into(),
+            progress: Default::default(),
+            result: Default::default(),
+        });
+        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let sb = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 24.0));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.job_status(ui, sb, &t);
+        })
+        .textures_delta
+        .clear();
+        let text = app.job_text.as_ref().expect("the job text is drawn").text.clone();
+        assert!(text.starts_with("Ingest: transcode 2 clip(s)…"), "{text}");
+        assert!(!text.starts_with("Exporting"), "an ingest is not an export: {text}");
+    }
+
+    /// An export's label names its file; the status bar still says "Exporting" in the interface
+    /// language, because the file name is not a catalog entry.
+    #[test]
+    fn an_export_job_shows_the_exporting_verb() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.session.jobs.push(filmcraft_engine::Job { id: 10, label: "Export movie.mp4".into(), progress: Default::default(), result: Default::default() });
+        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let sb = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 24.0));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.job_status(ui, sb, &t);
+        })
+        .textures_delta
+        .clear();
+        let text = app.job_text.as_ref().expect("the job text is drawn").text.clone();
+        assert!(text.starts_with("Exporting… "), "{text}");
+        assert!(!text.contains("movie.mp4"), "the file name is not the verb: {text}");
+    }
+
+    /// A long job label shortens itself instead of pushing the contextual hint to zero width.
+    #[test]
+    fn a_long_label_leaves_the_hint_room_on_a_narrow_bar() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.session.jobs.push(filmcraft_engine::Job {
+            id: 11,
+            label: format!("Track {} (forward)", "a-very-long-mask-name".repeat(12)),
+            progress: Default::default(),
+            result: Default::default(),
+        });
+        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let sb = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 24.0));
+        let mut start = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            start = app.job_status(ui, sb, &t);
+        })
+        .textures_delta
+        .clear();
+        let start = start.expect("the job text is drawn");
+        assert!(start >= sb.min.x + 10.0 + 100.0, "the hint keeps room before the job text: starts at {start}");
+        let text = app.job_text.as_ref().expect("the job text is drawn").text.clone();
+        assert!(text.chars().count() < 80, "the label was shortened: {text}");
     }
 }
