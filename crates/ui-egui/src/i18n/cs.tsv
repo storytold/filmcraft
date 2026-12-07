@@ -445,9 +445,6 @@
 	Discard	Zahodit
 	Recover	Obnovit
 	Not Now	Teď ne
-	Are you sure you want to discard your changes to '{file}'?	Opravdu chcete zahodit změny v souboru „{file}“?
-	Yes	Ano
-	No	Ne
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Přidejte média do projektu. Přetáhněte soubory nebo složky kamkoli do okna nebo vyberte zdroj níže.
 	Browse files…	Procházet soubory…
 	Movies, audio and stills from disk	Video, zvuk a statické obrázky z disku
@@ -790,8 +787,6 @@
 	None	Žádné
 	Always Deinterlace	Vždy odstranit prokládání
 	Flicker Removal	Odstranit blikání
-	Save changes to “{project_name}” before closing?	Uložit změny v projektu „{project_name}“ před zavřením?
-	Don't Save	Neukládat
 	All media is online.	Všechna média jsou dostupná.
 	{name} (copy)	{name} (kopie)
 	Offline	Offline

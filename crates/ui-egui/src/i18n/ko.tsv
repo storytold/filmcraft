@@ -230,7 +230,6 @@
 	APV	APV
 	APV 422-10	APV 422-10
 	APV 422-12	APV 422-12
-	Are you sure you want to discard your changes to '{file}'?	'{file}'의 변경 사항을 버릴까요?
 	Replace File	파일 바꾸기
 	“{file}” already exists in “{folder}”. Do you want to replace it?	“{folder}”에 “{file}” 파일이 이미 있습니다. 바꿀까요?
 	Replace	바꾸기
@@ -936,7 +935,6 @@
 	Docking Action	도킹 동작
 	Does Not Contain	포함 안 함
 	Don't label speakers	화자 레이블 안 함
-	Don't Save	저장 안 함
 	Done	완료
 	Dot Color	점 색상
 	Double-click	더블클릭
@@ -2050,7 +2048,6 @@
 	Next to the original media, in a Proxies folder	원본 미디어 옆 Proxies 폴더
 	Night	야간
 	Night Exterior	야간 실외
-	No	아니요
 	No background jobs.	백그라운드 작업 없음
 	No candidates yet — Search a folder or Locate the file.	후보 없음 — 폴더를 검색하거나 파일을 찾으세요.
 	No captions on this track. Press + to add one at the playhead.	이 트랙에 자막 없음. +를 눌러 재생 헤드에 추가합니다.
@@ -2654,7 +2651,6 @@
 	Save as Template…	템플릿으로 저장…
 	Save As…	다른 이름으로 저장…
 	Save Changes to this Workspace	이 작업 영역에 변경 사항 저장
-	Save changes to “{project_name}” before closing?	닫기 전에 “{project_name}” 변경 사항을 저장할까요?
 	Save current settings as:	현재 설정 저장 이름:
 	Save Current View Preset	현재 보기 사전 설정 저장
 	Save Guides as Template	안내선을 템플릿으로 저장
@@ -3531,7 +3527,6 @@
 	YC no Chroma	YC(크로마 없음)
 	Yellow	노랑
 	Yellow-green highlights and blue-lifted shadows from crossed channel curves	교차 채널 커브로 황록색 하이라이트와 푸른빛 섀도
-	Yes	예
 	YouTube 1080p Full HD	YouTube 1080p Full HD
 	YouTube 2160p 4K Ultra HD	YouTube 2160p 4K Ultra HD
 	YUV	YUV

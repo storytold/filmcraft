@@ -624,6 +624,11 @@ pub struct UiState {
     /// open when Some). See `panels::clip_dialogs`.
     #[serde(default)]
     pub clip_dialog: Option<ClipDialogDraft>,
+    /// How many unsaved-changes questions (Close, Open, Quit, Revert) the shared dialog has
+    /// answered: each one asked after an answer is a new dialog, which opens again. See
+    /// `panels::clip_dialogs::show_question`.
+    #[serde(skip)]
+    pub unsaved_answered: u64,
     /// M3.11 menu items: their dialog, Dynamic Audio Waveforms, the Media Browser selection. See
     /// `panels::menu_dialogs`.
     #[serde(default)]
@@ -1092,6 +1097,7 @@ impl Default for UiState {
             text_props_dialog: None,
             workspace_dialog: None,
             clip_dialog: None,
+            unsaved_answered: 0,
             extras: Default::default(),
             gfx_templates: Default::default(),
             panels: Default::default(),

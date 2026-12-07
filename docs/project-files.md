@@ -332,7 +332,7 @@ write (two fsynced files).
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 UI automation ids: `recovery.recover`, `recovery.later`, `recovery.discard`, `recovery.item.<n>`;
-`revert.yes`, `revert.no` (File ▸ Revert asks first when invoked without params).
+`revert.revert`, `revert.cancel` (also `revert.yes`, `revert.no` for existing clients; File ▸ Revert asks first when invoked without params).
 
 ## Settings
 

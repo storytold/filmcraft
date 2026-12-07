@@ -436,9 +436,6 @@
 	Discard	Отклонить
 	Recover	Восстановить
 	Not Now	Не сейчас
-	Are you sure you want to discard your changes to '{file}'?	Отклонить изменения в «{file}»?
-	Yes	Да
-	No	Нет
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Добавить медиа в проект. Файлы или папки можно перетащить в любое место окна или выбрать источник ниже.
 	Browse files…	Выбрать файлы…
 	Movies, audio and stills from disk	Видео, аудио и изображения с диска
@@ -786,8 +783,6 @@
 	None	Нет
 	Always Deinterlace	Всегда убирать чересстрочность
 	Flicker Removal	Устранение мерцания
-	Save changes to “{project_name}” before closing?	Сохранить изменения в «{project_name}» до закрытия?
-	Don't Save	Не сохранять
 	All media is online.	Все медиафайлы доступны.
 	{name} (copy)	{name} (копия)
 	Offline	Офлайн

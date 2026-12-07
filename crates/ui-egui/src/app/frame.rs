@@ -74,6 +74,8 @@ impl FilmcraftApp {
         // the Timeline has had its chance to place a file drop this frame; anything left stays a bin import
         self.pending_timeline_drop = None;
         panels::dialogs::show(self, &ctx);
+        panels::clip_dialogs::show_unsaved(self, ui);
+        panels::file_dialogs::show_revert(self, ui);
         panels::file_dialogs::show_overwrite(self, &ctx);
         updates_ui::show(self, ui);
         if !self.ui.show_status_bar {
