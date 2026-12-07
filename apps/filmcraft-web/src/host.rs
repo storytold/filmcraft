@@ -161,7 +161,9 @@ impl Bridge {
         let bridge = self.clone();
         self.host.listen(move |message| {
             if let Message::Open { name, data } = message {
-                deliver_open(&bridge, &name, &data);
+                // craft-web-host gives `None` for a missing name or one that cleans to nothing;
+                // `open_name` gives an empty one the default name.
+                deliver_open(&bridge, name.as_deref().unwrap_or_default(), &data);
             }
         });
     }
