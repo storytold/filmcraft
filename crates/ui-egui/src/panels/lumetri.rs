@@ -8,18 +8,12 @@
 //! `hsl_blur`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
 //! Comparison View, whose reference frame Apply Match then uses).
 
-use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, Rect};
 use filmcraft_project::{ClipId, EffectInstance, ParamValue};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::native_dialogs::FileDialog;
-use crate::theme::Tokens;
-use crate::widgets::HotNumberOptions;
-
-type Actions = Vec<Value>;
 
 fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem)> {
     let seq = app.session.active_sequence()?;
@@ -29,53 +23,89 @@ fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem)
     })
 }
 
+/// The shown video clip when it has an enabled Color Grading effect.
+pub(crate) fn graded_clip(app: &FilmcraftApp) -> Option<ClipId> {
+    selected(app).filter(|(_, item)| item.effects.iter().any(|effect| effect.enabled && effect.effect == "lumetri")).map(|(clip, _)| clip)
+}
+
+/// The engine commands of the Color Grading panel's menu; the app catalog names them, as they take a file.
+pub(crate) const PANEL_COMMANDS: &[&str] = &["lumetri.exportCube"];
+
+/// The Color Grading panel's command rows.
+pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
+    use craft::keymap::CommandRef;
+    use craft::ui::menu::PanelRow;
+
+    // command_states answers lumetri.exportCube through graded_clip
+    let params = graded_clip(app).map_or(Value::Null, |clip| json!({"clip": clip.0}));
+    vec![PanelRow::keyed("exportCube", PanelRow::Command(CommandRef::with_params("lumetri.exportCube", params)))]
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
+    use craft::ui::contract::{Pad, ShowContainer as _};
+    use craft::ui::layout_components::Stack;
+
+    // The panel's content keeps the panel padding from its edges, as production's did.
+    Stack::new().fill().pad(Pad::Regular).show_at(ui, rect, |ui, _| panel_body(app, ui));
+}
+
+/// The three tonal-range wheels: equal columns.
+static THIRDS: &[craft::behavior::ColumnWidth] =
+    &[craft::behavior::ColumnWidth::fill(1.0), craft::behavior::ColumnWidth::fill(1.0), craft::behavior::ColumnWidth::fill(1.0)];
+
+fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    use craft::behavior::cursor::IconId;
+    use craft::ui::buttons::{Button, ToggleButton};
+    use craft::ui::contract::Gap;
+    use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+    use craft::ui::display::{Elide, Shade, Text};
+    use craft::ui::layout::RowAlign;
+    use craft::ui::layout_components::{Grid, Row, Stack};
+    use craft::ui::primitives::IconSpec;
+
     let Some((clip, it)) = selected(app) else {
-        crate::dock::placeholder(ui, rect, &t, tl!("(no clip selected)"));
+        craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
+            .layout(craft::ui::notices::NoticeLayout::Centred)
+            .sizing(craft::ui::contract::Sizing::Fill)
+            .show(ui);
         return;
     };
-    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))).id_salt("lumetri2"));
     let Some(idx) = it.effects.iter().position(|e| e.effect == "lumetri") else {
-        bui.add_space(8.0);
-        bui.label(egui::RichText::new(tlf!("Master · {name}", name = it.name)).color(t.text_dim));
-        bui.add_space(8.0);
-        if bui.button(tl!("Add Color Grading to clip")).clicked() {
-            let _ = app.session.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}));
+        Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
+        if Button::new(tl!("Add Color Grading to clip")).automation_key("lumetri.add").show(ui).clicked()
+            && let Err(err) = app.session.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))
+        {
+            app.ui.status = err.to_string();
         }
         return;
     };
     let e = it.effects[idx].clone();
     // HDR mode: the sequence's working space is Rec. 2100 PQ or HLG
     let hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
-    let mut auto_rows: Vec<(String, Rect, &'static str)> = Vec::new();
-    let ph = app.session.playhead();
-    let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
-    let mut actions: Actions = Vec::new();
-    // header: clip context + fx toggle
-    // the fx toggle is laid out first so a long clip name is truncated instead of widening the panel
-    bui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let fx = ui.add(egui::Button::new(egui::RichText::new("fx").italics().color(if e.enabled { t.text } else { t.text_faint })).frame(false));
-            if fx.clicked() {
-                let _ = app.session.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}));
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(tlf!("Master · {name}", name = it.name)).color(t.text_dim)).truncate());
-            });
-        });
+    let mt = crate::panels::effect_controls::effect_time_now(&it, app.session.playhead());
+    // The clip's name at the start and the fx toggle at the end of the row, as production's.
+    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
+        let fx = ToggleButton::new(tl!("Color Grading"), Bind::given(e.enabled))
+            .icon(IconSpec::svg(IconId::new("fx_off")))
+            .on_icon(IconSpec::svg(IconId::new("fx_large")))
+            .icon_only()
+            .automation_key("lumetri.enabled")
+            .show(ui);
+        if fx.value().is_some()
+            && let Err(err) = app.session.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}))
+        {
+            app.ui.status = err.to_string();
+        }
     });
-    let set = |actions: &mut Actions, param: &str, v: Value| actions.push(json!({"clip": clip.0, "effect": idx, "param": param, "value": v}));
-    let mut sections: Vec<&'static str> = Vec::new();
-    let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut bui, |ui| {
-        if open_section(ui, app, &e, "Basic Correction", "basic_on", "basic", &mut sections) {
-            lut_combo(ui, app, &e, "input_lut", tl!("Input LUT"), true, &mut lut_actions);
-            sub(ui, &t, tl!("Color"));
-            slider(ui, &e, mt, "temperature", tl!("Temperature"), Some(Gradient::Temp), &t, &mut actions, clip, idx);
-            slider(ui, &e, mt, "tint", tl!("Tint"), Some(Gradient::Tint), &t, &mut actions, clip, idx);
-            slider(ui, &e, mt, "saturation", tl!("Saturation"), None, &t, &mut actions, clip, idx);
-            sub(ui, &t, tl!("Light"));
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        grade_section(ui, app, &e, ("Basic Correction", "basic_on", "basic"), clip, |ui, app| {
+            lut_select(ui, app, &e, "input_lut", tl!("Input LUT"), (true, clip));
+            subheading(ui, tl!("Color"));
+            param_slider(ui, app, (&e, mt), "temperature", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
+            param_slider(ui, app, (&e, mt), "tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
+            param_slider(ui, app, (&e, mt), "saturation", tl!("Saturation"), None, (clip, idx));
+            subheading(ui, tl!("Light"));
             for (id, label) in [
                 ("exposure", tl!("Exposure")),
                 ("contrast", tl!("Contrast")),
@@ -84,17 +114,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 ("whites", tl!("Whites")),
                 ("blacks", tl!("Blacks")),
             ] {
-                slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
+                param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
             }
             if hdr {
-                sub(ui, &t, tl!("HDR"));
+                subheading(ui, tl!("HDR"));
                 for (id, label) in [("hdr_white", tl!("HDR White")), ("hdr_specular", tl!("HDR Specular"))] {
-                    let r = slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
-                    auto_rows.push((format!("lumetri.param.{id}"), r, label));
+                    param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
                 }
             }
-        }
-        if open_section(ui, app, &e, "Creative", "creative_on", "creative", &mut sections) {
+        });
+        grade_section(ui, app, &e, ("Creative", "creative_on", "creative"), clip, |ui, app| {
             let look = match e.param("look").map(|p| &p.value) {
                 Some(ParamValue::Choice(c)) => *c as usize,
                 _ => 0,
@@ -103,61 +132,44 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 .and_then(|d| d.param("look"))
                 .and_then(|p| if let filmcraft_project::ParamKind::Choice(o) = p.kind { Some(o) } else { None })
                 .unwrap_or(&[]);
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(tl!("Look")).color(t.text_dim)));
-                let mut sel = look;
-                crate::legacy_dropdown::Dropdown::from_id_salt("lumetri-look")
-                    .selected_text(opts.get(look).map_or(tl!("None"), |o| crate::i18n::t(o)))
-                    .width((ui.available_width() - 40.0).max(60.0))
-                    .show_ui(ui, |ui| {
-                        for (i, o) in opts.iter().enumerate() {
-                            if ui.selectable_value(&mut sel, i, crate::i18n::t(o)).changed() {
-                                set(&mut actions, "look", json!(i));
-                            }
-                        }
-                    });
-            });
-            lut_combo(ui, app, &e, "look_lut", tl!("Look LUT"), false, &mut lut_actions);
-            slider(ui, &e, mt, "look_intensity", tl!("Intensity"), None, &t, &mut actions, clip, idx);
-            sub(ui, &t, tl!("Adjustments"));
+            choice(ui, app, (clip, idx), "look", tl!("Look"), look, &opts.iter().map(|s| crate::i18n::t(s).to_string()).collect::<Vec<_>>());
+            lut_select(ui, app, &e, "look_lut", tl!("Look LUT"), (false, clip));
+            param_slider(ui, app, (&e, mt), "look_intensity", tl!("Intensity"), None, (clip, idx));
+            subheading(ui, tl!("Adjustments"));
             for (id, label) in
                 [("faded_film", tl!("Faded Film")), ("sharpen", tl!("Sharpen")), ("vibrance", tl!("Vibrance")), ("creative_sat", tl!("Saturation"))]
             {
-                slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
+                param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
             }
-        }
-        if open_section(ui, app, &e, "Curves", "curves_on", "curves", &mut sections) {
-            sub(ui, &t, tl!("RGB Curves"));
-            let key = egui::Id::unique("lumetri-curve-channel");
-            let mut ch: usize = ui.data(|d| d.get_temp(key)).unwrap_or(0);
-            ui.horizontal(|ui| {
-                for (i, c) in
-                    [Color32::WHITE, Color32::from_rgb(230, 70, 70), Color32::from_rgb(80, 200, 90), Color32::from_rgb(80, 130, 250)].iter().enumerate()
-                {
-                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                    ui.painter().circle_filled(r.center(), 6.0, *c);
-                    if ch == i {
-                        ui.painter().circle_stroke(r.center(), 8.5, Stroke::new(1.5, t.hot_text));
-                    }
-                    if resp.clicked() {
-                        ch = i;
-                    }
-                }
-            });
-            ui.data_mut(|d| d.insert_temp(key, ch));
-            let (id, col) = [
-                ("curve_luma", Color32::WHITE),
-                ("curve_red", Color32::from_rgb(230, 70, 70)),
-                ("curve_green", Color32::from_rgb(80, 200, 90)),
-                ("curve_blue", Color32::from_rgb(80, 130, 250)),
-            ][ch];
-            let r = curve_editor(ui, &e, id, false, col, &t, &mut actions, clip, idx);
-            auto_rows.push((format!("lumetri.curve.{id}"), r, "Curve"));
+        });
+        grade_section(ui, app, &e, ("Curves", "curves_on", "curves"), clip, |ui, app| {
+            subheading(ui, tl!("RGB Curves"));
+            {
+                use craft::theme::Srgba;
+                use craft::ui::choice::{RadioGroup, Swatch};
+                use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+                // The channels are radio dots, as production's: small round wells, the picked one ringed clear of its dot.
+                let channels = [
+                    (tl!("Luma"), Srgba::rgb(1.0, 1.0, 1.0)),
+                    (tl!("Red"), Srgba::rgb(230.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0)),
+                    (tl!("Green"), Srgba::rgb(80.0 / 255.0, 200.0 / 255.0, 90.0 / 255.0)),
+                    (tl!("Blue"), Srgba::rgb(80.0 / 255.0, 130.0 / 255.0, 250.0 / 255.0)),
+                ];
+                RadioGroup::new(tl!("Channel"), Bind::bound(&mut app.ui.lumetri.curve_channel)).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        for (n, (name, color)) in channels.into_iter().enumerate() {
+                            Swatch::new(name, color).dot().member(n).automation_key(format!("lumetri.curveChannel.{n}")).show(ui);
+                        }
+                    });
+                });
+            }
+            let (id, label) = [("curve_luma", tl!("Luma")), ("curve_red", tl!("Red")), ("curve_green", tl!("Green")), ("curve_blue", tl!("Blue"))]
+                [app.ui.lumetri.curve_channel.min(3)];
+            curve_graph(ui, app, &e, (id, label, false), (clip, idx));
             if hdr {
-                let r = slider(ui, &e, mt, "curves_hdr_range", tl!("HDR Range"), None, &t, &mut actions, clip, idx);
-                auto_rows.push(("lumetri.param.curves_hdr_range".into(), r, "HDR Range"));
+                param_slider(ui, app, (&e, mt), "curves_hdr_range", tl!("HDR Range"), None, (clip, idx));
             }
-            sub(ui, &t, tl!("Hue Saturation Curves"));
+            subheading(ui, tl!("Hue Saturation Curves"));
             for (id, label) in [
                 ("hue_vs_sat", tl!("Hue vs Sat")),
                 ("hue_vs_hue", tl!("Hue vs Hue")),
@@ -165,30 +177,29 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 ("luma_vs_sat", tl!("Luma vs Sat")),
                 ("sat_vs_sat", tl!("Sat vs Sat")),
             ] {
-                ui.label(egui::RichText::new(label).color(t.text_dim));
-                let r = curve_editor(ui, &e, id, true, Color32::WHITE, &t, &mut actions, clip, idx);
-                auto_rows.push((format!("lumetri.curve.{id}"), r, label));
+                craft::ui::display::Text::new(label).shade(craft::ui::display::Shade::Muted).show(ui);
+                curve_graph(ui, app, &e, (id, label, true), (clip, idx));
             }
-        }
-        if open_section(ui, app, &e, "Color Wheels & Match", "wheels_on", "wheels", &mut sections) {
-            let w = ((ui.available_width() - 24.0) / 3.0).min(120.0);
-            ui.horizontal(|ui| {
+        });
+        grade_section(ui, app, &e, ("Color Wheels & Match", "wheels_on", "wheels"), clip, |ui, app| {
+            // Three equal columns, each wheel as wide as its column lets it be: a narrow panel shrinks the wheels.
+            Grid::new(THIRDS).gap(Gap::Section).show(ui, |ui, _| {
                 for (id, lid, label) in [
                     ("wheel_shadows", "wheel_shadows_l", tl!("Shadows")),
                     ("wheel_midtones", "wheel_midtones_l", tl!("Midtones")),
                     ("wheel_highlights", "wheel_highlights_l", tl!("Highlights")),
                 ] {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(label).color(t.text_dim));
-                        color_wheel(ui, &e, mt, id, lid, w, &t, &mut actions, clip, idx);
+                    Stack::new().fill_width().show(ui, |ui, _| {
+                        Text::new(label).shade(Shade::Muted).show(ui);
+                        balance_wheel(ui, app, (&e, mt), (id, lid, label), (clip, idx));
                     });
                 }
             });
-            match_controls(ui, app, &mut lut_actions);
-        }
-        if open_section(ui, app, &e, "HSL Secondary", "hsl_on", "hsl", &mut sections) {
-            sub(ui, &t, tl!("Key"));
-            slider(ui, &e, mt, "hsl_hue", tl!("Hue"), Some(Gradient::Hue), &t, &mut actions, clip, idx);
+            match_controls(ui, app, clip);
+        });
+        grade_section(ui, app, &e, ("HSL Secondary", "hsl_on", "hsl"), clip, |ui, app| {
+            subheading(ui, tl!("Key"));
+            param_slider(ui, app, (&e, mt), "hsl_hue", tl!("Hue"), Some(Ramp::Hue), (clip, idx));
             for (id, label) in [
                 ("hsl_hue_range", tl!("Hue Range")),
                 ("hsl_sat_min", tl!("Saturation Min")),
@@ -196,144 +207,159 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 ("hsl_luma_max", tl!("Luma Max")),
                 ("hsl_soft", tl!("Soften")),
             ] {
-                slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
+                param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
             }
             let mask = match e.param("hsl_show_mask").map(|p| &p.value) {
                 Some(ParamValue::Choice(c)) => *c as usize,
                 _ => 0,
             };
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(tl!("Show Mask")).color(t.text_dim)));
-                let mut sel = mask;
-                let modes = [tl!("Off"), tl!("Color/Gray"), tl!("Color/Black"), tl!("White/Black")];
-                crate::legacy_dropdown::Dropdown::from_id_salt("hsl-mask").selected_text(modes[mask.min(3)]).show_ui(ui, |ui| {
-                    for (i, o) in modes.iter().enumerate() {
-                        if ui.selectable_value(&mut sel, i, *o).changed() {
-                            set(&mut actions, "hsl_show_mask", json!(i));
-                        }
-                    }
-                });
-            });
-            sub(ui, &t, tl!("Refine"));
+            choice(
+                ui,
+                app,
+                (clip, idx),
+                "hsl_show_mask",
+                tl!("Show Mask"),
+                mask,
+                &[tl!("Off").into(), tl!("Color/Gray").into(), tl!("Color/Black").into(), tl!("White/Black").into()],
+            );
+            subheading(ui, tl!("Refine"));
             for (id, label) in [("hsl_denoise", tl!("Denoise")), ("hsl_blur", tl!("Blur"))] {
-                let r = slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
-                auto_rows.push((format!("lumetri.param.{id}"), r, label));
+                param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
             }
-            sub(ui, &t, tl!("Correction"));
-            slider(ui, &e, mt, "hsl_temp", tl!("Temperature"), Some(Gradient::Temp), &t, &mut actions, clip, idx);
-            slider(ui, &e, mt, "hsl_tint", tl!("Tint"), Some(Gradient::Tint), &t, &mut actions, clip, idx);
-            slider(ui, &e, mt, "hsl_sat", tl!("Saturation"), None, &t, &mut actions, clip, idx);
-            slider(ui, &e, mt, "hsl_hue_shift", tl!("Hue Shift"), Some(Gradient::Hue), &t, &mut actions, clip, idx);
-        }
-        if open_section(ui, app, &e, "Vignette", "vignette_on", "vignette", &mut sections) {
+            subheading(ui, tl!("Correction"));
+            param_slider(ui, app, (&e, mt), "hsl_temp", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_sat", tl!("Saturation"), None, (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_hue_shift", tl!("Hue Shift"), Some(Ramp::Hue), (clip, idx));
+        });
+        grade_section(ui, app, &e, ("Vignette", "vignette_on", "vignette"), clip, |ui, app| {
             for (id, label) in [
                 ("vignette_amount", tl!("Amount")),
                 ("vignette_midpoint", tl!("Midpoint")),
                 ("vignette_roundness", tl!("Roundness")),
                 ("vignette_feather", tl!("Feather")),
             ] {
-                slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
+                param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
             }
-        }
-        ui.add_space(20.0);
+        });
     });
-    for (id, r, label) in auto_rows {
-        if r.is_positive() {
-            app.auto.add(&id, r, label);
-        }
-    }
-    // a dragged value is one undo step, as in Effect Controls
-    crate::panels::effect_controls::run(app, ui.ctx(), actions.into_iter().map(|a| ("effects.setParam".to_string(), a)).collect());
-    for sec in sections {
-        if let Err(err) = app.session.execute("lumetri.setSection", json!({"clip": clip.0, "section": sec})) {
-            app.ui.status = err.to_string();
-        }
-    }
-    for (cmd, mut p) in lut_actions {
-        if cmd == "view.display" {
-            // Comparison View on / off (a Program monitor display mode)
-            let d = p["display"].as_str().unwrap_or("composite").to_string();
-            if let Some(Err(err)) = crate::panels::monitor_view::route(app, &format!("view.display.{d}"), &json!({"monitor": "program"})) {
-                app.ui.status = err;
-            }
-            continue;
-        }
-        if p.get("browse").is_some() {
-            let (cmd, clip) = (cmd.to_string(), clip.0);
-            app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl"]), move |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return };
-                if let Err(err) = app.session.execute(&cmd, json!({"path": path, "clip": clip})) {
-                    app.ui.status = err.to_string();
-                }
-            });
-            continue;
-        }
-        p["clip"] = json!(clip.0);
-        if let Err(err) = app.session.execute(cmd, p) {
-            app.ui.status = err.to_string();
-        }
-    }
 }
 
-fn open_section(
+fn grade_section(
     ui: &mut egui::Ui,
     app: &mut FilmcraftApp,
     e: &EffectInstance,
-    name: &str,
-    param: &str,
-    sec: &'static str,
-    out: &mut Vec<&'static str>,
-) -> bool {
-    let on = e.param(param).and_then(|p| p.value.as_bool()).unwrap_or(param != "hsl_on");
-    let (open, toggled) = section(ui, app, name, on);
-    if toggled {
-        out.push(sec);
-    }
-    open
-}
+    names: (&str, &str, &str),
+    clip: ClipId,
+    mut body: impl FnMut(&mut egui::Ui, &mut FilmcraftApp),
+) {
+    use craft::ui::choice::Switch;
+    use craft::ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+    use craft::ui::form::Field;
+    use craft::ui::sections::Section;
 
-/// The Color Grading panel's ≡ menu items: Export .cube… saves the grade of the clip the panel
-/// shows (also an Apply Match result) as a 3D LUT (`lumetri.exportCube`; automation id
-/// `panel.menu.LumetriColor.exportCube`). It is enabled only when that clip has an enabled
-/// Color Grading, and exports that clip even when another selected clip has one.
-/// True when the menu should close.
-pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
-    let shown = selected(app).filter(|(_, it)| it.effects.iter().any(|e| e.enabled && e.effect == "lumetri")).map(|(c, _)| c);
-    let r = ui.add_enabled(shown.is_some(), egui::Button::new(tl!("Export .cube…")));
-    app.auto.add_response("panel.menu.LumetriColor.exportCube", &r, "Export .cube…");
-    if let (true, Some(clip)) = (r.clicked(), shown) {
-        if let Err(e) = crate::menus::invoke(app, ui.ctx(), "lumetri.exportCube", json!({"clip": clip.0})) {
-            app.ui.status = e;
+    let (name, param, engine_name) = names;
+    let key = format!("lumetri2:{name}");
+    let original = !app.ui.collapsed_fx.contains(&key) && (name == "Basic Correction" || app.ui.expanded_fx.contains(&key));
+    let mut open = original;
+    let original_on = e.param(param).and_then(|p| p.value.as_bool()).unwrap_or(param != "hsl_on");
+    let mut on = original_on;
+    // Production's grade sections are panel sections under a rule, taller than its section buttons.
+    Section::new(crate::i18n::t(name).to_string())
+        .strength(craft::ui::sections::HeaderStrength::Strong)
+        .open(Bind::bound(&mut open))
+        .automation_key(format!("lumetri.section.{name}"))
+        .controls(|ui, _| {
+            // The section's heading is the switch's visible label: the switch names itself without showing it again.
+            Field::new(tlf!("{name} on/off", name = crate::i18n::t(name)))
+                .side(SideLabel::new().kind(LabelKind::Hidden))
+                .sizing(Sizing::Content)
+                .show(ui, |ui, _| Switch::new(Bind::bound(&mut on)).automation_key(format!("lumetri.switch.{name}")).show(ui));
+        })
+        // The section's rows share one label column, so its sliders and pickers start at one edge.
+        .show(ui, |ui, _| {
+            craft::ui::form::FieldGroup::new(crate::i18n::t(name).to_string())
+                .labels(craft::ui::contract::LabelScheme::Inspector)
+                .show(ui, |ui, _| body(ui, app));
+        });
+    if open != original {
+        if open {
+            app.ui.collapsed_fx.retain(|k| k != &key);
+            if !app.ui.expanded_fx.contains(&key) {
+                app.ui.expanded_fx.push(key);
+            }
+        } else {
+            app.ui.expanded_fx.retain(|k| k != &key);
+            if !app.ui.collapsed_fx.contains(&key) {
+                app.ui.collapsed_fx.push(key);
+            }
         }
-        return true;
     }
-    false
+    if on != original_on
+        && let Err(err) = app.session.execute("lumetri.setSection", json!({"clip": clip.0, "section": engine_name}))
+    {
+        app.ui.status = err.to_string();
+    }
 }
 
-/// LUT menu: None, built-ins, the project's LUT library, Browse… (file dialog → `lut.import`).
-fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, param: &str, label: &str, input: bool, out: &mut Vec<(&'static str, Value)>) {
-    let t = app.tokens;
-    let cur = match e.param(param).map(|p| &p.value) {
+fn choice(ui: &mut egui::Ui, app: &mut FilmcraftApp, target: (ClipId, usize), id: &str, label: &str, current: usize, labels: &[String]) {
+    use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+    use craft::ui::form::Field;
+    use craft::ui::pickers::Select;
+
+    let (clip, idx) = target;
+    let entries: Vec<_> = labels.iter().enumerate().map(|(i, label)| Entry::new(i, label.clone())).collect();
+    let response =
+        Field::new(label.to_string()).show(ui, |ui, _| Select::new(label.to_string(), Bind::given(current), &entries).placeholder(tl!("None")).show(ui));
+    if let Some(value) = response.inner.and_then(|output| output.value().copied())
+        && let Err(err) = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}))
+    {
+        app.ui.status = err.to_string();
+    }
+}
+
+/// The LUT choice for one section.
+fn lut_select(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, param: &str, label: &str, target: (bool, ClipId)) {
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::form::Field;
+    use craft::ui::pickers::Select;
+
+    let (input, clip) = target;
+    let current = match e.param(param).map(|p| &p.value) {
         Some(ParamValue::Text(s)) => s.clone(),
         _ => String::new(),
     };
-    let cmd: &'static str = if input { "lumetri.setInputLut" } else { "lumetri.setLook" };
-    let mut rect = Rect::NOTHING;
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim)));
-        let width = (ui.available_width() - 40.0).max(60.0);
-        let (r, pick) = lut_menu(ui, app, ("lumetri-lut", param), &cur, input, width, &format!("lumetri.{param}"));
-        match pick {
-            Some(LutPick::Lut(r)) => out.push((cmd, json!({"lut": r}))),
-            Some(LutPick::Browse) => out.push((cmd, json!({"browse": true}))),
-            None => {}
-        }
-        rect = r;
+    let entries = lut_entries(app, input);
+    let current_label = filmcraft_render::luts::label(Some(&app.session.project), &current);
+    let shown = Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::given(LutPick::Lut(current.clone())), &entries)
+            .placeholder(current_label.clone())
+            .automation_key(format!("lumetri.{param}"))
+            .show(ui)
     });
-    app.auto.add(&format!("lumetri.{param}"), rect, label);
+    if let Some(pick) = shown.inner.and_then(|response| response.value().cloned()) {
+        let command = if input { "lumetri.setInputLut" } else { "lumetri.setLook" };
+        match pick {
+            LutPick::Lut(reference) => {
+                if let Err(err) = app.session.execute(command, json!({"lut": reference, "clip": clip.0})) {
+                    app.ui.status = err.to_string();
+                }
+            }
+            LutPick::Browse => {
+                let clip = clip.0;
+                app.pick_ui(craft::host::PickRequest::open("LUT").filter("LUT", &["cube", "3dl"]), move |app, picked| {
+                    let Some(path) = picked.first_path() else { return };
+                    if let Err(err) = app.session.execute(command, json!({"path": path, "clip": clip})) {
+                        app.ui.status = err.to_string();
+                    }
+                });
+            }
+        }
+    }
 }
 
-/// What was chosen in a [`lut_menu`].
+/// A LUT reference or a request to browse for one.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LutPick {
     /// A LUT reference (`builtin:<id>`, `lib:<id>`), or "" for None.
     Lut(String),
@@ -341,172 +367,113 @@ pub(crate) enum LutPick {
     Browse,
 }
 
-/// The LUT combo box for the LUT reference `cur`: None, the built-in input LUTs (`input`) or looks,
-/// the project's LUT library, Browse…. Shared by the Color Grading panel and Effect Controls (#1123).
-/// The entries get automation ids `<auto_id>.lut.<reference>` (`.lut.none`) and `<auto_id>.browse`.
-pub(crate) fn lut_menu(
-    ui: &mut egui::Ui,
-    app: &mut FilmcraftApp,
-    salt: impl std::hash::Hash + std::fmt::Debug,
-    cur: &str,
-    input: bool,
-    width: f32,
-    auto_id: &str,
-) -> (Rect, Option<LutPick>) {
-    let shown = filmcraft_render::luts::label(Some(&app.session.project), cur);
-    let mut entries: Vec<(String, String)> = vec![(String::new(), tl!("None").into())];
+/// The available LUT references and the file browser action.
+pub(crate) fn lut_entries(app: &FilmcraftApp, input: bool) -> Vec<craft::ui::contract::Entry<LutPick>> {
+    use craft::ui::contract::Entry;
+
+    let mut entries = vec![Entry::new(LutPick::Lut(String::new()), tl!("None").to_string()).key("lut.none")];
     let builtins: Vec<&filmcraft_render::luts::Builtin> = if input {
         filmcraft_render::luts::input_builtins().collect()
     } else {
         filmcraft_render::luts::builtins().iter().filter(|b| b.id.starts_with("look-")).collect()
     };
-    entries.extend(builtins.into_iter().map(|b| (format!("builtin:{}", b.id), b.label.clone())));
-    entries.extend(app.session.project.luts.iter().map(|l| (format!("lib:{}", l.id), l.name.clone())));
-    let mut pick = None;
-    let r = crate::legacy_dropdown::Dropdown::from_id_salt(salt).selected_text(shown).truncate().width(width).show_ui(ui, |ui| {
-        for (r, name) in &entries {
-            let b = ui.selectable_label(r == cur, name);
-            app.auto.add(&format!("{auto_id}.lut.{}", if r.is_empty() { "none" } else { r }), b.rect, name);
-            if b.clicked() && r != cur {
-                pick = Some(LutPick::Lut(r.clone()));
-            }
-        }
-        ui.separator();
-        let b = ui.selectable_label(false, tl!("Browse…"));
-        app.auto.add(&format!("{auto_id}.browse"), b.rect, tl!("Browse…"));
-        if b.clicked() {
-            pick = Some(LutPick::Browse);
-        }
-    });
-    (r.response.rect, pick)
+    entries.extend(builtins.into_iter().map(|b| {
+        let reference = format!("builtin:{}", b.id);
+        Entry::new(LutPick::Lut(reference.clone()), b.label.clone()).key(format!("lut.{reference}"))
+    }));
+    entries.extend(app.session.project.luts.iter().map(|lut| {
+        let reference = format!("lib:{}", lut.id);
+        Entry::new(LutPick::Lut(reference.clone()), lut.name.clone()).key(format!("lut.{reference}"))
+    }));
+    entries.push(Entry::separator());
+    entries.push(Entry::new(LutPick::Browse, tl!("Browse…").to_string()).key("browse").stepped(false));
+    entries
 }
 
-/// A section header; returns (expanded, switch clicked). `on` is the section's enable switch.
-fn section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, on: bool) -> (bool, bool) {
-    let t = app.tokens;
-    let key = format!("lumetri2:{name}");
-    let open = !app.ui.collapsed_fx.contains(&key) && (name == "Basic Correction" || app.ui.expanded_fx.contains(&key));
-    ui.add_space(2.0);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, t.separator));
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(r.min.x + 6.0, r.center().y), vec2(10.0, 10.0)),
-        if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        t.text_dim,
-    );
-    ui.painter().text(pos2(r.min.x + 20.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(name), Tokens::semibold(13.0), t.text);
-    // enable switch (section bypass)
-    let sw = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(26.0, 14.0));
-    let sw_resp = ui.interact(sw.expand(3.0), egui::Id::unique(("lumetri-switch", name)), Sense::click());
-    ui.painter().rect_filled(sw, 7.0, if on { t.accent } else { Color32::from_rgb(0x55, 0x55, 0x55) });
-    ui.painter().circle_filled(pos2(if on { sw.max.x - 7.0 } else { sw.min.x + 7.0 }, sw.center().y), 5.0, Color32::WHITE);
-    app.auto.add(&format!("lumetri.switch.{name}"), sw.expand(3.0), &format!("{name} on/off"));
-    app.auto.add(&format!("lumetri.section.{name}"), r, name);
-    if sw_resp.clicked() {
-        return (open, true);
-    }
-    if resp.clicked() {
-        if open {
-            app.ui.collapsed_fx.push(key.clone());
-            app.ui.expanded_fx.retain(|k| *k != key);
-        } else {
-            app.ui.collapsed_fx.retain(|k| *k != key);
-            app.ui.expanded_fx.push(key);
-        }
-    }
-    (open, false)
-}
+fn subheading(ui: &mut egui::Ui, name: &str) {
+    use craft::ui::contract::Show as _;
+    use craft::ui::display::Text;
+    use craft::ui::style::TypeRole;
 
-fn sub(ui: &mut egui::Ui, t: &Tokens, name: &str) {
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(name).color(t.text).strong().size(12.0));
+    // Production's sub-headings within a section ('RGB Curves', 'Color Match') are body text in the text ink, regular
+    // weight under the bold section header (row 1814).
+    Text::new(name.to_string()).role(TypeRole::Body).show(ui);
 }
 
 #[derive(Clone, Copy)]
-enum Gradient {
+enum Ramp {
     Temp,
     Tint,
     Hue,
 }
 
-/// Spectrum slider: 1 pt track (or gradient), hollow ring knob, scrubby value at the right.
-#[allow(clippy::too_many_arguments)]
-fn slider(
+/// A parameter's soft slider range and its full typed range.
+fn param_slider(
     ui: &mut egui::Ui,
-    e: &EffectInstance,
-    mt: Tick,
+    app: &mut FilmcraftApp,
+    effect: (&EffectInstance, Tick),
     id: &str,
     label: &str,
-    grad: Option<Gradient>,
-    t: &Tokens,
-    actions: &mut Actions,
-    clip: ClipId,
-    idx: usize,
+    grad: Option<Ramp>,
+    target: (ClipId, usize),
 ) -> Rect {
+    use craft::imaging::ui::ToneRamp;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
+    use craft::ui::style::DataColor;
+    use craft::ui::text::FieldLook;
+    use craft::ui::value_drag::TrackFace;
+
+    let (e, mt) = effect;
+    let (clip, idx) = target;
     let Some(pd) = e.def().and_then(|d| d.param(id)) else { return Rect::NOTHING };
     let filmcraft_project::ParamKind::Float { min, max, soft_min, soft_max, decimals, .. } = pd.kind else { return Rect::NOTHING };
-    let v = e.param(id).map(|p| p.f64_at(mt)).unwrap_or(pd.default.as_f64().unwrap_or(0.0));
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    ui.painter().text(pos2(row.min.x + 4.0, row.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.0), t.text_dim);
-    let track = Rect::from_min_max(pos2(row.min.x + 112.0, row.center().y - 1.0), pos2(row.max.x - 58.0, row.center().y + 1.0));
-    match grad {
-        Some(g) => {
-            let n = 24;
-            for i in 0..n {
-                let f0 = i as f32 / n as f32;
-                let c = match g {
-                    Gradient::Temp => lerp_col(Color32::from_rgb(70, 120, 230), Color32::from_rgb(240, 150, 50), f0),
-                    Gradient::Tint => lerp_col(Color32::from_rgb(60, 190, 80), Color32::from_rgb(220, 70, 200), f0),
-                    Gradient::Hue => {
-                        let rgb = filmcraft_color::hsl_to_rgb(f0, 0.8, 0.5);
-                        Color32::from_rgb((rgb[0] * 255.0) as u8, (rgb[1] * 255.0) as u8, (rgb[2] * 255.0) as u8)
-                    }
-                };
-                let x0 = track.min.x + track.width() * f0;
-                ui.painter().rect_filled(Rect::from_min_max(pos2(x0, track.min.y - 1.0), pos2(x0 + track.width() / n as f32 + 0.5, track.max.y + 1.0)), 0.0, c);
+    let default = pd.default.as_f64().unwrap_or(0.0);
+    let value = e.param(id).map(|p| p.f64_at(mt)).unwrap_or(default);
+    let stops: Vec<DataColor> = match grad {
+        Some(Ramp::Temp) => {
+            (0..=24).map(|i| DataColor::new(lerp_col(Color32::from_rgb(70, 120, 230), Color32::from_rgb(240, 150, 50), i as f32 / 24.0))).collect()
+        }
+        Some(Ramp::Tint) => {
+            (0..=24).map(|i| DataColor::new(lerp_col(Color32::from_rgb(60, 190, 80), Color32::from_rgb(220, 70, 200), i as f32 / 24.0))).collect()
+        }
+        Some(Ramp::Hue) => (0..=24)
+            .map(|i| {
+                let rgb = filmcraft_color::hsl_to_rgb(i as f32 / 24.0, 0.8, 0.5);
+                DataColor::new(Color32::from_rgb((rgb[0] * 255.0) as u8, (rgb[1] * 255.0) as u8, (rgb[2] * 255.0) as u8))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let Some(output) = Field::new(label.to_string())
+        .show(ui, |ui, _| {
+            let mut field = SliderField::new(label.to_string(), Bind::given(value).reset(default), soft_min..=soft_max)
+                .layout(SliderFieldLayout::Inline)
+                .numeric_range(min..=max)
+                .typed_decimals(decimals as usize)
+                // The value as text in the value colour with one decimal at the row's end, framed only while edited.
+                .field_look(FieldLook::Inline)
+                .field_decimals(FieldDecimals::Fixed(1))
+                .field_sizing(Sizing::Content)
+                .automation_key(format!("lumetri.param.{id}"));
+            if !stops.is_empty() {
+                field = field.track_face(TrackFace::new(ToneRamp::new(&stops)));
             }
+            field.show(ui)
+        })
+        .inner
+    else {
+        return Rect::NOTHING;
+    };
+    let factor = 10f64.powi(decimals as i32);
+    for event in &output.edit.events {
+        let value = (event.value().copied().unwrap_or(value) * factor).round() / factor;
+        let key = format!("param:{}:{idx}:{id}", clip.0);
+        if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}), &key) {
+            app.ui.status = err;
         }
-        None => {
-            ui.painter().rect_filled(track, 0.0, Color32::from_rgb(0x6e, 0x6e, 0x6e));
-        }
     }
-    let f = ((v - soft_min) / (soft_max - soft_min)).clamp(0.0, 1.0) as f32;
-    let kx = track.min.x + f * track.width();
-    let hit = Rect::from_min_max(pos2(track.min.x - 6.0, row.min.y), pos2(track.max.x + 6.0, row.max.y));
-    let resp = ui.interact(hit, egui::Id::unique(("lslider", clip.0, id)), Sense::click_and_drag());
-    ui.painter().circle_filled(pos2(kx, track.center().y), 5.0, t.panel_bg);
-    ui.painter().circle_stroke(
-        pos2(kx, track.center().y),
-        5.0,
-        Stroke::new(1.5, if resp.dragged() { t.hot_text } else { Color32::from_rgb(0xb0, 0xb0, 0xb0) }),
-    );
-    let mut out = None;
-    if (resp.dragged() || resp.clicked())
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        let nf = ((p.x - track.min.x) / track.width()).clamp(0.0, 1.0) as f64;
-        out = Some(soft_min + nf * (soft_max - soft_min));
-    }
-    if resp.double_clicked() {
-        out = pd.default.as_f64();
-    }
-    let mut vui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(row.max.x - 52.0, row.min.y + 3.0), pos2(row.max.x, row.max.y - 3.0)))
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    let (_, nv) = crate::widgets::hot_number(
-        &mut vui,
-        label,
-        egui::Id::unique(("lval", clip.0, id)),
-        v,
-        HotNumberOptions::new((soft_max - soft_min) / 300.0, (min, max), decimals as usize, "", t),
-    );
-    if let Some(nv) = out.or(nv) {
-        actions.push(json!({"clip": clip.0, "effect": idx, "param": id, "value": (nv * 10f64.powi(decimals as i32)).round() / 10f64.powi(decimals as i32)}));
-    }
-    row
+    output.edit.response.rect
 }
 
 fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
@@ -514,260 +481,143 @@ fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// Curve editor: drag points, click the curve to add, double-click a point to remove. Returns its
-/// rectangle (its automation element, `lumetri.curve.<param>`).
-#[allow(clippy::too_many_arguments)]
-fn curve_editor(ui: &mut egui::Ui, e: &EffectInstance, id: &str, hue: bool, col: Color32, t: &Tokens, actions: &mut Actions, clip: ClipId, idx: usize) -> Rect {
-    let pts: Vec<[f32; 2]> = e.param(id).and_then(|p| p.value.as_curve().map(|c| c.to_vec())).unwrap_or_default();
-    // as wide as the panel (it stayed 260 px wide in a wide panel, #1658), not taller than 420 px
-    let w = ui.available_width().max(1.0);
-    let h = if hue { w * 0.45 } else { w }.min(420.0);
-    let (area, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
-    let p = ui.painter();
-    p.rect_filled(area, 2.0, Color32::from_rgb(0x16, 0x16, 0x16));
-    for i in 1..4 {
-        let f = i as f32 / 4.0;
-        p.line_segment(
-            [pos2(area.min.x + area.width() * f, area.min.y), pos2(area.min.x + area.width() * f, area.max.y)],
-            Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a)),
-        );
-        p.line_segment(
-            [pos2(area.min.x, area.min.y + area.height() * f), pos2(area.max.x, area.min.y + area.height() * f)],
-            Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a)),
-        );
-    }
-    if hue {
-        let n = 36;
-        for i in 0..n {
-            let f0 = i as f32 / n as f32;
-            let rgb = filmcraft_color::hsl_to_rgb(f0, 0.8, 0.5);
-            let c = Color32::from_rgb((rgb[0] * 255.0) as u8, (rgb[1] * 255.0) as u8, (rgb[2] * 255.0) as u8);
-            p.rect_filled(
-                Rect::from_min_max(
-                    pos2(area.min.x + area.width() * f0, area.max.y - 6.0),
-                    pos2(area.min.x + area.width() * (f0 + 1.0 / n as f32) + 0.5, area.max.y),
-                ),
-                0.0,
-                c,
-            );
-        }
-    }
-    let to_screen = |q: [f32; 2]| pos2(area.min.x + q[0] * area.width(), area.max.y - q[1] * area.height());
-    let from_screen = |s: Pos2| [((s.x - area.min.x) / area.width()).clamp(0.0, 1.0), ((area.max.y - s.y) / area.height()).clamp(0.0, 1.0)];
-    // curve polyline
-    let draw_pts: Vec<[f32; 2]> = if hue && pts.is_empty() { vec![[0.0, 0.5], [1.0, 0.5]] } else { pts.clone() };
-    // the hue curves wrap around red; Luma vs Sat and Sat vs Sat do not (same LUTs as the render)
-    let lut = match (hue, id.starts_with("hue_vs_")) {
-        (true, true) => filmcraft_render::effects::hue_lut(&pts, 128),
-        (true, false) => filmcraft_render::effects::vs_sat_lut(&pts, 128),
-        _ => None,
-    }
-    .unwrap_or_else(|| filmcraft_render::effects::curve_lut(&draw_pts, 128));
-    let line: Vec<Pos2> = lut.iter().enumerate().map(|(i, y)| to_screen([i as f32 / 127.0, y.clamp(0.0, 1.0)])).collect();
-    p.add(egui::Shape::line(line.clone(), Stroke::new(1.5, col)));
-    // the point nearest `pos` within reach (drag and double-click pick the same one)
-    let nearest = |pos: Pos2| {
-        pts.iter().enumerate().map(|(i, q)| (i, to_screen(*q).distance(pos))).filter(|(_, d)| *d < 9.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+/// Edits the engine's normalised points in the graph's whole-level coordinates.
+fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, curve: (&str, &str, bool), target: (ClipId, usize)) {
+    use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
+    use craft::imaging::ui::histogram::ChannelColor;
+    use craft::ui::contract::{Bind, Props as _, Show as _};
+
+    const LEVELS: f32 = 1000.0;
+    let (id, label, hue_family) = curve;
+    let (clip, idx) = target;
+    let mut points = e.param(id).and_then(|p| p.value.as_curve()).unwrap_or_default().to_vec();
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // The graph works in whole levels; each stored point keeps its own coordinates while the graph leaves it alone.
+    let shown: Vec<([f32; 2], [f32; 2])> = points.into_iter().map(|p| ([(p[0] * LEVELS).round(), (p[1] * LEVELS).round()], p)).collect();
+    let curve = Curve::smooth(shown.iter().map(|(level, _)| *level).collect());
+    let domain = if id.starts_with("hue_vs_") {
+        CurveDomain::Hue
+    } else if hue_family {
+        CurveDomain::Free
+    } else {
+        CurveDomain::Tone
     };
-    let drag_key = egui::Id::unique(("curve-drag", clip.0, id));
-    let mut dragging: Option<usize> = ui.data(|d| d.get_temp(drag_key));
-    let mut new_pts = pts.clone();
-    let mut changed = false;
-    for (i, q) in pts.iter().enumerate() {
-        let sp = to_screen(*q);
-        p.circle_filled(sp, 4.0, if dragging == Some(i) { t.hot_text } else { col });
+    let color = match id {
+        "curve_red" => ChannelColor::Red,
+        "curve_green" => ChannelColor::Green,
+        "curve_blue" => ChannelColor::Blue,
+        _ => ChannelColor::Neutral,
+    };
+    let channels = [CurveChannel::new(label.to_string(), color)];
+    let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve.clone()))
+        .channels(&channels)
+        .levels(1000)
+        .domain(domain)
+        .plot(CurvePlot::Bare)
+        .fill_width()
+        .automation_key(format!("lumetri.curve.{id}"));
+    if hue_family {
+        let periodic = domain == CurveDomain::Hue;
+        graph = graph.sampler(CurveSampler::new(move |points| {
+            let points: Vec<_> = points.iter().map(|p| [p[0] / LEVELS, p[1] / LEVELS]).collect();
+            let values = if periodic { filmcraft_render::effects::hue_lut(&points, 1001) } else { filmcraft_render::effects::vs_sat_lut(&points, 1001) };
+            values.unwrap_or_else(|| vec![0.5; 1001]).into_iter().map(|v| v * LEVELS).collect()
+        }));
     }
-    if resp.drag_started()
-        && let Some(pos) = resp.interact_pointer_pos()
-    {
-        let near = nearest(pos);
-        dragging = near.or_else(|| {
-            new_pts.push(from_screen(pos));
-            changed = true;
-            Some(new_pts.len() - 1)
-        });
+    // As wide as the panel, and as tall up to its size role's cap (`size.plot.grown`).
+    let output = graph.show(ui);
+    for event in &output.edit.events {
+        let value = event.value().unwrap_or(&curve);
+        let points: Vec<_> = value
+            .points()
+            .unwrap_or_default()
+            .iter()
+            .map(|p| shown.iter().find(|(level, _)| level == p).map_or([p[0] / LEVELS, p[1] / LEVELS], |(_, stored)| *stored))
+            .collect();
+        let key = format!("param:{}:{idx}:{id}", clip.0);
+        if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": points}), &key) {
+            app.ui.status = err;
+        }
     }
-    if resp.dragged()
-        && let (Some(i), Some(pos)) = (dragging, resp.interact_pointer_pos())
-        && i < new_pts.len()
-    {
-        new_pts[i] = from_screen(pos);
-        changed = true;
+}
+
+/// Balance offset and lightness for one tonal range.
+fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInstance, Tick), ids: (&str, &str, &str), target: (ClipId, usize)) {
+    use craft::color_ui::ui::BalanceWheel;
+    use craft::ui::contract::{Bind, Show as _};
+
+    let (e, mt) = effect;
+    let (id, lid, label) = ids;
+    let (clip, idx) = target;
+    let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
+    let offset = [offset.x, offset.y];
+    let lightness = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0);
+    let output =
+        BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
+    for event in &output.offset.events {
+        let value = event.value().copied().unwrap_or(offset);
+        let key = format!("param:{}:{idx}:{id}", clip.0);
+        if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}), &key) {
+            app.ui.status = err;
+        }
     }
-    if resp.drag_stopped() {
-        dragging = None;
-    }
-    // A plain click on the curve places a point where it landed (#3431): before, only a drag
-    // created points, so the curve ignored the click the interaction promises. A click on a
-    // point selects it (as a drag start does); a click off the curve adds nothing, so the RGB
-    // double-click reset and the hue double-click remove keep working.
-    if resp.clicked()
-        && let Some(pos) = resp.interact_pointer_pos()
-    {
-        match nearest(pos) {
-            Some(i) => dragging = Some(i),
-            None if line.iter().any(|p| p.distance(pos) < 9.0) => {
-                dragging = None;
-                new_pts.push(from_screen(pos));
-                changed = true;
+    if let Some(edit) = output.lightness {
+        for event in &edit.events {
+            let value = event.value().copied().unwrap_or(lightness);
+            let key = format!("param:{}:{idx}:{lid}", clip.0);
+            if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": lid, "value": value}), &key)
+            {
+                app.ui.status = err;
             }
-            _ => dragging = None,
         }
     }
-    if resp.double_clicked()
-        && let Some(pos) = resp.interact_pointer_pos()
-        && let Some(i) = nearest(pos)
-    {
-        if let Some(rest) = without_point(&pts, i, hue) {
-            new_pts = rest;
-            changed = true;
-        }
-    } else if resp.double_clicked() && !hue {
-        new_pts = vec![[0.0, 0.0], [1.0, 1.0]];
-        changed = true;
-    }
-    ui.data_mut(|d| {
-        if let Some(i) = dragging {
-            d.insert_temp(drag_key, i);
-        } else {
-            d.remove::<usize>(drag_key);
-        }
-    });
-    if changed {
-        let v: Vec<Value> = new_pts.iter().map(|q| json!([q[0], q[1]])).collect();
-        actions.push(json!({"clip": clip.0, "effect": idx, "param": id, "value": v}));
-    }
-    ui.add_space(6.0);
-    area
 }
 
-/// `pts` without point `i` (double-click), or `None` for a point that stays: the leftmost and
-/// rightmost points of an RGB curve. Points are stored in the order they were added, not by x, so
-/// list position says nothing (the newest point could never be removed, #1658).
-fn without_point(pts: &[[f32; 2]], i: usize, hue: bool) -> Option<Vec<[f32; 2]>> {
-    let q = pts.get(i)?;
-    let (lo, hi) = pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
-    if !hue && (q[0] <= lo || q[0] >= hi) {
-        return None;
-    }
-    let mut rest = pts.to_vec();
-    rest.remove(i);
-    Some(rest)
-}
+/// Comparison and matching controls.
+fn match_controls(ui: &mut egui::Ui, app: &mut FilmcraftApp, clip: ClipId) {
+    use craft::timeline::timecode::TimeFormat;
+    use craft::timeline::ui::TimecodeField;
+    use craft::ui::buttons::{Button, ToggleButton};
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::form::Field;
 
-/// Colour wheel: hue ring, draggable puck (offset), lightness slider on the left.
-#[allow(clippy::too_many_arguments)]
-fn color_wheel(ui: &mut egui::Ui, e: &EffectInstance, mt: Tick, id: &str, lid: &str, size: f32, t: &Tokens, actions: &mut Actions, clip: ClipId, idx: usize) {
-    let v = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
-    let (area, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
-    let c = area.center() + vec2(6.0, 0.0);
-    let r_out = size / 2.0 - 4.0;
-    let r_in = r_out - 10.0;
-    let p = ui.painter();
-    let n = 72;
-    let mut mesh = egui::Mesh::default();
-    for i in 0..n {
-        let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
-        let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
-        let rgb = filmcraft_color::hsl_to_rgb(1.0 - (i as f32 / n as f32), 0.75, 0.5);
-        let col = Color32::from_rgb((rgb[0] * 255.0) as u8, (rgb[1] * 255.0) as u8, (rgb[2] * 255.0) as u8);
-        let base = mesh.vertices.len() as u32;
-        for (a, r) in [(a0, r_in), (a0, r_out), (a1, r_out), (a1, r_in)] {
-            mesh.colored_vertex(c + vec2(a.cos(), -a.sin()) * r, col);
-        }
-        mesh.add_triangle(base, base + 1, base + 2);
-        mesh.add_triangle(base, base + 2, base + 3);
-    }
-    p.add(mesh);
-    p.circle_filled(c, r_in - 1.0, Color32::from_rgb(0x16, 0x16, 0x16));
-    p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, t.text_faint));
-    p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, t.text_faint));
-    let puck = c + vec2(v.x as f32, -v.y as f32) * (r_in - 4.0);
-    p.circle_stroke(puck, 5.0, Stroke::new(1.5, Color32::WHITE));
-    if (resp.dragged() || resp.clicked())
-        && let Some(pos) = resp.interact_pointer_pos()
-    {
-        let d = (pos - c) / (r_in - 4.0);
-        let len = d.length().min(1.0);
-        let dir = if d.length() > 1e-6 { d / d.length() } else { d };
-        actions.push(json!({"clip": clip.0, "effect": idx, "param": id, "value": [dir.x * len, -dir.y * len]}));
-    }
-    if resp.double_clicked() {
-        actions.push(json!({"clip": clip.0, "effect": idx, "param": id, "value": [0.0, 0.0]}));
-    }
-    // lightness slider (vertical) at the wheel's left edge
-    let l = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0) as f32;
-    let track = Rect::from_min_max(pos2(area.min.x, area.min.y + 8.0), pos2(area.min.x + 4.0, area.max.y - 8.0));
-    p.rect_filled(track, 2.0, Color32::from_rgb(0x4b, 0x4b, 0x4b));
-    let ky = track.center().y - l / 100.0 * track.height() / 2.0;
-    p.circle_stroke(pos2(track.center().x, ky), 4.0, Stroke::new(1.5, Color32::from_rgb(0xb0, 0xb0, 0xb0)));
-    let lr = ui.interact(track.expand2(vec2(6.0, 0.0)), egui::Id::unique(("wl", clip.0, lid)), Sense::click_and_drag());
-    if (lr.dragged() || lr.clicked())
-        && let Some(pos) = lr.interact_pointer_pos()
-    {
-        let nv = ((track.center().y - pos.y) / (track.height() / 2.0) * 100.0).clamp(-100.0, 100.0);
-        actions.push(json!({"clip": clip.0, "effect": idx, "param": lid, "value": nv}));
-    }
-    let _ = StrokeKind::Inside;
-}
-
-/// Color Match: reference frame (sequence timecode), Face Detection (skin-tone protection),
-/// Apply Match (`lumetri.applyMatch`).
-fn match_controls(ui: &mut egui::Ui, app: &mut FilmcraftApp, out: &mut Vec<(&'static str, Value)>) {
-    let t = app.tokens;
-    sub(ui, &t, tl!("Color Match"));
-    let key = egui::Id::unique("lumetri-match-ref");
-    let fd_key = egui::Id::unique("lumetri-match-face");
-    let mut tc: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| "00:00:00:00".to_string());
-    let mut face: bool = ui.data(|d| d.get_temp(fd_key)).unwrap_or(true);
-    // Comparison View: the Program monitor shows the reference frame next to the current one, and
-    // Apply Match uses that reference
+    subheading(ui, tl!("Color Match"));
     let comparing = app.ui.program.display_mode() == Some(crate::state::DisplayMode::Comparison);
-    let b = ui.selectable_label(comparing, tl!("Comparison View"));
-    app.auto.add("lumetri.match.comparisonView", b.rect, "Comparison View");
-    if b.clicked() {
-        out.push(("view.display", json!({"display": if comparing { "composite" } else { "comparison" }})));
+    if ToggleButton::new(tl!("Comparison View"), Bind::given(comparing)).automation_key("lumetri.match.comparisonView").show(ui).value().is_some() {
+        // Comparison View on / off (a Program monitor display mode)
+        let display = if comparing { "composite" } else { "comparison" };
+        if let Some(Err(err)) = crate::panels::monitor_view::route(app, ui.ctx(), &format!("view.display.{display}"), &json!({"monitor": "program"})) {
+            app.ui.status = err;
+        }
     }
-    let reference = app.ui.program.compare_ref.filter(|_| comparing).map(filmcraft_time::Tick);
-    if let (Some(r), Some(q)) = (reference, app.session.active_sequence()) {
-        tc = filmcraft_time::format_time(r, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
+    // While comparing, the field shows and edits the Program monitor's comparison reference.
+    let shown = app.ui.program.compare_ref.filter(|_| comparing).map(Tick).unwrap_or(app.ui.lumetri.match_reference);
+    let mut reference = shown;
+    let format = app.session.active_sequence().map(|q| TimeFormat::timecode(q.settings.frame_rate).drop_frame(q.settings.drop_frame)).unwrap_or_default();
+    Field::new(tl!("Reference"))
+        // A boxed field as wide as its timecode, as production's, not the row's width.
+        .show(ui, |ui, _| {
+            TimecodeField::new(tl!("Reference"), Bind::bound(&mut reference), format)
+                .sizing(craft::ui::contract::Sizing::Content)
+                .automation_key("lumetri.match.reference")
+                .show(ui)
+        });
+    if !comparing {
+        app.ui.lumetri.match_reference = reference;
+    } else if reference != shown
+        && let Some(Err(err)) = crate::panels::monitor_view::route(app, ui.ctx(), "compare.setReference", &json!({"time": reference.0}))
+    {
+        app.ui.status = err;
     }
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(tl!("Reference")).color(t.text_dim)));
-        let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut tc).desired_width(96.0)), "Reference timecode");
-        app.auto.add("lumetri.match.reference", r.rect, "Reference timecode");
-        crate::widgets::select_all_on_focus(ui, &r, &tc);
-    });
-    let r = ui.checkbox(&mut face, tl!("Face Detection (protect skin tones)"));
-    app.auto.add("lumetri.match.faceDetection", r.rect, "Face Detection");
-    let b = ui.button(tl!("Apply Match"));
-    app.auto.add("lumetri.match.apply", b.rect, "Apply Match");
-    if b.clicked() {
-        let p = match reference {
-            Some(r) => json!({"referenceTime": r.0, "faceDetection": face}),
-            None => json!({"referenceTimecode": tc, "faceDetection": face}),
-        };
-        out.push(("lumetri.applyMatch", p));
-    }
-    ui.data_mut(|d| {
-        d.insert_temp(key, tc);
-        d.insert_temp(fd_key, face);
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::without_point;
-
-    #[test]
-    fn a_curve_point_is_removed_by_position_not_by_list_order() {
-        // #1658: added points are appended, so the newest one is last in the list
-        let pts = [[0.0, 0.0], [1.0, 1.0], [0.5, 0.7]];
-        assert_eq!(without_point(&pts, 2, false), Some(vec![[0.0, 0.0], [1.0, 1.0]]), "the newest point can go");
-        assert_eq!(without_point(&pts, 1, false), None, "the right end stays");
-        assert_eq!(without_point(&pts, 0, false), None, "the left end stays");
-        // hue curves wrap around: any point can go
-        assert_eq!(without_point(&pts, 0, true), Some(vec![[1.0, 1.0], [0.5, 0.7]]));
-        assert_eq!(without_point(&pts, 7, false), None);
+    Checkbox::new(Bind::bound(&mut app.ui.lumetri.face_detection))
+        .label(tl!("Face Detection (protect skin tones)"))
+        .automation_key("lumetri.match.faceDetection")
+        .show(ui);
+    if Button::new(tl!("Apply Match")).automation_key("lumetri.match.apply").show(ui).clicked() {
+        let params = json!({"referenceTime": reference.0, "faceDetection": app.ui.lumetri.face_detection, "clip": clip.0});
+        if let Err(err) = app.session.execute("lumetri.applyMatch", params) {
+            app.ui.status = err.to_string();
+        }
     }
 }

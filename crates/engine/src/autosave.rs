@@ -10,7 +10,7 @@
 //! and at least every *N* seconds while edits keep coming). Each running app holds an OS lock on
 //! `<session>/lock`; when the process dies (crash, `kill -9`, power cut) the lock is released, so on
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
-//! recovery candidate ("Recover unsaved changes from <time>?").
+//! recovery candidate ("Recover unsaved changes from `<time>`?").
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
@@ -199,7 +199,7 @@ pub struct Preferences {
     /// switch lets them in, the folders they open from and save to, and what `filmcraft-cli mcp`
     /// does while the app is closed. Only the person changes them: `prefs.set` and `prefs.reset`
     /// refuse this section ([`crate::Session::set_agent_settings`] is the dialog's way in).
-    pub integrations: craft_control::agents::AgentSettings,
+    pub integrations: craft::control::agents::AgentSettings,
 }
 
 impl Default for Preferences {
