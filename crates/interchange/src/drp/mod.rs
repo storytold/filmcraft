@@ -39,16 +39,15 @@ mod zip;
 
 use std::collections::{HashMap, HashSet};
 
+use craft_xml::El;
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaKind};
 use filmcraft_project::{
     BinId, ClipId, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, graphic,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
-use roxmltree::Node;
 
-use crate::common::{Builder, MAX_IMPORTED_TRACKS, MediaSpec, file_name, kind_from_ext, rate_from_f64, resolve_path, settings_for, transition_effect};
-use crate::xml::{child, child_text, elements};
+use crate::common::{Builder, MAX_IMPORTED_TRACKS, MAX_RATE, MediaSpec, file_name, resolve_path, settings_for, transition_effect};
 use crate::{Error, Format, ImportOptions, Imported, Report, Result};
 
 use blob::params as P;
@@ -61,7 +60,8 @@ pub fn sniff(bytes: &[u8]) -> bool {
 
 /// Times beyond this many seconds are damage, not a timeline.
 const MAX_SECONDS: i64 = 1_000_000;
-/// Most media pool clips / timeline items we read.
+/// Most objects (folders, media pool clips, timelines, sequences, tracks and timeline items) we
+/// read from one project.
 const MAX_OBJECTS: usize = 1_000_000;
 /// Deepest compound-clip nesting we follow (real projects nest a handful).
 const MAX_NESTING: usize = 64;
@@ -72,6 +72,8 @@ const MAX_NESTING: usize = 64;
 
 #[derive(Default)]
 struct Doc {
+    /// Objects read so far, against [`MAX_OBJECTS`].
+    objects: usize,
     project_name: Option<String>,
     folders: Vec<Folder>,
     pool: Vec<PoolItem>,
@@ -161,22 +163,71 @@ struct ItemDoc {
     composition: String,
 }
 
-fn attr_id(n: Node) -> Option<String> {
-    n.attribute("DbId").map(str::to_string)
+// ---------------------------------------------------------------------------------------------
+// XML (craft-xml, the bounded reader craft-timeline reads FCP7 XML and FCPXML with)
+// ---------------------------------------------------------------------------------------------
+
+/// Read one document as strictly as craft-timeline reads FCP7 XML and FCPXML: a declaration with
+/// an internal subset is refused, and so is a reference to an entity XML does not define, so
+/// nothing in a document can expand beyond its own size; craft-xml's default limits bound its
+/// depth, node count and size.
+fn parse(text: &str) -> std::result::Result<El, String> {
+    let options = craft_xml::Options {
+        doctype: craft_xml::Doctype::RejectInternalSubset,
+        unknown_entity: craft_xml::UnknownEntity::Error,
+        ..craft_xml::Options::default()
+    }
+    .strict()
+    .with_limits(craft_xml::Limits::DEFAULT);
+    options.parse(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// The first child element named `name`.
+fn child<'a>(n: &'a El, name: &str) -> Option<&'a El> {
+    n.elements().find(|c| c.local() == name)
+}
+
+/// The text an element starts with, if it starts with text.
+fn first_text(n: &El) -> Option<&str> {
+    match n.children.first() {
+        Some(craft_xml::Node::Text(t) | craft_xml::Node::CData(t)) => Some(t.as_str()),
+        _ => None,
+    }
+}
+
+/// The trimmed text of the first child element named `name` ("" when it has none).
+fn child_text<'a>(n: &'a El, name: &str) -> Option<&'a str> {
+    child(n, name).map(|c| first_text(c).map(str::trim).unwrap_or(""))
+}
+
+/// `n` and every element below it, in document order.
+fn self_and_descendants(n: &El) -> impl Iterator<Item = &El> {
+    std::iter::once(n).chain(n.descendants())
+}
+
+fn attr_id(n: &El) -> Option<String> {
+    n.attr("DbId").map(str::to_string)
 }
 
 fn nonempty(s: Option<&str>) -> Option<String> {
     s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// The nearest enclosing element named `tag`.
-fn ancestor<'a, 'i>(n: Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {
-    n.ancestors().skip(1).find(|a| a.has_tag_name(tag))
+/// The nearest element named `tag` among `ancestors` (outermost first).
+fn ancestor<'a>(ancestors: &[&'a El], tag: &str) -> Option<&'a El> {
+    ancestors.iter().rev().find(|a| a.local() == tag).copied()
 }
 
 /// The objects of a vector element (`<Vec><Element><Obj/></Element>…</Vec>` or `<Vec><Obj/>…`).
-fn vec_objects<'a, 'i>(v: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
-    elements(v).filter_map(|e| if e.has_tag_name("Element") { elements(e).next() } else { Some(e) })
+fn vec_objects(v: &El) -> impl Iterator<Item = &El> {
+    v.elements().filter_map(|e| if e.local() == "Element" { e.elements().next() } else { Some(e) })
+}
+
+/// The sequence a timeline or compound clip holds: an embedded `Sm2Sequence`'s id, or the id
+/// written as the `Sequence` field's text.
+fn sequence_ref(n: &El) -> Option<String> {
+    let seq = child(n, "Sequence");
+    seq.and_then(|s| s.elements().find(|e| e.local() == "Sm2Sequence").and_then(attr_id)).or_else(|| nonempty(seq.and_then(first_text)))
 }
 
 /// Resolve writes namespaced class names (`ListMgt::LmVersion`) as element names, which XML
@@ -206,102 +257,121 @@ fn fix_tag_names(text: &str) -> String {
 }
 
 impl Doc {
+    /// Count `n` more objects against [`MAX_OBJECTS`].
+    fn count(&mut self, n: usize) -> Result<()> {
+        self.objects = self.objects.saturating_add(n);
+        if self.objects > MAX_OBJECTS {
+            return Err(Error::parse(Format::Drp, "too many objects"));
+        }
+        Ok(())
+    }
+
     fn read(&mut self, text: &str, report: &mut Report) -> Result<()> {
         let fixed = fix_tag_names(text.trim_start_matches('\u{feff}'));
-        let doc = crate::xml::parse(&fixed).map_err(|e| Error::parse(Format::Drp, e))?;
-        for n in doc.root().descendants().filter(Node::is_element) {
-            if self.pool.len() + self.tracks.len() > MAX_OBJECTS {
-                return Err(Error::parse(Format::Drp, "too many objects"));
+        let root = parse(&fixed).map_err(|e| Error::parse(Format::Drp, e))?;
+        // Every element in document order, with the elements around it (craft-xml's tree has no
+        // parent links). The reader bounds the depth, so both stacks stay small.
+        let mut ancestors: Vec<&El> = Vec::new();
+        let mut stack: Vec<(&El, usize)> = vec![(&root, 0)];
+        while let Some((n, depth)) = stack.pop() {
+            ancestors.truncate(depth);
+            self.visit(n, &ancestors, report)?;
+            ancestors.push(n);
+            let first = stack.len();
+            stack.extend(n.elements().map(|c| (c, depth + 1)));
+            stack[first..].reverse();
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self, n: &El, ancestors: &[&El], report: &mut Report) -> Result<()> {
+        let tag = n.local();
+        match tag {
+            "SM_Project" => {
+                if self.project_name.is_none() {
+                    self.project_name = nonempty(child_text(n, "ProjectName"));
+                }
             }
-            let tag = n.tag_name().name();
-            match tag {
-                "SM_Project" => {
-                    if self.project_name.is_none() {
-                        self.project_name = nonempty(child_text(n, "ProjectName"));
-                    }
-                }
-                "Sm2MpFolder" => {
-                    let Some(id) = attr_id(n) else { continue };
-                    let parent = nonempty(child_text(n, "MpFolder")).filter(|p| *p != id).or_else(|| ancestor(n, "Sm2MpFolder").and_then(attr_id));
-                    self.folders.push(Folder { id, name: nonempty(child_text(n, "Name")).unwrap_or_else(|| "Bin".into()), parent });
-                }
-                "Sm2Timeline" => {
-                    let seq = child(n, "Sequence");
-                    let sequence = seq
-                        .and_then(|s| elements(s).find(|e| e.has_tag_name("Sm2Sequence")).and_then(attr_id))
-                        .or_else(|| nonempty(seq.and_then(|s| s.text())));
-                    let Some(sequence) = sequence else { continue };
-                    let holder = ancestor(n, "Sm2MpTimelineClip");
-                    let folder = holder.and_then(|h| nonempty(child_text(h, "MpFolder"))).or_else(|| ancestor(n, "Sm2MpFolder").and_then(attr_id));
-                    let name =
-                        nonempty(child_text(n, "Name")).or_else(|| holder.and_then(|h| nonempty(child_text(h, "Name")))).unwrap_or_else(|| "Timeline".into());
-                    self.timelines.push(TimelineDoc { name, sequence, folder });
-                }
-                "Sm2Sequence" => {
-                    let Some(id) = attr_id(n) else { continue };
-                    let s = SeqDoc {
-                        rate: child_text(n, "FrameRate").and_then(blob::frame_rate),
-                        size: child_text(n, "Resolution").and_then(blob::resolution),
-                        start_seconds: child_text(n, "MediaExtents").and_then(blob::extents).map(|e| e.0),
+            "Sm2MpFolder" => {
+                let Some(id) = attr_id(n) else { return Ok(()) };
+                self.count(1)?;
+                let parent = nonempty(child_text(n, "MpFolder")).filter(|p| *p != id).or_else(|| ancestor(ancestors, "Sm2MpFolder").and_then(attr_id));
+                self.folders.push(Folder { id, name: nonempty(child_text(n, "Name")).unwrap_or_else(|| "Bin".into()), parent });
+            }
+            "Sm2Timeline" => {
+                let Some(sequence) = sequence_ref(n) else { return Ok(()) };
+                self.count(1)?;
+                let holder = ancestor(ancestors, "Sm2MpTimelineClip");
+                let folder = holder.and_then(|h| nonempty(child_text(h, "MpFolder"))).or_else(|| ancestor(ancestors, "Sm2MpFolder").and_then(attr_id));
+                let name =
+                    nonempty(child_text(n, "Name")).or_else(|| holder.and_then(|h| nonempty(child_text(h, "Name")))).unwrap_or_else(|| "Timeline".into());
+                self.timelines.push(TimelineDoc { name, sequence, folder });
+            }
+            "Sm2Sequence" => {
+                let Some(id) = attr_id(n) else { return Ok(()) };
+                self.count(1)?;
+                let s = SeqDoc {
+                    rate: child_text(n, "FrameRate").and_then(blob::frame_rate),
+                    size: child_text(n, "Resolution").and_then(blob::resolution),
+                    start_seconds: child_text(n, "MediaExtents").and_then(blob::extents).map(|e| e.0),
+                };
+                self.sequences.insert(id, s);
+            }
+            "VideoTrackVec" | "AudioTrackVec" => {
+                let kind = if tag == "VideoTrackVec" { TrackKind::Video } else { TrackKind::Audio };
+                // tracks are numbered per timeline, in document order
+                let mut next_index: HashMap<String, usize> = HashMap::new();
+                for t in vec_objects(n).filter(|t| t.local() == "Sm2TiTrack") {
+                    let sequence = nonempty(child_text(t, "Sequence")).or_else(|| ancestor(ancestors, "Sm2Sequence").and_then(attr_id));
+                    let Some(sequence) = sequence else {
+                        report.warn("a track that belongs to no timeline was skipped");
+                        continue;
                     };
-                    self.sequences.insert(id, s);
-                }
-                "VideoTrackVec" | "AudioTrackVec" => {
-                    let kind = if tag == "VideoTrackVec" { TrackKind::Video } else { TrackKind::Audio };
-                    // tracks are numbered per timeline, in document order
-                    let mut next_index: HashMap<String, usize> = HashMap::new();
-                    for t in vec_objects(n).filter(|t| t.has_tag_name("Sm2TiTrack")) {
-                        let sequence = nonempty(child_text(t, "Sequence")).or_else(|| ancestor(n, "Sm2Sequence").and_then(attr_id));
-                        let Some(sequence) = sequence else {
-                            report.warn("a track that belongs to no timeline was skipped");
-                            continue;
-                        };
-                        let counter = next_index.entry(sequence.clone()).or_default();
-                        let index = *counter;
-                        *counter += 1;
-                        let items = child(t, "Items").map(|i| vec_objects(i).map(read_item).collect()).unwrap_or_default();
-                        self.tracks.push(TrackDoc { sequence, kind, index, name: nonempty(child_text(t, "UserDefinedName")).unwrap_or_default(), items });
+                    self.count(1)?;
+                    let counter = next_index.entry(sequence.clone()).or_default();
+                    let index = *counter;
+                    *counter += 1;
+                    let mut items = Vec::new();
+                    for it in child(t, "Items").into_iter().flat_map(vec_objects) {
+                        self.count(1)?;
+                        items.push(read_item(it));
                     }
+                    self.tracks.push(TrackDoc { sequence, kind, index, name: nonempty(child_text(t, "UserDefinedName")).unwrap_or_default(), items });
                 }
-                _ if tag.starts_with("Sm2Mp")
-                    && tag != "Sm2MpFolder"
-                    && tag != "Sm2MpSmartFolder"
-                    && child(n, "Name").is_some()
-                    && child(n, "MpFolder").is_some() =>
-                {
-                    let Some(id) = attr_id(n) else { continue };
-                    let path = n
-                        .descendants()
-                        .filter(|c| {
-                            c.has_tag_name("Clip") && c.parent_element().is_some_and(|p| p.has_tag_name("BtVideoInfo") || p.has_tag_name("BtAudioInfo"))
-                        })
-                        .find_map(|c| c.text().and_then(blob::clip_path));
-                    let folder = nonempty(child_text(n, "MpFolder")).or_else(|| ancestor(n, "Sm2MpFolder").and_then(attr_id));
-                    let seq = child(n, "Sequence");
-                    let sequence = seq
-                        .and_then(|s| elements(s).find(|e| e.has_tag_name("Sm2Sequence")).and_then(attr_id))
-                        .or_else(|| nonempty(seq.and_then(|s| s.text())));
-                    self.pool.push(PoolItem {
-                        id,
-                        name: nonempty(child_text(n, "Name")).unwrap_or_else(|| "Clip".into()),
-                        folder,
-                        class: tag.to_string(),
-                        path,
-                        sequence,
-                    });
-                }
-                _ => {}
             }
+            _ if tag.starts_with("Sm2Mp")
+                && tag != "Sm2MpFolder"
+                && tag != "Sm2MpSmartFolder"
+                && child(n, "Name").is_some()
+                && child(n, "MpFolder").is_some() =>
+            {
+                let Some(id) = attr_id(n) else { return Ok(()) };
+                self.count(1)?;
+                let path = self_and_descendants(n)
+                    .filter(|c| c.local() == "BtVideoInfo" || c.local() == "BtAudioInfo")
+                    .flat_map(|info| info.elements().filter(|c| c.local() == "Clip"))
+                    .find_map(|c| first_text(c).and_then(blob::clip_path));
+                let folder = nonempty(child_text(n, "MpFolder")).or_else(|| ancestor(ancestors, "Sm2MpFolder").and_then(attr_id));
+                self.pool.push(PoolItem {
+                    id,
+                    name: nonempty(child_text(n, "Name")).unwrap_or_else(|| "Clip".into()),
+                    folder,
+                    class: tag.to_string(),
+                    path,
+                    sequence: sequence_ref(n),
+                });
+            }
+            _ => {}
         }
         Ok(())
     }
 }
 
-fn read_item(n: Node) -> ItemDoc {
+fn read_item(n: &El) -> ItemDoc {
     let t = |name: &str| child_text(n, name).unwrap_or("");
     ItemDoc {
-        class: n.tag_name().name().to_string(),
-        name: t("Name").trim().to_string(),
+        class: n.local().to_string(),
+        name: t("Name").to_string(),
         start: blob::frames(t("Start")),
         duration: blob::frames(t("Duration")),
         source_in: blob::frames(t("In")).unwrap_or((0, 0.0)),
@@ -310,14 +380,48 @@ fn read_item(n: Node) -> ItemDoc {
         media_rate: blob::frame_rate(t("MediaFrameRate")),
         media_seconds: blob::timemap_duration(t("MediaTimemapBA")),
         effects: t("EffectFiltersBA").to_string(),
-        pretty_type: t("PrettyType").trim().to_string(),
-        graded: n
-            .descendants()
-            .any(|v| v.tag_name().name() == "ListMgt__LmVersion" && child_text(v, "HasCorrection") == Some("true") && child_text(v, "VerType") == Some("0")),
-        media_track: t("MediaTrackIdx").trim().parse().unwrap_or(0),
+        pretty_type: t("PrettyType").to_string(),
+        graded: self_and_descendants(n)
+            .any(|v| v.local() == "ListMgt__LmVersion" && child_text(v, "HasCorrection") == Some("true") && child_text(v, "VerType") == Some("0")),
+        media_track: t("MediaTrackIdx").parse().unwrap_or(0),
         fields: t("FieldsBlob").to_string(),
-        composition: n.descendants().find(|c| c.has_tag_name("CompositionBA")).and_then(|c| c.text()).unwrap_or("").to_string(),
+        composition: self_and_descendants(n).find(|c| c.local() == "CompositionBA").and_then(first_text).unwrap_or("").to_string(),
     }
+}
+
+/// File extension, lower case.
+fn extension(path: &str) -> String {
+    let n = file_name(path);
+    n.rfind('.').map(|i| n[i + 1..].to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Media kind guess from a file extension.
+fn kind_from_ext(path: &str) -> MediaKind {
+    match extension(path).as_str() {
+        "wav" | "aif" | "aiff" | "mp3" | "aac" | "m4a" | "flac" | "ogg" | "opus" | "bwf" => MediaKind::AudioOnly,
+        "png" | "jpg" | "jpeg" | "tif" | "tiff" | "psd" | "bmp" | "gif" | "webp" | "exr" | "dpx" | "tga" => MediaKind::Still,
+        _ => MediaKind::Movie,
+    }
+}
+
+/// Snap a rate Resolve stores as a double to an exact rate.
+fn rate_from_f64(r: f64) -> FrameRate {
+    if r <= 0.0 || !r.is_finite() || r > MAX_RATE as f64 {
+        return FrameRate::FPS_24;
+    }
+    for c in FrameRate::COMMON {
+        if (c.as_f64() - r).abs() < 1e-3 {
+            return c;
+        }
+    }
+    let n = (r * 1001.0).round();
+    if ((n / 1001.0) - r).abs() < 1e-9 && (n as i64) % 1000 == 0 {
+        return FrameRate::new(n as i64, 1001);
+    }
+    if (r - r.round()).abs() < 1e-9 {
+        return FrameRate::new(r.round() as i64, 1);
+    }
+    FrameRate::new((r * 1_000_000.0).round() as i64, 1_000_000)
 }
 
 // ---------------------------------------------------------------------------------------------

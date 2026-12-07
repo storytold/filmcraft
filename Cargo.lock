@@ -3442,6 +3442,7 @@ dependencies = [
  "craft-aaf",
  "craft-audio",
  "craft-timeline",
+ "craft-xml",
  "filmcraft-cfb",
  "filmcraft-color",
  "filmcraft-geom",

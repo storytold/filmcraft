@@ -46,7 +46,7 @@ mod common;
 mod comp;
 mod timeline_model;
 pub use craft_audio::essence_pcm as wav;
-#[cfg_attr(not(test), allow(dead_code, reason = "Outside tests only the DRP importer reads XML; the writer half serves the legacy parser fixtures"))]
+#[cfg(test)]
 mod xml;
 
 use std::collections::{BTreeMap, HashMap};
