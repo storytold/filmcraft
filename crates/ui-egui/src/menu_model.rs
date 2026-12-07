@@ -267,7 +267,7 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let bar = &app.menu_bar;
         let clashes = native.sync_with(&(revision.source, revision.count, generation), || {
             let label = |english: &'static str| translate(english);
-            mac_layout(bar, &LayoutOptions::new("FilmCraft").label(&label))
+            mac_layout(&native_quit(bar), &LayoutOptions::new("FilmCraft").label(&label))
         });
         for clash in clashes {
             log::warn!("the {} shortcut clashes with {}: {}", clash.shortcut.portable(), clash.system, clash.resolution);
@@ -279,6 +279,28 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
             app.ui.status = e;
         }
     }
+}
+
+/// `bar` for the native menu, with the app's Quit item (`app.quit`, tagged [`ItemRole::Quit`]) running the menu's
+/// built-in Quit, which asks the root window to close as `app.quit` does. The native menu holds back the app's own
+/// commands while the window's input is dropped, a file dialog holding the app modal among them (#2018); the
+/// built-in Quit still runs, so Quit works while a dialog is open, as on macOS.
+fn native_quit(bar: &MenuBar) -> MenuBar {
+    fn walk(nodes: &mut [craft::menu::Node], quit: &craft::menu::CommandRef) {
+        for node in nodes {
+            match node {
+                craft::menu::Node::Item(item) if item.command.id == "app.quit" && item.command.params.is_null() => item.command = quit.clone(),
+                craft::menu::Node::Submenu { children, .. } => walk(children, quit),
+                _ => {}
+            }
+        }
+    }
+    let mut bar = bar.clone();
+    let quit = craft::menu::Builtin::Quit.command();
+    for menu in &mut bar.menus {
+        walk(&mut menu.children, &quit);
+    }
+    bar
 }
 
 #[cfg(test)]

@@ -331,21 +331,30 @@ impl egui::DroppedFile for OsFile {
     }
 }
 
-/// A native menu bar whose clicks the test queues.
+/// A native menu bar whose clicks the test queues, as the bar's dispatch makes them.
 #[derive(Default)]
-struct MenuBackend(std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>);
+struct MenuBackend {
+    events: std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>,
+    dispatch: std::rc::Rc<std::cell::RefCell<Option<craft::menu::Dispatch>>>,
+}
 
 impl craft::menu::Backend for MenuBackend {
     fn sync(&mut self, _bar: &craft::menu::MenuBar) {}
     fn drain(&mut self) -> Vec<craft::menu::Event> {
-        std::mem::take(&mut *self.0.borrow_mut())
+        std::mem::take(&mut *self.events.borrow_mut())
     }
-    fn attach(&mut self, _dispatch: craft::menu::Dispatch) {}
+    fn attach(&mut self, dispatch: craft::menu::Dispatch) {
+        *self.dispatch.borrow_mut() = Some(dispatch);
+    }
 }
 
 impl Driver {
-    /// Drops `path` on the window, as the OS does (egui only reports it once).
+    /// Drops `path` on the window, as the OS does (egui only reports it once): the pointer hovers first (the
+    /// window's drop veil waits for it), over the Program picture, which takes no files itself.
     fn drop_file(&mut self, path: &Path) {
+        let [x, y, w, h] = self.element("program.picture").expect("the Program picture");
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x + w / 2.0, y + h / 2.0)));
+        self.frames(1);
         self.harness.input_mut().dropped_files.push(Arc::new(OsFile(path.to_path_buf())));
         self.frames(2);
         self.harness.input_mut().dropped_files.clear();
@@ -354,12 +363,14 @@ impl Driver {
 
     /// The window was asked to close in the last frames (a native Quit's way out).
     fn close_sent(&mut self) -> bool {
-        let mut sent = false;
+        let sent =
+            |d: &Self| d.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+        let mut close = sent(self);
         for _ in 0..3 {
             self.frames(1);
-            sent |= self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+            close |= sent(self);
         }
-        sent
+        close
     }
 }
 
@@ -378,7 +389,10 @@ fn a_drop_while_a_dialog_is_open_is_swallowed_until_the_dialog_closes() {
     d.answer(Picked::Paths(vec![wav()]));
     assert!(!d.app().pending_pick());
     assert_eq!(d.items(), before + 1);
-    d.drop_file(&wav());
+    // another file: the one the dialog imported is in the project already
+    let other = wav().with_file_name("tone-dropped.wav");
+    std::fs::copy(wav(), &other).unwrap();
+    d.drop_file(&other);
     assert_eq!(d.items(), before + 2, "the drop imports once the dialog is closed");
 }
 
@@ -414,20 +428,24 @@ fn a_close_request_while_a_dialog_is_open_asks_about_unsaved_changes() {
 #[test]
 fn menu_commands_wait_for_the_dialog_but_quit_does_not() {
     let mut d = Driver::new();
-    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    d.app().native_menu = Some(craft::menu::NativeMenu::new(Box::new(MenuBackend(events.clone()))));
+    let backend = MenuBackend::default();
+    let (events, dispatch) = (backend.events.clone(), backend.dispatch.clone());
+    d.app().native_menu = Some(craft::menu::NativeMenu::new(Box::new(backend)));
     d.frames(2);
-    let click = |d: &mut Driver, command: &str| {
-        events.borrow_mut().push(craft::menu::Event::Click(craft::menu::CommandRef::new(command)));
-        d.frames(2);
+    let click = |d: &mut Driver, command: craft::menu::CommandRef| {
+        let event =
+            dispatch.borrow().as_ref().expect("the bar attached its dispatch").chosen(&command, None, false, false, craft::keymap::Mods::default(), None);
+        events.borrow_mut().push(event);
+        d.frames(1);
     };
     d.dirty();
     d.ok("ui.menu.invoke", json!({"id": "file.import"}));
     d.frames(2);
-    click(&mut d, "playback.reverse");
+    click(&mut d, craft::menu::CommandRef::new("playback.reverse"));
     assert!(!d.app().playback.playing, "a menu command is ignored while the dialog is open");
     assert!(d.app().pending_pick());
-    click(&mut d, "app.quit");
+    // the native menu's Quit item runs the menu's built-in Quit (`menu_model::native_quit`)
+    click(&mut d, craft::menu::Builtin::Quit.command());
     assert!(d.close_sent(), "Quit asks the window to close");
     d.close();
     d.prompt();
@@ -436,6 +454,6 @@ fn menu_commands_wait_for_the_dialog_but_quit_does_not() {
     d.frames(3);
     d.answer(Picked::Cancelled);
     assert!(!d.app().pending_pick());
-    click(&mut d, "playback.reverse");
+    click(&mut d, craft::menu::CommandRef::new("playback.reverse"));
     assert!(d.app().playback.playing, "the same command runs once the dialog is closed");
 }
