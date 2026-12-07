@@ -332,6 +332,8 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
             .into_iter()
             .map(|ext| MenuRow::Entry(MenuEntry::new(ext.to_owned(), format!(".{ext}")).checked(prefs.file_types == ext)))
             .collect();
+        // Production ruled the file kinds off from the File Extension submenu.
+        rows.push(MenuRow::Entry(MenuEntry::separator()));
         rows.push(MenuRow::Submenu(tl!("File Extension").into(), extensions));
         let picked = Menu::new(tl!("File Types Displayed")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| menu_rows(ui, &rows));
         if let Some(kind) = picked.inner.flatten() {
