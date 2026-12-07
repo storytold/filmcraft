@@ -424,14 +424,27 @@ impl PreviewStore {
                 return Some(s);
             }
         }
-        let bytes = filmcraft_media::reader::read_regular_file(&self.audio_path_for(hash)?).ok()?;
+        let dir = self.dir()?;
+        let bytes = filmcraft_media::reader::read_regular_file(&dir.join(audio_name(hash))).ok()?;
         let samples = Arc::new(read_wav_f32(&bytes)?);
+        self.cache_audio(&dir, hash, samples.clone());
+        Some(samples)
+    }
+
+    /// Keep the samples of `hash`, read from `dir`, for the next playback (at most 32), only while
+    /// `dir` is still this store's folder: a read in flight when Close Project (or Open, New)
+    /// cleared the cache must not load the closed project's samples again. As in
+    /// [`Self::add_file`], the folder is checked under its lock, which `set_dir` holds to switch.
+    pub(crate) fn cache_audio(&self, dir: &Path, hash: &str, samples: Arc<Vec<f32>>) {
+        let cur = self.dir.read().unwrap_or_else(|e| e.into_inner());
+        if cur.as_deref() != Some(dir) {
+            return;
+        }
         let mut g = self.audio.lock().unwrap_or_else(|e| e.into_inner());
-        g.push((hash.to_string(), samples.clone()));
+        g.push((hash.to_string(), samples));
         if g.len() > 32 {
             g.remove(0);
         }
-        Some(samples)
     }
 
     /// Sequence audio for playback and meters, as stereo (a 5.1 Mix folded with the BS.775
@@ -584,14 +597,24 @@ impl PreviewStore {
                 return Some(s);
             }
         }
-        let path = self.dir()?.join(name);
-        let src = open_preview_file(pool, name, &path)?;
+        let dir = self.dir()?;
+        let src = open_preview_file(pool, name, &dir.join(name))?;
+        self.cache_source(&dir, name, src.clone());
+        Some(src)
+    }
+
+    /// Keep preview file `name`, opened from `dir`, open for the next frame (at most 6), only
+    /// while `dir` is still this store's folder (see [`Self::cache_audio`]).
+    pub(crate) fn cache_source(&self, dir: &Path, name: &str, src: SharedSource) {
+        let cur = self.dir.read().unwrap_or_else(|e| e.into_inner());
+        if cur.as_deref() != Some(dir) {
+            return;
+        }
         let mut g = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-        g.push((name.to_string(), src.clone()));
+        g.push((name.to_string(), src));
         if g.len() > 6 {
             g.remove(0);
         }
-        Some(src)
     }
 }
 

@@ -455,6 +455,36 @@ fn a_preview_that_finishes_after_close_project_is_not_registered() {
     let _ = std::fs::remove_dir_all(old);
 }
 
+/// A preview read for playback that finishes after Close Project does not keep the closed
+/// project's file open or its samples loaded: Close cleared those caches (#4919 review).
+#[test]
+fn a_preview_read_that_finishes_after_close_project_is_not_cached() {
+    let (mut s, a) = session("late-read");
+    render_tint(&mut s, a);
+    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    job_ok(&s, &v);
+    let seq = s.state.active_sequence.unwrap();
+    let seg = s.previews.segments(&s.project, seq).iter().find(|g| s.previews.is_rendered(g)).cloned().expect("a rendered segment");
+    let audio = s.previews.audio_segments(&s.project, seq).iter().find(|g| s.previews.has_audio(&g.hash)).cloned().expect("a rendered audio segment");
+    let video = format!("{}.mov", seg.hash);
+    // what a read started before Close got from the folder it captured
+    let old = s.previews.dir().unwrap();
+    let src = crate::previews::open_preview_file(&s.media, &video, &old.join(&video)).expect("the rendered preview opens");
+    let samples = Arc::new(vec![0.0f32; 4]);
+    s.execute("file.closeProject", json!({"force": true})).unwrap();
+    assert_eq!(s.previews.cached(), (0, 0));
+    // the read finishes now
+    s.previews.cache_source(&old, &video, src.clone());
+    s.previews.cache_audio(&old, &audio.hash, samples.clone());
+    assert_eq!(s.previews.cached(), (0, 0), "the closed project's preview file or samples are held again");
+    // reads from the current folder are still kept
+    let cur = s.previews.dir().unwrap();
+    s.previews.cache_source(&cur, &video, src);
+    s.previews.cache_audio(&cur, &audio.hash, samples);
+    assert_eq!(s.previews.cached(), (1, 1));
+    let _ = std::fs::remove_dir_all(old);
+}
+
 fn job_error(s: &Session, v: &Value) -> String {
     let id = v["job"].as_u64().expect("a job was started");
     let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();
