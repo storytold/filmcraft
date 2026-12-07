@@ -254,6 +254,9 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     let vol = item.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
     let chv = item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
     let pan = item.effect("panner").filter(|e| e.enabled);
+    let timing_s0 = timing.start.to_units_floor(sr as i64);
+    let timing_s1 = timing.end().to_units_floor(sr as i64);
+    let has_fade = timing.has_fade();
     let off = (a0 - start) as usize;
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
@@ -278,9 +281,10 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         let end = (((a0 + blk as i64).div_euclid(64) + 1) * 64 - a0).min(n as i64) as usize;
         if w == 2 {
             for i in blk..end {
+                let gf = if has_fade { g * timing.fades.factor_at_sample(a0 + i as i64, timing_s0, timing_s1, sr) } else { g };
                 let (l, r) = (buf[0][i], buf[1][i]);
-                out.channels[0][off + i] += l * g * cl * pl;
-                out.channels[1][off + i] += r * g * cr * pr;
+                out.channels[0][off + i] += l * gf * cl * pl;
+                out.channels[1][off + i] += r * gf * cr * pr;
             }
         } else {
             for (c, (dst, src)) in out.channels.iter_mut().zip(&buf).enumerate() {
@@ -290,7 +294,8 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
                     _ => 1.0,
                 };
                 for i in blk..end {
-                    dst[off + i] += src[i] * gc;
+                    let gf = if has_fade { gc * timing.fades.factor_at_sample(a0 + i as i64, timing_s0, timing_s1, sr) } else { gc };
+                    dst[off + i] += src[i] * gf;
                 }
             }
         }
@@ -585,5 +590,34 @@ mod tests {
         let whole = raw_channels(&it, &ramp, 0, 200, 48_000, 2);
         let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2);
         assert!((second[0][0] - whole[0][100]).abs() < 1e-4, "block 2 starts at {}, the whole read has {} there", second[0][0], whole[0][100]);
+    }
+
+    #[test]
+    fn clip_corner_fades_apply_sample_accurate_audio_envelope_and_video_opacity() {
+        use filmcraft_project::{ClipFades, FadeCurve};
+
+        let mut it = item(1.0);
+        it.duration = Tick::from_seconds_f64(2.0);
+        it.fades = ClipFades {
+            fade_in: Tick::from_seconds_f64(0.5),
+            fade_out: Tick::from_seconds_f64(0.5),
+            in_curve: FadeCurve::Linear,
+            out_curve: FadeCurve::EqualPower,
+        };
+        // Video opacity fade: 0% at start, 50% at fade_in midpoint, 100% in middle, ~70.7% at EqualPower fade_out midpoint.
+        assert!((crate::opacity_blend_at(&it, Tick::ZERO, Tick::ZERO).0 - 0.0).abs() < 1e-5);
+        assert!((crate::opacity_blend_at(&it, Tick::from_seconds_f64(0.25), Tick::ZERO).0 - 0.5).abs() < 1e-5);
+        assert!((crate::opacity_blend_at(&it, Tick::from_seconds_f64(1.0), Tick::ZERO).0 - 1.0).abs() < 1e-5);
+        assert!((crate::opacity_blend_at(&it, Tick::from_seconds_f64(1.75), Tick::ZERO).0 - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+
+        // Audio sample-accurate fade envelope over 2.0 s @ 48 kHz:
+        let sr = 48_000u32;
+        let s0 = it.start.to_units_floor(sr as i64);
+        let s1 = it.end().to_units_floor(sr as i64);
+        assert_eq!(it.fades.factor_at_sample(s0, s0, s1, sr), 0.0);
+        assert!((it.fades.factor_at_sample(s0 + 12_000, s0, s1, sr) - 0.5).abs() < 1e-4);
+        assert!((it.fades.factor_at_sample(s0 + 48_000, s0, s1, sr) - 1.0).abs() < 1e-5);
+        assert!((it.fades.factor_at_sample(s1 - 12_000, s0, s1, sr) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+        assert!(it.fades.factor_at_sample(s1 - 1, s0, s1, sr) < 0.001);
     }
 }

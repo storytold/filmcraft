@@ -60,6 +60,158 @@ fn is_zero_stream(stream: &usize) -> bool {
     *stream == 0
 }
 
+fn is_zero_tick(t: &Tick) -> bool {
+    t.0 == 0
+}
+
+/// Curve shape for quick clip-corner fades (opacity on video clips, volume on audio clips).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FadeCurve {
+    /// Straight ramp `0 → 1` (or `1 → 0`).
+    #[default]
+    Linear,
+    /// Smooth cosine S-curve (`0.5 - 0.5 cos(π·p)`).
+    Smooth,
+    /// Equal-power quarter-sine curve (`sin(π/2·p)`).
+    EqualPower,
+}
+
+impl FadeCurve {
+    pub const ALL: [FadeCurve; 3] = [FadeCurve::Linear, FadeCurve::Smooth, FadeCurve::EqualPower];
+
+    pub fn is_default(&self) -> bool {
+        *self == FadeCurve::Linear
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FadeCurve::Linear => "linear",
+            FadeCurve::Smooth => "smooth",
+            FadeCurve::EqualPower => "equalPower",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FadeCurve::Linear => "Linear",
+            FadeCurve::Smooth => "Smooth",
+            FadeCurve::EqualPower => "Equal Power",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(s) || c.label().eq_ignore_ascii_case(s))
+    }
+
+    /// Evaluate the fade curve at progress `p` in `0.0..=1.0`, returning an amplitude/opacity factor in `0.0..=1.0`.
+    pub fn eval(self, p: f64) -> f64 {
+        let p = p.clamp(0.0, 1.0);
+        match self {
+            FadeCurve::Linear => p,
+            FadeCurve::Smooth => 0.5 - 0.5 * (std::f64::consts::PI * p).cos(),
+            FadeCurve::EqualPower => (std::f64::consts::FRAC_PI_2 * p).sin(),
+        }
+    }
+}
+
+/// Quick per-clip corner fade-in / fade-out durations and curve shapes.
+/// Multiplies on top of clip Opacity (video) or Volume (audio) without altering keyframes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipFades {
+    #[serde(default, skip_serializing_if = "is_zero_tick")]
+    pub fade_in: Tick,
+    #[serde(default, skip_serializing_if = "is_zero_tick")]
+    pub fade_out: Tick,
+    #[serde(default, skip_serializing_if = "FadeCurve::is_default")]
+    pub in_curve: FadeCurve,
+    #[serde(default, skip_serializing_if = "FadeCurve::is_default")]
+    pub out_curve: FadeCurve,
+}
+
+impl ClipFades {
+    pub fn is_empty(&self) -> bool {
+        self.fade_in <= Tick::ZERO && self.fade_out <= Tick::ZERO
+    }
+
+    /// Keep both fade durations non-negative and their sum within `clip_duration`.
+    pub fn clamp_to(&mut self, clip_duration: Tick) {
+        let dur = clip_duration.max(Tick::ZERO);
+        self.fade_in = self.fade_in.max(Tick::ZERO).min(dur);
+        self.fade_out = self.fade_out.max(Tick::ZERO).min(dur);
+        let sum = self.fade_in.0.saturating_add(self.fade_out.0);
+        if sum > dur.0 && sum > 0 {
+            let fi = ((self.fade_in.0 as i128 * dur.0 as i128) / sum as i128) as i64;
+            self.fade_in = Tick(fi.clamp(0, dur.0));
+            self.fade_out = Tick((dur.0 - self.fade_in.0).max(0));
+        }
+    }
+
+    /// Set one fade edge (`fade_in = true` for start, `false` for end), clamped so it cannot cross the opposite fade.
+    pub fn set_edge(&mut self, fade_in: bool, duration: Tick, clip_duration: Tick, curve: Option<FadeCurve>) {
+        let dur = clip_duration.max(Tick::ZERO);
+        if fade_in {
+            let max_in = (dur - self.fade_out.max(Tick::ZERO)).max(Tick::ZERO);
+            self.fade_in = duration.clamp(Tick::ZERO, max_in);
+            if let Some(c) = curve {
+                self.in_curve = c;
+            }
+        } else {
+            let max_out = (dur - self.fade_in.max(Tick::ZERO)).max(Tick::ZERO);
+            self.fade_out = duration.clamp(Tick::ZERO, max_out);
+            if let Some(c) = curve {
+                self.out_curve = c;
+            }
+        }
+    }
+
+    /// Evaluate the fade multiplier (`0.0..=1.0`) at timeline offset `offset = t - clip.start`.
+    pub fn factor_at(&self, offset: Tick, clip_duration: Tick) -> f64 {
+        if self.is_empty() {
+            return 1.0;
+        }
+        let mut factor = 1.0;
+        if self.fade_in > Tick::ZERO && offset < self.fade_in {
+            let p = if offset <= Tick::ZERO { 0.0 } else { offset.0 as f64 / self.fade_in.0 as f64 };
+            factor *= self.in_curve.eval(p);
+        }
+        if self.fade_out > Tick::ZERO {
+            let rem = clip_duration - offset;
+            if rem < self.fade_out {
+                let p = if rem <= Tick::ZERO { 0.0 } else { rem.0 as f64 / self.fade_out.0 as f64 };
+                factor *= self.out_curve.eval(p);
+            }
+        }
+        factor.clamp(0.0, 1.0)
+    }
+
+    /// Sample-accurate audio fade multiplier (`0.0..=1.0`) at absolute device sample `sample`.
+    pub fn factor_at_sample(&self, sample: i64, clip_start: i64, clip_end: i64, sr: u32) -> f32 {
+        if self.is_empty() {
+            return 1.0;
+        }
+        let mut factor = 1.0;
+        let in_len = self.fade_in.to_units_floor(sr as i64);
+        if in_len > 0 {
+            let off = sample - clip_start;
+            if off < in_len {
+                let p = if off <= 0 { 0.0 } else { off as f64 / in_len as f64 };
+                factor *= self.in_curve.eval(p);
+            }
+        }
+        let out_len = self.fade_out.to_units_floor(sr as i64);
+        if out_len > 0 {
+            let rem = clip_end - sample;
+            if rem < out_len {
+                let p = if rem <= 0 { 0.0 } else { rem as f64 / out_len as f64 };
+                factor *= self.out_curve.eval(p);
+            }
+        }
+        factor.clamp(0.0, 1.0) as f32
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackItem {
     pub id: ClipId,
@@ -127,6 +279,9 @@ pub struct TrackItem {
     /// ([`GraphicMeta`]). Schema v12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphic: Option<Box<GraphicMeta>>,
+    /// Quick clip-corner fades (opacity on video clips, volume on audio clips).
+    #[serde(default, skip_serializing_if = "ClipFades::is_empty")]
+    pub fades: ClipFades,
 }
 
 /// Time interpolation for speed-changed clips (Clip ▸ Video Options ▸ Time Interpolation).
@@ -189,6 +344,15 @@ impl TrackItem {
     }
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
+    }
+    pub fn has_fade(&self) -> bool {
+        !self.fades.is_empty()
+    }
+    pub fn fade_factor_at(&self, t: Tick) -> f64 {
+        self.fades.factor_at(t - self.start, self.duration)
+    }
+    pub fn clamp_fades(&mut self) {
+        self.fades.clamp_to(self.duration);
     }
     /// Media time displayed at timeline time `t` (ignores time remapping keyframes).
     pub fn source_time_at(&self, t: Tick) -> Tick {

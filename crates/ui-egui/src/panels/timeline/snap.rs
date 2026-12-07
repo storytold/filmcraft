@@ -130,6 +130,7 @@ pub fn hit_json(app: &FilmcraftApp, pos: Pos2, mods: egui::Modifiers) -> Value {
     let grab = grab_at(seq, layout, pos, app.ui.tool, mods, app.session.prefs.trim.selection_tool_roll_ripple);
     let kind = match grab {
         Grab::Edge { kind, .. } => json!(kind.name()),
+        Grab::Fade { edge, .. } => json!(if edge == filmcraft_edit::Edge::In { "fadeIn" } else { "fadeOut" }),
         Grab::Volume { .. } => json!("volume"),
         Grab::Other(_) => Value::Null,
     };
