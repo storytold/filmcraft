@@ -226,7 +226,7 @@ impl FilmcraftApp {
         let Some(p) = self.overwrite_prompt.take() else { return };
         let paths = if replace { vec![p.path] } else { Vec::new() };
         if let Err(e) = (p.then)(self, paths) {
-            self.ui.status = e;
+            self.ui.fail(e);
         }
     }
 
@@ -242,13 +242,13 @@ impl FilmcraftApp {
             }
             // the host's dialog ended without an answer (its thread failed): as if cancelled, but said
             Err(TryRecvError::Disconnected) => {
-                self.ui.status = tl!("The file dialog could not be shown").into();
+                self.ui.fail(tl!("The file dialog could not be shown"));
                 Vec::new()
             }
         };
         let Some(pending) = self.native_dialog.take() else { return };
         if let Err(e) = (pending.then)(self, paths) {
-            self.ui.status = e;
+            self.ui.fail(e);
         }
         ctx.request_repaint();
     }

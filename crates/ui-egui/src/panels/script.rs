@@ -318,7 +318,7 @@ pub(crate) fn preview_arrow_keys(app: &mut FilmcraftApp, ctx: &egui::Context) ->
         app.ui.script.selected_slate = Some(slate);
         app.ui.script.selected_take = Some(take);
         if let Err(error) = advance_thumbnail(app, ctx, direction, Some(repeat)) {
-            app.ui.status = error;
+            app.ui.fail(error);
             break;
         }
     }
@@ -500,7 +500,7 @@ fn finish_script_fields(app: &mut FilmcraftApp) -> bool {
     if let Some((command, params)) = params
         && let Err(error) = execute(app, command, params)
     {
-        app.ui.status = error.to_string();
+        app.ui.fail(error.to_string());
         return false;
     }
     app.ui.script.edit_line = None;
@@ -533,7 +533,7 @@ fn command(app: &mut FilmcraftApp, id: &str, params: Value) -> Option<Value> {
     match execute(app, id, params) {
         Ok(value) => Some(value),
         Err(error) => {
-            app.ui.status = error.to_string();
+            app.ui.fail(error.to_string());
             None
         }
     }
@@ -560,17 +560,17 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
             Action::Import => import_text(app),
             Action::AddMarkAtSelection => {
                 if let Err(error) = add_mark_at_selection(app) {
-                    app.ui.status = error;
+                    app.ui.fail(error);
                 }
             }
             Action::ToggleOffscreenSelection => {
                 if let Err(error) = toggle_offscreen_selection(app) {
-                    app.ui.status = error;
+                    app.ui.fail(error);
                 }
             }
             Action::ApplyCandleColor => {
                 if let Err(error) = apply_candle_color(app) {
-                    app.ui.status = error;
+                    app.ui.fail(error);
                 }
             }
             Action::FinishSlateDrag => {
@@ -596,7 +596,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                     Err(error) if error.to_string().contains(REBIND_WARNING) || error.to_string().contains(REBIND_SPAN_WARNING) => {
                         app.ui.script.pending_rebind = Some((take, source));
                     }
-                    Err(error) => app.ui.status = error.to_string(),
+                    Err(error) => app.ui.fail(error.to_string()),
                 }
             }
             Action::CueMark { take, mark, focus_source } => {
@@ -610,7 +610,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
             Action::CueThumbnail { source, time } => {
                 if practice::examples(app, source).is_some() {
                     if let Err(error) = practice::open_example(app, source, Some(time.unwrap_or(Tick::ZERO)), true) {
-                        app.ui.status = error;
+                        app.ui.fail(error);
                     }
                 } else if command(app, "source.open", json!({"item": source.0})).is_some()
                     && time.is_none_or(|time| command(app, "source.setPlayhead", json!({"time": time.0})).is_some())

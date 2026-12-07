@@ -647,6 +647,8 @@ fn engine_execute_leaves_the_ui_alone_for_every_dialog_command() {
     let snapshot = |d: &mut Driver| {
         let mut v = d.inspect();
         v["ui"]["status"] = Value::Null;
+        v["ui"]["status_error"] = Value::Null;
+        v["ui"]["status_errors"] = Value::Null;
         v["fps"] = Value::Null;
         v
     };

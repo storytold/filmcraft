@@ -212,7 +212,7 @@ pub(super) fn open(app: &mut FilmcraftApp) {
             app.ui.script.practicing = true;
             app.ui.script.scroll_to_line = document(app).and_then(|doc| doc.lines.first()).map(|line| line.id.0);
         }
-        Err(error) => app.ui.status = error,
+        Err(error) => app.ui.fail(error),
     }
 }
 
