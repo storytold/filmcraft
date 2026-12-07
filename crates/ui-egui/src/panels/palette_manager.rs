@@ -136,9 +136,10 @@ impl StackDialog for PaletteManagerDialog {
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let was_editing = self.editing;
         let buttons = if was_editing {
+            // Production's editor read Save, then Cancel, with Save ready from the open.
             vec![
-                FooterButton::new(tl!("Save"), DialogRole::Accept).key("save").enabled(self.edited && self.action.is_none()).stays_open(true),
-                FooterButton::new(tl!("Cancel"), DialogRole::Other).key("cancelEdit").stays_open(true),
+                FooterButton::new(tl!("Save"), DialogRole::Accept).key("save").enabled(self.action.is_none()).stays_open(true).start_place(0),
+                FooterButton::new(tl!("Cancel"), DialogRole::Other).key("cancelEdit").stays_open(true).start_place(1),
             ]
         } else {
             vec![FooterButton::new("+", DialogRole::Other).key("add").stays_open(true), FooterButton::new(tl!("Done"), DialogRole::Accept).key("close")]
@@ -153,7 +154,21 @@ impl StackDialog for PaletteManagerDialog {
         let mut remove = None;
         // The row a press on its Edit or Remove button picked this pass.
         let (edit_at, remove_at) = (Cell::new(None), Cell::new(None));
-        let shown = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
+        // Half-typed hex digits hold Save off, as production's Save waited for a colour.
+        let parsed = Cell::new(true);
+        let mut dialog = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone());
+        if was_editing {
+            // Production's editor focused nothing at the open.
+            dialog = dialog.initial_focus(craft::ui::runtime::focus::Initial::Keep).settle_buttons(|_, buttons| {
+                if let Some(save) = buttons.first_mut()
+                    && !parsed.get()
+                {
+                    save.set_enabled(false);
+                }
+            });
+        }
+        // Production's was a plain modal: its bold heading at the start, no title bar.
+        let shown = craft::ui::runtime::env::with_env(ui, super::custom_colors::plain_modal, |ui| dialog.show(ui, |ui, _| {
             if self.editing {
                 // The name's caption stands over its field, as production's.
                 let name = self.name.clone();
@@ -176,6 +191,7 @@ impl StackDialog for PaletteManagerDialog {
                 if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
                     self.event = Some(event);
                 }
+                parsed.set(craft::ui::runtime::focus::open_scope(ui.ctx()).is_none_or(|scope| craft::ui::contract::drafts_parse(ui.ctx(), scope)));
             } else {
                 let rows = Rows(&self.entries);
                 let events = List::new(tl!("Project Colors"))
@@ -220,7 +236,7 @@ impl StackDialog for PaletteManagerDialog {
                 }
                 Text::new(tl!("Editing or removing a swatch leaves assigned colors unchanged.")).shade(Shade::Muted).show(ui);
             }
-        });
+        }));
         if let Some(entry) = edit {
             self.edit(Some(entry));
         }
@@ -228,7 +244,7 @@ impl StackDialog for PaletteManagerDialog {
             self.action = Some(Action::Remove(color));
         }
         match (was_editing, shown.output.picked) {
-            (true, Some(0)) if self.edited && self.action.is_none() => {
+            (true, Some(0)) if self.action.is_none() && parsed.get() => {
                 self.action = Some(Action::Save { old: self.old, color: color_picker::ColorDraft { color: self.color }.value(), name: self.name.clone() });
             }
             (true, Some(1)) => self.leave_editor(),

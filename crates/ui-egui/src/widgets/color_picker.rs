@@ -88,7 +88,9 @@ pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Opt
         .automation_key(prefix)
         .keeps_incomplete_hex(true)
         // Production said what the hex field wants under it while its digits were no colour.
-        .incomplete_hex_note(tl!("Enter six hex digits, for example FF80C0."));
+        .incomplete_hex_note(tl!("Enter six hex digits, for example FF80C0."))
+        // Production's colour editors opened with nothing focused.
+        .hex_unfocused(true);
     match panel {
         Some(panel) => picker.system_panel(panel).show(ui),
         None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
