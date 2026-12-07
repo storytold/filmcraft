@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-09 · **Change:** minor (G10: uncompressed / PackBits YCbCr TIFF stills apply their Orientation tag) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-09 · **Change:** minor (G16: the Program monitor keeps the cached frames an edit left unchanged; G10: uncompressed / PackBits YCbCr TIFF stills apply their Orientation tag) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -316,7 +316,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   1.2–1.5× faster with 16 threads (#980). A source that decodes slower than real time (4K50 HEVC at
   26–28 ms a picture) no longer freezes the Program monitor: playback keeps a three-frame queue
   while one decoder cannot make the frame rate and shows the newest picture the source has, so it
-  drops frames instead and a click on the timeline is not stuck behind queued jobs (#2696).
+  drops frames instead and a click on the timeline is not stuck behind queued jobs (#2696). After an edit, the Program monitor's cached frames and GPU plans whose render-bar segment is
+  unchanged (same content hash and place) are kept for the new revision instead of being rendered
+  again: a label or another clip's opacity left 0 of 25 cached frames to render, against 24
+  ([performance.md](performance.md#results-program-monitor-frames-kept-across-edits)).
 - **Estimate:** 30–60 h. Doc: [performance.md](performance.md).
 
 ## G17. Audio device and playback reliability
@@ -363,6 +366,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-06 | minor | G16: after an edit, the Program monitor keeps the cached frames and GPU plans of unchanged render-bar segments instead of rendering them again; estimate unchanged |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |
 | 2026-10-12 | minor | Removed shipped items: AVI import (#598), FLAC in MP4 (#603), multicam paging, deselect on empty space (#683), Project marquee (#578), image-sequence downloads in Chrome (#378), slow interchange import (#461) |
 | 2026-10-10 | major | Created from ROADMAP.md's "Where we are lacking" (2026-10-05); re-ranked against Premiere 26.5.2 and the 188 open issues; added `.prproj`, 10-bit / 4:2:2 camera decode, launch crashes and missing PR CI, localization, delivery formats |
