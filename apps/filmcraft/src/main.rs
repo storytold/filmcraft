@@ -445,10 +445,18 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
 }
 
 /// Who draws the main window's frame: the window opens with it (`native_options`) and the runtime is told it
-/// (`app_creator`), so the header keeps the room of the macOS traffic lights over a full-size content view.
+/// (`app_creator`), so the header keeps the room of the macOS traffic lights over a full-size content view. Where
+/// FilmCraft draws its own caption buttons they are the Windows family on every desktop.
 fn frame_decision() -> craft::window::policy::Decision {
     let backend = craft::host::target::Backend::from_env();
-    craft::window::policy::decide_for(craft::window::Prefix::new("FILMCRAFT"), backend, craft::window::policy::TitleBarPref::default())
+    // FilmCraft's caption buttons are the Windows ones wherever it draws them (KDE and GNOME too): 46 points wide, the
+    // bar's height, flush with the window's edge, a line, a square and a cross, Close red under the pointer.
+    craft::window::policy::decide_for_family(
+        craft::window::Prefix::new("FILMCRAFT"),
+        backend,
+        craft::window::policy::TitleBarPref::default(),
+        craft::window::policy::CaptionFamily::Windows,
+    )
 }
 
 /// What a Nightly window must say about the previous session (and that it cannot run the stable
