@@ -13,9 +13,10 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{BodyCx, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::with_env;
 use craft::ui::shell::{Title, TitleBar, TitleCentre};
 use craft::ui::style::{GlyphRole, TypeRole, Variant};
-use craft::ui::tabs::{Tab, TabKind, TabStrip};
+use craft::ui::tabs::{Tab, TabKind, TabStrip, TextTabLook};
 
 use crate::FilmcraftApp;
 use crate::state::Mode;
@@ -71,14 +72,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     // The project title shows under a native window frame too, as production's header always
     // showed it.
     // Production centred the title in the room between the menus and the end controls, not on the window.
-    TitleBar::new().title_when_native().title_centre(TitleCentre::Gap).show_titled(
+    // Its popups (the workspace list, Quick Export) open under the bar, as production's hung from the bar's bottom edge.
+    TitleBar::new().title_when_native().title_centre(TitleCentre::Gap).popups_below().show_titled(
         ui,
         title,
         |ui, _| {
             let mut guard = app.borrow_mut();
             let app: &mut FilmcraftApp = &mut guard;
-            let home =
-                IconButton::new(IconId::new("home")).label(tl!("Home").to_string()).tooltip(tl!("Home").to_string()).automation_key("header.home").show(ui);
+            // Home at the header's icon size, as the quick actions at the end (production's 14-point house).
+            let home = IconButton::new(IconId::new("home"))
+                .label(tl!("Home").to_string())
+                .tooltip(tl!("Home").to_string())
+                .glyphs(GlyphRole::Header)
+                .automation_key("header.home")
+                .show(ui);
             if clicked(&home) {
                 app.ui.mode = Mode::Import;
             }
@@ -87,15 +94,24 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             // keeps the rest of the bar. They stand apart as large tabs, in the large regular type,
             // above the menus beside them.
             let strip = TabStrip::new(tl!("Mode").to_string()).kind(TabKind::Text).large().sizing(Sizing::Content).shown(current);
-            let tabs = strip.show_items(ui, &ModeTabs, &mut |at, _| {
-                let mode = MODES[*at];
-                let label = match mode {
-                    Mode::Import => tl!("Import"),
-                    Mode::Edit => tl!("Edit"),
-                    Mode::Export => tl!("Export"),
-                };
-                Tab::new(label.to_string()).text_role(TypeRole::BodyLarge).automation_key(format!("header.mode.{}", mode_key(mode)))
-            });
+            // The other modes' labels a step dimmer than the shown one's, lit under the pointer, as production's.
+            let tabs = with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(TextTabLook::Faint);
+                },
+                |ui| {
+                    strip.show_items(ui, &ModeTabs, &mut |at, _| {
+                        let mode = MODES[*at];
+                        let label = match mode {
+                            Mode::Import => tl!("Import"),
+                            Mode::Edit => tl!("Edit"),
+                            Mode::Export => tl!("Export"),
+                        };
+                        Tab::new(label.to_string()).text_role(TypeRole::BodyLarge).automation_key(format!("header.mode.{}", mode_key(mode)))
+                    })
+                },
+            );
             for event in tabs.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(at) = keys.into_iter().last()

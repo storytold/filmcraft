@@ -37,7 +37,8 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             let options = track_rows.iter().enumerate().map(|(i, (_, name))| ((i + 1).to_string(), format!("C{} · {name}", i + 1).into())).collect();
             rows.push(Param::new("track", tl!("Caption Track"), ParamKind::choice(options, Some((chosen + 1).to_string()))));
         }
-        ParamDialog::new("captionExport", tl!("Caption Export Settings"), rows)
+        // Production accented OK after Cancel.
+        ParamDialog::new("captionExport", tl!("Caption Export Settings"), rows).accent_ok(true)
     });
     command_forms::open(app, ctx, form, Box::new(Owner { params, tracks, chosen, available }))
 }

@@ -264,13 +264,15 @@ impl FilmcraftApp {
         .paragraph(msg)
         .automation_key("error")
         .answers([
-            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save"),
-            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss"),
+            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save").start_place(0),
+            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss").start_place(1),
         ]);
         if let Some(path) = craft::platform::logs::crash::log_path() {
             prompt = prompt.note(tlf!("Details: {path}", path = path.display()));
         }
-        let out = prompt.show(ui);
+        // Production's error window was one of its small dialogs, not a message box: the bold title centred on its
+        // title bar, Save Project then Continue at the start.
+        let out = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
         if out.picked == Some(0) {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(self, &ctx, "file.save", serde_json::json!({}));

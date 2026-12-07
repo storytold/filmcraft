@@ -256,7 +256,10 @@ pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Resu
             ],
         )
         .values(Bind::bound(fields))
-        .extra_buttons(vec![("discard".to_owned(), FooterButton::new(tl!("Discard take"), DialogRole::Other).stays_open(true))])
+        // Production's row: Discard take (while recording), Cancel, then the accented OK.
+        .extra_buttons(vec![("discard".to_owned(), FooterButton::new(tl!("Discard take"), DialogRole::Other).stays_open(true).start_place(0))])
+        .button_places(2, 1)
+        .accent_ok(true)
     });
     command_forms::open(app, ctx, form, Box::new(owner))
 }

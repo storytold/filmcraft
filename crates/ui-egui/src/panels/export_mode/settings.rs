@@ -243,6 +243,8 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         overrides.values.set(UncaptionedRows::ControlColumn);
         overrides.values.set(craft::ui::contract::CaptionAlign::Centre);
         overrides.values.set(craft::ui::contract::CaptionColon::Bare);
+        // Production's caption column stood about 140 points wide, its values well clear of the longest caption.
+        overrides.values.set(craft::ui::contract::FormLabelColumn::at_least(EXPORT_CAPTIONS));
     };
     craft::ui::runtime::env::with_env(ui, column, |ui| {
         FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
@@ -372,9 +374,16 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 });
             }
             {
-                section(ui, &mut ex.open_sections, "effects", tl!("Effects"), |ui| {
-                    effects_section(ui, s);
-                });
+                // Production's effect switches (Image Overlay, Video Limiter…) stood at the form's start, not under the
+                // controls as its Export Audio box did.
+                let open = &mut ex.open_sections;
+                craft::ui::runtime::env::with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(UncaptionedRows::Start);
+                    },
+                    |ui| section(ui, open, "effects", tl!("Effects"), |ui| effects_section(ui, s)),
+                );
             }
             if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
                 section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
@@ -495,10 +504,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             if hevc {
                 if f == Format::Av1 {
                     Field::new(tl!("Profile")).value(tl!("Main (8-bit)")).show(ui, |ui, _| {
-                        Text::new(tl!("Main (8-bit)")).show(ui);
+                        readout(ui, tl!("Main (8-bit)"));
                     });
                     Field::new(tl!("Encoder")).value(tl!("Hardware (AV1 has no software encoder)")).show(ui, |ui, _| {
-                        Text::new(tl!("Hardware (AV1 has no software encoder)")).show(ui);
+                        readout(ui, tl!("Hardware (AV1 has no software encoder)"));
                     });
                 } else {
                     // the hardware encoder writes Main (8-bit 4:2:0), or Main 10 for HDR sequences where it can; level chosen by the encoder
@@ -508,10 +517,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                         (false, _) => tl!("Main (8-bit)"),
                     };
                     Field::new(tl!("Profile")).value(label).show(ui, |ui, _| {
-                        Text::new(label).show(ui);
+                        readout(ui, label);
                     });
                     Field::new(tl!("Encoder")).value(tl!("Hardware (H.265 has no software encoder)")).show(ui, |ui, _| {
-                        Text::new(tl!("Hardware (H.265 has no software encoder)")).show(ui);
+                        readout(ui, tl!("Hardware (H.265 has no software encoder)"));
                     });
                 }
             } else {
@@ -832,7 +841,7 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             (tl!("FLAC (lossless)").to_string(), true),
         ];
         if fixed {
-            Text::new(cur).show(ui);
+            readout(ui, cur);
         } else if let Some(i) = select_enabled(ui, tl!("Audio Format"), "export.audio.codec", cur, &labels, |_| None) {
             s.audio.codec = [AudioCodec::Aac, AudioCodec::Pcm, AudioCodec::Flac][i.min(2)];
         }
@@ -934,6 +943,23 @@ fn text_overlay(ui: &mut egui::Ui, key: &str, o: &mut TextOverlay, text_label: &
                 .show(ui);
         });
     });
+}
+
+/// The least width of the export form's caption column, as production's settings grid stood.
+const EXPORT_CAPTIONS: f32 = 140.0;
+
+/// A row's value written as text, centred in a control's height as production's grid stood its read-only values level
+/// with the selects of the rows round them.
+fn readout(ui: &mut egui::Ui, text: impl Into<craft::ui::runtime::env::Label>) {
+    let text: craft::ui::runtime::env::Label = text.into();
+    // A control's pad above and below the text, so the row stands as high as the selects round it and its caption
+    // level with the text.
+    craft::ui::layout_components::Stack::new()
+        .pad(craft::ui::contract::Pad::Control)
+        .pad_edges(craft::ui::contract::PadEdges::Block)
+        .show(ui, |ui, _| {
+            Text::new(text.clone()).show(ui);
+        });
 }
 
 fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {

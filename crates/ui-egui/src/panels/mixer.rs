@@ -603,7 +603,9 @@ fn pan_knob(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId
     let ap = format!("mixer.{label}");
     let sid = json!(id.0);
     let pan = shown(app, &tr, LANE_PAN, cx.now);
+    // Production wrote the pan readout to one decimal ("0.0", "20.0"), as its faders.
     let output = PanKnob::new(tl!("Pan"), Bind::given(pan))
+        .decimals(1)
         .automation_key(format!("{ap}.pan"))
         .value_key(format!("{ap}.panValue"))
         .tooltip(tl!("Pan / balance (drag; double-click: centre)"))
