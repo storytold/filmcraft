@@ -109,7 +109,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 
 1. **No launch crashes, and finish CI on pull requests** (Windows 11 start-up reports; Linux runs `cargo xtask ci` on every pull request, Windows part of the tests, macOS none). 40–80 h.
 2. **Open Premiere's `.prproj`**, the beta blocker. 60–120 h.
-3. **10-bit / 4:2:2 camera media without hardware** (H.264 High 10 / 4:2:2, HEVC 4:2:2; #626). 30–50 h.
+3. **10-bit / 4:2:2 camera media without hardware** (H.264 High 10 / 4:2:2; HEVC 4:2:2 is done; #626). 15–25 h.
 4. **Measure fidelity against Premiere** and add `cargo xtask parity`. 50–90 h.
 5. **Real-world media corpus and workflow acceptance tests.** 40–70 h.
 6. **Hardware acceleration, continued** (#30): zero-copy upload, more effects on the GPU, Quick Sync / AMD encoders, VideoToolbox Main 10. 120–200 h.
