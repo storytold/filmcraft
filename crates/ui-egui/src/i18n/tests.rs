@@ -793,7 +793,7 @@ fn japanese_needs_an_installed_font() {
             stack.retain(|n| !crate::rtl::is_system_face(n));
             stack.retain(|n| n != crate::cjk::KOREAN_FACE && n != "system-chinese");
             if craft {
-                assert!(stack.last().is_some_and(|n| n.starts_with("craft:")), "{family:?}: {stack:?}");
+                assert!(filmcraft_text::fonts::craft_japanese().any(|f| stack.contains(&format!("{} {}", f.family, f.style))), "{family:?}: {stack:?}");
                 assert!(!stack.iter().any(|n| n == JAPANESE_FONT), "{family:?}: {stack:?}");
             } else {
                 assert_eq!(stack.last().map(String::as_str), Some(JAPANESE_FONT), "{family:?}: {stack:?}");
