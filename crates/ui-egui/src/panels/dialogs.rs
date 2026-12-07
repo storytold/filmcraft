@@ -15,6 +15,29 @@ pub(crate) fn host(ctx: &egui::Context) -> craft::ui::shell::WindowDialogs {
     craft::ui::shell::WindowDialogs::of(ctx, &craft::ui::runtime::env::WindowKey::main())
 }
 
+/// The hosted dialogs whose footer stands at the end edge: production laid their buttons out right to left, Cancel
+/// then the accented OK at the window's end edge (Sequence Settings, Add Tracks, Set Transition Duration, Export Frame,
+/// Keyboard Shortcuts), where the root's footer (`appearance::root_env`) stands at the start as production's other
+/// dialogs did.
+const END_FOOTERS: &[&str] = &["sequenceSettings", "addTracks", "transitionDuration", "exportFrame", "shortcuts"];
+
+/// The look of a prompt production drew as one of its small egui windows rather than a message box (the error window,
+/// the failed-link notice): the form dialogs' title bar and footer.
+pub(crate) fn small_window(overrides: &mut craft::ui::runtime::env::Overrides) {
+    overrides.values.set(craft::ui::dialog::PromptLook::Dialog);
+}
+
+/// Gives the main window's dialog host the looks of the dialogs that stand apart from the root's.
+fn dialog_looks(ctx: &egui::Context) {
+    host(ctx).with(|host| {
+        for key in END_FOOTERS {
+            host.key_env(*key, |values| {
+                values.set(craft::ui::sections::DialogFooterLook::End);
+            });
+        }
+    });
+}
+
 /// Show the windows that need the shell body UI.
 pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let open = match app.dialog {
@@ -76,14 +99,17 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
             .values(Bind::bound(fields))
             .remember(SaveKey::new("filmcraft.audioGain"))
             .remember_for(Lifetime::Saved)
-            // Production accented Audio Gain's OK.
+            // Production accented Audio Gain's OK, in a window 340 px wide.
             .accent_ok(true)
+            .shaped(command_forms::width(craft::ui::contract::LeastWidth::Points(324)))
     });
     command_forms::open(app, ctx, form, Box::new(AudioGain))
 }
 
 /// Route dialog events once per pass; queued events are consumed only on the pass that receives them.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    dialog_looks(ctx);
+    crate::appearance::follow_mode_pref(app, ctx);
     if std::mem::take(&mut app.offer_recovery) {
         super::recovery::offer(app, ctx);
     }

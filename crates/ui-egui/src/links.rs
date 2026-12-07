@@ -145,7 +145,8 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
             });
         })
         .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
-    let shown = prompt.show(ui);
+    // Production's was one of its small dialogs, not a message box: the bold title centred on its title bar.
+    let shown = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
     // Close, Escape and the close action all answer or close; any other frame keeps the dialog.
     if shown.picked.is_some() || shown.closed.is_some() || !still_open {
         app.ui.failed_link = None;

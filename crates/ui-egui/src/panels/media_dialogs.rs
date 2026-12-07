@@ -81,6 +81,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     ],
                 )
                 .values(Bind::bound(fields))
+                // Production's window stood 339 px wide.
+                .shaped(super::command_forms::width(craft::ui::contract::LeastWidth::Points(323)))
             });
             super::command_forms::open(app, ctx, form, Box::new(MakeOfflineForm { items }))
         })),

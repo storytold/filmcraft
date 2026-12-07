@@ -967,12 +967,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let mut state = std::mem::take(&mut draft.window);
     state.selected = draft.page.clone();
     let mut model = SettingsModel::new(app, ui.ctx().clone(), draft);
-    let output = PreferencesWindow::new(Bind::bound(&mut state))
-        .layout(PreferencesLayout::ClassicFooter)
-        .embedded()
-        .help(help_url())
-        .automation_key("settings")
-        .show(ui, &mut model);
+    // Production's Preferences stood Cancel and the accented OK at the end edge, round-ended 82 by 30 buttons.
+    let output = craft::ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(craft::ui::sections::DialogFooterLook::End);
+            overrides.values.set(craft::ui::sections::DialogButtonLook::Pill);
+        },
+        |ui| {
+            PreferencesWindow::new(Bind::bound(&mut state))
+                .layout(PreferencesLayout::ClassicFooter)
+                .embedded()
+                .help(help_url())
+                .automation_key("settings")
+                .show(ui, &mut model)
+        },
+    );
     let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
     draft.window = state;
