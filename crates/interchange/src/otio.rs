@@ -812,7 +812,12 @@ impl Imp<'_, '_> {
                 let url = r.get("target_url").and_then(Value::as_str).or_else(|| r.get("target_url_base").and_then(Value::as_str)).unwrap_or("");
                 let path = resolve_url(url, self.opts.base_dir.as_deref());
                 let display = if name.is_empty() { file_name(&path).to_string() } else { name.clone() };
-                let key = format!("file:{path}");
+                // Two project items can reference one file with different interpretations (an assumed
+                // frame rate); FilmCraft's item ID keeps them apart, repeated IDs share media.
+                let key = match meta.and_then(|m| m.get("item")).and_then(Value::as_u64) {
+                    Some(item) => format!("file:{path}:item:{item}"),
+                    None => format!("file:{path}"),
+                };
                 let existed = self.b.find_media(&key);
                 let id = self.b.file_media(&key, &display, &path, &spec, None);
                 if existed.is_none() {

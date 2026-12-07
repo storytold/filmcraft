@@ -292,6 +292,30 @@ fn conformed_footage_references_the_file_and_warps_the_clip() {
     assert_eq!(q.item(ti.item).unwrap().as_media().unwrap().interpret.frame_rate, Some(r));
 }
 
+/// The same file as two project items, one assumed at 25 fps and one at its own 50: each clip
+/// comes back on its own item with its own interpretation, and repeated references still share one.
+#[test]
+fn one_file_interpreted_twice_keeps_both_interpretations() {
+    let r = FrameRate::FPS_25;
+    let mut p = Project::new("P");
+    let conformed = media(&mut p, "/m/fast.mov", true, false, FrameRate::FPS_50);
+    p.item_mut(conformed).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(r);
+    let native = media(&mut p, "/m/fast.mov", true, false, FrameRate::FPS_50);
+    let s = sequence(&mut p, "S", r, false);
+    for (offset, id) in [conformed, native, conformed].into_iter().enumerate() {
+        clip(&mut p, s, TrackKind::Video, 0, id, (offset as i64 * 50)..(offset as i64 * 50 + 50), 0);
+    }
+    let (imp, _, rep) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    assert!(!rep.has_warnings(), "{rep}");
+    let q = &imp.project;
+    let clips = &q.sequence(only_seq(&imp)).unwrap().video_tracks[0].items;
+    assert_eq!(clips.len(), 3);
+    assert_ne!(clips[0].item, clips[1].item, "two interpretations of one file stay two items");
+    assert_eq!(clips[0].item, clips[2].item, "repeated references stay shared");
+    let rate = |i: usize| q.item(clips[i].item).unwrap().as_media().unwrap().interpret.frame_rate;
+    assert_eq!((rate(0), rate(1)), (Some(r), None));
+}
+
 #[test]
 fn collections_and_bare_tracks() {
     let one = r#"{"OTIO_SCHEMA": "SerializableCollection.1", "name": "Bundle", "children": [
