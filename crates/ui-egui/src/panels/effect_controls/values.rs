@@ -132,6 +132,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             let events = Select::new(label, Bind::given(*v), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
+                // A small box, as production's, that stands inside the property row.
+                .size(craft::theme::ControlSize::Sm)
                 .automation_key(key)
                 .show(ui)
                 .events;
@@ -209,6 +211,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             let events = Select::new(label, Bind::given(current.clone()), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
+                // A small box, as production's, that stands inside the property row.
+                .size(craft::theme::ControlSize::Sm)
                 .automation_key(text_key)
                 .show(ui)
                 .events;
@@ -221,6 +225,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             let events = Select::new(label, Bind::given(selected), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
+                // A small box, as production's, that stands inside the property row.
+                .size(craft::theme::ControlSize::Sm)
                 .automation_key(key)
                 .show(ui)
                 .events;

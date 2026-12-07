@@ -446,6 +446,8 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
             let select = Select::new(tl!("Mask mode"), Bind::given(current), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(craft::ui::contract::Sizing::Content)
+                // A small box, as production's, that stands inside the property row.
+                .size(craft::theme::ControlSize::Sm)
                 .automation_key(format!("{base}.mask{mask}.mode"));
             for event in select.show(ui).events {
                 if let Some(mode) = event.value().and_then(|i| filmcraft_project::MaskMode::ALL.get(*i as usize))
