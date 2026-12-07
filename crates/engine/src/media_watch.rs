@@ -154,15 +154,21 @@ impl Session {
         if fresh.is_empty() {
             return Ok(json!({"refreshed": []}));
         }
-        let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
         for (id, path, info, identity, src) in fresh {
-            if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
-                m.info = info;
-                if identity.is_some() {
-                    m.identity = identity;
+            // The project is borrowed only for the edit; the pool is updated after it.
+            let raw = match self.project_mut().item_mut(id).and_then(|i| i.as_media_mut()) {
+                Some(m) => {
+                    m.info = info;
+                    if identity.is_some() {
+                        m.identity = identity;
+                    }
+                    Some(m.interpret.raw)
                 }
-                self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                None => None,
+            };
+            if let Some(raw) = raw {
+                self.media.insert_reopened_file(id, &path, src, raw);
                 refreshed.push(id);
             }
         }
