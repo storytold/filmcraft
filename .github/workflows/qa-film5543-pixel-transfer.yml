@@ -1,0 +1,80 @@
+name: VideoToolbox pixel-transfer diagnostic
+on:
+  push:
+    branches: [qa/film5543-pixel-transfer]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Measure decoded luma codes before compression
+        shell: bash
+        run: |
+          set -eu
+          printf 'Source workflow SHA: %s\n' "$GITHUB_SHA"
+          sw_vers
+          cat > "${RUNNER_TEMP}/transfer.m" <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <CoreVideo/CoreVideo.h>
+          #import <VideoToolbox/VideoToolbox.h>
+          #include <math.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          enum { W = 256, H = 64 };
+          static void check(const char *op, OSStatus status) {
+            if (status != 0) { fprintf(stderr, "%s returned %d\n", op, (int)status); exit(1); }
+          }
+          static void tag(CVPixelBufferRef p, bool yuv) {
+            CVBufferSetAttachment(p, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+            CVBufferSetAttachment(p, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+            if (yuv) CVBufferSetAttachment(p, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+          }
+          static void rgb(int x, int y, int *r, int *g, int *b) {
+            const int swatch[8][3] = {{0,0,0},{255,255,255},{128,128,128},{255,0,0},{0,255,0},{0,0,255},{255,255,0},{80,140,200}};
+            if (y < H/2) { *r=swatch[x/32][0]; *g=swatch[x/32][1]; *b=swatch[x/32][2]; }
+            else { *r=x; *g=255-x; *b=(x+2*y)&255; }
+          }
+          static int reference(int r, int g, int b) {
+            float yy = 0.2126f*(r/255.0f) + 0.7152f*(g/255.0f) + 0.0722f*(b/255.0f);
+            return (int)lroundf(16.0f + 219.0f * yy);
+          }
+          int main(void) { @autoreleasepool {
+            CVPixelBufferRef src=NULL, dst=NULL;
+            VTPixelTransferSessionRef session=NULL;
+            NSDictionary *attrs=@{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+            check("create BGRA", CVPixelBufferCreate(NULL,W,H,kCVPixelFormatType_32BGRA,(__bridge CFDictionaryRef)attrs,&src));
+            check("create video range NV12", CVPixelBufferCreate(NULL,W,H,kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,(__bridge CFDictionaryRef)attrs,&dst));
+            tag(src,false); tag(dst,true);
+            check("lock BGRA", CVPixelBufferLockBaseAddress(src,0));
+            for (int y=0;y<H;y++) for(int x=0;x<W;x++) {
+              int r,g,b; rgb(x,y,&r,&g,&b);
+              UInt8 *p = (UInt8 *)CVPixelBufferGetBaseAddress(src)+y*CVPixelBufferGetBytesPerRow(src)+4*x;
+              p[0]=b; p[1]=g; p[2]=r; p[3]=255;
+            }
+            check("unlock BGRA", CVPixelBufferUnlockBaseAddress(src,0));
+            check("create transfer", VTPixelTransferSessionCreate(NULL,&session));
+            check("set matrix", VTSessionSetProperty(session,kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,kCVImageBufferYCbCrMatrix_ITU_R_709_2));
+            check("transfer BGRA to NV12", VTPixelTransferSessionTransferImage(session,src,dst));
+            check("lock luma", CVPixelBufferLockBaseAddress(dst,kCVPixelBufferLock_ReadOnly));
+            const UInt8 *luma = CVPixelBufferGetBaseAddressOfPlane(dst,0);
+            size_t stride = CVPixelBufferGetBytesPerRowOfPlane(dst,0);
+            if (!luma || stride<W) { fprintf(stderr,"invalid luma plane\n"); return 2; }
+            for (int i=0;i<8;i++) {
+              int x=i*32+16,r,g,b; rgb(x,16,&r,&g,&b);
+              printf("RGB %d,%d,%d: native %u, CPU %d\n",r,g,b,(unsigned)luma[16*stride+x],reference(r,g,b));
+            }
+            double absSum=0, sqSum=0, signedSum=0; int max=0, over1=0, n=0;
+            for(int y=H/2;y<H;y++) for(int x=0;x<W;x++) {
+              int r,g,b; rgb(x,y,&r,&g,&b);
+              int d=(int)luma[y*stride+x]-reference(r,g,b), a=abs(d);
+              absSum+=a; sqSum+=d*d; signedSum+=d; if(a>max)max=a; if(a>1)over1++; n++;
+            }
+            printf("gradient N=%d mean_abs=%.6f MSE=%.6f signed_mean=%.6f max_abs=%d >1=%d\n",n,absSum/n,sqSum/n,signedSum/n,max,over1);
+            check("unlock luma",CVPixelBufferUnlockBaseAddress(dst,kCVPixelBufferLock_ReadOnly));
+            VTPixelTransferSessionInvalidate(session); CFRelease(session); CFRelease(src); CFRelease(dst);
+          } return 0; }
+          EOF
+          xcrun clang -Wall -Wextra -Werror -fobjc-arc -ffp-contract=off -framework Foundation -framework CoreVideo -framework VideoToolbox "${RUNNER_TEMP}/transfer.m" -o "${RUNNER_TEMP}/transfer"
+          "${RUNNER_TEMP}/transfer"
