@@ -520,25 +520,32 @@ impl Imp<'_, '_> {
         let root = self.b.bin(name, None);
         self.bins.insert(String::new(), root);
         let ids: HashSet<&str> = doc.folders.iter().map(|f| f.id.as_str()).collect();
-        // Masters: folders without a known parent.
-        for f in doc.folders.iter().filter(|f| !f.parent.as_deref().is_some_and(|p| ids.contains(p))) {
-            self.bins.insert(f.id.clone(), root);
+        // Each folder's children, in document order.
+        let mut children: HashMap<&str, Vec<&Folder>> = HashMap::new();
+        let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+        for f in &doc.folders {
+            match f.parent.as_deref().filter(|p| ids.contains(p)) {
+                Some(p) => children.entry(p).or_default().push(f),
+                // Masters: folders without a known parent.
+                None => {
+                    if !self.bins.contains_key(&f.id) {
+                        self.bins.insert(f.id.clone(), root);
+                        queue.push_back(&f.id);
+                    }
+                }
+            }
         }
-        // Children, parents first (bounded: a cycle leaves the rest under the root).
-        for _ in 0..doc.folders.len() {
-            let mut progressed = false;
-            for f in &doc.folders {
+        // Children after their parents, each folder once: one pass over the folders however they
+        // are ordered. A cycle is never reached from a master and leaves its folders under the root.
+        while let Some(id) = queue.pop_front() {
+            let Some(parent) = self.bins.get(id).copied() else { continue };
+            for f in children.get(id).into_iter().flatten() {
                 if self.bins.contains_key(&f.id) {
                     continue;
                 }
-                if let Some(parent) = f.parent.as_ref().and_then(|p| self.bins.get(p)).copied() {
-                    let b = self.b.bin(&f.name, Some(parent));
-                    self.bins.insert(f.id.clone(), b);
-                    progressed = true;
-                }
-            }
-            if !progressed {
-                break;
+                let b = self.b.bin(&f.name, Some(parent));
+                self.bins.insert(f.id.clone(), b);
+                queue.push_back(&f.id);
             }
         }
         for f in &doc.folders {
@@ -939,7 +946,8 @@ impl Imp<'_, '_> {
         }
         let what = if it.class == "Sm2TiGenerator" { "generator" } else { "Fusion clip" };
         self.report.warn(format!("{what} \"{name}\" has no text FilmCraft can use and was imported as Transparent Video"));
-        let key = format!("drp-generator:{name}");
+        // one placeholder per name and frame: the same name in a timeline of another size or rate is another item
+        let key = format!("drp-generator:{name}:{w}x{h}@{}/{}", rate.num, rate.den);
         let spec = MediaSpec { duration: None, video: Some((w, h, rate)), audio: None, start_tc: None, kind: None };
         let root = self.root_bin();
         let item = self.b.generator_media(&key, &name, Generator::TransparentVideo, &spec, root);
@@ -1049,6 +1057,10 @@ impl Imp<'_, '_> {
             let fx = blob::effect_params(&it.effects);
             let Some(f) = fx.get(&effect_id) else { continue };
             let (Some(start), Some(dur)) = (it.start.and_then(to_ticks), it.duration.and_then(to_ticks)) else { continue };
+            // as in the clip loop: an item without length is skipped, and so are its fades
+            if dur <= Tick::ZERO {
+                continue;
+            }
             let start = start - origin;
             let frames = |id| f.get(&id).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v < 1e6).map(|v| rate.tick_of(v.round() as i64).min(dur));
             if let Some(d) = frames(fade_in) {

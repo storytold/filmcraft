@@ -351,8 +351,12 @@ fn hostile_archives_never_panic() {
         }
     }
     // hostile numbers in an otherwise valid document
-    for (from, to) in [("108120", "-99999999999"), ("108120", "9223372036854775807"), ("<Duration>90", "<Duration>-5"), ("1.5", "1e308")] {
-        let doc = seq_container_xml().replacen(from, to, 1);
+    // (the 1.5 zoom is a little-endian double in the effects blob)
+    let (zoom, huge) = (build::f64_le(1.5), build::f64_le(1e308));
+    for (from, to) in [("108120", "-99999999999"), ("108120", "9223372036854775807"), ("<Duration>90", "<Duration>-5"), (zoom.as_str(), huge.as_str())] {
+        let seed = seq_container_xml();
+        assert!(seed.contains(from), "{from} is not in the document");
+        let doc = seed.replacen(from, to, 1);
         let r = catch_unwind(AssertUnwindSafe(|| import(doc.as_bytes(), Format::Drp, None)));
         assert!(r.is_ok(), "panic with {to}");
     }
@@ -528,4 +532,61 @@ fn deeply_nested_compound_clips_stop_at_the_limit() {
     let (imp, report) = import(doc.as_bytes(), Format::Drp, None).unwrap();
     assert!(report.mentions("compound clips deep"), "{report}");
     assert!(!imp.sequences.is_empty());
+}
+
+#[test]
+fn folders_listed_children_first_nest_in_one_pass() {
+    // a chain of bins written deepest first: each one names its parent, none is inside it
+    const DEPTH: usize = 300;
+    let mut folders = String::new();
+    for i in (1..=DEPTH).rev() {
+        folders.push_str(&format!("<Element><Sm2MpFolder DbId=\"f{i}\"><Name>F{i}</Name><MpFolder>f{}</MpFolder></Sm2MpFolder></Element>", i - 1));
+    }
+    let doc = format!(
+        r#"<Sm2MpFolder DbId="f0"><Name>Master</Name><MediaVec><Element><Sm2MpVideoClip DbId="c"><Name>C.mov</Name><MpFolder>f{DEPTH}</MpFolder><Video><BtVideoInfo DbId="v"><Clip>{clip}</Clip></BtVideoInfo></Video></Sm2MpVideoClip></Element></MediaVec><SubFolderVec>{folders}</SubFolderVec></Sm2MpFolder>"#,
+        clip = build::clip("/Media", "C.mov"),
+    );
+    let (imp, _) = import(doc.as_bytes(), Format::Drp, None).unwrap();
+    // every bin is inside the one before it
+    let mut bin = find_bin(&imp.project.root, "F1").expect("F1");
+    for i in 2..=DEPTH {
+        bin = bin
+            .children
+            .iter()
+            .find_map(|e| match e {
+                BinEntry::Bin(c) if c.name == format!("F{i}") => Some(c),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("F{i} is not inside F{}", i - 1));
+    }
+    assert!(bin.children.iter().any(|e| matches!(e, BinEntry::Item(_))), "the clip is in the deepest bin");
+}
+
+#[test]
+fn transparent_video_placeholders_follow_the_timeline_frame() {
+    // the same generator name in two timelines of different sizes: two placeholders
+    let gen_item = |seq: &str| {
+        format!(r#"<Element><Sm2TiGenerator DbId="g-{seq}"><Name>Solid</Name><Start>0</Start><Duration>30</Duration><In>0</In></Sm2TiGenerator></Element>"#)
+    };
+    let seq = |id: &str, res: &str| {
+        let rate30 = format!("{}0000000000000000", build::f64_le(30.0));
+        format!(
+            r#"<Sm2Timeline DbId="t-{id}"><Name>{id}</Name><Sequence><Sm2Sequence DbId="{id}"><FrameRate>{rate30}</FrameRate><Resolution>{res}</Resolution><VideoTrackVec><Element><Sm2TiTrack DbId="tr-{id}"><Items>{items}</Items></Sm2TiTrack></Element></VideoTrackVec><AudioTrackVec/></Sm2Sequence></Sequence></Sm2Timeline>"#,
+            items = gen_item(id)
+        )
+    };
+    let doc =
+        format!("<SM_Project DbId=\"p\">{}{}</SM_Project>", seq("uhd", "0000000000000f000000000000000870"), seq("hd", "00000000000007800000000000000438"));
+    let (imp, _) = import(doc.as_bytes(), Format::Drp, None).unwrap();
+    let mut sizes: Vec<(u32, u32)> = imp
+        .project
+        .items
+        .values()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Media(m) if matches!(m.media, MediaRef::Generator(_)) => m.info.video.as_ref().map(|v| (v.width, v.height)),
+            _ => None,
+        })
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [(1920, 1080), (3840, 2160)]);
 }

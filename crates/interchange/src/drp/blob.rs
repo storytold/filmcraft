@@ -437,7 +437,12 @@ fn fusion_tools(hex_text: &str) -> Option<String> {
 /// (unescaped) or a bare number.
 fn fusion_input(tools: &str, name: &str) -> Option<String> {
     let key = format!("{name} = Input {{");
-    let at = tools.find(&key)? + key.len();
+    // the whole input name: not the end of a longer one (`StyledText` inside `MyStyledText`)
+    let at = tools
+        .match_indices(&key)
+        .map(|(i, _)| i)
+        .find(|&i| !tools.get(..i).and_then(|b| b.chars().next_back()).is_some_and(|c| c.is_alphanumeric() || c == '_'))?
+        + key.len();
     let rest = tools.get(at..)?;
     let v = rest.find("Value = ")? + "Value = ".len();
     if rest.get(..v)?.contains('}') {
@@ -640,6 +645,16 @@ mod tests {
         assert_eq!(frames(""), None);
         assert_eq!(frames("abc"), None);
         assert_eq!(frames("99999999999999999"), None);
+    }
+
+    #[test]
+    fn fusion_inputs_match_whole_names() {
+        let tools = r#"MyFont = Input { Value = "Wrong", }, My_Font = Input { Value = "Wrong too", }, Font = Input { Value = "Right", }, Size = Input { Value = 0.1, }"#;
+        assert_eq!(fusion_input(tools, "Font").as_deref(), Some("Right"));
+        assert_eq!(fusion_input(tools, "MyFont").as_deref(), Some("Wrong"));
+        assert_eq!(fusion_input(tools, "Size").as_deref(), Some("0.1"));
+        assert_eq!(fusion_input("Font = Input { Value = \"Start\", }", "Font").as_deref(), Some("Start"));
+        assert_eq!(fusion_input(tools, "Style"), None);
     }
 
     #[test]
