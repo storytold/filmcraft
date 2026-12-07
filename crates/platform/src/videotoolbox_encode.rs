@@ -892,7 +892,7 @@ mod apple_nv12_transfer {
                 // SAFETY: locked packed BGRA, created here at W × H; stride includes padding.
                 let dst = unsafe { std::slice::from_raw_parts_mut(base, stride * h) };
                 for (input, output) in rgba.chunks_exact(w * 4).zip(dst.chunks_exact_mut(stride)) {
-                    for (src, dst) in input.chunks_exact(4).zip(output[..w * 4].chunks_exact_mut(4)) {
+                    for (src, dst) in input.as_chunks::<4>().0.iter().zip(output[..w * 4].as_chunks_mut::<4>().0) {
                         dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
                     }
                 }
@@ -912,7 +912,7 @@ mod apple_nv12_transfer {
                     if plane == 0 {
                         packed[0].extend_from_slice(&row[..w]);
                     } else {
-                        for pair in row[..w].chunks_exact(2) {
+                        for pair in row[..w].as_chunks::<2>().0 {
                             packed[1].push(pair[0]);
                             packed[2].push(pair[1]);
                         }

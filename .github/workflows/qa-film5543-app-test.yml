@@ -14,7 +14,7 @@ jobs:
       timeout-minutes: 80
       command: |
         set -euo pipefail
-        git cat-file -p HEAD | grep -Fx "parent 4fd7f4fa19f957740ff975380e5d85e02d231431"
+        git cat-file -p HEAD | grep -Fx "parent c39881b47a8aa272c438ff6e0fa4d9e631e4475f"
         export CARGO_TERM_COLOR=never
         fmt_status=0
         cargo fmt --all --check || fmt_status=$?
@@ -27,4 +27,5 @@ jobs:
         grep -F 'moving luma max error' "${RUNNER_TEMP}/bt709.log" || transfer_status=1
         grep -F 'luma gap vs Apple-planar' "${RUNNER_TEMP}/hardware.log" || hardware_status=1
         printf 'Transfer test status: %s | Hardware comparison status: %s\n' "$transfer_status" "$hardware_status"
+        printf 'Format check status: %s | Clippy check status: %s\n' "$fmt_status" "$clippy_status"
         (( fmt_status == 0 && clippy_status == 0 && transfer_status == 0 && hardware_status == 0 ))
