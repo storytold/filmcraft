@@ -555,7 +555,28 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    write_sidecar(s, &project, seq, &settings)?;
+    let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    let exclusive = settings.exclusive_output;
+    let started = start_export(s, project, seq, settings, label, wait);
+    if started.is_err() {
+        // The job never ran: the exclusive sidecar written above would stay behind, and a retry
+        // writes another one under a new name. A failed `write_sidecar` returned before this point.
+        discard_sidecar(s, exclusive, sidecar.as_deref());
+    }
+    started
+}
+
+/// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
+/// Only a path this job created exclusively reaches here, never a file that was already there.
+pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>) {
+    if let Some(path) = sidecar.filter(|_| exclusive) {
+        let _ = s.services.remove_file(path);
+    }
+}
+
+/// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
+fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, wait: bool) -> Result<u64> {
+    let format = settings.format;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -807,11 +828,10 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             // A bin job created its caption sidecar exclusively before encoding. Remove it when the
             // job did not finish, so a retry does not leave it behind under the old name.
-            if it.status != QueueStatus::Done
-                && it.settings.exclusive_output
-                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
-            {
-                let _ = s.services.remove_file(&sidecar);
+            if it.status != QueueStatus::Done {
+                let sidecar = bin::caption_sidecar(&it.project, it.sequence, &it.settings);
+                let exclusive = it.settings.exclusive_output;
+                discard_sidecar(s, exclusive, sidecar.as_deref());
             }
             finished_any = true;
         }

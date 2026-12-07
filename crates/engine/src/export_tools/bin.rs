@@ -20,9 +20,11 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     }
 
     // Each item exports its own range: its subclip or Source marks, or the sequence's In/Out.
-    if ["range", "ranges"].iter().any(|key| params.get(key).is_some_and(|v| !v.is_null()))
-        || ["start", "end"].iter().any(|prefix| super::time_p(s, params, prefix).is_some())
-    {
+    // A range key is refused whatever its value: a mistyped or unparseable one must not pass as
+    // absent. The bare `start` key is the queue-control flag and stays allowed.
+    const RANGE_KEYS: [&str; 10] =
+        ["range", "ranges", "startTime", "startFrame", "startSeconds", "startTimecode", "endTime", "endFrame", "endSeconds", "endTimecode"];
+    if RANGE_KEYS.iter().any(|key| params.get(key).is_some_and(|v| !v.is_null())) {
         return Err(bad(COMMAND, "each item exports its own range; range, ranges, start and end are not supported"));
     }
     let (preset, settings) = settings_from_params(s, params, COMMAND)?;
@@ -288,7 +290,10 @@ struct OutputNames<'a> {
 
 impl<'a> OutputNames<'a> {
     fn new(s: &Session, dir: &'a Path, exclude: Option<u64>, command: &str) -> Result<Self> {
-        let entries = match s.services.list_entries(&dir.to_string_lossy()) {
+        // List the folder the export will really write to: `new/../renders` cannot be listed
+        // while `new` does not exist, yet it becomes usable when the export creates its parents.
+        let resolved = normalized_dir(dir);
+        let entries = match s.services.list_entries(&resolved.to_string_lossy()) {
             Some(Ok(entries)) => entries,
             Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => return Err(bad(command, format!("{}: {error}", dir.display()))),
             _ => Vec::new(),
@@ -301,7 +306,6 @@ impl<'a> OutputNames<'a> {
                 names.stems.insert(stem);
             }
         }
-        let resolved = normalized_dir(dir);
         for job in &s.export_queue.items {
             if exclude == Some(job.id) {
                 continue;

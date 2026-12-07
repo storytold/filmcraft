@@ -3726,3 +3726,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passo, destino 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passo, destino 35 Mbps, AAC 320 kbps
+	Send to Export Queue	Enviar para a fila de exportação
+	Select a bin in the Project panel	Selecione uma pasta no painel Projeto
+	{added} added to the export queue	{added} adicionados à fila de exportação
+	{added} added to the export queue, {skipped} skipped: {details}	{added} adicionados à fila de exportação, {skipped} ignorados: {details}
+	bin must be a Project bin id, not {value}	A pasta deve ser um ID de pasta do projeto, não {value}

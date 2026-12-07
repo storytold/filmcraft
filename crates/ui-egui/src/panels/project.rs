@@ -921,7 +921,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let target = match params.get("bin").filter(|value| !value.is_null()) {
                 Some(value) => match value.as_u64() {
                     Some(bin) => Some(bin),
-                    None => return Some(Err(format!("bin must be a Project bin id, not {value}"))),
+                    None => return Some(Err(tlf!("bin must be a Project bin id, not {value}", value))),
                 },
                 None => app.ui.project_panel.selected_bin,
             };

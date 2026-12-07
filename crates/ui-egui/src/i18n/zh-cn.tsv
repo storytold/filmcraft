@@ -3810,3 +3810,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K 超高清
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080，VBR 1 次，目标 14 Mbps，AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160，VBR 1 次，目标 35 Mbps，AAC 320 kbps
+	Send to Export Queue	发送到导出队列
+	Select a bin in the Project panel	在“项目”面板中选择一个素材箱
+	{added} added to the export queue	已将 {added} 项添加到导出队列
+	{added} added to the export queue, {skipped} skipped: {details}	已将 {added} 项添加到导出队列，跳过 {skipped} 项：{details}
+	bin must be a Project bin id, not {value}	素材箱必须是项目素材箱 ID，而不是 {value}

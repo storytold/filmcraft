@@ -3744,3 +3744,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1패스, 목표 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1패스, 목표 35 Mbps, AAC 320 kbps
+	Send to Export Queue	내보내기 대기열로 보내기
+	Select a bin in the Project panel	프로젝트 패널에서 빈을 선택하세요
+	{added} added to the export queue	{added}개를 내보내기 대기열에 추가함
+	{added} added to the export queue, {skipped} skipped: {details}	{added}개를 내보내기 대기열에 추가함, {skipped}개 건너뜀: {details}
+	bin must be a Project bin id, not {value}	빈에는 프로젝트 빈 ID를 지정해야 합니다({value}은(는) 사용할 수 없음)

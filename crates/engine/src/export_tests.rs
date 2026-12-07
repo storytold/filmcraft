@@ -811,6 +811,54 @@ fn aliased_bin_destinations_reserve_distinct_names_before_the_directory_exists()
 }
 
 #[test]
+fn a_bin_destination_through_a_missing_folder_sees_the_files_of_the_folder_it_resolves_to() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-alias-existing"));
+    let renders = dir.0.join("renders");
+    std::fs::create_dir(&renders).unwrap();
+    std::fs::write(renders.join("Shot.wav"), b"earlier export").unwrap();
+    // `new` does not exist, so this folder cannot be listed as written; the export creates it
+    let alias = dir.0.join("new/../renders");
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36})).unwrap();
+    let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": alias, "format": "wav"})).unwrap();
+    let path = Path::new(queued["items"][0]["path"].as_str().unwrap());
+    assert_eq!(path.file_name().unwrap(), "Shot_2.wav", "{}", path.display());
+    assert!(path.starts_with(&alias), "the output keeps the folder as given: {}", path.display());
+    assert_eq!(std::fs::read(renders.join("Shot.wav")).unwrap(), b"earlier export");
+}
+
+#[test]
+fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrote() {
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+    #[derive(Default)]
+    struct Files(Mutex<BTreeSet<String>>);
+    impl crate::Services for Files {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+        }
+        fn write_file(&self, path: &str, _data: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().insert(path.to_string());
+            Ok(())
+        }
+        fn remove_file(&self, path: &str) -> std::io::Result<()> {
+            self.0.lock().unwrap().remove(path).then_some(()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+        }
+    }
+    let files = Arc::new(Files::default());
+    let s = Session::new(files.clone());
+    for path in ["bin.srt", "single.srt"] {
+        crate::Services::write_file(&*files, path, b"caption").unwrap();
+    }
+    crate::export_tools::discard_sidecar(&s, false, Some("single.srt"));
+    crate::export_tools::discard_sidecar(&s, true, None);
+    assert_eq!(files.0.lock().unwrap().len(), 2, "an ordinary export's sidecar is not this job's to remove");
+    crate::export_tools::discard_sidecar(&s, true, Some("bin.srt"));
+    assert_eq!(files.0.lock().unwrap().iter().collect::<Vec<_>>(), ["single.srt"]);
+}
+
+#[test]
 fn ordinary_queue_add_refuses_a_bin_jobs_reserved_movie_stills_or_sidecars() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-reservations"));
     let destination = dir.0.join("renders");
@@ -998,7 +1046,17 @@ fn bin_add_rejects_bad_ids_and_bins_without_renderable_items() {
     let error = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0})).unwrap_err();
     assert!(error.to_string().contains("contains no exportable clips or sequences"), "{error}");
     s.execute("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.125})).unwrap();
-    for range in [json!({"range": "entire"}), json!({"ranges": ["entire"]}), json!({"startSeconds": 0, "endSeconds": 0.1})] {
+    // a range key is refused whatever its value: a mistyped or unparseable one is not "absent"
+    for range in [
+        json!({"range": "entire"}),
+        json!({"ranges": ["entire"]}),
+        json!({"startSeconds": 0, "endSeconds": 0.1}),
+        json!({"startFrame": "10"}),
+        json!({"endFrame": 2.5}),
+        json!({"startTimecode": "bad"}),
+        json!({"endTimecode": 7}),
+        json!({"endTime": "soon"}),
+    ] {
         let mut params = json!({"bin": bin, "path": dir.0, "format": "wav"});
         params.as_object_mut().unwrap().extend(range.as_object().unwrap().clone());
         let error = s.execute("export.queue.addBin", params).unwrap_err();
