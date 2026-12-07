@@ -752,14 +752,22 @@ pub struct LinkMediaDraft {
     pub metadata: bool,
     pub align_timecode: bool,
     pub relink_others: bool,
+    /// Relink others also reconnects Offline media (seeded from `media.relinkOfflineMedia`).
+    pub include_offline: bool,
     /// Search: folder and "Display only exact name matches".
     pub folder: String,
     pub exact_name: bool,
     /// Search results for the selected row: (path, ok, identity match, problems).
     pub candidates: Vec<(String, bool, Option<bool>, String)>,
     pub candidate: Option<usize>,
-    /// Rows the user set offline in this session of the dialog (item ids).
+    /// Rows the user set Offline in this session of the dialog (item ids). Kept in `pool` so an exhausted selection stays distinct from an empty (unrestricted) pool.
     pub skipped: Vec<u64>,
+    /// Item ids this dialog may list and Relink others may touch. Empty = every missing/offline row (legacy / File open before pool is filled). User Offline clicks go in `skipped`; remembered Offline stays in the pool for Include Offline.
+    pub pool: Vec<u64>,
+    /// Open-prompt with Remember Offline All: hide Offline rows from the list without putting them in `skipped`, so Include Offline can still Relink others them.
+    pub hide_remembered_offline: bool,
+    /// Item ids from `media.relink` `needsReview` that must stay listed even while `hide_remembered_offline` would hide Offline rows.
+    pub reveal_for_review: Vec<u64>,
     pub message: String,
     /// Original `media.relink` request awaiting explicit review of Script marks.
     pub pending_script_mark_relink: Option<serde_json::Value>,
@@ -777,14 +785,25 @@ impl Default for LinkMediaDraft {
             metadata: true,
             align_timecode: false,
             relink_others: true,
+            include_offline: true,
             folder: String::new(),
             exact_name: true,
             candidates: vec![],
             candidate: None,
             skipped: vec![],
+            pool: vec![],
+            hide_remembered_offline: false,
+            reveal_for_review: vec![],
             message: String::new(),
             pending_script_mark_relink: None,
         }
+    }
+}
+
+impl LinkMediaDraft {
+    /// Open the dialog with Include Offline seeded from Settings ▸ Media.
+    pub fn from_prefs(prefs: &filmcraft_engine::autosave::Preferences) -> Self {
+        Self { include_offline: prefs.media.relink_offline_media, ..Self::default() }
     }
 }
 

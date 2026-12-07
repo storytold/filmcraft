@@ -539,3 +539,270 @@ fn unreadable_badge_says_why_on_hover() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Project panel ▸ multi-select ▸ right-click one ▸ Link Media… keeps the whole selection in the
+/// dialog pool (same Premiere rule as Proxy ▸ Create Proxies…); a clip outside the selection scopes alone.
+#[test]
+fn link_media_from_item_menu_keeps_the_whole_selection() {
+    let root = tmp_dir("link-item-menu-sel");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov"), media.join("C.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    make_movie(&files[2], DemoScene::Aurora, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    std::fs::create_dir_all(root.join("Moved")).unwrap();
+    std::fs::rename(&media, root.join("Moved").join("Media")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.click("linkMedia.cancel");
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.exec("project.select", json!({"items": [items[0], items[1]]}));
+    d.frames(4);
+    let open_from = |d: &mut Driver, item: u64| -> Vec<u64> {
+        d.ok("ui.click", json!({"id": format!("project.item.{item}"), "button": "right"}));
+        d.frames(3);
+        d.click("project.itemMenu.linkMedia");
+        d.frames(3);
+        let pool = d.app().ui.link_media.as_ref().map(|p| p.pool.clone());
+        d.app().ui.link_media = None;
+        d.app().session.offline.prompt = false;
+        pool.unwrap_or_else(|| panic!("Link Media… did not open its dialog"))
+    };
+    assert_eq!(open_from(&mut d, items[1]), vec![items[0], items[1]]);
+    assert_eq!(d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>(), vec![items[0], items[1]], "the selection stays");
+    assert_eq!(open_from(&mut d, items[2]), vec![items[2]]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Failed Clip ▸ Link Media… (nothing linkable selected) must not open an unrestricted pool dialog.
+#[test]
+fn link_selected_media_disabled_does_not_open_whole_project_dialog() {
+    let root = tmp_dir("link-sel-disabled-no-dialog");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let file = media.join("A.mov");
+    make_movie(&file, DemoScene::OceanSunset, 320, 180, 12);
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    std::fs::create_dir_all(root.join("Moved")).unwrap();
+    std::fs::rename(&media, root.join("Moved").join("Media")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.click("linkMedia.cancel");
+    d.exec("project.select", json!({"items": []}));
+    let ctx = d.harness.ctx.clone();
+    let err = filmcraft_ui_egui::menus::invoke(d.app(), &ctx, "media.linkSelectedMedia", json!({}));
+    assert!(err.is_err(), "empty selection must fail: {err:?}");
+    assert!(d.app().ui.link_media.is_none(), "must not open a whole-project Link Media draft");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Open prompt with Remember Offline All: Offline rows stay hidden but Include Offline Relink others can still find them.
+#[test]
+fn open_prompt_include_offline_relinks_remembered_offline() {
+    let root = tmp_dir("link-open-include-offline");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&media, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    s.execute("media.makeOffline", json!({"items": [items[1]]})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    assert!(s.offline.prompt, "missing A still prompts");
+    let mut d = Driver::new(s);
+    d.frames(6);
+    let draft = d.app().ui.link_media.as_ref().expect("open prompt");
+    assert!(draft.hide_remembered_offline);
+    assert!(draft.skipped.is_empty(), "remembered Offline is not skipped");
+    assert_eq!(draft.pool.len(), 2, "both ids stay in the pool");
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "only Missing A is listed");
+    assert!(d.app().ui.link_media.as_ref().unwrap().include_offline);
+    let folder = moved.to_string_lossy().into_owned();
+    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    d.click("linkMedia.search");
+    assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
+    d.click("linkMedia.link");
+    d.frames(4);
+    assert!(d.app().ui.link_media.is_none(), "dialog closed after link");
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[0]).copied(), Some("online"), "{st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("online"), "Include Offline Relink others reconnects remembered Offline B: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Relink others can leave a remembered Offline clip in `needsReview`; keep it listed under Remember Offline All so the Script review stays actionable.
+#[test]
+fn open_prompt_reveals_script_review_offline_after_relink_others() {
+    let root = tmp_dir("link-open-script-review-offline");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(filmcraft_engine::project::ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item": script, "source": items[1], "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+    {
+        let project = Arc::make_mut(&mut s.project);
+        project
+            .item_mut(filmcraft_engine::project::ItemId(script))
+            .unwrap()
+            .as_script_mut()
+            .unwrap()
+            .take_mut(filmcraft_project::ScriptTakeId(take))
+            .unwrap()
+            .source_identity = None;
+        project.item_mut(filmcraft_engine::project::ItemId(items[1])).unwrap().as_media_mut().unwrap().identity = None;
+    }
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&media, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    s.execute("media.makeOffline", json!({"items": [items[1]]})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "only Missing A listed before link");
+    let folder = moved.to_string_lossy().into_owned();
+    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    d.click("linkMedia.search");
+    assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
+    d.click("linkMedia.link");
+    d.frames(4);
+    let draft = d.app().ui.link_media.as_ref().expect("dialog stays open for Script review");
+    assert_eq!(draft.reveal_for_review, vec![items[1]], "needsReview Offline is revealed");
+    assert!(d.app().ui.status.contains("still need review"), "status must not look fully linked: {}", d.app().ui.status);
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "revealed Offline B is listed for review");
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[0]).copied(), Some("online"), "{st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("offline"), "Script-review Offline stays Offline until selected: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Clip ▸ Link Media… Offline on a one-item selection keeps the pool (via `skipped`) so the dialog
+/// closes instead of expanding to other missing clips in the project.
+#[test]
+fn link_media_offline_exhausts_selection_without_widening_pool() {
+    let root = tmp_dir("link-offline-exhaust");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov"), media.join("C.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    make_movie(&files[2], DemoScene::Aurora, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    std::fs::create_dir_all(root.join("Moved")).unwrap();
+    std::fs::rename(&media, root.join("Moved").join("Media")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.click("linkMedia.cancel");
+    d.exec("project.select", json!({"items": [items[0]]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkSelectedMedia"}));
+    d.frames(4);
+    assert_eq!(d.ids("linkMedia.row.").len(), 1);
+    assert_eq!(d.app().ui.link_media.as_ref().unwrap().pool, vec![items[0]]);
+    d.click("linkMedia.offline");
+    d.frames(4);
+    assert!(d.app().ui.link_media.is_none(), "exhausted selection closes; must not reopen on B/C");
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[0]).copied(), Some("offline"), "{st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("missing"), "{st}");
+    assert_eq!(by.get(&items[2]).copied(), Some("missing"), "{st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Clip ▸ Link Media… (selection pool): only the selected missing clips appear; a third outside the
+/// selection stays missing after Relink others.
+#[test]
+fn link_media_selection_pool_leaves_unselected_missing() {
+    let root = tmp_dir("link-sel-pool");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov"), media.join("C.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    make_movie(&files[2], DemoScene::Aurora, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s); // Close decoder files before moving their directory on Windows.
+    std::fs::create_dir_all(root.join("Moved")).unwrap();
+    std::fs::rename(&media, root.join("Moved").join("Media")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.click("linkMedia.cancel");
+    // Select A and B; leave C out of the pool.
+    d.exec("project.select", json!({"items": [items[0], items[1]]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkSelectedMedia"}));
+    d.frames(4);
+    let rows = d.ids("linkMedia.row.");
+    assert_eq!(rows.len(), 2, "selection pool lists only A and B: {rows:?}");
+    assert_eq!(d.app().ui.link_media.as_ref().unwrap().pool.len(), 2);
+    let folder = root.join("Moved/Media").to_string_lossy().into_owned();
+    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    d.click("linkMedia.search");
+    assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
+    d.click("linkMedia.link");
+    d.frames(4);
+    assert!(d.app().ui.link_media.is_none(), "A and B linked (Relink others within the pool); dialog closed");
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[0]).copied(), Some("online"), "{st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("online"), "{st}");
+    assert_eq!(by.get(&items[2]).copied(), Some("missing"), "C outside the selection pool stays missing: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
