@@ -87,14 +87,25 @@ pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Opt
         .layout(layout)
         .automation_key(prefix)
         .keeps_incomplete_hex(true)
-        // Production said what the hex field wants under it while its digits were no colour.
-        .incomplete_hex_note(tl!("Enter six hex digits, for example FF80C0."))
         // Production's colour editors opened with nothing focused.
         .hex_unfocused(true);
-    match panel {
-        Some(panel) => picker.system_panel(panel).show(ui),
-        None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
-    }
+    // Production said what the hex field wants under it while its digits were no colour: the field's own line, in
+    // production's words.
+    craft::ui::runtime::env::with_env(
+        ui,
+        |overrides| overrides.words = Some(hex_words()),
+        |ui| match panel {
+            Some(panel) => picker.system_panel(panel).show(ui),
+            None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
+        },
+    )
+}
+
+/// The hex field's refusal in production's words.
+fn hex_words() -> craft::ui::runtime::env::WordsOverride {
+    use craft::i18n::{Word, WordRows};
+    let rows = WordRows::new().row(Word::keyed("hexField.unparsed", "Not a hex color"), tl!("Enter six hex digits, for example FF80C0."));
+    craft::ui::runtime::env::WordsOverride::Overlay(rows)
 }
 
 /// What a hosted colour editor reports to [`poll_hosted`] in one pass.

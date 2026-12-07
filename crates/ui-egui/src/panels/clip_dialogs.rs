@@ -106,13 +106,18 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         // Nest and Rename open with their name ready to type over (production focused it); the others open with
         // nothing focused, as the root says.
         let typed_in = matches!(form_command.as_str(), "clip.nest" | "clip.rename");
+        let refused = fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty());
         ParamDialog::command(key, title, params_for(&form_command, &form_info, fields))
+            .ok_enabled(!refused)
             .values(Bind::bound(fields))
             .opens_on_field(typed_in)
             .shaped(command_forms::width(command_forms::CLIP_DIALOG))
     });
     Some(command_forms::open(app, ctx, form, Box::new(Owner { command, info })))
 }
+
+/// The field Speed/Duration keeps its refused duration's reason in: a row of its own under Duration while it is set.
+const DURATION_ERROR: &str = "durationError";
 
 /// Initial parameters (and display info) of a command's dialog.
 fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
@@ -402,7 +407,7 @@ fn clips_row(channels: u16) -> Param {
     })
 }
 
-fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param> {
+fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     let mut p = Vec::new();
     match command {
         "edit.pasteAttributes" | "edit.removeAttributes" => {
@@ -509,6 +514,16 @@ fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param>
         "clip.speedDuration" => {
             p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));
             p.push(text_row("duration", tl!("Duration:")));
+            // Production wrote why a duration is refused on one line under its row, across the dialog.
+            if fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty()) {
+                p.push(
+                    Param::custom(DURATION_ERROR, "", |ui, fields, _| {
+                        let text = fields.text(DURATION_ERROR).unwrap_or_default().to_owned();
+                        Text::new(text).tone(craft::theme::variant::Tone::Bad).automation_key("speedDuration.error").show(ui)
+                    })
+                    .full_width(),
+                );
+            }
             for (k, l) in
                 [("reverse", tl!("Reverse Speed")), ("maintainPitch", tl!("Maintain Audio Pitch")), ("ripple", tl!("Ripple Edit, Shifting Trailing Clips"))]
             {
@@ -557,7 +572,7 @@ impl FormOwner for Owner {
                 let speed = form.fields().number("speed").unwrap_or(100.0) / 100.0;
                 let ticks = filmcraft_time::Tick((span / speed).round() as i64);
                 form.set_field("duration", FieldValue::Text(filmcraft_time::format_timecode_frames(rate.frame_at(ticks).max(1), rate, false)));
-                form.refuse(None);
+                form.set_field(DURATION_ERROR, FieldValue::Text(String::new()));
             } else if keys.iter().any(|k| k == "duration") {
                 let speed = filmcraft_time::parse_timecode(form.fields().text("duration").unwrap_or_default(), rate, false, 0)
                     .ok()
@@ -567,10 +582,10 @@ impl FormOwner for Owner {
                     .map(|t| span * 100.0 / t.0 as f64);
                 if let Some(speed) = speed.filter(|s| s.is_finite() && (0.01..=100000.0).contains(s)) {
                     form.set_field("speed", FieldValue::Number(speed));
-                    form.refuse(None);
+                    form.set_field(DURATION_ERROR, FieldValue::Text(String::new()));
                 } else {
                     // Production wrote the error on one line under the Duration row, across the dialog, with OK off.
-                    form.refuse(Some(tl!("Enter a positive duration within the supported speed range.").into()));
+                    form.set_field(DURATION_ERROR, FieldValue::Text(tl!("Enter a positive duration within the supported speed range.").into()));
                 }
             }
         }
@@ -623,6 +638,7 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
         "clip.speedDuration" => {
             if let Some(m) = p.as_object_mut() {
                 m.remove("duration");
+                m.remove(DURATION_ERROR);
                 // Maintain Audio Pitch is sent only when the checkbox changed: left out, every
                 // selected clip keeps its own setting
                 if m.get("maintainPitch") == info.get("maintainPitch") {
