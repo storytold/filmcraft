@@ -65,6 +65,79 @@ fn composites_tracks_and_opacity() {
     assert!(c[0] > 0.5 && c[0] < 1.0 && c[2] > 0.0, "{c:?}");
 }
 
+/// A transition the compositor has no shader for, under a translucent clip on the track above:
+/// the frame plans as layers (only the transition's pair is mixed on the CPU) and the picture is
+/// exactly the reference's, Reverse included, whatever the stacking around the transition.
+#[test]
+fn a_transition_without_a_shader_under_another_track_plans_as_layers_and_matches_the_reference() {
+    let (mut p, red, ocean, seq, map) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 24);
+    let b = place(&mut p, seq, 0, red, 24, 24);
+    let top = place(&mut p, seq, 1, ocean, 0, 48);
+    let s = p.sequence_mut(seq).unwrap();
+    let (_, it) = s.find_item_mut(top).unwrap();
+    it.effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap().value = ParamValue::Float(40.0);
+    let rate = FrameRate::FPS_24;
+    for reverse in [false, true] {
+        p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(997),
+            effect: filmcraft_project::find_effect("linear_wipe").unwrap().instance(),
+            start: rate.tick_of(16),
+            duration: rate.tick_of(16),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse,
+        }];
+        for f in [17, 24, 30] {
+            let t = rate.tick_of(f);
+            let opts = RenderOptions::default();
+            assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "frame {f} plans as layers");
+            let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+            assert_eq!(plan::execute_cpu(&plan).px, render_sequence(&p, seq, t, opts, &map).px, "reverse={reverse} frame {f}");
+        }
+    }
+}
+
+/// A straight wipe from nothing: with the clip in Normal it is a GPU transition step, in another
+/// blend mode it is mixed on the CPU (the reference keeps the clip's mode); either way the picture
+/// is exactly the reference's.
+#[test]
+fn a_wipe_from_nothing_keeps_the_clips_blend_mode() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let b = place(&mut p, seq, 1, red, 0, 48);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions = vec![filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(996),
+        effect: filmcraft_project::find_effect("linear_wipe").unwrap().instance(),
+        start: Tick::ZERO,
+        duration: rate.tick_of(24),
+        from: None,
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    }];
+    let opts = RenderOptions::default();
+    let t = rate.tick_of(10);
+    let steps = |p: &Project| match plan::plan_frame(p, seq, t, opts, plan::DeviceCaps::ALL, &map) {
+        plan::FramePlan::Composite { steps, .. } => steps.iter().filter(|s| matches!(s, plan::PlanStep::Transition { .. })).count(),
+        _ => 0,
+    };
+    assert_eq!(steps(&p), 1, "Normal: a GPU transition step");
+    let check = |p: &Project, what: &str| {
+        let plan = plan::plan_frame(p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert_eq!(plan::execute_cpu(&plan).px, render_sequence(p, seq, t, opts, &map).px, "{what}");
+    };
+    check(&p, "Normal");
+    let screen = filmcraft_project::effect::BLEND_MODES.iter().position(|m| *m == "Screen").unwrap() as u32;
+    let s = p.sequence_mut(seq).unwrap();
+    let (_, it) = s.find_item_mut(b).unwrap();
+    it.effect_mut("opacity").unwrap().params.get_mut("blend").unwrap().value = ParamValue::Choice(screen);
+    assert_eq!(steps(&p), 0, "Screen: mixed on the CPU, not a GPU step");
+    check(&p, "Screen");
+}
+
 #[test]
 fn half_resolution_matches_full_downsampled() {
     let (mut p, _red, ocean, seq, map) = setup();
@@ -264,9 +337,10 @@ fn push_plan_preserves_reference_track_order_and_reverse() {
 }
 
 #[test]
-fn morph_cut_frames_render_on_the_cpu_with_the_morph() {
-    // the GPU compositor can only cross-fade layers: a Morph Cut frame is planned whole on the
-    // CPU, so preview and export show the optical-flow morph, not a dissolve
+fn morph_cut_frames_show_the_morph_mixed_for_their_track_alone() {
+    // the GPU compositor has no Morph Cut shader: the transition's two clips are mixed on the CPU
+    // and handed over as one layer, so preview and export show the optical-flow morph, not a
+    // dissolve, while the frame itself plans as layers (the tracks around it stay on the GPU)
     let (mut p, red, ocean, seq, map) = setup();
     let a = place(&mut p, seq, 0, red, 0, 24);
     let b = place(&mut p, seq, 0, ocean, 24, 24);
@@ -282,11 +356,11 @@ fn morph_cut_frames_render_on_the_cpu_with_the_morph() {
         reverse: false,
     });
     let opts = RenderOptions { scale: 0.5, ..Default::default() };
-    assert!(plan::is_cpu_frame(&p, seq, rate.tick_of(24), opts, plan::DeviceCaps::ALL));
+    assert!(!plan::is_cpu_frame(&p, seq, rate.tick_of(24), opts, plan::DeviceCaps::ALL), "inside the transition the frame plans as layers");
     assert!(!plan::is_cpu_frame(&p, seq, rate.tick_of(10), opts, plan::DeviceCaps::ALL), "outside the transition the frame stays on the GPU");
     let plan = plan::plan_frame(&p, seq, rate.tick_of(24), opts, plan::DeviceCaps::ALL, &map);
-    assert!(matches!(plan, plan::FramePlan::Image(_)));
-    assert_eq!(plan::execute_cpu(&plan).px, render_sequence(&p, seq, rate.tick_of(24), opts, &map).px);
+    assert!(!matches!(plan, plan::FramePlan::Image(_)), "not one CPU image of the whole frame");
+    assert_eq!(plan::execute_cpu(&plan).px, render_sequence(&p, seq, rate.tick_of(24), opts, &map).px, "the morph, exactly as the reference");
 }
 
 /// A project with a 4 s bars-and-tone clip (1 kHz at −20 dBFS) on A1, with extra audio effects.

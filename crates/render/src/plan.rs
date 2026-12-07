@@ -7,9 +7,11 @@
 //! them as a [`LayerFx`]: their parameters evaluated at the frame's time, run by the GPU on the
 //! clip's working image before Motion places it, in the CPU's order (effects → Motion → Opacity /
 //! blend). Anything the shaders don't cover yet — other standard effects, masks, adjustment
-//! layers other than [`PlanStep::Adjust`]'s, nested sequences, transitions other than dissolves,
-//! dips and Push — is rendered on the CPU for that layer (or the whole frame) and handed over as a
-//! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
+//! layers other than [`PlanStep::Adjust`]'s, nested sequences — is rendered on the CPU for that
+//! layer (or the whole frame) and handed over as a pre-composited image, so the GPU path is always
+//! exact with respect to the CPU reference. A transition other than dissolves, dips and Push is
+//! mixed on the CPU for its own track only (its two clips, as the reference mixes them) and handed
+//! over as one layer; the tracks around it stay on the GPU.
 //!
 //! A Push transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
 //! side is drawn into its own image, the two are pushed together, and the result is composited (Normal) over
@@ -244,6 +246,13 @@ fn cpu_frame(img: crate::Image) -> Arc<VideoFrame> {
     Arc::new(VideoFrame::rgba_f32(img.w as u32, img.h as u32, img.px))
 }
 
+/// Whether the GPU compositor mixes transition `id` itself in a [`PlanStep::Transition`] (its two
+/// clips drawn in isolation): Push and the straight wipes. Shared with the compositor, which falls
+/// back to the CPU for any other.
+pub fn gpu_transition(id: &str) -> bool {
+    matches!(id, "push" | "linear_wipe" | "soft_wipe")
+}
+
 fn simple_transition(id: &str) -> bool {
     matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
 }
@@ -360,9 +369,8 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
 }
 
 /// Whether the frame of `seq` at `t` and render `scale` can be planned as layers for a device that
-/// runs `caps`: no adjustment layer it can't run ([`adjustment_ops`]) and no transition the
-/// compositor cannot mix itself is showing (a transition into or out of an adjustment layer counts,
-/// also on the side of the cut where the other clip is).
+/// runs `caps`: no adjustment layer it can't run ([`adjustment_ops`]) and no transition into or out
+/// of an adjustment layer is showing (also on the side of the cut where the other clip is).
 pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32, caps: DeviceCaps) -> bool {
     let adjustment = |it: &TrackItem| is_adjustment(project, it);
     for tr in &seq.video_tracks {
@@ -370,9 +378,8 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
-            if !simple_transition(&trn.effect.effect) && trn.effect.effect != "push" {
-                return false;
-            }
+            // every transition plans as layers: one without a shader is mixed for its track alone
+            // (`push_tracks`), not by sending the whole frame to the CPU
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
                 return false;
             }
@@ -416,7 +423,17 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
             let a = trn.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             let b = trn.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             match trn.effect.effect.as_str() {
-                "push" => {
+                // Push always; a straight wipe between two clips, or from or to nothing with the
+                // one clip in Normal (the reference keeps that clip's own mode, which only the CPU
+                // mix below gets right for the other modes)
+                id if id == "push"
+                    || (gpu_transition(id)
+                        && match (a, b) {
+                            (Some(_), Some(_)) => true,
+                            (Some(i), None) | (None, Some(i)) => crate::opacity_blend(i, i.effect_time_at(t)).1 == Blend::Normal,
+                            (None, None) => false,
+                        }) =>
+                {
                     let mut inputs = [Vec::new(), Vec::new()];
                     for (slot, item) in inputs.iter_mut().zip([a, b]) {
                         if let Some(item) = item {
@@ -445,7 +462,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                         push_item(sc, it, k, Some(Blend::Normal), layers);
                     }
                 }
-                _ => {
+                "cross_dissolve" => {
                     // cross dissolve: A at full, B over it at p (premultiplied over == linear mix when A is opaque)
                     if let Some(it) = a {
                         push_item(sc, it, 1.0 - if b.is_none() { p } else { 0.0 }, Some(Blend::Normal), layers);
@@ -453,6 +470,38 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                     if let Some(it) = b {
                         push_item(sc, it, p, Some(Blend::Normal), layers);
                     }
+                }
+                _ => {
+                    // A transition the compositor has no shader for: mix its two clips here, on the
+                    // CPU, as the reference does (each side with its opacity, Reverse swapping the
+                    // sides and running the progress back), and hand the result over as one layer.
+                    // Only this track's pair is done on the CPU; the tracks below and above, their
+                    // effects and the composite stay on the GPU.
+                    // each side through the reference's own (fast) item path, with its opacity
+                    let tc = filmcraft_time::format_time(
+                        t,
+                        seq.settings.frame_rate,
+                        seq.settings.drop_frame,
+                        filmcraft_time::TimeDisplay::Timecode,
+                        seq.settings.sample_rate as i64,
+                    );
+                    let side = |item: Option<&TrackItem>| {
+                        item.and_then(|i| crate::item_layer(project, seq, i, t, opts, sc.sources, &tc))
+                            .map(|(img, op, _)| crate::with_opacity(img, op))
+                            .unwrap_or_else(|| crate::Image::new(w, h))
+                    };
+                    let (la, lb) = (side(a), side(b));
+                    let mixed = if trn.reverse {
+                        crate::transitions::apply_scaled(&trn.effect, &lb, &la, 1.0 - p, opts.scale)
+                    } else {
+                        crate::transitions::apply_scaled(&trn.effect, &la, &lb, p, opts.scale)
+                    };
+                    // a fade from or to nothing keeps the one clip's blend mode; two clips mix Normal
+                    let bl = match (a, b) {
+                        (Some(i), None) | (None, Some(i)) => crate::opacity_blend(i, i.effect_time_at(t)).1,
+                        _ => Blend::Normal,
+                    };
+                    layers.push(PlanLayer::new(cpu_frame(mixed), Affine::translate(0.0, 0.0), 1.0, bl));
                 }
             }
             continue;
