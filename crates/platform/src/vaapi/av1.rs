@@ -147,8 +147,8 @@ const RESTORE_SGRPROJ: u8 = 2;
 const RESTORE_SWITCHABLE: u8 = 3;
 
 /// Cross-frame header state the AV1 syntax carries: segmentation, loop-filter deltas and global
-/// motion parameters persist until updated. Kept for the most recent frames (the primary
-/// reference is usually the last decoded one).
+/// motion parameters persist until updated, per reference slot.
+#[derive(Clone)]
 struct HeaderState {
     seg_enabled: [[bool; SEG_LVL_MAX]; MAX_SEGMENTS],
     seg_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
@@ -159,8 +159,8 @@ struct HeaderState {
     prev_gm: [[i32; 6]; TOTAL_REFS_PER_FRAME],
 }
 
-impl HeaderState {
-    fn new() -> Self {
+impl Default for HeaderState {
+    fn default() -> Self {
         Self {
             seg_enabled: [[false; SEG_LVL_MAX]; MAX_SEGMENTS],
             seg_data: [[0; SEG_LVL_MAX]; MAX_SEGMENTS],
@@ -171,10 +171,13 @@ impl HeaderState {
             prev_gm: default_gm_params(),
         }
     }
-    /// `setup_past_independence( )`: no reference frame is relied on.
-    fn reset(&mut self) {
-        *self = Self::new();
-    }
+}
+
+/// The header state an inter frame starts from: the saved state of its primary reference slot,
+/// or the defaults when that slot has none.
+fn header_state_for(slots: &[Option<HeaderState>; NUM_REFS], ref_frame_idx: &[u8; REFS_PER_FRAME], primary_ref_frame: u8) -> HeaderState {
+    let slot = ref_frame_idx.get(usize::from(primary_ref_frame)).copied().unwrap_or(0) as usize;
+    slots.get(slot).and_then(Option::as_ref).cloned().unwrap_or_default()
 }
 
 /// `default_warp_params`: identity (the diagonal is one in WARPEDMODEL_PREC_BITS fixed point).
@@ -282,7 +285,7 @@ fn parse_frame_header(
     seq: &SequenceHeader,
     temporal_id: u8,
     spatial_id: u8,
-    state: &mut HeaderState,
+    slots: &mut [Option<HeaderState>; NUM_REFS],
     ref_order_hint: &[u32; NUM_REFS],
 ) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
@@ -361,14 +364,24 @@ fn parse_frame_header(
 
     read_frame_size_and_refs(&mut r, seq, frame_size_override_flag, &mut info, ref_order_hint)?;
     info.disable_frame_end_update_cdf = if seq.reduced_still_picture_header || info.disable_cdf_update { true } else { flag(&mut r)? };
-    if info.primary_ref_frame == PRIMARY_REF_NONE as u8 {
-        state.reset();
-    }
+    // The header state this frame starts from: its primary reference's slot, or fresh defaults.
+    let mut state = if info.primary_ref_frame == PRIMARY_REF_NONE as u8 {
+        HeaderState::default()
+    } else {
+        header_state_for(slots, &info.ref_frame_idx, info.primary_ref_frame)
+    };
 
     let mi_cols = 2 * ((info.frame_width + 7) >> 3);
     let mi_rows = 2 * ((info.frame_height + 7) >> 3);
     tile_info(&mut r, seq, mi_cols, mi_rows, &mut info)?;
-    parse_frame_tail(&mut r, seq, state, &mut info, ref_order_hint)
+    let info = parse_frame_tail(&mut r, seq, &mut state, &mut info, ref_order_hint)?;
+    // Every reference slot this frame refreshes keeps the frame's resulting header state.
+    for slot in 0..NUM_REFS {
+        if info.refresh_frame_flags & (1 << slot) != 0 {
+            slots[slot] = Some(state.clone());
+        }
+    }
+    Ok(info)
 }
 
 /// frame_size( ) / frame_size_with_refs( ), then render_size( ) and the motion-vector flags.
@@ -981,8 +994,8 @@ pub struct Front<A: Accel> {
     slot_is_key: [bool; NUM_REFS],
     /// Order hints of the reference slots (skip mode and short ref signaling).
     ref_order_hint: [u32; NUM_REFS],
-    /// Cross-frame header state (segmentation, loop filter, global motion).
-    header: HeaderState,
+    /// Cross-frame header state per reference slot (segmentation, loop filter, global motion).
+    header: [Option<HeaderState>; NUM_REFS],
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -1075,7 +1088,7 @@ impl<A: Accel> Front<A> {
             slot_surfaces: [None; NUM_REFS],
             slot_is_key: [false; NUM_REFS],
             ref_order_hint: [0; NUM_REFS],
-            header: HeaderState::new(),
+            header: std::array::from_fn(|_| None),
         })
     }
 
@@ -1251,7 +1264,7 @@ impl<A: Accel> Front<A> {
         self.slot_is_key = [false; NUM_REFS];
         self.ref_order_hint = [0; NUM_REFS];
         // The next run starts at a key frame, whose setup_past_independence resets these anyway.
-        self.header.reset();
+        self.header = std::array::from_fn(|_| None);
     }
 
     /// Find a surface index not currently used by any reference slot.
@@ -1455,7 +1468,7 @@ mod tests {
         // Frame header payload (without OBU wrapper): show_existing_frame=1, map_idx=3
         // Conforming AV1: show_existing_frame(1)=1 | frame_to_show_map_idx(3)=011 -> 1011_0000 = 0xB0
         let frame_data: &[u8] = &[0xB0];
-        let mut state = HeaderState::new();
+        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
         let info = parse_frame_header(frame_data, &SequenceHeader::default(), 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
@@ -1489,7 +1502,7 @@ mod tests {
         w.write_bits(160 - 1, seq.frame_width_bits);
         w.write_bits(92 - 1, seq.frame_height_bits);
         key_tail(&mut w);
-        let mut state = HeaderState::new();
+        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
         let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
     }
@@ -1534,7 +1547,7 @@ mod tests {
         for _ in 0..REFS_PER_FRAME {
             w.write_bit(false); // global motion: IDENTITY
         }
-        let mut state = HeaderState::new();
+        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
         let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
         assert!(!info.show_existing_frame);
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
@@ -1584,6 +1597,25 @@ mod tests {
         // Two OBU_FRAME_HEADER OBUs (type 3 -> header byte 0x1a, size 1, payload 0xB0)
         let tu = [0x1a, 0x01, 0xB0, 0x1a, 0x01, 0xB0];
         assert!(front.decode(&tu, 0).is_err());
+    }
+
+    #[test]
+    fn an_inter_frame_starts_from_its_primary_reference_slot() {
+        let mut slots: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let mut primary = HeaderState::default();
+        primary.seg_enabled[0][0] = true;
+        primary.seg_data[0][0] = 7;
+        let other = HeaderState { mode_deltas: [3, -2], ..HeaderState::default() };
+        slots[3] = Some(primary);
+        slots[6] = Some(other);
+        let mut refs = [0u8; REFS_PER_FRAME];
+        refs[2] = 3;
+        let from = header_state_for(&slots, &refs, 2);
+        assert!(from.seg_enabled[0][0]);
+        assert_eq!(from.seg_data[0][0], 7);
+        assert_eq!(from.mode_deltas, [0, 0], "not another slot's state");
+        refs[2] = 6;
+        assert_eq!(header_state_for(&slots, &refs, 2).mode_deltas, [3, -2], "the primary slot's own state");
     }
 
     #[test]
