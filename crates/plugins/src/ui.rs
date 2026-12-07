@@ -81,8 +81,8 @@ fn manager_view(host: &PluginHost) -> ManagerView {
             info,
         })
         .collect();
-    let broken = host
-        .restored
+    let restored = host.restored();
+    let broken = restored
         .iter()
         .filter(|(id, s)| matches!(s, PluginState::Faulted { .. }) && !ids.contains(id))
         .map(|(id, s)| BrokenRow { id: id.clone(), state: state_text(s) })
@@ -110,7 +110,7 @@ fn carry_out(host: &Arc<PluginHost>, session: &mut Session, act: Act) {
             Ok(()) => say(format!("{id}: disabled")),
             Err(e) => say(format!("{id}: {e}")),
         },
-        Act::Remove(id) => match host.manager.remove(&id) {
+        Act::Remove(id) => match host.remove(&id) {
             Ok(()) => say(format!("{id}: removed")),
             Err(e) => say(format!("{id}: {e}")),
         },

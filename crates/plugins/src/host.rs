@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use craft_command::Registry;
+use craft_plugin_abi::manifest::Kind;
 use craft_plugin_abi::{HostPolicy, Permission};
 use craft_plugin_host::budget::BudgetConfig;
 use craft_plugin_host::contrib::hook::HookHost;
@@ -57,8 +58,9 @@ pub struct PluginHost {
     pub surfaces: Arc<Surfaces>,
     pub registry: Arc<Registry<Session, EngineError>>,
     pub(crate) ui: Mutex<UiState>,
-    /// What `restore` found at start: id and state of every stored plug-in.
-    pub restored: Vec<(String, PluginState)>,
+    /// What `restore` found at start: id and state of every stored plug-in that was still installed.
+    /// Removing a plug-in takes it out ([`PluginHost::remove`]).
+    restored: Mutex<Vec<(String, PluginState)>>,
 }
 
 impl PluginHost {
@@ -90,10 +92,44 @@ impl PluginHost {
         manager.attach_surfaces(surfaces.clone());
         crate::formats::attach(session, &surfaces.formats);
         let restored = manager.restore()?;
-        let host = Arc::new(PluginHost { manager, bridge, services, hook_host, surfaces, registry, ui: Mutex::new(UiState::default()), restored });
+        let host = Arc::new(PluginHost {
+            manager,
+            bridge,
+            services,
+            hook_host,
+            surfaces,
+            registry,
+            ui: Mutex::new(UiState::default()),
+            restored: Mutex::new(restored),
+        });
         crate::commands::register(&host).map_err(LifecycleError::Manifest)?;
         host.note_restored();
         Ok(host)
+    }
+
+    /// What `restore` found at start for the plug-ins that are still installed.
+    pub fn restored(&self) -> Vec<(String, PluginState)> {
+        self.restored.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Remove a plug-in. Its panel windows close with it: nothing is left to answer their events.
+    /// It also leaves the `restored` list, so a plug-in that was broken at start does not come back
+    /// into the list after it was removed.
+    pub fn remove(&self, id: &str) -> Result<(), LifecycleError> {
+        let panels: Vec<String> = self
+            .manager
+            .info(id)
+            .map(|info| {
+                info.surfaces.registered.iter().filter(|s| self.surfaces.find(id, s).is_some_and(|x| x.contribution.kind == Kind::Panel)).cloned().collect()
+            })
+            .unwrap_or_default();
+        self.manager.remove(id)?;
+        self.restored.lock().unwrap_or_else(PoisonError::into_inner).retain(|(known, _)| known != id);
+        let mut ui = self.ui_state();
+        for panel in &panels {
+            ui.close_panel_window(id, panel);
+        }
+        Ok(())
     }
 
     pub(crate) fn ui_state(&self) -> MutexGuard<'_, UiState> {
@@ -111,7 +147,8 @@ impl PluginHost {
     }
 
     fn note_restored(&self) {
-        let broken: Vec<&str> = self.restored.iter().filter(|(_, s)| matches!(s, PluginState::Faulted { .. })).map(|(id, _)| id.as_str()).collect();
+        let restored = self.restored();
+        let broken: Vec<&str> = restored.iter().filter(|(_, s)| matches!(s, PluginState::Faulted { .. })).map(|(id, _)| id.as_str()).collect();
         if !broken.is_empty() {
             self.ui_state().message = Some(format!("could not load: {}. Open Plug-ins to see why.", broken.join(", ")));
         }

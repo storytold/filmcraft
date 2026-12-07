@@ -525,9 +525,31 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         id => {
             let fx = PLUGIN_FX.read().unwrap_or_else(PoisonError::into_inner).iter().find(|(known, _)| known == id).map(|(_, fx)| Arc::clone(fx));
             if let Some(Err(why)) = fx.map(|fx| fx(img, e, cx)) {
-                log::warn!("plug-in effect {id}: {why}");
+                note_plugin_effect_failure(id, &why);
             }
         }
+    }
+}
+
+/// Log a failing plug-in effect once per effect and reason. The effect runs for every clip on every
+/// rendered frame, so a failure that keeps happening would otherwise fill the log and slow
+/// playback and export. The list is bounded: past the bound it starts again.
+fn note_plugin_effect_failure(id: &str, why: &dyn std::fmt::Display) {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    const BOUND: usize = 256;
+    static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let line = format!("plug-in effect {id}: {why}");
+    let first = {
+        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = seen.get_or_insert_with(HashSet::new);
+        if seen.len() >= BOUND {
+            seen.clear();
+        }
+        seen.insert(line.clone())
+    };
+    if first {
+        log::warn!("{line}");
     }
 }
 

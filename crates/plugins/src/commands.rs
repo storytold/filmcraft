@@ -79,7 +79,7 @@ fn list_json(host: &PluginHost) -> Value {
         })
         .collect();
     // Packages `restore` could not load have no manifest to list. They are still installed.
-    for (id, state) in &host.restored {
+    for (id, state) in &host.restored() {
         if matches!(state, PluginState::Faulted { .. }) && !rows.iter().any(|r| r["id"] == json!(id)) {
             rows.push(json!({ "id": id, "state": state_text(state), "enabled": false }));
         }
@@ -166,13 +166,7 @@ pub fn register(host: &Arc<PluginHost>) -> Result<(), String> {
             &[],
             with_host(&weak, |h, p| h.manager.disable(&id_arg(p)?).map(|()| json!({"ok": true})).map_err(other)),
         ),
-        row(
-            "remove",
-            "Remove Plug-in",
-            r#"{"id":str}"#,
-            &[],
-            with_host(&weak, |h, p| h.manager.remove(&id_arg(p)?).map(|()| json!({"ok": true})).map_err(other)),
-        ),
+        row("remove", "Remove Plug-in", r#"{"id":str}"#, &[], with_host(&weak, |h, p| h.remove(&id_arg(p)?).map(|()| json!({"ok": true})).map_err(other))),
         row(
             "revoke",
             "Revoke Plug-in Permission",

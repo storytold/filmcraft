@@ -387,11 +387,16 @@ impl Bridge {
         let limit = s.history.limit;
         s.history.limit = limit.saturating_add(1024);
         let before = s.history.undo.len();
-        let result = s.execute_as(id, params, craft_command::Origin::Plugin);
+        // A command that panics must not leave the lifted limit in the live session or its steps
+        // unfolded: put both right, then let the panic go on.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute_as(id, params, craft_command::Origin::Plugin)));
         s.history.limit = limit;
         fold_steps(s, before);
         self.note_revision(scope, s.revision);
-        result.map_err(|e| CommandFailure::Failed(e.to_string()))
+        match result {
+            Ok(result) => result.map_err(|e| CommandFailure::Failed(e.to_string())),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 }
 
