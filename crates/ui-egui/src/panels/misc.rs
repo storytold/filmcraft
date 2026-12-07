@@ -122,6 +122,9 @@ pub fn route_history(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, para
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .automation_key("history.deleteRedoable")
+        // Production asked in a plain egui window like its form dialogs (title band, Cancel then OK at the start), not
+        // in one of its message boxes.
+        .look(craft::ui::dialog::PromptLook::Dialog)
         .instance("history.deleteRedoable");
     // Another prompt open (the Clip Mismatch Warning, of the same type) is no reason to refuse: only this prompt's
     // own instance already open is.

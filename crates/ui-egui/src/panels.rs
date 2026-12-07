@@ -207,7 +207,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
         PanelKind::AudioTrackMixer => mixer::track_mixer(app, ui),
         PanelKind::AudioClipMixer => mixer::clip_mixer(app, ui),
         PanelKind::LumetriScopes => scopes::show(app, ui, rect),
-        PanelKind::Metadata => metadata::show(app, ui),
+        PanelKind::Metadata => metadata::show(app, ui, rect),
         PanelKind::Timecode => timecode::show(app, ui, rect),
         PanelKind::Events => events::events(app, ui, rect),
         PanelKind::Progress => events::progress(app, ui, rect),
