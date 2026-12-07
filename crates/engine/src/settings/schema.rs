@@ -61,6 +61,9 @@ pub struct Field {
     pub enabled_by: Option<&'static str>,
     /// Whether FilmCraft acts on the value (false = remembered for parity, no effect yet).
     pub wired: bool,
+    /// Drawn greyed out with "This preference is not available yet.": the preference is remembered
+    /// but there is nothing behind it yet (`playback.enableTransmit`).
+    pub unavailable: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,7 +93,7 @@ pub struct Category {
 }
 
 const fn f(key: &'static str, label: &'static str, kind: Kind, wired: bool) -> Row {
-    Row::Field(Field { key, label, kind, indent: false, enabled_by: None, wired })
+    Row::Field(Field { key, label, kind, indent: false, enabled_by: None, wired, unavailable: false })
 }
 
 const fn b(key: &'static str, label: &'static str, wired: bool) -> Row {
@@ -98,7 +101,13 @@ const fn b(key: &'static str, label: &'static str, wired: bool) -> Row {
 }
 
 const fn sub(key: &'static str, label: &'static str, kind: Kind, by: &'static str, wired: bool) -> Row {
-    Row::Field(Field { key, label, kind, indent: true, enabled_by: Some(by), wired })
+    Row::Field(Field { key, label, kind, indent: true, enabled_by: Some(by), wired, unavailable: false })
+}
+
+/// A switch with nothing behind it yet: drawn greyed out with the "not available yet" hint, and
+/// still remembered, so the preference round-trips without pretending to work.
+const fn pending(key: &'static str, label: &'static str) -> Row {
+    Row::Field(Field { key, label, kind: Kind::Bool, indent: false, enabled_by: None, wired: false, unavailable: true })
 }
 
 const fn int(min: f64, max: f64, unit: &'static str) -> Kind {
@@ -173,6 +182,9 @@ const TIMECODE: &[(&str, &str)] = &[("useMediaSource", "Use Media Source"), ("ge
 const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", "Start at 1"), ("timecodeConversion", "Timecode Conversion")];
 
 const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
+
+/// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
+const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
 
 const ANALYSIS_CACHE: &[(&str, &str)] = &[("mediaCache", "In the Media Cache"), ("project", "In the project")];
 
@@ -363,7 +375,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("color.hdrGraphicsWhite", "HDR Graphics White (Nits)", Kind::Choice(HDR_WHITE), false),
                 ],
             ),
-            Row::Note("For color management parameters, go to the Settings tab in the Lumetri Color panel."),
+            Row::Note("For color management parameters, go to the Settings tab in the Color Grading panel."),
         ],
     },
     Category {
@@ -443,6 +455,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("media.createFolderForImportedProjects", "Create folder for imported projects", false),
             b("media.autoHideDependentClips", "Automatically Hide Dependent Clips", false),
             b("media.importImageSequences", "Import numbered stills as image sequences", false),
+            f("media.findMedia", "Find media", Kind::Choice(FIND_MEDIA), true),
             Row::Group(
                 "Growing Files",
                 &[
@@ -459,7 +472,7 @@ pub(super) static CATEGORIES: &[Category] = &[
         id: "mediaAnalysis",
         title: "Media Analysis & Transcription",
         rows: &[
-            f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), false),
+            f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), true),
             Row::Note(
                 "Media analysis and transcriptions will be cached in the Media Cache folder. Reanalysis won't be required if the media is imported into another project on this computer.",
             ),
@@ -518,10 +531,12 @@ pub(super) static CATEGORIES: &[Category] = &[
         title: "Playback",
         rows: &[
             f("playback.prerollSeconds", "Preroll", float(0.0, 60.0, 0, "seconds"), true),
+            f("playback.startWaitSeconds", "Wait for playback frames", float(0.1, 2.0, 1, "seconds"), true),
+            f("playback.linedScriptPrerollSeconds", "Lined Script Pre-Roll Playback", float(0.0, 5.0, 1, "seconds"), true),
             f("playback.postrollSeconds", "Postroll", float(0.0, 60.0, 0, "seconds"), true),
             f("playback.stepManyFrames", "Step forward/back many", int(1.0, 1000.0, "frames"), true),
             b("playback.pauseEncoderQueue", "Pause Media Encoder queue during playback", false),
-            b("playback.enableTransmit", "Enable Mercury Transmit", false),
+            pending("playback.enableTransmit", "Enable External Video Output"),
             b("playback.disableVideoInBackground", "Disable video output when in the background", false),
             b("playback.draftDecode", "Draft decoding at reduced playback resolution (H.264: faster, some frames less filtered)", true),
             f("playback.hardwareDecoding", "Hardware decoding", Kind::Choice(HW_DECODE), true),
@@ -583,6 +598,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", false),
         ],
     },
+    // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.
+    Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")] },
 ];
 
 /// Every field of every category (groups flattened), in dialog order.

@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use super::track::{AudioChannels, Marker, Track, TrackItem, TrackKind};
 use super::{
-    Caption, CaptionTrack, ClipId, Deserialize, EffectInstance, FrameRate, MergedClip, MixerStrip, MulticamSource, Serialize, TICKS_PER_SECOND, Tick,
-    TimeRange, TrackId,
+    Caption, CaptionTrack, ClipId, Deserialize, EffectInstance, FrameRate, MarkerId, MergedClip, MixerStrip, MulticamSource, Serialize, TICKS_PER_SECOND, Tick,
+    TimeRange, TrackId, TransitionId,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,6 +14,10 @@ pub struct SequenceSettings {
     pub par: (u32, u32),
     pub sample_rate: u32,
     pub drop_frame: bool,
+    /// Video Display Format: how the monitors, timeline and ruler show time (Timecode, Feet +
+    /// Frames 35mm / 16mm, Frames). Files from before this setting load as Timecode.
+    #[serde(default)]
+    pub display: filmcraft_time::TimeDisplay,
     /// Editing mode / preset name shown in the settings dialog.
     pub preset: String,
     pub audio_master: AudioChannels,
@@ -40,6 +46,7 @@ impl Default for SequenceSettings {
             par: (1, 1),
             sample_rate: 48_000,
             drop_frame: false,
+            display: filmcraft_time::TimeDisplay::Timecode,
             preset: "HD 1080p 23.976".into(),
             audio_master: AudioChannels::Stereo,
             preview_codec: "ProRes 422".into(),
@@ -233,6 +240,66 @@ impl Sequence {
     }
     pub fn all_tracks_mut(&mut self) -> impl Iterator<Item = &mut Track> {
         self.video_tracks.iter_mut().chain(self.audio_tracks.iter_mut())
+    }
+    /// Give every id this sequence owns a fresh one from `alloc`: tracks (submix and caption
+    /// tracks too), clips, captions, transitions, markers, and clip link and group numbers.
+    /// References between them (transition ends, mixer sends and outputs, multi-camera tracks)
+    /// follow; references to project items stay. Call it on a copy before the copy joins the
+    /// project, so it shares no id with its source. [`crate::Project::max_id`] walks the same ids.
+    pub fn reassign_ids(&mut self, alloc: &mut impl FnMut() -> u64) {
+        fn markers(markers: &mut [Marker], alloc: &mut impl FnMut() -> u64) {
+            for m in markers {
+                m.id = MarkerId(alloc());
+            }
+        }
+        let mut tracks: HashMap<TrackId, TrackId> = HashMap::new();
+        let mut clips: HashMap<ClipId, ClipId> = HashMap::new();
+        let mut links: HashMap<u64, u64> = HashMap::new();
+        let mut groups: HashMap<u64, u64> = HashMap::new();
+        markers(&mut self.markers, alloc);
+        for t in self.video_tracks.iter_mut().chain(&mut self.audio_tracks).chain(&mut self.submix_tracks) {
+            let id = TrackId(alloc());
+            tracks.insert(t.id, id);
+            t.id = id;
+            for c in &mut t.items {
+                let id = ClipId(alloc());
+                clips.insert(c.id, id);
+                c.id = id;
+                if let Some(l) = &mut c.link {
+                    *l = *links.entry(*l).or_insert_with(&mut *alloc);
+                }
+                if let Some(g) = &mut c.group {
+                    *g = *groups.entry(*g).or_insert_with(&mut *alloc);
+                }
+                markers(&mut c.markers, alloc);
+            }
+        }
+        for t in &mut self.caption_tracks {
+            let id = TrackId(alloc());
+            tracks.insert(t.id, id);
+            t.id = id;
+            for c in &mut t.captions {
+                c.id = ClipId(alloc());
+            }
+        }
+        // ids that belong to nothing in this sequence (a dangling reference) are left as they are
+        let track = |t: &mut TrackId| *t = tracks.get(t).copied().unwrap_or(*t);
+        let clip = |c: &mut ClipId| *c = clips.get(c).copied().unwrap_or(*c);
+        let mixer = |m: &mut MixerStrip| {
+            m.sends.iter_mut().for_each(|s| track(&mut s.target));
+            m.output.iter_mut().for_each(track);
+        };
+        mixer(&mut self.master_mixer);
+        for t in self.video_tracks.iter_mut().chain(&mut self.audio_tracks).chain(&mut self.submix_tracks) {
+            mixer(&mut t.mixer);
+            for tr in &mut t.transitions {
+                tr.id = TransitionId(alloc());
+                tr.from.iter_mut().chain(&mut tr.to).for_each(clip);
+            }
+        }
+        for cam in self.multicam.iter_mut().flat_map(|m| &mut m.cameras) {
+            cam.video_track.iter_mut().chain(&mut cam.audio_tracks).for_each(track);
+        }
     }
     pub fn track(&self, id: TrackId) -> Option<&Track> {
         self.all_tracks().find(|t| t.id == id)
