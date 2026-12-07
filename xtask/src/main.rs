@@ -122,14 +122,24 @@ fn source_rev(source: &str) -> Option<String> {
 /// canonical rev is the one most dependencies pin (ties break on the rev string, so the choice
 /// is deterministic), exceptions aside.
 fn rev_violations(deps: &[(String, String, Option<String>)]) -> Vec<String> {
+    // Permitted exceptions do not vote: their rev is pinned by the exception, and counting it
+    // could elect it canonical if a later change adds more deps at the exception rev.
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (_, _, rev) in deps {
-        if let Some(rev) = rev {
+    for (_, dep, rev) in deps {
+        if let Some(rev) = rev
+            && !CRAFT_LIBS_REV_EXCEPTIONS.contains(&(dep.as_str(), rev.as_str()))
+        {
             *counts.entry(rev).or_default() += 1;
         }
     }
     let Some((canonical, _)) = counts.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0))) else {
-        return Vec::new();
+        // Nothing is pinned anywhere, so there is no canonical rev to elect — but every
+        // unpinned dep is still a violation, not a silent pass.
+        return deps
+            .iter()
+            .filter(|(_, _, rev)| rev.is_none())
+            .map(|(krate, dep, _)| format!("{krate}: `{dep}` from craft-libs is not pinned by rev; pin it in the manifest"))
+            .collect();
     };
     let canonical = *canonical;
     fn short_rev(rev: &str) -> &str {
@@ -155,9 +165,6 @@ fn craft_libs_deps(md: &Value) -> Vec<(String, String, Option<String>)> {
     let mut out = Vec::new();
     for p in md["packages"].as_array().into_iter().flatten() {
         let krate = p["name"].as_str().unwrap_or_default().to_string();
-        if krate == "xtask" {
-            continue;
-        }
         for d in p["dependencies"].as_array().into_iter().flatten() {
             let source = d["source"].as_str().unwrap_or_default();
             if source.contains("storytold/craft-libs") {
@@ -720,5 +727,24 @@ mod rev_tests {
         assert_eq!(violations.len(), 2, "{violations:?}");
         assert!(violations.iter().any(|v| v.contains("craft-jpeg") && v.contains("expected the workspace rev")), "{violations:?}");
         assert!(violations.iter().any(|v| v.contains("craft-ui") && v.contains("not pinned")), "{violations:?}");
+    }
+
+    #[test]
+    fn exceptions_do_not_vote_and_unpinned_deps_are_reported_without_a_canonical() {
+        let main = "a".repeat(40);
+        let exc = CRAFT_LIBS_REV_EXCEPTIONS[0].1;
+        let mut deps = vec![dep("filmcraft-a", "craft-video", Some(&main)), dep("filmcraft-b", "craft-media", Some(&main))];
+        // Three deps at the exception rev would outvote the workspace rev if exceptions voted.
+        for krate in ["filmcraft-c", "filmcraft-d", "filmcraft-e"] {
+            deps.push(dep(krate, "craft-fcproj-format", Some(exc)));
+        }
+        deps.push(dep("filmcraft-f", "craft-jpeg", Some(exc)));
+        let violations = rev_violations(&deps);
+        assert_eq!(violations.len(), 1, "only the non-exception dep at the exception rev: {violations:?}");
+        assert!(violations[0].contains("craft-jpeg"), "{violations:?}");
+
+        let unpinned = vec![dep("filmcraft-a", "craft-video", None), dep("filmcraft-b", "craft-ui", None)];
+        let violations = rev_violations(&unpinned);
+        assert_eq!(violations.len(), 2, "no canonical rev still reports every unpinned dep: {violations:?}");
     }
 }
