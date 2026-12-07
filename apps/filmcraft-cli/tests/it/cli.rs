@@ -624,3 +624,39 @@ fn export_with_missing_media_fails_unless_allowed() {
     assert!(String::from_utf8_lossy(&render.stderr).contains("still.png"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `assemble <manifest.json>` builds the timeline the manifest describes — same media twice,
+/// sequentially, with a note marker on the first entry — and a second run from scratch lands
+/// every clip at the same start and duration.
+#[test]
+fn assemble_builds_a_deterministic_timeline_from_a_manifest() {
+    let dir = private_dir("fc-cli-assemble");
+    let f = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let still = f("still.png");
+    let o = cli(&["--demo", "render", "--seconds", "1", "--scale", "0.1", "--out", &still]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let manifest = json!({
+        "version": 1,
+        "sequence": {"name": "Assembly", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1},
+        "clips": [
+            {"path": "still.png", "durationSeconds": 1.0, "narration_text": "Opening title", "director_notes": "Hold on the title"},
+            {"path": "still.png", "durationSeconds": 0.5}
+        ]
+    });
+    let manifest_path = f("manifest.json");
+    std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+
+    let mut reports = Vec::new();
+    for proj in [f("one.fcproj"), f("two.fcproj")] {
+        let r = json_out(&cli(&["assemble", &manifest_path, "--save-as", &proj]));
+        assert_eq!(r["placed"].as_array().unwrap().len(), 2, "{r}");
+        assert_eq!(r["imported"].as_array().unwrap().len(), 1, "the same path imports once: {r}");
+        assert_eq!(r["markers"].as_array().unwrap().len(), 1, "{r}");
+        reports.push(r["placed"].clone());
+        let seq = json_out(&cli(&["--project", &proj, "inspect", "sequence"])).to_string();
+        assert!(seq.contains("#1 still.png") && seq.contains("Narration: Opening title"), "{seq}");
+    }
+    let starts = |placed: &Value| placed.as_array().unwrap().iter().map(|p| (p["start"].clone(), p["duration"].clone())).collect::<Vec<_>>();
+    assert_eq!(starts(&reports[0]), starts(&reports[1]), "both runs placed identically");
+    let _ = std::fs::remove_dir_all(&dir);
+}

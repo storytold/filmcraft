@@ -280,6 +280,7 @@ filmcraft-cli --project p.fcproj --save exec timeline.razor seconds=3.5
 filmcraft-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
 filmcraft-cli --project p.fcproj exec markers.exportCsv path=review.csv
 filmcraft-cli --project p.fcproj --save import a.mov b.wav
+filmcraft-cli --project p.fcproj --save assemble manifest.json # deterministic timeline from a manifest (below)
 filmcraft-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
 filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
 filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
@@ -292,6 +293,18 @@ filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the runnin
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.
 `--save` writes back to `--project`; `--save-as path` writes elsewhere.
+
+`assemble` (the `timeline.assemble` command) builds a timeline deterministically from a JSON
+manifest: `{"version":1,"sequence":{"name","width","height","fps","video","audio"}?,"clips":[…]}`
+where each clip is `{"path", "track"?, "audioTrack"?, "sourceInSeconds"?, "durationSeconds"?,
+"startSeconds"?, "speed"? (ratio, 1.0 = natural), "narration_text"?, "director_notes"?}`.
+Relative `path`s resolve against the manifest file's folder. Clips are imported in array order
+(each distinct path once) and placed explicitly — sequential entries append at a per-track cursor,
+`startSeconds` pins an entry — so the same manifest against the same starting project builds the
+same timeline, as one undo step; a bad entry rolls the whole assembly back. An entry with
+`narration_text` and/or `director_notes` gets a marker over its placed span whose comment carries
+both, labelled. The result reports `sequence`, `imported`, `placed` (entry, item, clips, start
+and duration in ticks, speed) and `markers`.
 
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;

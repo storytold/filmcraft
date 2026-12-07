@@ -77,6 +77,10 @@ SUBCOMMANDS
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
   import <file>...              import media or FilmCraft projects into the current project
+  assemble <manifest.json> [--bin id]
+                                assemble a timeline deterministically from a manifest: import its
+                                media in order, place every clip (track/time explicit), stamp note
+                                markers; prints what was placed as JSON
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
@@ -360,6 +364,7 @@ async fn cli() {
         "run" => cli_run(&a).await,
         "inspect" => cli_inspect(&a).await,
         "import" => cli_import(&a).await,
+        "assemble" => cli_assemble(&a).await,
         "export" => cli_export(&a).await,
         "render" => cli_render(&a).await,
         "mcp" => cli_mcp(&a).await,
@@ -485,6 +490,25 @@ async fn cli_import(a: &Args) {
     match b.exec("file.import", json!({"paths": paths})).await {
         Ok(v) => print(a, &v),
         Err(e) => fail(format!("import: {e}")),
+    }
+    b.finish(a).await;
+}
+
+/// `assemble <manifest.json>`: the deterministic timeline assembly (`timeline.assemble`) as one
+/// shell call. The manifest path is absolutized here; the engine resolves the manifest's own
+/// relative media paths against the manifest folder, so bridge mode (the app reads the file)
+/// behaves exactly like headless.
+async fn cli_assemble(a: &Args) {
+    let manifest = absolute(a.pos(1).unwrap_or_else(|| usage("assemble <manifest.json>")));
+    let _lock = project_lock::for_save(a);
+    let mut b = Backend::open(a);
+    let mut params = json!({"path": manifest});
+    if let Some(bin) = a.opt("--bin") {
+        params["bin"] = json!(bin.parse::<u64>().unwrap_or_else(|_| usage("--bin <id>")));
+    }
+    match b.exec("timeline.assemble", params).await {
+        Ok(v) => print(a, &v),
+        Err(e) => fail(format!("assemble: {e}")),
     }
     b.finish(a).await;
 }
