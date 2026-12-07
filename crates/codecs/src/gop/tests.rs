@@ -1295,6 +1295,15 @@ fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
 }
 
 #[test]
+fn a_nested_request_recovers_a_lost_device_picture_on_the_cpu() {
+    let s = recovery_samples(true);
+    let c = GopCache::new(None);
+    let i = s.sample_at(2000).unwrap();
+    let t = filmcraft_frame::with_resident_nv12(true, || c.private_frame(&s, i, s.pts(i), s.count())).expect("recovered frame");
+    assert_eq!(index_of(&t.frame), 2, "the CPU decode recovers the requested picture");
+}
+
+#[test]
 fn an_earlier_cpu_recovery_is_not_cached_as_the_exact_picture() {
     let samples = recovery_samples(false);
     let cache = GopCache::new(None);

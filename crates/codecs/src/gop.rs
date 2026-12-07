@@ -1092,7 +1092,16 @@ impl GopCache {
         let mut next = usize::MAX;
         let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
         let picture = out.into_iter().filter(|p| p.pts <= want_pts).max_by_key(|p| p.pts).ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
-        let frame = Arc::new(self.finish(picture.frame.cpu_pixels().map_err(CodecError::Decode)?));
+        let pixels = match picture.frame.cpu_pixels() {
+            Ok(pixels) => pixels,
+            // A lost device fails the download: decode this request again with CPU-backed output.
+            Err(cause) if filmcraft_frame::wants_resident_nv12() => {
+                log::warn!("Downloading the NVDEC picture failed, decoding again: {cause}");
+                return filmcraft_frame::with_resident_nv12(false, || self.private_frame(s, i, want_pts, n));
+            }
+            Err(cause) => return Err(CodecError::Decode(cause)),
+        };
+        let frame = Arc::new(self.finish(pixels));
         Ok(Taken { pts: picture.pts, frame, raw: false })
     }
 
