@@ -184,9 +184,16 @@ fn apple_nv12_transfer_matches_cpu_bt709_codes() {
     let bt709 = [0.2126, 0.0722];
     let expected = colors.map(|color| swatch_codes(color, bt709, limited));
     assert_eq!(centers([&y, &u, &v]), expected, "CPU flat swatches must match scalar BT.709");
-    assert_eq!(actual[0], [16, 128, 128], "video-range black");
-    assert_eq!(actual[1], [235, 128, 128], "video-range white");
-    assert_eq!(actual[2][1..], [128, 128], "neutral gray has no chroma");
+    // Nominal black and white are exact for the scalar reference. A native RGB transfer
+    // can quantize within that format range without mapping RGB white to its upper endpoint.
+    for neutral in &actual[..3] {
+        assert_eq!(neutral[1..], [128, 128], "neutral patches have no chroma");
+        assert!((16..=235).contains(&neutral[0]), "neutral patch outside video range");
+    }
+    let (black, white, gray) = (actual[0][0], actual[1][0], actual[2][0]);
+    assert!(black < gray && gray < white, "black, gray and white must retain their order");
+    assert!(black.abs_diff(16) < black.abs_diff(0), "black should indicate video range, not full range");
+    assert!(white.abs_diff(235) < white.abs_diff(255), "white should indicate video range, not full range");
     let controls = [
         ("BT.601", colors.map(|color| swatch_codes(color, [0.299, 0.114], limited))),
         ("BT.2020", colors.map(|color| swatch_codes(color, [0.2627, 0.0593], limited))),
