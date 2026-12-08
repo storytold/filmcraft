@@ -1084,6 +1084,20 @@ fn dotted_abbreviation(lower: &str, rest: &str, used: usize) -> Option<(Vec<Toke
             let capitalised = peek(rest, i).is_some_and(char::is_uppercase);
             vec![Token::Word(if capitalised { "saint".into() } else { "street".into() })]
         }
+        // "No. 5" is "number five", but "I said no. Then…" ends a sentence: read it as
+        // "number" only when a digit follows the dot directly or after one space (a
+        // plain, no-break or narrow no-break one). Two spaces or a line break after a
+        // dot is how a sentence end is typed, so those keep the dot a full stop.
+        "no" => {
+            let gap = match peek(rest, used + 1) {
+                Some(c @ (' ' | '\u{a0}' | '\u{202f}')) => c.len_utf8(),
+                _ => 0,
+            };
+            if !peek(rest, used + 1 + gap).is_some_and(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            vec![Token::Word("number".into())]
+        }
         "vs" => vec![Token::Word("versus".into())],
         "etc" => vec![Token::Word("et cetera".into())],
         _ => {
