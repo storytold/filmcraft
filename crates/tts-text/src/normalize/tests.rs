@@ -276,6 +276,24 @@ fn years() {
 }
 
 #[test]
+fn a_range_of_two_years_reads_as_two_years() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        for (from, to) in [("2019", "2020"), ("1990", "1995"), ("1939", "1945"), ("2000", "2009"), ("1900", "1905"), ("1100", "2099")] {
+            let expected = format!("{} to {}", words(from, lang), words(to, lang));
+            assert_eq!(words(&format!("{from}-{to}"), lang), expected, "{lang:?}");
+        }
+        assert_eq!(words("the 2019-2020 season.", lang), "the twenty nineteen to twenty twenty season |");
+        assert_eq!(words("(1939-1945)", lang), "( nineteen thirty-nine to nineteen forty-five )");
+        // Not two years: a phone number, a range that goes down, a side outside the year
+        // rule, or a second number that goes on. These keep their other readings.
+        for text in ["1234-5678", "2020-2019", "1099-1200", "2000-2100", "2019-2020-2021", "2019-2020s", "2019-2020.5", "2019-2020%", "2019-02020"] {
+            assert!(!words(text, lang).contains("twenty nineteen"), "{text:?} -> {:?}", words(text, lang));
+            assert!(!words(text, lang).split(' ').any(|w| w == "to"), "{text:?} -> {:?}", words(text, lang));
+        }
+    }
+}
+
+#[test]
 fn times() {
     assert_eq!(words("3:30", Lang::EnUs), "three thirty");
     assert_eq!(words("15:05", Lang::EnUs), "fifteen oh five");
