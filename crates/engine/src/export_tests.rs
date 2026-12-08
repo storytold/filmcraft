@@ -248,6 +248,35 @@ fn an_export_over_the_projects_own_media_is_refused() {
     assert!(std::fs::read(&track).unwrap() == track_before, "the audio media changed");
 }
 
+/// #2793: the check for media among an image sequence's stills looks at the stills already in
+/// the folder, not at every still a custom range names, so a range of months (hundreds of millions
+/// of stills) is still refused over a still that is media before the export starts, instead of
+/// holding up the command while it names them all.
+#[test]
+fn a_long_custom_range_is_checked_by_the_stills_that_exist() {
+    let mut s = demo();
+    let dir = Scratch::new("long-range");
+    let short = json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "wait": true, "path": dir.path("seed.png")});
+    s.execute("file.exportMedia", short).unwrap();
+    let mut long = json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 1e7, "wait": true, "path": dir.path("shot.png")});
+    let frames = s.execute("export.resolve", long.clone()).unwrap()["frames"].as_u64().unwrap();
+    assert!(frames > 100_000_000, "{frames}");
+    // the export's own name for its second still: numbered as wide as the last still's number
+    let width = (frames - 1).to_string().len().max(3);
+    let still = dir.path(&format!("shot{:0width$}.png", 1));
+    std::fs::copy(dir.path("seed000.png"), &still).unwrap();
+    s.execute("file.import", json!({"paths": [still]})).unwrap();
+    let before = std::fs::read(&still).unwrap();
+    let e = s.execute("file.exportMedia", long.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&still).unwrap() == before, "the still changed");
+    // a short range numbers its stills narrower and never writes that one: it exports and leaves
+    // the still as it was
+    long["endSeconds"] = json!(0.1);
+    s.execute("file.exportMedia", long).unwrap();
+    assert!(std::fs::read(&still).unwrap() == before, "the still changed");
+}
+
 /// An export reads its own copy of each file, not the source the monitors read: the two would
 /// otherwise take turns on one decoder, seeking it between the export's frame and the playhead's
 /// (93 % of a 4K60 playback's frames dropped while an export of the same file ran).
