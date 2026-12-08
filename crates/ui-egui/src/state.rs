@@ -586,6 +586,12 @@ pub struct UiState {
     /// Text panel: caption search filter.
     #[serde(default)]
     pub caption_search: String,
+    /// Text panel ▸ Captions: the text the Replace buttons put in place of a match.
+    #[serde(default)]
+    pub caption_replace: String,
+    /// Text panel ▸ Captions: the caption the list should scroll to (a find step or a timeline click).
+    #[serde(default)]
+    pub caption_reveal: Option<u64>,
     /// Text panel ▸ Transcript: selected words of the sequence transcript (anchor, end; indices as
     /// `transcript.inspect` lists them).
     #[serde(default)]
@@ -781,6 +787,8 @@ impl Default for UiState {
             text_tab: captions_tab(),
             script: Default::default(),
             caption_search: String::new(),
+            caption_replace: String::new(),
+            caption_reveal: None,
             transcript_sel: None,
             transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,

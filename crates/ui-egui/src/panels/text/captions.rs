@@ -142,6 +142,52 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     })
                     .collect();
                 BarItems::new(items).label(tl!("Caption tools")).show(ui);
+                // Find results, stepped: Previous takes the last match before the playhead and Next the first one
+                // after it, each wrapping round, so the list follows what the button landed on.
+                let find = app.ui.caption_search.clone();
+                let matches: Vec<(u64, filmcraft_time::Tick)> = if find.is_empty() {
+                    Vec::new()
+                } else {
+                    track
+                        .captions
+                        .iter()
+                        .filter(|c| filmcraft_project::caption::replace_text(&c.text, &find, "", false).1 > 0)
+                        .map(|c| (c.id.0, c.start))
+                        .collect()
+                };
+                let can_nav = !matches.is_empty();
+                let prev = ui.add_enabled(can_nav, egui::Button::new(tl!("Previous")));
+                app.auto.add("text.captions.findPrev", prev.rect, "Previous match");
+                if prev.clicked()
+                    && let Some((id, at)) = matches.iter().rfind(|(_, t)| *t < ph).or_else(|| matches.last())
+                {
+                    actions.push(("playhead.set".into(), json!({"time": at.0})));
+                    actions.push(("captions.select".into(), json!({"captions": [id]})));
+                    app.ui.caption_reveal = Some(*id);
+                }
+                let next = ui.add_enabled(can_nav, egui::Button::new(tl!("Next")));
+                app.auto.add("text.captions.findNext", next.rect, "Next match");
+                if next.clicked()
+                    && let Some((id, at)) = matches.iter().find(|(_, t)| *t > ph).or_else(|| matches.first())
+                {
+                    actions.push(("playhead.set".into(), json!({"time": at.0})));
+                    actions.push(("captions.select".into(), json!({"captions": [id]})));
+                    app.ui.caption_reveal = Some(*id);
+                }
+                let w = 120.0;
+                let resp = ui.add(egui::TextEdit::singleline(&mut app.ui.caption_replace).hint_text(tl!("Replace with")).desired_width(w));
+                app.auto.add("text.captions.replaceWith", resp.rect, "Replace with");
+                let with = app.ui.caption_replace.clone();
+                let picked_row = ui.add_enabled(!matches.is_empty(), egui::Button::new(tl!("Replace Selected")));
+                app.auto.add("text.captions.replaceSelected", picked_row.rect, "Replace Selected");
+                if picked_row.clicked() {
+                    actions.push(("captions.replaceText".into(), json!({"find": find, "replace": with, "case_sensitive": false, "only_selected": true})));
+                }
+                let all = ui.add_enabled(!matches.is_empty(), egui::Button::new(tl!("Replace All")));
+                app.auto.add("text.captions.replaceAll", all.rect, "Replace All");
+                if all.clicked() {
+                    actions.push(("captions.replaceText".into(), json!({"find": find, "replace": with, "case_sensitive": false})));
+                }
             });
             let current = track.caption_at(ph).map(|c| c.id);
             if current.is_none() {
@@ -151,6 +197,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if let Some(id) = reveal {
                 app.ui.caption_followed = Some(id);
             }
+            // A find step, or a click on a caption block in the timeline, asks the list to scroll to that row once.
+            let reveal = app.ui.caption_reveal.take().map(filmcraft_project::ClipId).or(reveal);
             let picked = Selection::new(sel.clone(), sel.last().copied(), sel.first().copied());
             let pending = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
             let search = &app.ui.caption_search;
