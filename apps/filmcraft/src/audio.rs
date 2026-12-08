@@ -179,7 +179,78 @@ struct DeviceChoice {
     fallback: Option<Note>,
 }
 
-/// Fallback order when the default device cannot be opened: the sound-server bridges first
+/// An enumerated device with the label Settings shows and stores for it.
+pub(crate) struct Listed {
+    /// Unique within its list, so each entry can be told apart and chosen.
+    pub(crate) label: String,
+    name: String,
+    /// The backend's identifier (the ALSA PCM id, e.g. `pulse` or `hw:CARD=PCH,DEV=0`), if any.
+    driver: Option<String>,
+    pub(crate) device: cpal::Device,
+}
+
+impl Listed {
+    /// The identifier [`fallback_rank`] ranks: the backend id, else the name.
+    fn id(&self) -> &str {
+        self.driver.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// Unique labels for devices given as (name, backend id). A name several devices share (ALSA lists
+/// a card's `hw:` and `plughw:` PCMs under one description) gets its backend id appended; labels
+/// that are still equal are numbered.
+fn unique_labels(entries: &[(String, Option<String>)]) -> Vec<String> {
+    let labels: Vec<String> = entries
+        .iter()
+        .map(|(name, driver)| match driver {
+            Some(driver) if entries.iter().filter(|(n, _)| n == name).count() > 1 => format!("{name} ({driver})"),
+            _ => name.clone(),
+        })
+        .collect();
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    labels
+        .iter()
+        .map(|label| {
+            let n = seen.entry(label.as_str()).or_insert(0);
+            *n += 1;
+            if *n == 1 { label.clone() } else { format!("{label} #{n}") }
+        })
+        .collect()
+}
+
+/// The devices of one enumeration with their unique labels.
+pub(crate) fn list_devices(devs: impl Iterator<Item = cpal::Device>) -> Vec<Listed> {
+    let described: Vec<(String, Option<String>, cpal::Device)> = devs
+        .filter_map(|d| {
+            let desc = d.description().ok()?;
+            Some((desc.name().to_owned(), desc.driver().map(str::to_owned), d))
+        })
+        .collect();
+    let keys: Vec<(String, Option<String>)> = described.iter().map(|(n, dr, _)| (n.clone(), dr.clone())).collect();
+    unique_labels(&keys).into_iter().zip(described).map(|(label, (name, driver, device))| Listed { label, name, driver, device }).collect()
+}
+
+/// Where in `entries` (label, name, backend id) the saved choice `saved` is: the label Settings
+/// stores, else a backend id (what CPAL 0.16 stored on ALSA: `default`, `pulse`, ...), else a name.
+fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<usize> {
+    entries
+        .iter()
+        .position(|(label, ..)| *label == saved)
+        .or_else(|| entries.iter().position(|(.., driver)| *driver == Some(saved)))
+        .or_else(|| entries.iter().position(|(_, name, _)| *name == saved))
+}
+
+/// The listed device a saved Settings choice stands for.
+pub(crate) fn pick_device(mut devs: Vec<Listed>, saved: &str) -> Option<Listed> {
+    let i = {
+        let entries: Vec<(&str, &str, Option<&str>)> = devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect();
+        position_of(&entries, saved)?
+    };
+    Some(devs.swap_remove(i))
+}
+
+/// Fallback order when the default device cannot be opened, keyed on the backend id (the ALSA PCM
+/// id, or the device name where a backend has none): the sound-server bridges first
 /// (`pipewire`, `pulse`: they share the card with every other app), then other named PCMs, and
 /// raw `hw:`/`plughw:` devices last (opening one takes the card exclusively and silences the
 /// rest of the desktop).
@@ -202,10 +273,10 @@ fn fallback_rank(name: &str) -> u8 {
 /// only after the default fails, in [`fallback_rank`] order, and the pick is cached in `cache`.
 fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, String)>>) -> Option<DeviceChoice> {
     if !name.is_empty()
-        && let Ok(mut devs) = h.output_devices()
-        && let Some(d) = devs.find(|d| d.description().map(|desc| desc.name().to_owned()).is_ok_and(|n| n == name))
+        && let Ok(devs) = h.output_devices()
+        && let Some(l) = pick_device(list_devices(devs), name)
     {
-        return Some(DeviceChoice { device: d, fallback: None });
+        return Some(DeviceChoice { device: l.device, fallback: None });
     }
     if let Some(d) = h.default_output_device()
         && d.default_output_config().is_ok()
@@ -214,17 +285,18 @@ fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, Strin
     }
     let host_name = h.id().name().to_string();
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut devs: Vec<(String, cpal::Device)> =
-        h.output_devices().ok()?.filter_map(|d| d.description().map(|desc| desc.name().to_owned()).ok().map(|n| (n, d))).collect();
+    let mut devs = list_devices(h.output_devices().ok()?);
+    // ALSA's `null` PCM opens fine and discards everything: never a fallback.
+    devs.retain(|l| !l.id().eq_ignore_ascii_case("null"));
     if let Some((cached_host, cached)) = cache.as_ref()
         && *cached_host == host_name
-        && let Some(i) = devs.iter().position(|(n, _)| n == cached)
+        && let Some(i) = devs.iter().position(|l| l.label == *cached)
     {
-        let (found, d) = devs.swap_remove(i);
-        return Some(DeviceChoice { device: d, fallback: Some(Note::Fallback(found)) });
+        let l = devs.swap_remove(i);
+        return Some(DeviceChoice { device: l.device, fallback: Some(Note::Fallback(l.label)) });
     }
-    devs.sort_by_key(|(n, _)| fallback_rank(n));
-    let (found, d) = devs.into_iter().find(|(_, d)| d.default_output_config().is_ok())?;
+    devs.sort_by_key(|l| fallback_rank(l.id()));
+    let Listed { label: found, device: d, .. } = devs.into_iter().find(|l| l.device.default_output_config().is_ok())?;
     log::warn!("the default audio output device cannot be opened; falling back to '{found}'");
     *cache = Some((host_name, found.clone()));
     Some(DeviceChoice { device: d, fallback: Some(Note::Fallback(found)) })
@@ -471,8 +543,8 @@ impl AudioOut for CpalOut {
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
-        let outputs = h.output_devices().map(|d| d.filter_map(|x| x.description().map(|desc| desc.name().to_owned()).ok()).collect()).unwrap_or_default();
-        let inputs = h.input_devices().map(|d| d.filter_map(|x| x.description().map(|desc| desc.name().to_owned()).ok()).collect()).unwrap_or_default();
+        let outputs = h.output_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
+        let inputs = h.input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
         let output_channels =
             output_device(&h, &self.hw.default_output, &self.fallback).and_then(|c| self.config(&c.device).ok()).map(|cfg| cfg.channels()).unwrap_or(0);
         AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels }
@@ -671,6 +743,29 @@ mod tests {
         let mut names = vec!["plughw:CARD=PCH,DEV=0", "hw:CARD=PCH,DEV=0", "sysdefault:CARD=PCH", "pulse", "pipewire"];
         names.sort_by_key(|n| fallback_rank(n));
         assert_eq!(names, ["pipewire", "pulse", "sysdefault:CARD=PCH", "plughw:CARD=PCH,DEV=0", "hw:CARD=PCH,DEV=0"]);
+    }
+
+    #[test]
+    fn shared_names_get_their_backend_id_so_every_entry_can_be_chosen() {
+        let e = |n: &str, d: &str| (n.to_string(), Some(d.to_string()));
+        let entries = [e("HDA Intel PCH", "hw:CARD=PCH,DEV=0"), e("HDA Intel PCH", "plughw:CARD=PCH,DEV=0"), e("PipeWire Sound Server", "pipewire")];
+        assert_eq!(unique_labels(&entries), ["HDA Intel PCH (hw:CARD=PCH,DEV=0)", "HDA Intel PCH (plughw:CARD=PCH,DEV=0)", "PipeWire Sound Server"]);
+        let same = [e("Card", "x"), e("Card", "x"), ("Mic".into(), None), ("Mic".into(), None)];
+        assert_eq!(unique_labels(&same), ["Card (x)", "Card (x) #2", "Mic", "Mic #2"]);
+    }
+
+    #[test]
+    fn saved_choices_match_label_then_backend_id_then_name() {
+        let entries = [
+            ("PipeWire Sound Server", "PipeWire Sound Server", Some("pipewire")),
+            ("Card (hw:0)", "Card", Some("hw:0")),
+            ("Card (hw:1)", "Card", Some("hw:1")),
+        ];
+        assert_eq!(position_of(&entries, "Card (hw:1)"), Some(2));
+        assert_eq!(position_of(&entries, "pipewire"), Some(0), "a CPAL 0.16 PCM id");
+        assert_eq!(position_of(&entries, "hw:1"), Some(2));
+        assert_eq!(position_of(&entries, "Card"), Some(1), "a bare name takes the first");
+        assert_eq!(position_of(&entries, "missing"), None);
     }
 
     #[test]

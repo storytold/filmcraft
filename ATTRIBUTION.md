@@ -215,4 +215,4 @@ licence texts are reproduced in NOTICE; checksums are pinned in Cargo.lock.
 
 ## FreeBSD audio
 
-The FreeBSD build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/46a1628163deed5c3304e042897cf061df6e6ab1) (Apache-2.0) with the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT). Its licence is in `NOTICE`.
+Every build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/46a1628163deed5c3304e042897cf061df6e6ab1) (Apache-2.0; the licence text is `LICENSE-APACHE`). The FreeBSD build adds the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT), whose licence is in `NOTICE`.

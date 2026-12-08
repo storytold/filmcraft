@@ -6,6 +6,7 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
+use crate::audio::{list_devices, pick_device};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use filmcraft_engine::voiceover::{AudioInput, InputFormat};
 
@@ -54,10 +55,10 @@ fn host(name: &str) -> cpal::Host {
 
 fn device(h: &cpal::Host, name: &str) -> Option<cpal::Device> {
     if !name.is_empty()
-        && let Ok(mut devs) = h.input_devices()
-        && let Some(d) = devs.find(|d| d.description().map(|desc| desc.name().to_owned()).is_ok_and(|n| n == name))
+        && let Ok(devs) = h.input_devices()
+        && let Some(l) = pick_device(list_devices(devs), name)
     {
-        return Some(d);
+        return Some(l.device);
     }
     h.default_input_device()
 }
@@ -116,7 +117,16 @@ where
 {
     let channels = usize::from(config.channels);
     let stream_error = error.clone();
-    dev.build_input_stream(*config, move |data: &[T], _| append(data, channels, &buf, &error), move |e| report_error(&stream_error, e.to_string()), None)
+    dev.build_input_stream(
+        *config,
+        move |data: &[T], _| append(data, channels, &buf, &error),
+        move |e| match e.kind() {
+            // Recoverable: the backend restarts the stream after an overrun, and a changed device keeps capturing.
+            cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged => {}
+            _ => report_error(&stream_error, e.to_string()),
+        },
+        None,
+    )
 }
 
 impl AudioInput for CpalIn {
@@ -124,7 +134,7 @@ impl AudioInput for CpalIn {
         self.host = name.to_string();
     }
     fn devices(&self) -> Vec<String> {
-        host(&self.host).input_devices().map(|d| d.filter_map(|x| x.description().map(|desc| desc.name().to_owned()).ok()).collect()).unwrap_or_default()
+        host(&self.host).input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default()
     }
     fn channels(&self, name: &str) -> u16 {
         device(&host(&self.host), name).and_then(|d| d.default_input_config().ok()).map(|c| c.channels()).unwrap_or(0)
