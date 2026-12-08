@@ -645,3 +645,30 @@ fn the_export_tab_and_progress_button_stop_playback() {
         assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "{control} stopped playback");
     }
 }
+
+/// In a translated interface, Find's marker Color list names the preset colours as the marker menu
+/// does, while the colour it searches for stays the stable name the command takes.
+#[test]
+fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang};
+    let mut d = Driver::new();
+    let german = code_lang("de").unwrap_or_else(|| panic!("de is offered"));
+    let cerulean = I18N.t(german, "Cerulean").to_owned();
+    assert_ne!(cerulean, "Cerulean", "the test needs a colour the German catalog translates");
+    let marker = d.exec("markers.add", json!({"frame": 40, "name": "Pickup", "color": "Cerulean"}))["marker"].as_u64().unwrap();
+    d.exec("markers.add", json!({"frame": 10, "name": "Pickup", "color": "Rose"}));
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "de"}));
+    d.menu("edit.find");
+    d.click("find.scope.markers");
+    d.click("find.markerColor");
+    d.frames(2);
+    let option = d.ok("ui.elements", json!({"prefix": "find.markerColor.Cerulean"}));
+    assert_eq!(option[0]["label"], json!(cerulean), "translated, as in the marker menu: {option}");
+    d.click("find.markerColor.Cerulean");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "Pickup"}]}));
+    d.click("find.ok");
+    let s = &d.app().session;
+    let seq = s.state.active_sequence.unwrap();
+    let start = s.project.sequence(seq).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
+    assert_eq!(s.playhead(), start, "the Cerulean marker is found, not the Rose one before it");
+}

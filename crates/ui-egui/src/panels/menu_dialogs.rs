@@ -444,7 +444,8 @@ fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
     let palette = super::custom_colors::available(app);
     let used = filmcraft_project::find::markers::custom_colors(&app.session.project, &palette, 64);
     let mut out: Vec<(String, String)> = vec![(String::new(), tl!("Any Color").into())];
-    out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), c.name().to_string())));
+    // the value is the colour's stable name; the label is translated, as in the marker menu
+    out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), crate::i18n::I18N.t(crate::i18n::lang(), c.name()).to_string())));
     out.extend(palette.into_iter().chain(used).map(|c| (c.hex(), super::custom_colors::name(app, c))));
     out
 }
