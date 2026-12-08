@@ -1061,7 +1061,7 @@ mod tests {
             json!({"command": "prefs.reset", "params": {"category": "integrations"}}),
         ] {
             let (req, _reply) = crate::control::ControlRequest::new("engine.execute", params.clone());
-            let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("{params}: no reply") };
+            let craft::automation::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("{params}: no reply") };
             assert_eq!(reply["ok"], json!(false), "{params}: {reply}");
         }
         open(&mut app, "integrations").unwrap();
