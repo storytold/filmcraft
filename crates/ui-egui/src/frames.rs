@@ -1425,6 +1425,42 @@ mod tests {
     }
 
     #[test]
+    fn a_new_playback_revision_keeps_running_prefetch_and_replaces_queued_prefetch() {
+        use super::FrameServer;
+        use filmcraft_time::FrameRate;
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let current = FrameKey { target: Target::Sequence(ItemId(1)), frame: 20, size: 32, revision: 1, draft: false };
+        let ahead = FrameKey { frame: current.frame + 1, ..current };
+        let waiting = FrameKey { frame: current.frame + 2, ..current };
+        let schedule = |key| fs.schedule_playback(key, FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
+        schedule(current);
+
+        // Take one real preroll request as a worker would, then hold it in flight.
+        let running = {
+            let mut queue = fs.shared.queue.lock().unwrap();
+            assert!(queue.iter().any(|job| job.key == waiting && job.prefetch));
+            let position = queue.iter().position(|job| job.key == ahead && job.prefetch).expect("prefetch ahead of the playhead");
+            queue.remove(position).unwrap()
+        };
+        let cancel = running.cancel.clone();
+        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+
+        let newer = FrameKey { revision: current.revision + 1, ..current };
+        schedule(newer);
+
+        assert!(!cancel.load(Ordering::Relaxed), "the running prefetch can still finish");
+        let queue = fs.shared.queue.lock().unwrap();
+        assert!(!queue.iter().any(|job| job.key == waiting), "the stale queued prefetch is dropped");
+        assert!(
+            queue.iter().any(|job| job.key == FrameKey { revision: newer.revision, ..ahead } && job.prefetch),
+            "the newer prefetch for the same frame is queued"
+        );
+    }
+
+    #[test]
     fn a_running_prefetch_a_picture_asks_for_survives_stopping_playback() {
         use super::FrameServer;
         use filmcraft_time::Tick;
