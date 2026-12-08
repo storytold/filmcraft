@@ -12,6 +12,8 @@ use crate::autosave::Preferences;
 use crate::media_test_util::tmp_dir;
 use crate::settings::{self, Kind};
 
+static HW_SWITCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn demo() -> Session {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
@@ -891,6 +893,7 @@ fn transcription_without_speech_to_text_says_so() {
 
 #[test]
 fn hardware_decoding_setting_drives_the_decoder_switch() {
+    let _guard = HW_SWITCH_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = Session::default();
     assert_eq!(s.prefs.playback.hardware_decoding, "auto", "Auto by default");
     set(&mut s, "playback.hardwareDecoding", json!("off"));
@@ -909,6 +912,7 @@ fn hardware_decoding_setting_drives_the_decoder_switch() {
 /// as this session set it.
 #[test]
 fn an_unrelated_setting_in_another_session_leaves_the_decoder_switch_alone() {
+    let _guard = HW_SWITCH_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut off = Session::default();
     set(&mut off, "playback.hardwareDecoding", json!("off"));
     let mut other = Session::default();
