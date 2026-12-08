@@ -9,7 +9,7 @@
 //! | `captions.showActiveOnly` | Sequence ▸ Captions ▸ Show Active Caption Tracks Only | |
 //! | `markers.addFlashCue` | Markers ▸ Add Flash Cue Marker… | `MarkerKind::FlashCue` |
 //!
-//! **Simplify Sequence** (Premiere 26): makes a copy named "<name> (Simplified)" and opens it;
+//! **Simplify Sequence** (Premiere 26): makes a copy named "`<name>` (Simplified)" and opens it;
 //! the original is untouched. Options: remove disabled clips, remove empty tracks, close gaps (spans
 //! where no track has a clip), move video clips down to the lowest free track, remove video / audio
 //! effects (standard effects; Motion, Opacity, Volume… are kept), remove text (graphic clips and
@@ -35,7 +35,7 @@ fn spec(
     enabled: Enabled,
     run: Run,
 ) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true }
+    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -141,7 +141,9 @@ fn apply_default_transitions(s: &mut Session, p: &Value) -> Result<Value> {
 /// Apply Video / Audio Transition (⌘D / ⇧⌘D) with clips or edit points of `kind` selected: the
 /// transition goes at the selected clips' edges (as Apply Default Transitions to Selection), or at
 /// the selected edit points, instead of at the playhead (#1124). `None` when nothing of `kind` is
-/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge.
+/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge. An edge
+/// on a locked track refuses the whole command before anything changes, so the unlocked part of
+/// the selection is not left half done with no sign of what was left out.
 pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Option<Value>> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let on_kind = |c: ClipId| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == kind);
@@ -158,6 +160,9 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
     };
     if clips.is_empty() && edges.is_empty() {
         return Ok(None);
+    }
+    if edges.iter().any(|e| q.find_item(e.1).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.locked)) {
+        return Err(edit::EditError::Locked.into());
     }
     let label = if kind == TrackKind::Video { "Apply Video Transition" } else { "Apply Audio Transition" };
     apply_at_edges(s, edges, p, label).map(Some)
@@ -482,6 +487,8 @@ fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
         let ItemKind::Sequence(q) = &src.kind else { return Err(EngineError::NoSequence) };
         let mut q = (**q).clone();
         let report = simplify_sequence(pr, &mut q, &o);
+        // the copy's tracks, clips and markers get ids of their own (see `edit.duplicate`)
+        q.reassign_ids(&mut || pr.alloc_id());
         q.check().map_err(EngineError::Other)?;
         let bin = pr.root.parent_of(seq_id).filter(|b| b.0 != 0);
         let id = pr.add_item(&name, src.label, ItemKind::Sequence(std::sync::Arc::new(q)), bin);

@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use filmcraft_engine::Services;
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Chunk size of Blob range reads.
@@ -54,7 +53,6 @@ struct Fs {
 
 thread_local! {
     static FS: RefCell<Fs> = RefCell::new(Fs::default());
-    static DOWNLOADS: RefCell<crate::download_pacing::Pacer> = RefCell::new(crate::download_pacing::Pacer::default());
 }
 
 /// Wake-up hook for arriving data.
@@ -65,10 +63,6 @@ pub fn set_on_data(f: impl Fn() + 'static) {
 /// Hook for written files (downloads).
 pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
@@ -102,6 +96,16 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
+}
+
+/// The in-memory bytes written at `path` (saved projects and exports are held here; host mode
+/// hands them to the host at the next frame instead of downloading them). Blob entries — opened
+/// media — are never written, only registered, so a written path is always in memory.
+pub fn mem_bytes(path: &str) -> Option<Arc<[u8]>> {
+    FS.with(|fs| match fs.borrow().entries.get(path) {
+        Some(Entry::Mem(b)) => Some(b.clone()),
+        _ => None,
+    })
 }
 
 /// (path, size, kind) of every file.
@@ -335,6 +339,18 @@ impl Services for WebServices {
         filmcraft_media::reader::read_range(&*r, 0, r.len() as usize)
     }
 
+    fn read_file_bounded(&self, path: &str, max: u64) -> io::Result<Vec<u8>> {
+        let r = Self::entry_reader(path)?;
+        let len = r.len();
+        if len > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {len} bytes is over the {max} byte limit")));
+        }
+        if len > WHOLE_FILE_MAX {
+            return Err(io::Error::other(format!("{path}: too large to read whole in the browser")));
+        }
+        filmcraft_media::reader::read_range(&*r, 0, len as usize)
+    }
+
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
         if let Some(rel) = path.strip_prefix("/opfs/") {
             crate::opfs::write(rel.to_string(), data.to_vec());
@@ -422,41 +438,6 @@ impl Services for WebServices {
     fn home_dir(&self) -> Option<String> {
         Some("/files".into())
     }
-}
-
-thread_local! {
-    static DOWNLOAD_CLOCK: web_time::Instant = web_time::Instant::now();
-}
-
-/// Offer bytes as a browser download named `name`. Downloads are clicked at least
-/// [`crate::download_pacing::GAP_MS`] apart: Chrome drops a burst of them (#378).
-pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
-    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let blob = bytes_to_blob(data, "application/octet-stream")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-    let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
-    a.set_href(&url);
-    a.set_download(file_name(name));
-    a.style().set_property("display", "none")?;
-    let now_ms = DOWNLOAD_CLOCK.with(|clock| clock.elapsed().as_secs_f64() * 1000.0);
-    let delay = DOWNLOADS.with(|d| d.borrow_mut().reserve(now_ms));
-    let name = name.to_owned();
-    wasm_bindgen_futures::spawn_local(async move {
-        if delay > 0.0 {
-            sleep(delay as i32).await;
-        }
-        let clicked = match doc.body() {
-            Some(body) => body.append_child(&a).map(|_| a.click()),
-            None => Err("no body".into()),
-        };
-        a.remove();
-        if let Err(e) = clicked {
-            log::warn!("download {name}: {e:?}");
-        }
-        sleep(60_000).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
-    Ok(())
 }
 
 #[cfg(test)]

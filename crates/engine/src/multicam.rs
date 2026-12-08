@@ -8,7 +8,7 @@
 //! | `clip.multicamEnable` | Clip ▸ Multi-Camera ▸ Enable | toggle multi-camera behaviour of nested clips |
 //! | `clip.multicamFlatten` | Clip ▸ Multi-Camera ▸ Flatten | replace multi-camera clips by the clips their angle shows |
 //! | `multicam.switchAngle` | | set the angle of clips (keys 1–9 when stopped, clicking an angle) |
-//! | `multicam.recordStart` / `multicam.cut` / `multicam.recordStop` | | live switching while playing: one undo step per pass |
+//! | `multicam.recordStart` / `multicam.cut` / `multicam.recordStop` | | live switching while playing: one undo step per pass (`hold`: playback stopped by itself, and the camera keys pressed before the stop showed still cut in this pass) |
 //! | `multicam.selectCamera1`…`9` | keys 1–9 | while recording: cut to camera N; stopped: switch the clip at the playhead |
 //! | `multicam.cutToCamera1`…`9` | Ctrl+1–9 | add an edit at the playhead and show camera N from there |
 //! | `multicam.audioFollowsVideo` | | switching video switches the linked audio clips too |
@@ -46,7 +46,7 @@ type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
 fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run, journal: bool) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal }
+    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal, named: crate::commands::NamedKeys::NONE }
 }
 
 macro_rules! camera_keys {
@@ -61,6 +61,7 @@ macro_rules! camera_keys {
                 enabled: has_seq,
                 run: |s, p| cut(s, &on_page(with_camera(p, $n))),
                 journal: true,
+                named: crate::commands::NamedKeys::NONE,
             },
             CommandSpec {
                 id: concat!("multicam.cutToCamera", $n),
@@ -71,6 +72,7 @@ macro_rules! camera_keys {
                 enabled: has_seq,
                 run: |s, p| cut_to_camera(s, &on_page(with_camera(p, $n))),
                 journal: true,
+                named: crate::commands::NamedKeys::NONE,
             },
         )*]
     };
@@ -175,7 +177,7 @@ fn base_commands() -> Vec<CommandSpec> {
         ),
         spec("multicam.recordStart", "Start Multi-Camera Recording", &[], r#"{"time":ticks?}"#, has_seq, record_start, false),
         spec("multicam.cut", "Cut to Camera", &[], r#"{"camera":1..16|"angle":0-based,"time":ticks?,"videoOnly":bool?}"#, has_seq, cut, true),
-        spec("multicam.recordStop", "Stop Multi-Camera Recording", &[], r#"{"time":ticks?}"#, always, record_stop, true),
+        spec("multicam.recordStop", "Stop Multi-Camera Recording", &[], r#"{"time":ticks?,"hold":bool?}"#, always, record_stop, true),
         spec("multicam.audioFollowsVideo", "Multi-Camera Audio Follows Video", &[], r#"{"enabled":bool?}"#, always, audio_follows, true),
         spec(
             "multicam.editCameras",
@@ -220,6 +222,7 @@ fn base_commands() -> Vec<CommandSpec> {
             enabled: always,
             run: grid_info,
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "multicam.inspect",
@@ -230,6 +233,7 @@ fn base_commands() -> Vec<CommandSpec> {
             enabled: always,
             run: inspect,
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
     ]
 }
@@ -902,6 +906,10 @@ pub struct Recorder {
     pub cuts: Vec<Cut>,
     /// The multi-camera source being switched (fixed by the first cut).
     pub source: Option<ItemId>,
+    /// Playback stopped by itself (its end or a stop point) at this time, and the pass is held open
+    /// for the camera keys pressed before that stop was on screen: they cut at this time, and the
+    /// pass ends at the next `multicam.recordStop` or before any other edit.
+    pub held: Option<Tick>,
     /// The project before the pass's first cut.
     base: Option<Arc<Project>>,
     key: String,
@@ -912,6 +920,20 @@ impl Recorder {
     pub fn active(&self) -> bool {
         self.seq.is_some()
     }
+    pub fn held(&self) -> bool {
+        self.active() && self.held.is_some()
+    }
+}
+
+/// Commands a held pass takes in (camera keys and the recorder's own); any other editing command
+/// ends it first, so an undo, say, takes back the whole pass.
+pub(crate) fn keeps_held_pass(id: &str) -> bool {
+    matches!(id, "multicam.cut" | "multicam.recordStop") || id.starts_with("multicam.selectCamera") || id.starts_with("multicam.cutToCamera")
+}
+
+/// End a held pass (see [`Recorder::held`]).
+pub(crate) fn close_held(s: &mut Session) -> Result<Value> {
+    record_stop(s, &json!({}))
 }
 
 const RECORD_LABEL: &str = "Record Multi-Camera";
@@ -946,26 +968,23 @@ fn apply_pass(s: &mut Session, end: Tick) -> Result<usize> {
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "multicam.cut";
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = time_p(s, p, "").or(s.mcrec.held.filter(|_| s.mcrec.active())).unwrap_or(s.playhead());
     if !s.mcrec.active() || s.mcrec.seq != s.state.active_sequence {
         // stopped: switch the clip at the playhead
         return switch_angle(s, p);
     }
-    let (_, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
+    let (video_track, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
     let angle = angle_p(s, p, clip.item, cmd)?;
     if s.mcrec.tracks.is_empty() {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-        let mut tracks: Vec<TrackId> =
-            q.video_tracks.iter().filter(|tr| tr.item_at(t).is_some_and(|i| i.item == clip.item && i.multicam.is_some())).map(|tr| tr.id).collect();
-        tracks.truncate(1);
-        if s.state.multicam_audio_follows_video && !bool_p(p, "videoOnly").unwrap_or(false) {
-            let partners = audio_partners(q, &clip);
-            tracks.extend(q.audio_tracks.iter().filter(|tr| tr.items.iter().any(|i| partners.contains(&i.id))).map(|tr| tr.id));
-        }
+        let partners = audio_partners(q, &clip);
+        let mut tracks = vec![video_track];
+        tracks.extend(q.audio_tracks.iter().filter(|tr| tr.items.iter().any(|i| partners.contains(&i.id))).map(|tr| tr.id));
         s.mcrec.tracks = tracks;
     }
     s.mcrec.source = Some(clip.item);
-    s.mcrec.cuts.push(Cut { time: t, angle });
+    let switch_audio = s.state.multicam_audio_follows_video && !bool_p(p, "videoOnly").unwrap_or(false);
+    s.mcrec.cuts.push(Cut { time: t, angle, switch_audio });
     // provisional: the new angle runs to the end of this multi-camera clip (its contiguous pieces)
     // until the pass stops
     let end = s
@@ -1015,11 +1034,20 @@ fn record_stop(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.mcrec.active() {
         return Ok(json!({"recording": false, "cuts": 0}));
     }
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = time_p(s, p, "").or(s.mcrec.held).unwrap_or(s.playhead());
     let n = s.mcrec.cuts.len();
+    if bool_p(p, "hold").unwrap_or(false) {
+        s.mcrec.held = Some(t);
+        return Ok(json!({"recording": true, "held": t.0, "cuts": n}));
+    }
+    // a cut a held pass took in at its stop shows from that frame on
+    let end = match s.mcrec.held {
+        Some(_) => s.mcrec.cuts.iter().map(|c| c.time + s.sequence_rate().frame_duration()).fold(t, Tick::max),
+        None => t,
+    };
     let mut points = 0;
     if n > 0 {
-        points = apply_pass(s, t)?;
+        points = apply_pass(s, end)?;
     }
     let pass = s.mcrec.pass;
     s.mcrec = Recorder { pass, ..Default::default() };

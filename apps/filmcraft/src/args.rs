@@ -1,5 +1,6 @@
 //! The desktop app's command line (`filmcraft --help`).
 
+use craft::automation::args::{ControlOptions, EnvNames, OptionsError, Source};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,8 @@ Options:
   --data-dir <dir>   folder for auto-save, crash recovery and logs
                      (also: FILMCRAFT_DATA_DIR)
   --graphics <mode>  start with this graphics mode and keep it: default,
-                     dx12 (Windows), software (Windows, Linux);
+                     dx12 (Windows), low-power (Linux),
+                     software (Windows, Linux);
                      `--graphics default` undoes an automatic fallback
   --version          print the version and exit
   -h, --help         print this help and exit
@@ -37,7 +39,7 @@ pub enum Cli {
 /// Options of a normal start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
-    pub control_port: Option<u16>,
+    pub control: ControlOptions,
     pub control_input_only: bool,
     /// A project and / or media files to open.
     pub files: Vec<String>,
@@ -47,11 +49,10 @@ pub struct Launch {
     pub recover: Option<bool>,
     pub data_dir: Option<std::path::PathBuf>,
     /// `--graphics <mode>`: start with this graphics mode and keep it (see `graphics.rs`).
-    pub graphics: Option<crate::graphics::Mode>,
+    pub graphics: Option<craft::gpu::startup::Mode>,
 }
 
-/// Parse the arguments after the program name. `env_control_port` is the value of
-/// `FILMCRAFT_CONTROL_PORT`, used when `--control` is not given (an empty value counts as unset).
+/// Parse the arguments after the program name.
 ///
 /// An option we don't know, or one without a usable value, is an error: opening a window for a
 /// mistyped flag helps nobody, and starting without the control server that was asked for leaves
@@ -61,9 +62,9 @@ pub struct Launch {
 /// The arguments come from `std::env::args_os`: not every argument is Unicode (a Linux file name
 /// in Latin-1), and `std::env::args` panics on one. A file name that is not is passed on lossily
 /// (its import then reports it missing); `--data-dir` keeps the folder exactly.
-pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
     let mut l = Launch {
-        control_port: None,
+        control: ControlOptions::default(),
         control_input_only: false,
         files: Vec::new(),
         demo: true,
@@ -82,7 +83,8 @@ pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = Os
             "--control" => {
                 let port = args.next().ok_or("--control needs a port number")?;
                 let port = port.to_string_lossy();
-                l.control_port = Some(port.parse().map_err(|_| format!("--control needs a port number, got `{port}`"))?);
+                l.control.port = Some(port.parse().map_err(|_| format!("--control needs a port number, got `{port}`"))?);
+                l.control.sources.port = Some(Source::Flag);
             }
             "--demo" => (l.demo, l.startup_flag) = (true, true),
             "--control-input-only" => l.control_input_only = true,
@@ -91,7 +93,7 @@ pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = Os
             "--no-recover" => l.recover = Some(false),
             "--data-dir" => l.data_dir = Some(args.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
             "--graphics" => {
-                let name = args.next().ok_or("--graphics needs a mode: default, dx12 or software")?;
+                let name = args.next().ok_or("--graphics needs a mode: default, dx12, low-power or software")?;
                 l.graphics = Some(graphics_mode(&name.to_string_lossy())?);
             }
             // everything after `--` is a file, whatever it looks like
@@ -108,15 +110,37 @@ pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = Os
     if version {
         return Ok(Cli::Version);
     }
-    if l.control_port.is_none()
-        && let Some(port) = env_control_port.as_deref().map(str::trim).filter(|p| !p.is_empty())
-    {
-        l.control_port = Some(port.parse().map_err(|_| format!("FILMCRAFT_CONTROL_PORT needs a port number, got `{port}`"))?);
-    }
-    if l.control_input_only && l.control_port.is_none() {
+    Ok(Cli::Run(l))
+}
+
+/// Resolve control settings from the environment and validate isolated input.
+pub fn resolve_control(launch: &mut Launch) -> Result<(), String> {
+    let names = EnvNames::for_app("FILMCRAFT");
+    resolve_control_with(launch, &names.token, |flags| ControlOptions::resolve(flags, &names))
+}
+
+/// `resolve` with an inherited token variable (`token_var`) that is not Unicode taken as a token
+/// that can't be used: a launch without a control port never needed it and starts as usual, and a
+/// requested listener stays off with the token reason (`DisabledWhy::Token`), which an input-only
+/// launch then refuses before anything else.
+fn resolve_control_with(launch: &mut Launch, token_var: &str, resolve: impl Fn(ControlOptions) -> Result<ControlOptions, OptionsError>) -> Result<(), String> {
+    launch.control = match resolve(launch.control.clone()) {
+        Err(OptionsError::NotUnicode { shown }) if shown == token_var => {
+            let mut flags = launch.control.clone();
+            flags.token = Some(String::new());
+            flags.sources.token = Some(Source::Env);
+            let mut resolved = resolve(flags).map_err(|e| e.to_string())?;
+            if resolved.port.is_none() {
+                (resolved.token, resolved.sources.token) = (None, None);
+            }
+            resolved
+        }
+        other => other.map_err(|e| e.to_string())?,
+    };
+    if launch.control_input_only && launch.control.port.is_none() {
         return Err("--control-input-only requires --control or FILMCRAFT_CONTROL_PORT".into());
     }
-    Ok(Cli::Run(l))
+    Ok(())
 }
 
 /// Whether a launch file is a FilmCraft project. The extension's case does not matter: Windows file
@@ -142,8 +166,8 @@ pub fn project_and_media(files: &[String]) -> (Option<String>, Vec<String>) {
 }
 
 /// A `--graphics` value: one of this platform's modes.
-fn graphics_mode(name: &str) -> Result<crate::graphics::Mode, String> {
-    use crate::graphics::{LADDER, Mode};
+fn graphics_mode(name: &str) -> Result<craft::gpu::startup::Mode, String> {
+    use craft::gpu::startup::{LADDER, Mode};
     let here = || LADDER.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ");
     let mode = Mode::parse(name).ok_or_else(|| format!("--graphics needs one of {}, got `{name}`", here()))?;
     if !LADDER.contains(&mode) {
@@ -156,12 +180,8 @@ fn graphics_mode(name: &str) -> Result<crate::graphics::Mode, String> {
 mod tests {
     use super::*;
 
-    fn parse_env(env: Option<&str>, args: &[&str]) -> Result<Cli, String> {
-        parse(env.map(str::to_string), args.iter().map(OsString::from))
-    }
-
     fn parse_args(args: &[&str]) -> Result<Cli, String> {
-        parse_env(None, args)
+        parse(args.iter().map(OsString::from))
     }
 
     fn launch(args: &[&str]) -> Launch {
@@ -201,34 +221,13 @@ mod tests {
         assert!(parse_args(&["--help", "--control"]).is_err());
     }
 
-    /// A bad `FILMCRAFT_CONTROL_PORT` used to start the app without the control server, silently.
-    #[test]
-    fn a_bad_port_in_the_environment_is_an_error_like_a_bad_control_flag() {
-        for bad in ["abc", "70000", "-1", "98 76", "9876x", "\u{fffd}"] {
-            let e = parse_env(Some(bad), &[]).unwrap_err();
-            assert!(e.contains("FILMCRAFT_CONTROL_PORT") && e.contains(bad), "{bad}: {e}");
-            assert!(parse_env(Some(bad), &["--empty", "a.mp4"]).is_err(), "{bad}");
-            // the flag wins, so the environment's value is not looked at; nor for --help / --version
-            assert_eq!(parse_env(Some(bad), &["--control", "9"]).map(|c| matches!(c, Cli::Run(l) if l.control_port == Some(9))), Ok(true), "{bad}");
-            assert_eq!(parse_env(Some(bad), &["--help"]), Ok(Cli::Help));
-            assert_eq!(parse_env(Some(bad), &["--version"]), Ok(Cli::Version));
-        }
-        // unset or empty: no control server
-        assert_eq!(launch(&[]).control_port, None);
-        assert_eq!(parse_env(Some(""), &[]), Ok(Cli::Run(launch(&[]))));
-        assert_eq!(parse_env(Some("  "), &[]), Ok(Cli::Run(launch(&[]))));
-        // a good one is the default
-        assert_eq!(parse_env(Some("1234"), &[]), Ok(Cli::Run(Launch { control_port: Some(1234), ..launch(&[]) })));
-        assert_eq!(parse_env(Some("1234"), &["--control", "9"]).map(|c| matches!(c, Cli::Run(l) if l.control_port == Some(9))), Ok(true));
-    }
-
     #[test]
     fn known_options_and_files_parse_as_before() {
         let none = launch(&[]);
         assert_eq!(
             none,
             Launch {
-                control_port: None,
+                control: ControlOptions::default(),
                 control_input_only: false,
                 files: vec![],
                 demo: true,
@@ -238,8 +237,8 @@ mod tests {
                 graphics: None
             }
         );
-        let l = launch(&["--control", "9876", "--empty", "--no-recover", "--data-dir", "/tmp/fc", "cut.fcproj", "a.mp4"]);
-        assert_eq!(l.control_port, Some(9876));
+        let l = launch(&["--control", "9886", "--empty", "--no-recover", "--data-dir", "/tmp/fc", "cut.fcproj", "a.mp4"]);
+        assert_eq!(l.control.port, Some(9886));
         assert_eq!((l.demo, l.startup_flag, l.recover), (false, true, Some(false)));
         assert_eq!(l.data_dir, Some(std::path::PathBuf::from("/tmp/fc")));
         assert_eq!(l.files, ["cut.fcproj", "a.mp4"]);
@@ -257,7 +256,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let dir = OsString::from_vec(b"/tmp/d\xe9".to_vec());
         let file = OsString::from_vec(b"caf\xe9.mov".to_vec());
-        let Ok(Cli::Run(l)) = parse(None, [OsString::from("--data-dir"), dir.clone(), file.clone(), OsString::from("--"), file]) else {
+        let Ok(Cli::Run(l)) = parse([OsString::from("--data-dir"), dir.clone(), file.clone(), OsString::from("--"), file]) else {
             panic!("should start the app");
         };
         assert_eq!(l.data_dir, Some(PathBuf::from(dir)), "the data folder is kept exactly");
@@ -297,30 +296,41 @@ mod tests {
 
     #[test]
     fn isolated_input_is_explicit_and_requires_a_control_server() {
-        assert!(!launch(&["--control", "9876"]).control_input_only);
-        assert!(parse_args(&["--control-input-only"]).is_err());
-        assert!(launch(&["--control-input-only", "--control", "9876"]).control_input_only);
-        assert!(matches!(parse_env(Some("9876"), &["--control-input-only"]), Ok(Cli::Run(Launch { control_input_only: true, control_port: Some(9876), .. }))));
+        assert!(!launch(&["--control", "9886"]).control_input_only);
+        let mut missing = launch(&["--control-input-only"]);
+        assert!(resolve_control_with(&mut missing, TOKEN, Ok).is_err());
+        let mut given = launch(&["--control-input-only", "--control", "9886"]);
+        assert!(resolve_control_with(&mut given, TOKEN, Ok).is_ok());
+        let mut isolated = launch(&["--control-input-only"]);
+        let source = ControlOptions { port: Some(9886), ..ControlOptions::default() };
+        assert!(resolve_control_with(&mut isolated, TOKEN, |flags| Ok(ControlOptions::merged(flags, source.clone()))).is_ok());
         assert_eq!(parse_args(&["--control-input-only", "--help"]), Ok(Cli::Help));
         assert!(USAGE.contains("--control-input-only"));
     }
 
+    const TOKEN: &str = "FILMCRAFT_CONTROL_TOKEN";
+
+    /// The environment as `ControlOptions::resolve` reads it with a token variable that is not
+    /// Unicode: an error while the token is looked up there (no token flag), the flags otherwise.
+    fn non_unicode_token(flags: ControlOptions) -> Result<ControlOptions, OptionsError> {
+        if flags.token.is_none() { Err(OptionsError::NotUnicode { shown: TOKEN.into() }) } else { Ok(flags) }
+    }
+
+    /// An inherited token variable that is not Unicode stops no launch: without a port it is never
+    /// needed, and with one the listener has no usable token and stays off with that reason.
     #[test]
-    fn graphics_picks_one_of_this_platforms_modes() {
-        use crate::graphics::{LADDER, Mode};
-        assert_eq!(launch(&[]).graphics, None);
-        assert_eq!(launch(&["--graphics", "default"]).graphics, Some(Mode::Default));
-        for mode in LADDER {
-            assert_eq!(launch(&["--graphics", mode.name()]).graphics, Some(*mode));
-        }
-        // a mode this platform has not is refused, not ignored
-        for mode in [Mode::Dx12, Mode::Software].into_iter().filter(|m| !LADDER.contains(m)) {
-            assert!(parse_args(&["--graphics", mode.name()]).unwrap_err().contains("not available"));
-        }
-        assert!(parse_args(&["--graphics"]).is_err(), "missing mode");
-        assert!(parse_args(&["--graphics", "vulkan"]).unwrap_err().contains("vulkan"));
-        assert!(parse_args(&["--graphics", "DEFAULT"]).is_err());
-        assert!(parse_args(&["--graphics", &"x".repeat(1 << 16)]).is_err());
-        assert!(USAGE.contains("--graphics"));
+    fn a_token_variable_that_is_not_unicode_disables_only_the_listener() {
+        let mut plain = launch(&[]);
+        assert!(resolve_control_with(&mut plain, TOKEN, non_unicode_token).is_ok());
+        assert_eq!((plain.control.port, plain.control.token), (None, None));
+        let mut served = launch(&["--control", "9886"]);
+        assert!(resolve_control_with(&mut served, TOKEN, non_unicode_token).is_ok());
+        assert_eq!(served.control.port, Some(9886));
+        assert!(served.control.given_server_token().is_err(), "no usable token: the server is disabled");
+        let mut isolated = launch(&["--control-input-only", "--control", "9886"]);
+        assert!(resolve_control_with(&mut isolated, TOKEN, non_unicode_token).is_ok(), "refused later, when the server can't start");
+        // another variable that is not Unicode is still a usage error
+        let port = |_: ControlOptions| -> Result<ControlOptions, OptionsError> { Err(OptionsError::NotUnicode { shown: "FILMCRAFT_CONTROL_PORT".into() }) };
+        assert!(resolve_control_with(&mut launch(&[]), TOKEN, port).is_err());
     }
 }

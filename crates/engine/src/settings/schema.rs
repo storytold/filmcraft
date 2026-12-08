@@ -61,6 +61,9 @@ pub struct Field {
     pub enabled_by: Option<&'static str>,
     /// Whether FilmCraft acts on the value (false = remembered for parity, no effect yet).
     pub wired: bool,
+    /// Drawn greyed out with "This preference is not available yet.": the preference is remembered
+    /// but there is nothing behind it yet (`playback.enableTransmit`).
+    pub unavailable: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,16 +84,27 @@ pub enum Row {
     Custom(&'static str),
 }
 
+/// How a settings page lays out its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Columns {
+    /// One under another.
+    Stacked,
+    /// Side by side in two columns where the page has the room (Labels: its colours beside its defaults and presets).
+    Two,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Category {
     /// Category id: first segment of its keys, `app.settings.<id>` command, `settings.category.<id>`.
     pub id: &'static str,
     pub title: &'static str,
+    /// How the page lays out its groups.
+    pub columns: Columns,
     pub rows: &'static [Row],
 }
 
 const fn f(key: &'static str, label: &'static str, kind: Kind, wired: bool) -> Row {
-    Row::Field(Field { key, label, kind, indent: false, enabled_by: None, wired })
+    Row::Field(Field { key, label, kind, indent: false, enabled_by: None, wired, unavailable: false })
 }
 
 const fn b(key: &'static str, label: &'static str, wired: bool) -> Row {
@@ -98,7 +112,13 @@ const fn b(key: &'static str, label: &'static str, wired: bool) -> Row {
 }
 
 const fn sub(key: &'static str, label: &'static str, kind: Kind, by: &'static str, wired: bool) -> Row {
-    Row::Field(Field { key, label, kind, indent: true, enabled_by: Some(by), wired })
+    Row::Field(Field { key, label, kind, indent: true, enabled_by: Some(by), wired, unavailable: false })
+}
+
+/// A switch with nothing behind it yet: drawn greyed out with the "not available yet" hint, and
+/// still remembered, so the preference round-trips without pretending to work.
+const fn pending(key: &'static str, label: &'static str) -> Row {
+    Row::Field(Field { key, label, kind: Kind::Bool, indent: false, enabled_by: None, wired: false, unavailable: true })
 }
 
 const fn int(min: f64, max: f64, unit: &'static str) -> Kind {
@@ -174,6 +194,9 @@ const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", 
 
 const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
 
+/// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
+const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
+
 const ANALYSIS_CACHE: &[(&str, &str)] = &[("mediaCache", "In the Media Cache"), ("project", "In the project")];
 
 const TRANSCRIBE_SCOPE: &[(&str, &str)] =
@@ -206,6 +229,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "general",
         title: "General",
+        columns: Columns::Stacked,
         rows: &[
             f(
                 "general.interfaceLanguage",
@@ -264,6 +288,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "appearance",
         title: "Appearance",
+        columns: Columns::Stacked,
         rows: &[
             // Drawn by the dialog as the Appearance Mode selector above the light and dark theme
             // cards; the fields below keep their keys, validation and `prefs.schema` entries.
@@ -281,6 +306,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "audio",
         title: "Audio",
+        columns: Columns::Stacked,
         rows: &[
             f("audio.automatchTime", "Automatch Time", float(0.0, 30.0, 3, "seconds"), true),
             f("audio.mixdownType", "5.1 Mixdown Type", Kind::Choice(MIXDOWN), true),
@@ -308,6 +334,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "audioHardware",
         title: "Audio Hardware",
+        columns: Columns::Stacked,
         rows: &[
             f("audioHardware.deviceClass", "Device Class", Kind::Device(DeviceList::Hosts), true),
             f("audioHardware.defaultInput", "Default Input", Kind::Device(DeviceList::Inputs), false),
@@ -328,6 +355,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "autoSave",
         title: "Auto Save",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Local Projects",
@@ -354,6 +382,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "color",
         title: "Color",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Display Color Settings",
@@ -363,12 +392,13 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("color.hdrGraphicsWhite", "HDR Graphics White (Nits)", Kind::Choice(HDR_WHITE), false),
                 ],
             ),
-            Row::Note("For color management parameters, go to the Settings tab in the Lumetri Color panel."),
+            Row::Note("For color management parameters, go to the Settings tab in the Color Grading panel."),
         ],
     },
     Category {
         id: "graphics",
         title: "Graphics",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Text",
@@ -407,8 +437,9 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "labels",
         title: "Labels",
+        columns: Columns::Two,
         rows: &[
-            Row::Custom("labelColors"),
+            Row::Group("Label Colors", &[Row::Custom("labelColors")]),
             Row::Group(
                 "Label Defaults",
                 &[
@@ -422,12 +453,13 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("labels.defaults.captions", "Captions", Kind::Label, false),
                 ],
             ),
-            Row::Custom("labelPresets"),
+            Row::Group("Label Color Presets", &[Row::Custom("labelPresets")]),
         ],
     },
     Category {
         id: "media",
         title: "Media",
+        columns: Columns::Stacked,
         rows: &[
             f("media.indeterminateTimebase", "Indeterminate Media Timebase", Kind::Choice(TIMEBASE), true),
             f("media.timecode", "Timecode", Kind::Choice(TIMECODE), false),
@@ -443,6 +475,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("media.createFolderForImportedProjects", "Create folder for imported projects", false),
             b("media.autoHideDependentClips", "Automatically Hide Dependent Clips", false),
             b("media.importImageSequences", "Import numbered stills as image sequences", false),
+            f("media.findMedia", "Find media", Kind::Choice(FIND_MEDIA), true),
             Row::Group(
                 "Growing Files",
                 &[
@@ -458,8 +491,9 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "mediaAnalysis",
         title: "Media Analysis & Transcription",
+        columns: Columns::Stacked,
         rows: &[
-            f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), false),
+            f("mediaAnalysis.cacheResults", "Cache analysis results for re-use", Kind::Choice(ANALYSIS_CACHE), true),
             Row::Note(
                 "Media analysis and transcriptions will be cached in the Media Cache folder. Reanalysis won't be required if the media is imported into another project on this computer.",
             ),
@@ -480,6 +514,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "mediaCache",
         title: "Media Cache",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group(
                 "Media Cache Files",
@@ -507,6 +542,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "memory",
         title: "Memory",
+        columns: Columns::Stacked,
         rows: &[
             Row::Custom("memoryInfo"),
             f("memory.ramReservedGb", "RAM reserved for other applications", int(1.0, 1024.0, "GB"), false),
@@ -516,12 +552,15 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "playback",
         title: "Playback",
+        columns: Columns::Stacked,
         rows: &[
             f("playback.prerollSeconds", "Preroll", float(0.0, 60.0, 0, "seconds"), true),
+            f("playback.startWaitSeconds", "Wait for playback frames", float(0.1, 2.0, 1, "seconds"), true),
+            f("playback.linedScriptPrerollSeconds", "Lined Script Pre-Roll Playback", float(0.0, 5.0, 1, "seconds"), true),
             f("playback.postrollSeconds", "Postroll", float(0.0, 60.0, 0, "seconds"), true),
             f("playback.stepManyFrames", "Step forward/back many", int(1.0, 1000.0, "frames"), true),
             b("playback.pauseEncoderQueue", "Pause Media Encoder queue during playback", false),
-            b("playback.enableTransmit", "Enable Mercury Transmit", false),
+            pending("playback.enableTransmit", "Enable External Video Output"),
             b("playback.disableVideoInBackground", "Disable video output when in the background", false),
             b("playback.draftDecode", "Draft decoding at reduced playback resolution (H.264: faster, some frames less filtered)", true),
             f("playback.hardwareDecoding", "Hardware decoding", Kind::Choice(HW_DECODE), true),
@@ -533,6 +572,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "plugins",
         title: "Plugins",
+        columns: Columns::Stacked,
         rows: &[
             Row::Group("Plugins", &[b("plugins.developerMode", "Enable developer mode", false)]),
             Row::Note("No plugins are installed. Changes will take effect the next time you start FilmCraft."),
@@ -541,6 +581,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "timeline",
         title: "Timeline",
+        columns: Columns::Stacked,
         rows: &[
             f("timeline.videoTransitionDuration", "Video Transition Default Duration", Kind::Duration { unit_key: "timeline.videoTransitionUnit" }, true),
             f("timeline.audioTransitionDuration", "Audio Transition Default Duration", Kind::Duration { unit_key: "timeline.audioTransitionUnit" }, true),
@@ -572,6 +613,7 @@ pub(super) static CATEGORIES: &[Category] = &[
     Category {
         id: "trim",
         title: "Trim",
+        columns: Columns::Stacked,
         rows: &[
             f("trim.largeTrimOffset", "Large Trim Offset", int(1.0, 1000.0, "frames"), true),
             f("trim.largeTrimOffsetAudio", "", int(1.0, 100_000.0, "Audio Time Units"), false),
@@ -583,6 +625,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", false),
         ],
     },
+    // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.
+    Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")], columns: Columns::Stacked },
 ];
 
 /// Every field of every category (groups flattened), in dialog order.
@@ -702,7 +746,7 @@ pub fn sanitize(v: &mut Value, defaults: &Value) {
     }
 }
 
-/// Upgrade an older preferences file (`version` missing = v1) to [`PREFS_VERSION`].
+/// Upgrade an older preferences file (`version` missing = v1) to `PREFS_VERSION`.
 pub fn migrate(v: &mut Value) {
     let Some(m) = v.as_object_mut() else { return };
     let ver = m.get("version").and_then(Value::as_u64).unwrap_or(1);
