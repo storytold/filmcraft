@@ -1,149 +1,162 @@
-//! Import page: media sources, recent projects and community links.
+//! Import page: starting points, recent projects and community links.
+
+mod demo_poster;
+mod recent;
 
 use craft::behavior::{IconId, keyed};
 use craft::theme::Variant;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::display::{Picture, Shade, Text};
+use craft::ui::display::{Picture, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::primitives::IconSpec;
+use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
 use craft::ui::runtime::open::{OpenRequest, request_open};
-use craft::ui::shell::{RecentFile, RecentRows, RecentSort, RecentView, StartAction, StartLayout, StartPlace, StartScreen};
-use craft::ui::style::TypeRole;
+use craft::ui::shell::{RecentRows, RecentSort, RecentView, StartLayout, StartPlace, StartScreen};
+use craft::ui::style::{Ink, TypeRole};
 use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use recent::RecentAction;
 
 /// A source card's picture is this many glyphs (the large thumbnail step) wide: production's cards were about 260
 /// points wide, the picture the card's roomy padding in from each side.
 const SOURCE_CARD_GLYPHS: f32 = 4.75;
 
-/// A source card's picture is this many glyphs high, its glyph at the top and the rest left open: production's cards
-/// stood the glyph at their top and the name well under it, about 150 points tall in all.
-const SOURCE_CARD_ROWS: f32 = 1.5;
+/// A card's picture is a 16:9 frame, the shape of the Demo project's poster, so the poster fills it; the other cards
+/// stand their glyph at the frame's top.
+const SOURCE_CARD_ASPECT: f32 = 16.0 / 9.0;
 
-/// Shows import sources and recent projects.
+/// A glyph card's glyph is this share of its picture's height, so it stands near the Demo project's poster in size.
+const SOURCE_GLYPH_SHARE: f32 = 0.7;
+
+/// Shows the starting points, the recent projects and the community links.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    let recent: Vec<_> = app
-        .session
-        .prefs
-        .general
-        .recent_projects
-        .iter()
-        .take(6)
-        .map(|path| RecentFile::new(path.as_str(), crate::menus::recent_name(path)).icon(IconId::new("sequence")))
-        .collect();
+    let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &*app.session.services);
+    // The starting points, in order. Bars and Tone and the demo footage are tools for a project already open: they stay
+    // in File ▸ New and File ▸ Import.
     let cards = [
-        ("file.import", tl!("Browse files…"), tl!("Movies, audio and stills from disk"), "folder"),
-        ("file.importDemoFootage", tl!("Demo footage"), tl!("Six procedural 1080p clips with sound"), "film"),
-        ("file.openDemoProject", tl!("Demo project"), tl!("A cut sequence with transitions, effects and music"), "sequence"),
-        ("file.newBarsAndTone", tl!("Bars and Tone"), tl!("SMPTE HD bars with 1 kHz reference tone"), "grid"),
+        ("file.newProject", tl!("New Project"), "new_file"),
+        ("file.import", tl!("Browse files…"), "folder"),
+        ("file.openDemoProject", tl!("Demo project"), "sequence"),
     ];
+    let thumbnails = Thumbnails::<demo_poster::DemoPoster>::in_context(&ctx, "filmcraft.import.demoPoster", ThumbnailOptions::new());
+    let poster = demo_poster::PosterSource;
     let mark = super::about::wordmark();
     let svg = if app.ui.dark { mark.dark.unwrap_or(mark.svg) } else { mark.svg };
     let mut card_action = None;
+    let mut recent_action = None;
     let mut link_action = None;
     // Each section applies only the events in its own pass; a measuring pass does not replay input.
-    let out = StartScreen::new(Bind::given(RecentView::List), Bind::given(RecentSort::Opened), &recent)
+    let out = StartScreen::new(Bind::given(RecentView::List), Bind::given(RecentSort::Opened), &[])
         .layout(StartLayout::Greeting)
-        // Production's recent projects: one line each, the folder dim after the name, under a heading with no rule.
         .recent_rows(RecentRows::Inline)
         .offers_new(false)
         .offers_open(false)
-        .max_recent(if recent.is_empty() { 0 } else { 6 })
+        // The recent projects are the page's own table, with their details in columns.
+        .max_recent(0)
+        // One column: the starting points, the recent projects and the community links, a page section's gap apart.
         .section(StartPlace::BeforeRecent, |ui, _| {
-            Stack::new().gap(Gap::CardRow).fill_width().show(ui, |ui, _| {
-                // Production's page title, larger than a section heading (q842), and the cards a card row's gap under its
-                // subtitle.
-                Stack::new().gap(Gap::PageTitle).show(ui, |ui, _| {
+            Stack::new().gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
+                Stack::new().gap(Gap::CardRow).fill_width().show(ui, |ui, _| {
+                    // Production's page title, larger than a section heading (q842), and the cards a card row's gap under it.
                     Text::new(tl!("Import")).role(TypeRole::PageTitle).show(ui);
-                    Text::new(tl!("Add media to your project. Drop files or folders anywhere in the window, or choose a source below."))
-                        .shade(Shade::Muted)
-                        .show(ui);
-                });
-                let source = keyed(&cards, |card| card.0);
-                // The start page scrolls; the grid takes its full height inside it.
-                // Production's source cards: flat, the glyph large in the accent at the top start, a glyph and a half of
-                // picture and under five glyphs wide inside the card's roomy padding (q842's start page, rows 1652 and 1777).
-                let grid = TileGrid::new(tl!("Import"))
-                    .card()
-                    .card_text(CardText::Source)
-                    .thumb_size(ThumbSize::Large)
-                    .zoom(GridZoom::Fixed(f64::from(SOURCE_CARD_GLYPHS)))
-                    .aspect(SOURCE_CARD_GLYPHS / SOURCE_CARD_ROWS)
-                    .detail_line()
-                    .activate(ActivateOn::Click)
-                    .natural_height(true);
-                let result = grid.show_items(ui, &source, &mut |key, _| {
-                    let card = cards.iter().find(|card| card.0 == *key);
-                    if let Some((cmd, title, detail, icon)) = card {
-                        Tile::new(*title).icon(IconSpec::svg(IconId::new(icon))).detail(*detail).automation_key(format!("import.{cmd}"))
-                    } else {
-                        Tile::new("")
+                    let source = keyed(&cards, |card| card.0);
+                    // The start page scrolls; the grid takes its full height inside it.
+                    // Production's source cards: flat, the glyph large in the accent at the top start, a glyph and a half of
+                    // picture and under five glyphs wide inside the card's roomy padding (q842's start page, rows 1652 and 1777).
+                    let grid = TileGrid::new(tl!("Import"))
+                        .card()
+                        .card_text(CardText::Source)
+                        .thumb_size(ThumbSize::Large)
+                        .zoom(GridZoom::Fixed(f64::from(SOURCE_CARD_GLYPHS)))
+                        .aspect(SOURCE_CARD_ASPECT)
+                        .activate(ActivateOn::Click)
+                        .natural_height(true);
+                    let result = grid.show_items(ui, &source, &mut |key, _| {
+                        let card = cards.iter().find(|card| card.0 == *key);
+                        let Some((cmd, title, icon)) = card else { return Tile::new("") };
+                        let tile = Tile::new(*title).automation_key(format!("import.{cmd}"));
+                        if *cmd == "file.openDemoProject" {
+                            // The demo's opening frame, rendered off the UI thread; the placeholder shows until it lands.
+                            let picture = Picture::rendered(*title, demo_poster::DemoPoster, &thumbnails, &poster);
+                            tile.picture(ThumbAspect::new(16, 9), picture)
+                        } else {
+                            // The glyph in the accent, centred in its 16:9 frame as the poster fills its own.
+                            let glyph = IconSpec::svg(IconId::new(icon)).ink(Ink::Accent);
+                            tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| {
+                                let side = rect.height() * SOURCE_GLYPH_SHARE;
+                                cx.icon(egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(side)), &glyph);
+                            })
+                        }
+                    });
+                    for event in result.response.events {
+                        if let CollectionEvent::Activate(key) = event {
+                            card_action = Some(key);
+                        }
                     }
                 });
-                for event in result.response.events {
-                    if let CollectionEvent::Activate(key) = event {
-                        card_action = Some(key);
-                    }
+                if let Some(action) = recent::show(ui, &rows) {
+                    recent_action = Some(action);
                 }
-            });
-        })
-        .section(StartPlace::AfterSections, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                Picture::svg("ArtCraft", svg).show(ui);
-                Text::new(tl!("Community")).role(TypeRole::Heading).show(ui);
-            });
-            Row::new().wrap(true).show(ui, |ui, _| {
-                for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
-                    let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
-                    let icon = ["chat", "globe", "globe", "code"][i];
-                    // Production: the Discord call to action filled with the accent, the other links plain text with glyphs.
-                    let variant = if i == 0 { Variant::PRIMARY } else { Variant::GHOST };
-                    let button = Button::new(text)
-                        .icon(IconSpec::svg(IconId::new(icon)))
-                        .variant(variant)
-                        .tooltip(*url)
-                        .automation_key(format!("import.link.{}", id.trim_start_matches("help.")));
-                    if button.show(ui).clicked() {
-                        link_action = Some(*url);
-                    }
-                }
+                Stack::new().gap(Gap::PageHeading).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Picture::svg("ArtCraft", svg).show(ui);
+                        Text::new(tl!("Community")).role(TypeRole::Heading).show(ui);
+                    });
+                    Row::new().wrap(true).show(ui, |ui, _| {
+                        for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
+                            let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
+                            let icon = ["chat", "globe", "globe", "code"][i];
+                            // Production: the Discord call to action filled with the accent, the other links plain text with glyphs.
+                            let variant = if i == 0 { Variant::PRIMARY } else { Variant::GHOST };
+                            let button = Button::new(text)
+                                .icon(IconSpec::svg(IconId::new(icon)))
+                                .variant(variant)
+                                .tooltip(*url)
+                                .automation_key(format!("import.link.{}", id.trim_start_matches("help.")));
+                            if button.show(ui).clicked() {
+                                link_action = Some(*url);
+                            }
+                        }
+                    });
+                });
             });
         })
         .show(ui);
+    let _ = out;
     if let Some(cmd) = card_action {
-        let _ = crate::menus::invoke(app, &ctx, cmd, json!({}));
+        if let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({})) {
+            app.status(e);
+        }
         app.ui.mode = crate::state::Mode::Edit;
     }
     if let Some(url) = link_action {
         crate::links::open(app, &ctx, url);
     }
-    for action in out.actions {
-        match action {
-            StartAction::OpenRecent(path) => {
-                let path = path.to_string_lossy().into_owned();
-                if super::save_prompts::ask_before_open(app, &ctx, &path, true).is_none()
-                    && crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})).is_ok()
-                {
-                    app.ui.mode = crate::state::Mode::Edit;
+    match recent_action {
+        Some(RecentAction::Open(path)) => {
+            if super::save_prompts::ask_before_open(app, &ctx, &path, true).is_none() {
+                match crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})) {
+                    Ok(_) => app.ui.mode = crate::state::Mode::Edit,
+                    Err(e) => app.status(e),
                 }
             }
-            StartAction::RemoveRecent(path) => {
-                if let Err(e) = crate::menus::invoke(app, &ctx, "file.removeRecent", json!({"path": path.to_string_lossy()})) {
-                    app.status(e);
-                }
-            }
-            StartAction::ClearRecent => {
-                if let Err(e) = crate::menus::invoke(app, &ctx, "file.clearRecent", json!({})) {
-                    app.status(e);
-                }
-            }
-            StartAction::RevealRecent(path) => request_open(&ctx, OpenRequest::Reveal(path)),
-            _ => {}
         }
+        Some(RecentAction::Remove(path)) => {
+            if let Err(e) = crate::menus::invoke(app, &ctx, "file.removeRecent", json!({"path": path})) {
+                app.status(e);
+            }
+        }
+        Some(RecentAction::Clear) => {
+            if let Err(e) = crate::menus::invoke(app, &ctx, "file.clearRecent", json!({})) {
+                app.status(e);
+            }
+        }
+        Some(RecentAction::Reveal(path)) => request_open(&ctx, OpenRequest::Reveal(path.into())),
+        None => {}
     }
 }
