@@ -1,0 +1,39 @@
+{
+  "all": {
+    "size.dialog.button": 24,
+    "size.dialog.list": 544,
+    "size.dialog.message": 464,
+    "size.dialog.table": 744,
+    "size.dialog.wrap": 300,
+    "size.fader.least": 170,
+    "size.page.action": 40,
+    "size.plot.editor": 260,
+    "size.pane.gap": 4,
+    "size.popover_max": 340,
+    "size.popup_min": 64,
+    "size.dialog.message_button": 30,
+    "space.pad.message_x": 28,
+    "space.pad.message_y": 24,
+    "typography.message_body.size": 13.5,
+    "typography.message_body.line_height": 18,
+    "typography.message_title.size": 18,
+    "typography.message_title.line_height": 24
+  },
+  "compact": {
+    "size.bar.title": 38,
+    "size.panel_header": 32,
+    "size.row.item": 28,
+    "size.row.menu": 28,
+    "size.row.tree": 24,
+    "size.thumb.card": 110,
+    "typography.caption.size": 11,
+    "typography.label.size": 12,
+    "typography.mono.size": 12,
+    "typography.page_title.line_height": 28,
+    "typography.page_title.size": 22
+  },
+  "comfortable": {
+    "typography.page_title.line_height": 30,
+    "typography.page_title.size": 24
+  }
+}

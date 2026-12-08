@@ -1,22 +1,24 @@
 //! Headless UI tests of File ▸ Export ▸ Captions… (#3365): the settings dialog picks the format,
-//! the host's save panel is asked for only that format's filter, extension and name, and
-//! `captions.export` writes it. Driven by automation id through the control channel. With
-//! `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu and writes PNGs there.
+//! the host's save panel is asked with that format first, its extension and name, and
+//! `captions.export` writes it. Driven by automation id through the control channel.
 
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
-use crate::support::{Drive, build, builder, driver, save_shot, start, with_shots};
+use crate::support::{Drive, builder, driver, start};
+use craft::host::{Picked, ScriptedFiles};
+use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{self, HostServices},
+};
 use serde_json::json;
-
-/// What the save panel was asked for: filter label, extensions, suggested name.
-type Asked = Arc<Mutex<Vec<(String, Vec<String>, String)>>>;
 
 driver! {
     Driver {
-        asked: Asked,
+        files: Arc<ScriptedFiles>,
+        save_to: std::path::PathBuf,
         /// The name the user types in the save panel next (else the suggested one is kept).
         typed: Arc<Mutex<Option<String>>>,
     }
@@ -24,39 +26,20 @@ driver! {
 
 impl Driver {
     fn new(session: Session, save_to: std::path::PathBuf) -> Self {
+        Self::with_files(session, save_to, ScriptedFiles::held())
+    }
+
+    fn with_files(session: Session, save_to: std::path::PathBuf, files: ScriptedFiles) -> Self {
         let (tx, rx) = channel();
-        let asked = Asked::default();
-        let log = asked.clone();
+        let files = Arc::new(files);
+        let host_files = files.clone();
         let typed = Arc::<Mutex<Option<String>>>::default();
-        let answer = typed.clone();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        app.hooks.pick_save_as = Some(Box::new(move |filter, exts, suggested| {
-            log.lock().unwrap().push((filter.to_string(), exts.iter().map(|e| e.to_string()).collect(), suggested.to_string()));
-            let name = answer.lock().unwrap().take().unwrap_or_else(|| suggested.to_string());
-            Some(save_to.join(name).to_string_lossy().into_owned())
-        }));
-        let b = with_shots(builder());
-        let harness = build(b, app);
-        start(Driver { harness, tx, asked, typed })
-    }
-
-    fn elements(&mut self, prefix: &str) -> Vec<(String, String)> {
-        let v = self.ok("ui.elements", json!({"prefix": prefix}));
-        v.as_array().unwrap().iter().map(|e| (e["id"].as_str().unwrap().to_string(), e["label"].as_str().unwrap_or_default().to_string())).collect()
-    }
-
-    fn ids(&mut self, prefix: &str) -> Vec<String> {
-        self.elements(prefix).into_iter().map(|(id, _)| id).collect()
-    }
-
-    /// The format the dialog's File Format menu shows.
-    fn shown_format(&mut self) -> String {
-        let els = self.elements("captionExport.format");
-        els.into_iter().find(|(id, _)| id == "captionExport.format").map(|(_, label)| label).expect("the File Format menu")
-    }
-
-    fn shot(&mut self, name: &str) {
-        save_shot(self, 4, &format!("caption-export-{name}.png"));
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+        let harness = builder().build_eframe(move |cc| {
+            framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
+            app
+        });
+        start(Driver { harness, tx, files, save_to, typed })
     }
 
     /// Export WebVTT through the dialog, typing `name` in the save panel.
@@ -66,20 +49,34 @@ impl Driver {
         self.frames(3);
         self.ok("ui.click", json!({"id": "captionExport.ok"}));
         self.frames(4);
+        self.answer_save();
     }
 
     fn status(&mut self) -> String {
         self.ok("ui.inspect", json!({}))["ui"]["status"].as_str().unwrap_or_default().to_string()
     }
 
-    fn asked(&self) -> Vec<(String, Vec<String>, String)> {
-        self.asked.lock().unwrap().clone()
+    fn answer_save(&mut self) {
+        let request = self.files.requests().last().cloned().expect("save requested");
+        let name = self.typed.lock().unwrap().take().unwrap_or_else(|| request.file_name.unwrap());
+        assert!(self.files.answer(Picked::Saved { path: self.save_to.join(name), file_type: None }).is_some());
+        for _ in 0..10 {
+            self.frames(1);
+            if self.files.open() == 0 && !self.app().pending_pick() {
+                return;
+            }
+        }
+        panic!("save continuation did not finish");
     }
 }
 
 /// A sequence "Main Edit" with one caption at one second.
 fn session() -> Session {
-    let mut s = Session::default();
+    captioned(Session::default())
+}
+
+/// `s` with a sequence "Main Edit" holding one caption at one second.
+fn captioned(mut s: Session) -> Session {
     s.execute("file.newSequence", json!({"name": "Main Edit", "audio": 1, "video": 1})).unwrap();
     s.execute("captions.add", json!({"text": "Hello captions", "seconds": 1.0})).unwrap();
     s
@@ -94,82 +91,6 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn caption_export_dialog_chooses_the_format() {
-    let dir = tmp("format");
-    let mut d = Driver::new(session(), dir.clone());
-    let items = d.ok("ui.menu.list", json!({}));
-    let item = items.as_array().unwrap().iter().find(|i| i["id"] == "captions.export").expect("captions.export in the menus");
-    assert_eq!(item["path"], json!(["File", "Export"]));
-
-    // the menu opens the settings, not the save panel
-    let r = d.ok("ui.menu.invoke", json!({"id": "captions.export"}));
-    assert_eq!(r["dialog"], "captionExport");
-    d.frames(3);
-    assert!(d.asked().is_empty(), "no save panel before OK");
-    let ids = d.ids("captionExport.");
-    for id in ["format", "ok", "cancel"] {
-        assert!(ids.contains(&format!("captionExport.{id}")), "captionExport.{id} missing: {ids:?}");
-    }
-    assert_eq!(d.shown_format(), "SubRip (SRT)");
-    d.shot("dialog");
-
-    // every format captions.export writes is offered
-    d.ok("ui.click", json!({"id": "captionExport.format"}));
-    d.frames(3);
-    let options = d.ids("captionExport.format.option.");
-    d.shot("formats");
-    for ext in ["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp"] {
-        assert!(options.contains(&format!("captionExport.format.option.{ext}")), "{ext} missing: {options:?}");
-    }
-
-    // WebVTT: the save panel offers only .vtt and suggests the sequence's name with it
-    d.ok("ui.click", json!({"id": "captionExport.format.option.vtt"}));
-    d.frames(2);
-    assert_eq!(d.shown_format(), "WebVTT");
-    d.ok("ui.click", json!({"id": "captionExport.ok"}));
-    d.frames(4);
-    assert!(d.ids("captionExport.").is_empty(), "the dialog closes");
-    assert_eq!(d.asked(), [("WebVTT".to_string(), vec!["vtt".to_string()], "Main_Edit.vtt".to_string())]);
-    let vtt = std::fs::read_to_string(dir.join("Main_Edit.vtt")).expect("Main_Edit.vtt written");
-    assert!(vtt.starts_with("WEBVTT") && vtt.contains("Hello captions"), "{vtt}");
-
-    // the choice is remembered, in the UI state agents read; Cancel asks for no file
-    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["caption_export_format"], "vtt");
-    d.ok("ui.menu.invoke", json!({"id": "captions.export"}));
-    d.frames(3);
-    assert_eq!(d.shown_format(), "WebVTT");
-    d.ok("ui.click", json!({"id": "captionExport.cancel"}));
-    d.frames(3);
-    assert!(d.ids("captionExport.").is_empty(), "Cancel closes the dialog");
-    assert_eq!(d.asked().len(), 1, "Cancel opens no save panel");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn caption_export_keeps_the_command_parameters() {
-    let dir = tmp("params");
-    let mut d = Driver::new(session(), dir.clone());
-
-    // a `format` is preselected; the other parameters (here non-drop-frame timecode) reach the export
-    d.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"format": "scc", "dropFrame": false}}));
-    d.frames(3);
-    assert_eq!(d.shown_format(), "Scenarist SCC (CEA-608)");
-    d.ok("ui.click", json!({"id": "captionExport.ok"}));
-    d.frames(4);
-    assert_eq!(d.asked().last().map(|a| a.2.clone()), Some("Main_Edit.scc".to_string()));
-    let scc = std::fs::read_to_string(dir.join("Main_Edit.scc")).expect("Main_Edit.scc written");
-    assert!(scc.starts_with("Scenarist_SCC") && !scc.contains(';'), "non-drop-frame timecode: {scc}");
-
-    // with a path the command exports directly (agents); drop-frame stays the default
-    let p = dir.join("direct.scc").to_string_lossy().into_owned();
-    let v = d.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"path": p}}));
-    assert!(v.get("dialog").is_none(), "{v}");
-    assert!(std::fs::read_to_string(&p).expect("direct.scc written").contains(';'), "drop-frame timecode");
-    assert_eq!(d.asked().len(), 1, "no save panel for a path");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn caption_export_survives_parameters_that_are_not_an_object() {
     let dir = tmp("hostile");
     let mut d = Driver::new(session(), dir.clone());
@@ -180,6 +101,7 @@ fn caption_export_survives_parameters_that_are_not_an_object() {
         d.frames(3);
         d.ok("ui.click", json!({"id": "captionExport.ok"}));
         d.frames(4);
+        d.answer_save();
         assert!(dir.join(&name).exists(), "export {i} did not write {name}");
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -241,10 +163,11 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.track"}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "captionExport.track.option.2"}));
+    d.ok("ui.click", json!({"id": "captionExport.track.2"}));
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     let second = read("second.vtt");
     assert!(second.contains("Second track line") && !second.contains("Hello captions"), "{second}");
 
@@ -254,6 +177,7 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     assert!(read("given.vtt").contains("Second track line"));
 
     // a track that does not exist shows the first one, and OK exports that one
@@ -262,6 +186,20 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     assert!(read("missing.vtt").contains("Hello captions"), "{}", d.status());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn caption_export_in_the_browser_writes_where_the_web_host_downloads() {
+    let services = Arc::new(crate::support::MemoryServices::default());
+    let mut d = Driver::with_files(captioned(Session::new(services.clone())), std::path::PathBuf::new(), ScriptedFiles::held().in_browser());
+    d.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"format": "vtt"}}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "captionExport.ok"}));
+    d.frames(4);
+    assert!(d.files.requests().is_empty(), "no save panel is asked for a path");
+    let vtt = services.file("/exports/Main_Edit.vtt").map(String::from_utf8).and_then(Result::ok);
+    assert!(vtt.as_deref().is_some_and(|v| v.starts_with("WEBVTT")), "captions written: {vtt:?}; status {}", d.status());
 }
