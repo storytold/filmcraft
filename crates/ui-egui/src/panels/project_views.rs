@@ -479,11 +479,11 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
         nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
-        // Create and Detach act on every target, as in Premiere (#1885); Attach and Reconnect pick a
-        // file for one clip
+        // Create, Attach and Detach act on every target (#1885, #2280): Attach picks one file per clip and
+        // pairs them by name. Reconnect picks a file for one clip
         let proxy = vec![
             on_items(targets, "media.createProxies", json!({}), "Create Proxies…", k("proxy.create")),
-            on_items(&one, "media.attachProxies", json!({}), "Attach Proxies…", k("proxy.attach")),
+            on_items(targets, "media.attachProxies", json!({}), "Attach Proxies…", k("proxy.attach")),
             on_items(&one, "media.reconnectFullRes", json!({}), "Reconnect Full Resolution Media…", k("proxy.reconnect")),
             on_items(targets, "media.detachProxies", json!({}), "Detach Proxies", k("proxy.detach")),
         ];

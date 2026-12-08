@@ -317,6 +317,40 @@ fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
     assert_eq!(d.app().take_pending_relink(), Some(("media.attachProxies".to_string(), json!({"item": first}))));
 }
 
+/// Attach Proxies with several clips selected asks for several files at once and attaches each
+/// to the clip it is named for, whatever order the picker returns them in (#2280); other items in
+/// the selection are left out.
+#[test]
+fn attach_proxies_for_several_clips_pairs_the_picked_files_by_name() {
+    let mut d = Driver::new();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("attach-proxies");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two clips, and copies of them (each clip's duration) named as Create Proxies names them.
+    let (mut originals, mut proxies) = (Vec::new(), Vec::new());
+    for name in ["Dawn", "Dusk"] {
+        let (file, proxy) = (dir.join(format!("{name}.wav")), dir.join(format!("{name}_Proxy.wav")));
+        std::fs::copy(wav(), &file).unwrap();
+        std::fs::copy(wav(), &proxy).unwrap();
+        let r = d.exec("file.import", json!({"paths": [file.to_string_lossy()]}));
+        originals.push((r["items"][0].as_u64().unwrap(), file));
+        proxies.push(proxy);
+    }
+    // a sequence selected with them takes no proxy and is left out of the pick
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    let mut selected: Vec<u64> = originals.iter().map(|(id, _)| *id).collect();
+    selected.push(sequence);
+    d.exec("project.select", json!({"items": selected}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert!(d.files.requests().last().is_some_and(|r| r.kind == PickKind::OpenMany), "one pick of several files");
+    d.answer(Picked::Paths(proxies.iter().rev().cloned().collect()));
+    for ((id, _), proxy) in originals.iter().zip(&proxies) {
+        let attached = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        assert_eq!(attached, Some(filmcraft_engine::project::MediaRef::File { path: proxy.to_string_lossy().into_owned() }), "clip {id}");
+    }
+}
+
 /// A file the OS dropped on the window, as the native integration hands it to egui.
 #[derive(Debug)]
 struct OsFile(PathBuf);

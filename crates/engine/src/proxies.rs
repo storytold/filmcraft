@@ -255,6 +255,64 @@ pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[Str
     }
 }
 
+/// The file name without its extension, case folded, as proxy names are compared.
+fn folded_stem(path: &str) -> Option<String> {
+    Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase())
+}
+
+/// The original's name a proxy named `<stem>_Proxy` or `<stem>_Proxy <n>` (as [`create`] names
+/// them, numbered when taken) stands for, from its folded stem.
+fn proxy_base(stem: &str) -> Option<&str> {
+    let (base, suffix) = stem.rsplit_once("_proxy")?;
+    (suffix.is_empty() || suffix.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).then_some(base)
+}
+
+/// Pairs each of `originals` (item, original file path) with the one of `paths` named for it: a
+/// file with the original's name first, else `<name>_Proxy` or `<name>_Proxy <n>`, the names
+/// [`create`] writes. Names compare without their extensions and ignore case (letters beyond
+/// ASCII too). Refused when the counts differ, two originals share a name, or a clip has no
+/// match or more than one.
+pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::result::Result<Vec<(ItemId, String)>, String> {
+    if originals.len() != paths.len() {
+        return Err(format!("select one proxy file for each clip: {} clips, {} files", originals.len(), paths.len()));
+    }
+    let names = originals
+        .iter()
+        .map(|(_, o)| folded_stem(o).ok_or_else(|| format!("{o} has no file name to match a proxy")))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut seen = std::collections::HashSet::new();
+    if let Some(name) = names.iter().find(|name| !seen.insert(name.as_str())) {
+        return Err(format!("two clips are named {name}; attach their proxies one at a time"));
+    }
+    // Each path with its folded stem, taken out once it is chosen.
+    let mut free: Vec<Option<(&String, String)>> = paths.iter().map(|p| folded_stem(p).map(|stem| (p, stem))).collect();
+    let mut chosen: Vec<Option<String>> = vec![None; originals.len()];
+    // An exact name wins over a `_Proxy` one, so a clip named `Scene_Proxy` keeps its own file.
+    let passes: [&dyn Fn(&str, &str) -> bool; 2] = [&|stem, name| stem == name, &|stem, name| proxy_base(stem) == Some(name)];
+    for pass in passes {
+        for (slot, name) in chosen.iter_mut().zip(&names) {
+            if slot.is_some() {
+                continue;
+            }
+            let mut hits = free.iter_mut().filter(|f| f.as_ref().is_some_and(|(_, stem)| pass(stem, name)));
+            if let Some(hit) = hits.next() {
+                if hits.next().is_some() {
+                    return Err(format!("more than one selected file matches {name}"));
+                }
+                *slot = hit.take().map(|(path, _)| path.clone());
+            }
+        }
+    }
+    originals
+        .iter()
+        .zip(chosen)
+        .zip(&names)
+        .map(|(((item, _), path), name)| {
+            path.map(|path| (*item, path)).ok_or_else(|| format!("no selected file matches {name}; name a proxy like its clip, or with the _Proxy suffix"))
+        })
+        .collect()
+}
+
 fn media_path(p: &Project, item: ItemId) -> Option<(MediaClip, String, String)> {
     let it = p.item(item)?;
     let m = it.as_media()?;
@@ -672,7 +730,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Attach Proxies…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str]},"force":bool=false"#,
+            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str],"byName":bool=false},"force":bool=false"#,
             enabled: has_file_media,
             run: |s, p| {
                 let pairs: Vec<(ItemId, String)> = if p.get("items").is_some() || p.get("paths").is_some() {
@@ -698,6 +756,21 @@ pub fn commands() -> Vec<CommandSpec> {
                         u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.attachProxies", "need `item`"))?,
                         str_p(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad("media.attachProxies", "need non-empty `path`"))?.to_string(),
                     )]
+                };
+                // `byName`: the paths come in any order (a multi-file pick) and pair with the items by name.
+                let pairs = if bool_p(p, "byName").unwrap_or(false) {
+                    let originals = pairs
+                        .iter()
+                        .map(|(item, _)| {
+                            media_path(&s.project, *item)
+                                .map(|(_, path, _)| (*item, path))
+                                .ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let paths: Vec<String> = pairs.into_iter().map(|(_, path)| path).collect();
+                    match_by_name(&originals, &paths).map_err(|e| bad("media.attachProxies", e))?
+                } else {
+                    pairs
                 };
                 attach(s, &pairs, bool_p(p, "force").unwrap_or(false))
             },
