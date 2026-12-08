@@ -419,6 +419,8 @@ pub struct Shortcuts {
     /// Overrides the app fixes for keys it owns itself; folded into [`Self::overrides_for_current`].
     fixed: Overrides,
     dir: Option<PathBuf>,
+    /// Why the `profiles.json` in `dir` could not be read: it is left alone, so nothing is saved over it this session.
+    unreadable: Option<String>,
     builtins: Vec<(&'static str, Overrides)>,
     /// What [`Self::overrides_for_current`] hands out; one `Arc` until the bindings change, because the
     /// runtime rebuilds its keymap when the `Arc` changes.
@@ -429,6 +431,9 @@ pub struct Shortcuts {
     /// The committed keymap while the Keyboard Shortcuts dialog's edited copy is in force
     /// ([`Self::preview`]). Commands edit and save this one, so Cancel keeps their changes.
     before_preview: Option<Keymap>,
+    /// The committed overrides the open Keyboard Shortcuts dialog started from ([`Self::editing_copy`]): OK keeps what
+    /// commands changed meanwhile for the keys the dialog left as they were.
+    edit_base: Option<Overrides>,
 }
 
 impl Default for Shortcuts {
@@ -449,10 +454,12 @@ impl Shortcuts {
             external: Vec::new(),
             fixed: Overrides::new(),
             dir: None,
+            unreadable: None,
             builtins: Vec::new(),
             current: Arc::new(Overrides::new()),
             legacy_pending: false,
             before_preview: None,
+            edit_base: None,
         };
         s.rebuild();
         s
@@ -534,7 +541,8 @@ impl Shortcuts {
     /// Copies of the keymap, the sets and the built-in sets, for the Keyboard Shortcuts dialog to edit on its own while
     /// it is open: [`Self::preview`] puts its keymap in force as it changes, OK hands its edits to [`Self::accept`] and
     /// Cancel calls [`Self::end_preview`].
-    pub fn editing_copy(&self) -> (Keymap, Profiles, Vec<(&'static str, Overrides)>) {
+    pub fn editing_copy(&mut self) -> (Keymap, Profiles, Vec<(&'static str, Overrides)>) {
+        self.edit_base = Some(self.committed().overrides().clone());
         (self.committed().clone(), self.profiles.clone(), self.builtins.clone())
     }
 
@@ -549,14 +557,39 @@ impl Shortcuts {
 
     /// Put the committed keymap back in force (the dialog was cancelled), with what commands changed meanwhile.
     pub fn end_preview(&mut self) {
+        self.edit_base = None;
         if let Some(keymap) = self.before_preview.take() {
             self.keymap = keymap;
             self.refresh();
         }
     }
 
-    /// Keep the dialog's edited keymap and, when it showed them, its sets, and save them.
+    /// Keep the dialog's edited keymap and, when it showed them, its sets, and save them. A command that changed keys
+    /// while the dialog was open (`shortcuts.set` over the control channel) keeps its change wherever the dialog left
+    /// that command's keys as they were when it opened.
     pub fn accept(&mut self, keymap: Keymap, profiles: Option<Profiles>) {
+        let mut keymap = keymap;
+        if let Some(base) = self.edit_base.take() {
+            let committed = self.committed().overrides();
+            if *committed != base {
+                let edited = keymap.overrides();
+                let mut merged = committed.clone();
+                let keys: std::collections::BTreeSet<&str> = base.iter().chain(edited.iter()).map(|(key, _)| key).collect();
+                for key in keys {
+                    if edited.get(key) != base.get(key) {
+                        match edited.get(key) {
+                            Some(texts) => {
+                                merged.insert(key, texts.to_vec());
+                            }
+                            None => {
+                                merged.remove(key);
+                            }
+                        }
+                    }
+                }
+                keymap.set_overrides(merged);
+            }
+        }
         self.before_preview = None;
         self.keymap = keymap;
         if let Some(profiles) = profiles {
@@ -769,6 +802,9 @@ impl Shortcuts {
     /// Write the sets to `profiles.json` (nothing without a data directory).
     fn write_profiles(&self) -> std::result::Result<(), String> {
         let Some(path) = self.profiles_path() else { return Ok(()) };
+        if let Some(why) = &self.unreadable {
+            return Err(format!("{} could not be read ({why}) and is left as it is; the change applies to this session only", path.display()));
+        }
         let text = serde_json::to_string_pretty(&self.profiles).map_err(|e| e.to_string())?;
         write_text(&path, &text)
     }
@@ -781,15 +817,20 @@ impl Shortcuts {
 
     /// Use the per-user data directory: loads the saved sets, or, when there is no `profiles.json`,
     /// migrates the files of earlier versions (which stay in place). A `profiles.json` that cannot be
-    /// read is left alone. The migration is written once the frontend's commands are registered
+    /// read is left alone: nothing is saved over it in this session, and the changes made meanwhile apply to the
+    /// session only. The migration is written once the frontend's commands are registered
     /// ([`Self::register_external`]), so an interrupted start migrates again from the old files.
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
+        self.unreadable = None;
         let Some(path) = self.profiles_path() else { return };
         match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
                 Ok(p) => self.adopt(p, true),
-                Err(e) => log::warn!("{}: {e}", path.display()),
+                Err(e) => {
+                    log::warn!("{}: {e}", path.display());
+                    self.unreadable = Some(e.to_string());
+                }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(p) = self.load_legacy(data_dir) {
@@ -797,7 +838,10 @@ impl Shortcuts {
                     self.adopt(p, false);
                 }
             }
-            Err(e) => log::warn!("{}: {e}", path.display()),
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                self.unreadable = Some(e.to_string());
+            }
         }
     }
 
@@ -1037,7 +1081,9 @@ impl Shortcuts {
         let home = Scope::app();
         let removed = self.edit_keys(|k| {
             let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
-            let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger == *t);
+            // the key as the keymap compares it, as `set` does: off macOS `Cmd+K` and `Ctrl+K` are one key
+            let platform = k.platform();
+            let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger.effective(platform) == t.effective(platform));
             let mut n = 0usize;
             for c in &family {
                 for b in k.bindings(c) {

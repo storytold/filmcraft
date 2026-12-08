@@ -23,6 +23,8 @@ pub(crate) struct GraphicsTools {
     text: TypeTool,
     shape: ShapeDragTool,
     pen: PenTool,
+    /// The Program canvas the tools last ran on, which a tool switch tells (`select_tool`).
+    canvas: Option<egui::Id>,
 }
 
 impl Default for GraphicsTools {
@@ -33,7 +35,7 @@ impl Default for GraphicsTools {
         let mut options = craft::draw::ui::pen::PathOptionsSettings::default();
         options.rubber_band = true;
         pen.mode(PenMode::Corners).shape(PenShape::closed(3)).path_options(options);
-        GraphicsTools { selection: SelectionTool::default(), text: TypeTool::default(), shape: ShapeDragTool::new(), pen }
+        GraphicsTools { selection: SelectionTool::default(), text: TypeTool::default(), shape: ShapeDragTool::new(), pen, canvas: None }
     }
 }
 
@@ -65,9 +67,23 @@ impl GraphicsTools {
     }
 }
 
+/// Selects `tool`, the one tool-switch path (Tools panel, its keys, `ui.set {tool}`). Leaving the Pen ends its draft
+/// through `ToolHost::switch_from`, as the Pen documents: a draft of three points or more is kept, closed, and becomes
+/// a path in the next pass (`finish`); a shorter one is dropped.
+pub(crate) fn select_tool(app: &mut FilmcraftApp, ctx: &egui::Context, tool: Tool) {
+    if app.ui.tool == Tool::Pen
+        && tool != Tool::Pen
+        && let Some(canvas) = app.graphics_tools.canvas
+    {
+        craft::ui::canvas::ToolHost::new().switch_from(ctx, canvas, &mut app.graphics_tools.pen);
+    }
+    app.ui.tool = tool;
+}
+
 /// The tool of `app.ui.tool` among the graphics tools (Selection, Type, Vertical Type, Rectangle,
-/// Ellipse, Pen), holding this pass's layers; `None` for the other tools.
-pub(crate) fn active_tool(app: &mut FilmcraftApp) -> Option<&mut dyn CanvasTool> {
+/// Ellipse, Pen) for the Program canvas `canvas`, holding this pass's layers; `None` for the other tools.
+pub(crate) fn active_tool(app: &mut FilmcraftApp, canvas: egui::Id) -> Option<&mut dyn CanvasTool> {
+    app.graphics_tools.canvas = Some(canvas);
     let tool = app.ui.tool;
     let scene = if matches!(tool, Tool::Selection | Tool::Type | Tool::VerticalType) { Scene::of(app) } else { Scene::default() };
     let tools = &mut app.graphics_tools;
@@ -92,7 +108,7 @@ pub(crate) fn active_tool(app: &mut FilmcraftApp) -> Option<&mut dyn CanvasTool>
 
 /// Carries out what the graphics tools asked for this pass, after the Program canvas's tool host
 /// ran. A switch away from the Pen ends its draft through `ToolHost::switch_from` at the one
-/// tool-switch path (`menus.rs`), which keeps a draft of three points or more, closed.
+/// tool-switch path (`select_tool`), which keeps a draft of three points or more, closed.
 pub(crate) fn finish(app: &mut FilmcraftApp) {
     let actions = app.graphics_tools.take_actions();
     if actions.is_empty() {

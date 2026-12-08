@@ -64,6 +64,12 @@ impl Driver {
 #[test]
 fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     let mut d = Driver::demo();
+    // The General page's Interface Language row measures every language's own name (日本語, 简体中文, 한국어), which
+    // only craft-fonts' CJK faces draw here (the harness has no system fonts). Without them this test lets those
+    // glyphs draw as boxes, as the app does, instead of panicking on them.
+    if !filmcraft_text::fonts::CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Jpan")) {
+        d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
     d.menu("app.settings.trim");
     d.edit(json!({"trim.selectionToolRollRipple": true}));
     d.shot("trim");

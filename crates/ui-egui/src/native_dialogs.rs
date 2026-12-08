@@ -112,6 +112,16 @@ impl FilmcraftApp {
         cfg!(not(target_arch = "wasm32")) && self.native_dialog_open() && self.save_prompt.is_none()
     }
 
+    /// Shows the native panels the host's `Files` was asked for and settles their answers, once per pass after the UI
+    /// (craft-dialogs' `FilePanels::pump_with`), over the main window, which is the panels' parent. The Replace question
+    /// and the in-app chooser a pick falls back to open on the main window's dialog host. Without this nothing reads
+    /// the requests the service queued, and a pick waits for its answer for ever.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pump_file_panels(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(panels) = self.file_panels.as_mut() else { return };
+        crate::panels::dialogs::host(ctx).with(|dialogs| panels.pump_with(dialogs, Some(frame)));
+    }
+
     /// Submits a queued request to the host's `Files` and runs the continuation once the answer is
     /// there (called first thing every frame). While the pick is open the frame loop polls at a low rate.
     pub(crate) fn poll_native_dialog(&mut self, ctx: &egui::Context) {

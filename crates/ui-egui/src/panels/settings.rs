@@ -29,7 +29,8 @@ use craft::ui::patterns::preferences::{
     RowSpec, UnitChoice,
 };
 use craft::ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetError, PresetExport, PresetFileRequest, PresetFiles, PresetPicker,
+    PresetRow, PresetSource,
 };
 use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::runtime::open::{OpenRequest, request_open};
@@ -492,7 +493,17 @@ impl<'a> SettingsModel<'a> {
             let stem = key.cloned().unwrap_or_else(|| export_labels.preset.clone());
             Some(PresetExport::new(format!("{stem}.json"), Vec::new()))
         });
+        // The New prompt refuses a name the presets folder can't take: blank, taken (a built-in's included), or unsafe.
+        let taken = &presets;
+        let refuses = move |typed: &str| {
+            settings::label_preset_name_error(typed, taken.iter().map(|p| p.name.as_str())).map(|error| match error {
+                settings::LabelPresetNameError::Empty => PresetError::EmptyName,
+                settings::LabelPresetNameError::Taken => PresetError::NameTaken,
+                settings::LabelPresetNameError::Invalid => PresetError::InvalidName,
+            })
+        };
         let events = NamedPresetRow::new(UiLabel::from(name.to_string()), picker)
+            .check_name(NameCheck::of_host(&refuses))
             .built_in(|key: &String| settings::is_builtin_label_preset(key))
             .files(&files)
             .style(NamedPresetStyle::Icons)
@@ -536,19 +547,19 @@ impl<'a> SettingsModel<'a> {
         changed
     }
 
-    /// Save the dialog's labels as a new preset file in the presets folder and select it.
+    /// Save the dialog's labels as a new preset file in the presets folder under the name typed and select it; a name
+    /// the folder can't take (`Session::save_label_preset`) is refused with why.
     fn create_preset(&mut self, name: &str, labels: &settings::LabelPrefs) {
-        let Some(dir) = self.app.session.label_presets_dir() else {
+        if self.app.session.label_presets_dir().is_none() {
             self.draft.message = tl!("the presets folder is not available in this session").to_string();
             return;
-        };
-        let written =
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| settings::LabelPreset::export(&dir.join(format!("{name}.json")), labels));
+        }
+        let written = self.app.session.save_label_preset(name, labels);
         self.draft.label_presets = None;
         self.draft.message = match written {
-            Ok(_) => {
-                put(&mut self.draft.values, "labels.preset", json!(name));
-                tlf!("Saved preset “{name}”", name)
+            Ok(preset) => {
+                put(&mut self.draft.values, "labels.preset", json!(preset.name));
+                tlf!("Saved preset “{name}”", name = preset.name)
             }
             Err(e) => e,
         };

@@ -457,3 +457,31 @@ fn menu_commands_wait_for_the_dialog_but_quit_does_not() {
     click(&mut d, craft::menu::CommandRef::new("playback.reverse"));
     assert!(d.app().playback.playing, "the same command runs once the dialog is closed");
 }
+
+driver! {
+    PanelsDriver;
+    const CLICK_SETTLE: usize = 3;
+}
+
+/// The desktop app's file service is craft-dialogs' `FileService`, whose requests only the `FilePanels` read: the
+/// app's frame pumps them, so a pick is answered. Here the panels answer from a script instead of a native panel,
+/// through the same pump (`FileService::scripted`); without the pump File ▸ Import waits for ever.
+#[test]
+fn a_pick_through_the_native_file_service_is_answered() {
+    let session = demo_session();
+    let (tx, rx) = channel();
+    let harness = builder().build_eframe(move |cc| {
+        let ctx = cc.egui_ctx.clone();
+        let (service, panels) =
+            craft::dialogs::service::FileService::scripted(craft::host::Wake::new(move || ctx.request_repaint()), [craft::dialogs::Answer::Paths(vec![wav()])]);
+        install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: Arc::new(service), ..HostServices::headless() });
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx).with_file_panels(panels)
+    });
+    let mut d: PanelsDriver = start(PanelsDriver { harness, tx });
+    let before = d.app().session.project.items.len();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.frames(10);
+    assert!(!d.app().pending_pick(), "the pick was answered");
+    assert_eq!(d.app().session.project.items.len(), before + 1, "and the picked file imported");
+    assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
+}

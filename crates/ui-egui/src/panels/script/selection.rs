@@ -42,12 +42,14 @@ impl ScriptUi {
         if let Some(tab) = previous.tabs.iter_mut().find(|tab| tab.item.is_some() && tab.item == previous.item) {
             tab.selected_lines = previous.selected_lines;
             tab.take_scroll = previous.take_scroll;
+            tab.rows_scroll = previous.rows_scroll;
         }
         let tab = previous.tabs.iter().find(|tab| item.is_some() && tab.item == item);
         *self = Self {
             item,
             selected_lines: tab.and_then(|tab| tab.selected_lines),
             take_scroll: tab.map_or(0.0, |tab| tab.take_scroll),
+            rows_scroll: tab.map_or(0.0, |tab| tab.rows_scroll),
             tabs: previous.tabs,
             project: previous.project,
             // `open_document` has no `Context` to cancel the prompt by id; it keeps the id and
@@ -63,6 +65,8 @@ impl ScriptUi {
             thumbnail_width: previous.thumbnail_width,
             show_row_colors: previous.show_row_colors,
             show_line_numbers: previous.show_line_numbers,
+            hide_page_numbers: previous.hide_page_numbers,
+            show_page_controls: previous.show_page_controls,
             search: previous.search,
             ..Self::default()
         };
@@ -127,6 +131,21 @@ pub(super) fn select_line(state: &mut ScriptUi, line: &ScriptLine, extend: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each script keeps where its rows were scrolled to while another script's tab shows.
+    #[test]
+    fn each_tab_keeps_its_row_scroll() {
+        let mut state = ScriptUi::default();
+        state.open_document(Some(1));
+        state.rows_scroll = 240.0;
+        state.open_document(Some(2));
+        assert_eq!(state.rows_scroll, 0.0, "a script opened for the first time starts at the top");
+        state.rows_scroll = 80.0;
+        state.open_document(Some(1));
+        assert_eq!(state.rows_scroll, 240.0);
+        state.open_document(Some(2));
+        assert_eq!(state.rows_scroll, 80.0);
+    }
 
     #[test]
     fn script_selection_and_linked_clipboard_belong_to_the_current_project() {

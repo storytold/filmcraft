@@ -242,7 +242,6 @@ pub struct FilmcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) control_listener: Option<craft::automation::server::Listening>,
     /// The file panels the app's frame pumps on the main window's dialog host each pass; the app is their one owner.
-    #[allow(dead_code)]
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
