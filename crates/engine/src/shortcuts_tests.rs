@@ -362,6 +362,21 @@ fn a_cancelled_preview_keeps_control_edits_and_saves_none_of_its_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Off macOS `Cmd+K` and `Ctrl+K` are one key: clearing either removes the binding, as setting either replaces it.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn clearing_a_key_matches_it_as_the_keymap_does() {
+    let mut s = Session::default();
+    s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Ctrl+Shift+B"})).unwrap();
+    assert!(s.shortcuts.for_command("sequence.addEdit").iter().any(|b| b.0 == norm("Ctrl+Shift+B")));
+    s.execute("shortcuts.clear", json!({"command": "sequence.addEdit", "keys": "Cmd+Shift+B"})).unwrap();
+    assert!(
+        !s.shortcuts.for_command("sequence.addEdit").iter().any(|b| b.0 == norm("Ctrl+Shift+B") || b.0 == norm("Cmd+Shift+B")),
+        "{:?}",
+        s.shortcuts.for_command("sequence.addEdit")
+    );
+}
+
 /// `shortcuts.savePreset` reports a set it could not write and keeps the set in use.
 #[test]
 fn a_preset_that_cannot_be_saved_is_an_error() {

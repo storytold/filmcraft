@@ -1037,7 +1037,9 @@ impl Shortcuts {
         let home = Scope::app();
         let removed = self.edit_keys(|k| {
             let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
-            let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger == *t);
+            // the key as the keymap compares it, as `set` does: off macOS `Cmd+K` and `Ctrl+K` are one key
+            let platform = k.platform();
+            let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger.effective(platform) == t.effective(platform));
             let mut n = 0usize;
             for c in &family {
                 for b in k.bindings(c) {
