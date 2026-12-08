@@ -1,20 +1,20 @@
-//! Video transitions: combine the outgoing (A) and incoming (B) layers at progress `p` ∈ [0,1].
+//! Video transitions: combine the outgoing (A) and incoming (B) layers at progress `p` ∈ `[0,1]`.
 //!
 //! Every transition is procedural maths written for FilmCraft (no third-party artwork, no masks
 //! or textures from other products). The folders follow Premiere 26's Effects panel (see
 //! `filmcraft_project::vtransition`). Shared building blocks:
 //!
-//! - [`Tx`]: the inputs plus typed parameter access (defaults come from the definition, so older
+//! - `Tx`: the inputs plus typed parameter access (defaults come from the definition, so older
 //!   projects that lack a newer parameter still render).
-//! - [`paint`]: evaluate a per-pixel function in parallel.
-//! - [`wipe::field_wipe`]: shape wipes from a scalar field (iris, clock, star, linear…) with
+//! - `paint`: evaluate a per-pixel function in parallel.
+//! - `wipe::field_wipe`: shape wipes from a scalar field (iris, clock, star, linear…) with
 //!   feather, border width/colour and anti-aliasing.
 //! - [`cards`]: textured 3D quads under a perspective camera (flips, spins, cubes, folds).
 //!
 //! Contract (tested for every transition): `p = 0` is exactly the outgoing frame, `p = 1` exactly
 //! the incoming frame, the output is finite and deterministic, and it changes continuously near
-//! both ends. There is no GPU transition path: the GPU plan pre-renders transition layers on the
-//! CPU (see `plan.rs`), so this module is the only implementation.
+//! both ends. Push and Halftone Wipe also run in the GPU compositor's two-input stage. The
+//! planner chooses the path for each frame (see `plan.rs`).
 //!
 //! Immersive (VR) transitions are flat approximations on the equirectangular frame: sampling wraps
 //! horizontally and the iris uses great-circle distance, but there is no sphere re-projection.

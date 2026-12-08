@@ -143,7 +143,7 @@ fn native_descriptor() -> wgpu::InstanceDescriptor {
     desc
 }
 
-/// The index of the adapter to draw with: [`wgpu_choice`], or the entry exposing the most
+/// The index of the adapter to draw with: `wgpu_choice`, or the entry exposing the most
 /// features among those that are the same GPU listed by the same driver (the first of them when
 /// several expose as many). `None` without a usable adapter.
 pub fn choose(candidates: &[Candidate], power: PowerPreference) -> Option<usize> {
@@ -498,7 +498,7 @@ mod tests {
         assert_eq!(desc.backends, backends);
     }
 
-    /// Against the adapters of the machine running the tests: [`wgpu_choice`] is what wgpu's
+    /// Against the adapters of the machine running the tests: `wgpu_choice` is what wgpu's
     /// `request_adapter` returns, and [`pick`] returns that adapter too, a version of it exposing
     /// more features, or for an Intel Gen 9 to Gen 11 GPU its DirectX 12 entry.
     #[test]
