@@ -101,10 +101,9 @@ pub(crate) fn owner_json(owner: MarkerOwner) -> Value {
 
 fn hit_json(s: &Session, h: &MarkerHit) -> Value {
     let name = |id: ItemId| s.project.item(id).map(|i| i.name.clone()).unwrap_or_default();
-    let (item, clip) = match h.owner {
-        MarkerOwner::Sequence(q) => (q, None),
-        MarkerOwner::Media(i) => (i, None),
-        MarkerOwner::Clip { sequence, clip } => (sequence, Some(clip)),
+    let item = match h.owner {
+        MarkerOwner::Sequence(q) | MarkerOwner::Clip { sequence: q, .. } => q,
+        MarkerOwner::Media(i) => i,
     };
     let m = h.marker;
     let mut v = json!({
@@ -121,7 +120,7 @@ fn hit_json(s: &Session, h: &MarkerHit) -> Value {
         "author": m.author,
         "url": m.url,
     });
-    if let Some((_, it)) = clip.and_then(|c| s.project.sequence(item)?.find_item(c)) {
+    if let Some(it) = h.clip {
         v["clipName"] = json!(if it.name.is_empty() { name(it.item) } else { it.name.clone() });
     }
     v

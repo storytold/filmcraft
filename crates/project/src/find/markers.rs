@@ -5,7 +5,7 @@
 //! put the playhead on the marker. The engine's `markers.find`, `markers.goTo` and the Markers
 //! scope of Edit ▸ Find are built on [`MarkerQuery::find`].
 
-use crate::{ClipId, HexColor, ItemId, ItemKind, Label, Marker, MarkerKind, Project};
+use crate::{ClipId, HexColor, ItemId, ItemKind, Label, Marker, MarkerKind, Project, TrackItem};
 
 /// Which marker text a [`MarkerQuery`] searches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +67,9 @@ pub enum MarkerOwner {
 pub struct MarkerHit<'a> {
     pub owner: MarkerOwner,
     pub marker: &'a Marker,
+    /// The timeline clip that holds the marker, for a [`MarkerOwner::Clip`] hit; the search has it
+    /// in hand, so a caller need not look the clip up again.
+    pub clip: Option<&'a TrackItem>,
 }
 
 /// A marker search. Every filter that is set must match; an empty text matches every marker, so
@@ -103,18 +106,21 @@ impl MarkerQuery {
     /// track (video tracks, then audio tracks). Subclips show the markers of their media, which
     /// are listed once, under the media item.
     pub fn find<'a>(&self, p: &'a Project) -> Vec<MarkerHit<'a>> {
-        marker_lists(p).flat_map(|(owner, markers)| markers.iter().filter(|m| self.matches(m)).map(move |marker| MarkerHit { owner, marker })).collect()
+        marker_lists(p)
+            .flat_map(|(owner, clip, markers)| markers.iter().filter(|m| self.matches(m)).map(move |marker| MarkerHit { owner, marker, clip }))
+            .collect()
     }
 }
 
-/// Every list of markers in the project with its owner, in the order of [`MarkerQuery::find`].
-fn marker_lists(p: &Project) -> impl Iterator<Item = (MarkerOwner, &[Marker])> {
+/// Every list of markers in the project with its owner (and the timeline clip, for a clip's), in
+/// the order of [`MarkerQuery::find`].
+fn marker_lists(p: &Project) -> impl Iterator<Item = (MarkerOwner, Option<&TrackItem>, &[Marker])> {
     super::panel_order(p).into_iter().filter_map(|id| p.item(id).map(|item| (id, item))).flat_map(|(id, item)| {
-        let lists: Vec<(MarkerOwner, &[Marker])> = match &item.kind {
-            ItemKind::Sequence(q) => std::iter::once((MarkerOwner::Sequence(id), q.markers.as_slice()))
-                .chain(q.all_tracks().flat_map(|t| &t.items).map(|c| (MarkerOwner::Clip { sequence: id, clip: c.id }, c.markers.as_slice())))
+        let lists: Vec<(MarkerOwner, Option<&TrackItem>, &[Marker])> = match &item.kind {
+            ItemKind::Sequence(q) => std::iter::once((MarkerOwner::Sequence(id), None, q.markers.as_slice()))
+                .chain(q.all_tracks().flat_map(|t| &t.items).map(|c| (MarkerOwner::Clip { sequence: id, clip: c.id }, Some(c), c.markers.as_slice())))
                 .collect(),
-            ItemKind::Media(m) => vec![(MarkerOwner::Media(id), m.markers.as_slice())],
+            ItemKind::Media(m) => vec![(MarkerOwner::Media(id), None, m.markers.as_slice())],
             _ => Vec::new(),
         };
         lists
@@ -125,7 +131,7 @@ fn marker_lists(p: &Project) -> impl Iterator<Item = (MarkerOwner, &[Marker])> {
 /// those in `skip` (a palette already offered) and stopping at `limit`.
 pub fn custom_colors(p: &Project, skip: &[HexColor], limit: usize) -> Vec<HexColor> {
     let mut out = Vec::new();
-    for c in marker_lists(p).flat_map(|(_, markers)| markers.iter().filter_map(|m| m.custom_color)) {
+    for c in marker_lists(p).flat_map(|(_, _, markers)| markers.iter().filter_map(|m| m.custom_color)) {
         if out.len() >= limit {
             break;
         }

@@ -136,6 +136,8 @@ fn check(s: &mut Session, f: &Fixture) {
     // a clip's marker (media time): the sequence opens where the clip shows it
     let h = hit(&all, f.clip_note);
     assert_eq!(h["owner"], json!({"target": "clip", "sequence": f.b.0, "clip": f.clip.0}));
+    // the clip is shown by the name of the media it plays
+    assert_eq!(h["clipName"], json!(s.project.item(f.bars).unwrap().name), "the clip's name comes with the hit");
     go_to(s, &h);
     let (_, it) = s.project.sequence(f.b).unwrap().find_item(f.clip).unwrap();
     let note = it.markers.iter().find(|m| m.id.0 == f.clip_note).unwrap();
