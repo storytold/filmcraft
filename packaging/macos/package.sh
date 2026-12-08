@@ -192,8 +192,24 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 # The same CLI also ships inside FilmCraft.app; this zip is for using it without the app.
 
-# Smoke-test both signed copies: the one inside the app and the standalone one.
-"$APP/Contents/MacOS/filmcraft-cli" --version
-"$CLI_DIR/filmcraft-cli" --version
+# Smoke-test both signed copies: the one inside the app and the standalone one. Each runs where
+# this host can: natively when the build's architecture matches (or is universal), through Rosetta
+# for an Intel build on Apple silicon, and otherwise it is skipped with a warning (the guard #5593
+# adds for the single copy), so a cross-architecture build doesn't fail after it is packaged.
+smoke_cli() {
+  local cli="$1" host
+  host="$(uname -m)"
+  if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$host" = arm64 ) || ( "$ARCH" = x86_64 && "$host" = x86_64 ) ]]; then
+    "$cli" --version
+  elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+    arch -x86_64 "$cli" --version
+  elif [[ "$ARCH" = x86_64 ]]; then
+    warn "macOS: skipped $cli --version (cannot execute $ARCH binary on $host host without Rosetta)"
+  else
+    warn "macOS: skipped $cli --version (cannot execute $ARCH binary on $host host)"
+  fi
+}
+smoke_cli "$APP/Contents/MacOS/filmcraft-cli"
+smoke_cli "$CLI_DIR/filmcraft-cli"
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"
