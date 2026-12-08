@@ -372,10 +372,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   `cargo build --release -p filmcraft -p filmcraft-cli`, #2507, with FilmCraft's own engine before
   craft-asr): Whisper added about 7 s (4%) to the build, 2.8 MB (5.5%) to `filmcraft` and 2.8 MB
   (7.5%) to `filmcraft-cli`. craft-asr also builds `tokenizers` with Oniguruma (C); not
-  remeasured. The
-  transcription itself runs on the UI thread until the background-job change (#2517) lands. The
-  catalogue and the guarded downloader are craft-asr's; the licence labels stay a FilmCraft table
-  until craft-asr carries them.
+  remeasured. The catalogue and the guarded downloader are craft-asr's; the licence labels stay a
+  FilmCraft table until craft-asr carries them.
 - **Estimate:** 0 h.
 
 ## G20. The web app shell
