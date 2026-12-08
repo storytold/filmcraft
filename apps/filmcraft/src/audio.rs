@@ -207,13 +207,22 @@ fn unique_labels(entries: &[(String, Option<String>)]) -> Vec<String> {
             _ => name.clone(),
         })
         .collect();
-    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut used = std::collections::HashSet::new();
+    let reserved: std::collections::HashSet<_> = labels.iter().map(String::as_str).chain(entries.iter().map(|(name, _)| name.as_str())).collect();
     labels
         .iter()
         .map(|label| {
-            let n = seen.entry(label.as_str()).or_insert(0);
-            *n += 1;
-            if *n == 1 { label.clone() } else { format!("{label} #{n}") }
+            if used.insert(label.clone()) {
+                return label.clone();
+            }
+            let mut number = 2;
+            loop {
+                let candidate = format!("{label} #{number}");
+                if !reserved.contains(candidate.as_str()) && used.insert(candidate.clone()) {
+                    return candidate;
+                }
+                number += 1;
+            }
         })
         .collect()
 }
@@ -238,6 +247,10 @@ fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<us
         .iter()
         .position(|(label, ..)| *label == saved)
         .or_else(|| entries.iter().position(|(.., driver)| *driver == Some(saved)))
+        .or_else(|| {
+            let (_, id) = saved.strip_suffix(')')?.rsplit_once(" (")?;
+            entries.iter().position(|(.., driver)| *driver == Some(id))
+        })
         .or_else(|| entries.iter().position(|(_, name, _)| *name == saved))
         // CPAL 0.16 stored a card by its card name alone; CPAL 0.18 names its devices "Card, Device".
         .or_else(|| entries.iter().position(|(_, name, _)| name.split_once(", ").is_some_and(|(card, _)| card == saved)))
@@ -756,6 +769,8 @@ mod tests {
         let e = |n: &str, d: &str| (n.to_string(), Some(d.to_string()));
         let entries = [e("HDA Intel PCH", "hw:CARD=PCH,DEV=0"), e("HDA Intel PCH", "plughw:CARD=PCH,DEV=0"), e("PipeWire Sound Server", "pipewire")];
         assert_eq!(unique_labels(&entries), ["HDA Intel PCH (hw:CARD=PCH,DEV=0)", "HDA Intel PCH (plughw:CARD=PCH,DEV=0)", "PipeWire Sound Server"]);
+        let collision = [("Mic".into(), None), ("Mic".into(), None), ("Mic #2".into(), None)];
+        assert_eq!(unique_labels(&collision), ["Mic", "Mic #3", "Mic #2"]);
         let same = [e("Card", "x"), e("Card", "x"), ("Mic".into(), None), ("Mic".into(), None)];
         assert_eq!(unique_labels(&same), ["Card (x)", "Card (x) #2", "Mic", "Mic #2"]);
     }
@@ -773,6 +788,8 @@ mod tests {
         assert_eq!(position_of(&entries, "Card"), Some(1), "a bare name takes the first");
         let cards = [("HDA Intel PCH, ALC3232 Analog", "HDA Intel PCH, ALC3232 Analog", Some("hw:CARD=PCH,DEV=0"))];
         assert_eq!(position_of(&cards, "HDA Intel PCH"), Some(0), "a CPAL 0.16 card name");
+        let remaining = [("Card", "Card", Some("hw:1"))];
+        assert_eq!(position_of(&remaining, "Card (hw:1)"), Some(0));
         assert_eq!(position_of(&entries, "missing"), None);
     }
 
