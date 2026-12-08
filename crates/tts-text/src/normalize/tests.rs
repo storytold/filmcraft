@@ -261,6 +261,9 @@ fn percent() {
         assert_eq!(words("20%-30%", lang), "twenty percent to thirty percent");
         assert_eq!(words("5 %-10 %", lang), "five percent to ten percent");
         assert_eq!(words("20% -30%", lang), "twenty percent minus thirty percent");
+        // Not a range unless a percentage follows: "100%-1/4" subtracts a quarter.
+        assert!(words("100%-1/4=75%", lang).starts_with("one hundred percent minus one quarter"));
+        assert_eq!(words("2.5%-3.5%", lang), "two point five percent to three point five percent");
     }
 }
 

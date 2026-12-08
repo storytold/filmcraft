@@ -90,9 +90,13 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     out.push(Token::Punct(c));
                 }
             },
-            '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit()) && text.get(..pos).is_some_and(|before| before.ends_with('%')) => {
+            '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit())
+                && text.get(..pos).is_some_and(|before| before.ends_with('%'))
+                && starts_percentage(rest.get(1..).unwrap_or("")) =>
+            {
                 // "20%-30%": a range, read "to" as between two plain numbers ("10-20"). A bare '-'
-                // would be dropped by the phonemizer and run the two percentages together.
+                // would be dropped by the phonemizer and run the two percentages together. With no
+                // percentage after it ("100%-1/4") the hyphen is a minus, read below.
                 pos += 1;
                 out.push(Token::Word("to".into()));
             }
@@ -205,6 +209,12 @@ fn push_words(out: &mut Vec<Token>, words: &[String]) {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphabetic() || c == '\'' || c == '’'
+}
+
+/// Whether `s` starts with a number (digits, `.` and `,` marks) and a percent sign.
+fn starts_percentage(s: &str) -> bool {
+    let number = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
+    number.len() < s.len() && percent_suffix_len(number).is_some()
 }
 
 /// Whether a '-' right after `prev` and before a digit is a negative sign. Right after a
