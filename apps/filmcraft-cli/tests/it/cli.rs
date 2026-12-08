@@ -281,7 +281,7 @@ fn a_link_sharing_a_lock_file_with_its_file_does_not_wait_on_itself() {
     json_out(&cli(&["--demo", "--save-as", real.to_str().unwrap(), "exec", "file.newBin", "name=start"]));
     let link = dir.join(format!("{prefix}-link.fcproj"));
     std::os::unix::fs::symlink(real.file_name().unwrap(), &link).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
+    let mut child = crate::filmcraft_command()
         .args(["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=long"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
