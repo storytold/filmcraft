@@ -14,20 +14,47 @@ the control channel and MCP agents can do the same.
 - The **sequence transcript** is derived, never stored (`filmcraft_edit::transcript::sequence_words`):
   audio tracks are read top first; a word is heard through the first enabled clip whose range
   covers the word's midpoint (duplicates of the same dialogue on lower tracks read once); disabled,
-  reversed and frame-hold clips contribute nothing.
+  reversed and frame-hold clips contribute nothing. A clip of a subclip reads the transcript of the
+  subclip's media item; the clip's source range, which counts in that media's time, picks the
+  words, so words outside it don't show. Transcribing or importing a transcript for a subclip
+  stores it on its media item, so every subclip of that media shares it.
 - Speaker names come from the clip transcripts, so renaming "Speaker 1" in every transcript renames
   it across the sequence.
+- **Re-use across projects.** With Settings ▸ Media Analysis & Transcription ▸ Cache analysis
+  results for re-use set to **In the Media Cache** (the default), `transcript.generate` also keeps
+  what the recogniser returned in `<media cache>/Transcripts/`, one JSON file per result, and looks
+  there before transcribing. Importing the same file into another project on this computer (from
+  any folder) then brings its transcript in without running the recogniser; the result lists those
+  items in `cached`. An entry is reused only for the same file (its size and content fingerprint,
+  read from the file when transcribing, as relinking uses), the same item duration, the same model,
+  the same requested language (auto-detect is its own key) and the same speaker labelling and
+  speaker limit. The cache is used only when the file's identity matches the item's record. The
+  record is updated when the file is imported or linked, and when a file that changes while the
+  project is open is refreshed (Settings ▸ Media ▸ Automatically refresh growing files, or
+  `media.refreshChanged`). A file that changed while the project was closed is therefore not
+  cached until it is relinked (a refresh alone does not update the record, since it only notices
+  changes made while the project is open), and items from projects older than identity records
+  are not cached. Only a transcript of the file's own audio is stored: not one made when proxies
+  are on and the item has a proxy attached (the proxy's audio may differ from the original), nor
+  one of the offline slate's silence (the file was missing or unreadable when the project opened
+  it, even if it is back now), nor one read while the browser was still loading the file. A
+  recording that is silent is still stored. A damaged, unreadable, incomplete or oversized entry
+  is a miss; it is replaced when the new transcript may be stored and the write succeeds. A
+  transcript too large to read back is not written, and the project keeps it. The folder is part
+  of the media cache, so Media Cache ▸ Delete… and the automatic deletion policy remove its
+  entries. **In the project** keeps transcripts in the `.fcproj` only: nothing is read
+  from or written to the cache. Transcripts brought with `transcript.set` and later edits (renamed
+  speakers) are not cached; the cache holds the recogniser's results.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`. One undo step. |
+| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`. One undo step. The result lists each item's word count, speakers, language and model (`items`), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`). |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
-| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored). `scope`: `sequence` (default; the last word may be a prefix) or `project`, which searches every source's transcript for whole words (see below). `limit` (1–500) caps the matches in both scopes: the project scope defaults to 100, the sequence scope to no cap; `incomplete` says the cap cut matches off. |
-| `transcript.openSearchResult` | Open a project search result's source in the Source monitor at its words. Changes no marks and adds no undo step. |
+| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored; the last word may be a prefix). |
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
@@ -93,37 +120,13 @@ prints SKIPPED. Measured on 2026-10-01: `whisper-tiny`, English, 12.2 % WER over
 the local speech samples (LibriSpeech read speech and dialogue clips) (about 9.5 minutes for the run in a release build on an
 Apple-silicon laptop CPU).
 
-## Search all project sources
-
-Open **Text → Search** and type a phrase. Results include transcribed sources that are not used in
-any sequence, with clip name, source In/Out timecodes and surrounding words. Click a result to open
-its source at the matching passage; searching and opening results do not change project marks or
-undo history. Search uses Unicode lowercase and ignores punctuation at word edges, matching whole
-word phrases. It does not transcribe missing sources automatically; the result summary reports
-transcribed and untranscribed audio-source counts.
-
-`transcript.search {"scope":"project","query":"hello world","limit":100}` returns `matches` (`item`,
-`name`, `from`, `to`, `start`, `end`, `text`, `context`), source counts, `scannedWords`,
-`skippedWords` (words over 8 KB, which are not searched), `outOfRangeMatches` (matches whose times
-fall outside their source, which are not listed) and `incomplete` (the search stopped at a limit or
-was cancelled). Times are source ticks; `end` is exclusive; a match on a zero-length word has
-`start` equal to `end` and opens at that time. Without `scope` the search is the sequence
-search, as before; any `scope` other than `sequence` or `project` (including `null` or a number) is
-refused. Project queries accept up to 1024 bytes / 32 words and 1–500 results; work is capped at
-100,000 project items and one million words. The panel asks for a narrower query when a result
-is incomplete, and says separately how many words were skipped or matches left out. `transcript.openSearchResult {"item":id,"from":word,"to":word}` validates the current
-transcript and seeks the Source monitor, snapping its playhead to the source frame rate.
-
-On desktop, typing is debounced and search runs on a cancellable snapshot worker. Project edits,
-undo and project replacement invalidate results; playhead movement does not repeat the search.
-The browser build has no worker thread yet, so it reads at most 20,000 words per frame and
-a newer query drops an unfinished search; only the latest query's result is shown.
-
 ## Limits
 
 - Transcription runs synchronously inside the command (no background job or progress bar yet).
-- Track items that refer to a subclip are looked up by the subclip's id, so a transcript made for
-  the parent media is not shown through subclip clips yet.
+- The transcript cache recognises a file by its size and a fingerprint of its first and last MiB
+  (the identity relinking uses), not a hash of every byte. A file rewritten in the middle without
+  changing its size, length or ends would reuse the old transcript; delete the media cache (or
+  choose In the project) to transcribe it again. A cached entry is at most 64 MiB.
 - Word bounds are only moved across pauses. A start that the alignment places late inside
   continuous speech (no pause of 0.2 s between the two words) stays where it is, so the word
   before it can hold the beginning of the next one: the audio level gives no boundary to move it

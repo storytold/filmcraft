@@ -10,7 +10,7 @@
 //! error that says what to do. A session that went headless stays headless for the rest of the MCP
 //! session, so the project doesn't move under the agent.
 //!
-//! The lookup is the framework's, shared by every Craft app (`craft_control::agents::Live`); this
+//! The lookup is the framework's, shared by every Craft app (`craft::control::agents::Live`); this
 //! module supplies FilmCraft's parts: where its settings are, its window client
 //! ([`BridgeClient::signed_in`]) and its headless session.
 
@@ -18,14 +18,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use craft_control::agents::{self, AgentFolders, AgentSettings, Consent, HeadlessFolders, Route, Window};
+use craft::control::agents::{self, AgentFolders, AgentSettings, Consent, HeadlessFolders, Route, Window};
 
-pub use craft_control::agents::WhenAppClosed;
+pub use craft::control::agents::WhenAppClosed;
 use filmcraft_engine::Session;
 
 use crate::BridgeClient;
 
-pub use craft_control::agents::{LAUNCH_TIMEOUT, LaunchFn, mcp_flag};
+pub use craft::control::agents::{LAUNCH_TIMEOUT, LaunchFn, mcp_flag};
 
 /// The id the ArtCraft Launcher's app list names FilmCraft by (its catalog id).
 pub const LAUNCHER_APP_ID: &str = "filmcraft";

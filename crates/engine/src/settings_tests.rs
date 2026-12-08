@@ -1126,6 +1126,31 @@ fn label_presets_import_export_and_delete() {
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
 }
 
+/// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
+#[test]
+fn a_new_label_preset_refuses_taken_and_unsafe_names() {
+    use settings::LabelPresetNameError;
+    let dir = tmp_dir("label-preset-names");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let labels = s.prefs.labels.clone();
+    let saved = s.save_label_preset(" Team ", &labels).unwrap();
+    assert_eq!(saved.name, "Team");
+    assert!(dir.join("Label Presets").join("Team.json").is_file());
+    assert_eq!(s.label_preset_name_error("team"), Some(LabelPresetNameError::Taken), "a saved preset's name, any case");
+    assert!(s.save_label_preset("TEAM", &labels).is_err());
+    assert_eq!(s.label_preset_name_error("bright"), Some(LabelPresetNameError::Taken), "a built-in's name");
+    assert_eq!(s.label_preset_name_error("   "), Some(LabelPresetNameError::Empty));
+    assert_eq!(s.label_preset_name_error("../.."), Some(LabelPresetNameError::Invalid));
+    // a name with a path in it is written inside the folder, under its own name
+    let odd = s.save_label_preset("../Escape", &labels).unwrap();
+    assert_eq!(odd.name, "../Escape");
+    assert!(!dir.join("Escape.json").exists(), "nothing outside the folder");
+    assert!(s.label_presets().iter().any(|(p, file)| p.name == "../Escape" && file.as_ref().is_some_and(|f| f.parent() == Some(&*dir.join("Label Presets")))));
+    // another name for the same file replaces nothing
+    assert!(s.save_label_preset("_./Escape", &labels).is_err());
+    assert_eq!(settings::LabelPreset::read(&dir.join("Label Presets").join("___Escape.json")).unwrap().name, "../Escape");
+}
+
 /// The built-in presets: Default (the labels as shipped), Bright and Roles, each with 16 distinct
 /// names and valid colours (Bright's and Roles' clearly different); Roles puts the label defaults
 /// on matching roles.
@@ -1273,6 +1298,55 @@ fn selection_follows_playhead_is_in_the_settings_registry() {
     assert_eq!(cat, "timeline");
     assert!(matches!(f.kind, Kind::Bool));
     assert_eq!(settings::field("timeline.selectionFollowsPlayhead").map(|f| f.key), Some("timeline.selectionFollowsPlayhead"));
+}
+
+/// The saved suite theme selection rides the preferences file whole: a file from before it loads
+/// with none (and keeps the old appearance values that seed the store), a written selection comes
+/// back as written, and a later write the way the interface makes it (assign, then save) replaces it.
+#[test]
+fn a_saved_suite_selection_round_trips_and_older_files_load() {
+    let dir = tmp_dir("prefs-last-suite");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": "dark"}}).to_string()).unwrap();
+    let older = Preferences::load(&path);
+    assert_eq!(older.appearance.last_suite, Value::Null, "a file without the key has no saved selection");
+    assert_eq!(older.appearance.dark_theme, "dark", "and keeps the values that seed the store");
+
+    let mut prefs = Preferences::default();
+    let first = json!({"theme": "studio", "mode": "dark", "accent": [47, 107, 223, 255]});
+    prefs.appearance.last_suite = first.clone();
+    prefs.save(&path).unwrap();
+    let mut loaded = Preferences::load(&path);
+    assert_eq!(loaded.appearance.last_suite, first, "a written selection loads as written");
+
+    let second = json!({"theme": "pro", "mode": "light", "contrast": "high"});
+    loaded.appearance.last_suite = second.clone();
+    loaded.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).appearance.last_suite, second, "a later write replaces the first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only the interface writes the saved suite theme selection: `prefs.set` refuses the slot and every
+/// key under it, whether the slot holds a selection or is still `null`.
+#[test]
+fn prefs_set_refuses_the_saved_suite_selection() {
+    let mut s = Session::default();
+    let refused = |s: &mut Session| {
+        for params in [
+            json!({"key": "appearance.lastSuite", "value": {"mode": "light"}}),
+            json!({"key": "appearance.lastSuite.mode", "value": "light"}),
+            json!({"values": {"appearance.lastSuite.suite": {"mode": "light"}}}),
+        ] {
+            assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        }
+    };
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, Value::Null, "a null slot stays null");
+    let accepted = json!({"suite": {"mode": "dark"}});
+    s.prefs.appearance.last_suite = accepted.clone();
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, accepted);
+    assert!(s.execute("prefs.set", json!({"key": "appearance.lastSuiteNote", "value": 1})).is_err(), "an unknown key is still unknown");
 }
 
 /// The agent settings (Settings ▸ AI Integrations) name the folders agents may use, so no command

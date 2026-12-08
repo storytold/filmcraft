@@ -3,7 +3,7 @@
 //! the next clip's first frame, with the new source timecodes and the slip offset.
 //!
 //! [`preview`] works the slip out on a copy of the sequence with the edit `timeline.slip` applies
-//! ([`crate::commands::slip_linked`]: one delta for the clip and its linked partners, clamped by
+//! (`crate::commands::slip_linked`: one delta for the clip and its linked partners, clamped by
 //! the most constrained one's media, #529), so the drag shows exactly what the release commits.
 //! Nothing in the project changes and no undo step is made. `timeline.slipPreview` returns it.
 

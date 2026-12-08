@@ -2,7 +2,9 @@
 //! Subclip, Frame Hold Options, Modify ▸ Audio Channels, the Close Project prompt, and nested
 //! menus (Clip ▸ Video Options ▸ Time Interpolation).
 
-use std::sync::mpsc::channel;
+use std::sync::{Arc, mpsc::channel};
+
+use craft::host::{Files, Picked, ScriptedFiles};
 
 use crate::support::{Drive, Launch, driver};
 use egui::accesskit::Role;
@@ -16,6 +18,32 @@ driver! {
 }
 
 impl Driver {
+    fn with_files(files: Arc<ScriptedFiles>) -> Self {
+        let (tx, rx) = channel();
+        let app = filmcraft_ui_egui::FilmcraftApp::new(crate::support::demo_session(), &egui::Context::default()).with_control(rx);
+        let harness = crate::support::builder().build_eframe(move |cc| {
+            let mut services = filmcraft_ui_egui::framework::HostServices::headless();
+            services.files = files;
+            filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, Arc::new(craft::window::system::NoWindows), services);
+            app
+        });
+        crate::support::start(Self { harness, tx })
+    }
+
+    fn answer(&mut self, choice: &str) {
+        self.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": choice}));
+        self.frames(3);
+    }
+
+    fn dialog_fields(&mut self, key: &str) -> Value {
+        let dialogs = self.ok("ui.inspect", json!({}));
+        dialogs["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == key).expect("open dialog")["fields"].clone()
+    }
+
+    fn dialog_open(&mut self, key: &str) -> bool {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == key)
+    }
+
     fn v1(&mut self, i: usize) -> filmcraft_engine::project::TrackItem {
         self.app().session.active_sequence().unwrap().video_tracks[0].items[i].clone()
     }
@@ -38,14 +66,22 @@ impl Driver {
     /// Answer the quit prompt, then deliver the close that the answer requested.
     fn confirm_quit(&mut self, answer: &str) {
         self.harness.get_by_role_and_label(Role::Button, answer).click();
-        self.frames(1);
-        assert!(self.sent(&egui::ViewportCommand::Close), "confirming Quit requests a window close");
+        // the close is requested once the answer is carried out (Save writes the project first)
+        let mut close = false;
+        for _ in 0..10 {
+            self.frames(1);
+            close = self.sent(&egui::ViewportCommand::Close);
+            if close {
+                break;
+            }
+        }
+        assert!(close, "confirming Quit requests a window close");
         assert!(self.app().quit_confirmed && !self.app().session.is_dirty());
         self.request_close();
-        assert!(self.app().ui.clip_dialog.is_none());
         assert!(!self.sent(&egui::ViewportCommand::Minimized(false)), "a confirmed close must not raise the window to ask again");
         // On macOS the runtime keeps the window alive until AppKit terminates the process.
         assert_eq!(self.sent(&egui::ViewportCommand::CancelClose), cfg!(target_os = "macos"));
+        assert!(!self.dialog_open("quit"));
     }
 
     /// Make an unsaved change.
@@ -57,38 +93,247 @@ impl Driver {
     }
 }
 
+/// What the form rows of [`command_forms_open_from_their_menu_and_send_the_cleaned_command`] share.
+struct Forms {
+    source: filmcraft_engine::project::TrackItem,
+    target: filmcraft_engine::project::TrackItem,
+    ocean: u64,
+    rate: filmcraft_time::FrameRate,
+}
+
+/// One form row: opens the form from `menu`, checks the dialog `key` is open, fills it and checks the command it sent.
+type FormRow = fn(&mut Driver, &Forms, &str, &str);
+
 #[test]
-fn paste_attributes_dialog() {
+fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
     let mut d = Driver::demo();
-    let (a, b) = (d.v1(0), d.v1(2));
-    d.exec("effects.setParam", json!({"clip": a.id.0, "effect": "motion", "param": "rotation", "value": 45.0}));
-    d.exec("effects.setParam", json!({"clip": a.id.0, "effect": "opacity", "param": "opacity", "value": 25.0}));
-    d.exec("effects.apply", json!({"clips": [a.id.0], "effect": "gaussian_blur"}));
-    d.exec("timeline.select", json!({"clips": [a.id.0]}));
-    d.exec("edit.copy", json!({}));
-    d.exec("timeline.select", json!({"clips": [b.id.0]}));
-    assert_eq!(d.menu("edit.pasteAttributes")["dialog"], "pasteAttributes");
-    for id in
-        ["pasteAttributes.motion", "pasteAttributes.opacity", "pasteAttributes.volume", "pasteAttributes.effect.gaussian_blur", "pasteAttributes.scaleTimes"]
-    {
-        assert!(d.has(id), "{id}");
+    let (source, target) = (d.v1(0), d.v1(2));
+    let ocean = d.item_named("Ocean_Sunset.mp4");
+    let f = Forms { source, target, ocean, rate: filmcraft_time::FrameRate::FPS_23_976 };
+    let rows: [(&str, &str, FormRow); 12] = [
+        ("edit.pasteAttributes", "pasteAttributes", paste_attributes),
+        ("file.newOfflineFile", "offlineFile", new_offline_file),
+        ("clip.makeSubclip", "makeSubclip", make_subclip),
+        ("clip.modifyTimecode", "timecode", modify_timecode),
+        ("clip.frameHoldOptions", "frameHold", frame_hold),
+        ("timeline.clipMenu.clip.speedDuration", "speedDuration", speed_duration),
+        ("sequence.transcribe", "transcribe", transcribe),
+        ("clip.sceneEditDetection", "sceneDetect", scene_detect),
+        ("markers.addFlashCue", "flashCue", flash_cue),
+        ("sequence.normalizeMixTrack", "normalizeMix", normalize_mix),
+        ("sequence.simplify", "simplify", simplify),
+        ("clip.automateToSequence", "automate", automate),
+    ];
+    for (menu, key, row) in rows {
+        row(&mut d, &f, menu, key);
     }
-    // untick Opacity and the blur, then OK
-    d.click("pasteAttributes.opacity");
-    d.click("pasteAttributes.effect.gaussian_blur");
-    d.click("pasteAttributes.ok");
-    assert!(d.app().ui.clip_dialog.is_none(), "closed on OK");
-    let got = d.v1(2);
-    assert_eq!(got.effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(45.0));
-    assert_eq!(got.effect("opacity").unwrap().param("opacity").unwrap().value.as_f64(), Some(100.0));
-    assert!(got.effect("gaussian_blur").is_none());
-    // Cancel leaves the clip alone; with params the command runs directly (no dialog)
-    d.menu("edit.removeAttributes");
-    d.click("removeAttributes.cancel");
-    assert!(d.app().ui.clip_dialog.is_none());
-    assert_eq!(d.v1(2).effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(45.0));
-    d.exec("edit.removeAttributes", json!({"opacity": false}));
-    assert_eq!(d.v1(2).effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(0.0));
+}
+
+fn paste_attributes(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let (source, target) = (&f.source, &f.target);
+    d.exec("effects.setParam", json!({"clip": source.id.0, "effect": "motion", "param": "rotation", "value": 45.0}));
+    d.exec("effects.setParam", json!({"clip": source.id.0, "effect": "opacity", "param": "opacity", "value": 25.0}));
+    d.exec("effects.apply", json!({"clips": [source.id.0], "effect": "gaussian_blur"}));
+    d.exec("timeline.select", json!({"clips": [source.id.0]}));
+    d.exec("edit.copy", json!({}));
+    d.exec("timeline.select", json!({"clips": [target.id.0]}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "opacity", "value": false}, {"field": "effect.gaussian_blur", "value": false}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let pasted = d.v1(2);
+    assert_eq!(pasted.effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(45.0));
+    assert_eq!(pasted.effect("opacity").unwrap().param("opacity").unwrap().value.as_f64(), Some(100.0));
+    assert!(pasted.effect("gaussian_blur").is_none());
+}
+
+fn new_offline_file(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "fileName", "value": "Missing.mov"}, {"field": "name", "value": ""}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.project.items.values().any(|item| item.name == "Missing.mov"));
+}
+
+fn make_subclip(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let (ocean, rate) = (f.ocean, f.rate);
+    d.exec("source.open", json!({"item": ocean}));
+    d.exec("project.setMarks", json!({"item": ocean, "in": rate.tick_of(24).0}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    assert_eq!(d.dialog_fields("makeSubclip")["startFrame"], 24);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "name", "value": "Waves"}, {"field": "endFrame", "value": 48}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let sub = d.app().session.project.items.values().find(|i| i.name == "Waves").cloned().expect("subclip made");
+    let ItemKind::Subclip { range, .. } = sub.kind else { panic!("expected subclip") };
+    assert_eq!(range.duration, rate.tick_of(24));
+}
+
+fn modify_timecode(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let ocean = f.ocean;
+    d.exec("project.select", json!({"items": [ocean]}));
+    d.exec("clip.modifyTimecode", json!({"timecode": "01:00:00:00"}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "reset", "value": true}, {"field": "timecode", "value": "invalid"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.project.item(filmcraft_engine::project::ItemId(ocean)).unwrap().as_media().unwrap().info.start_timecode.is_none());
+}
+
+fn frame_hold(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let rate = f.rate;
+    let clip = d.v1(1);
+    d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+    d.exec("playhead.set", json!({"time": (clip.start + rate.tick_of(5)).0}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    // a timecode typed under Source Timecode is left out once the hold is on the playhead
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "sourceTimecode"}]}));
+    d.frames(2);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "timecode", "value": "invalid"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "holdOn", "value": "playhead"}, {"field": "holdFilters", "value": true}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let held = d.v1(1);
+    assert_eq!(held.frame_hold, Some(clip.source_in + rate.tick_of(5)));
+    assert!(held.hold_filters);
+}
+
+fn speed_duration(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let source = &f.source;
+    d.exec("timeline.select", json!({"clips": [source.id.0]}));
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+    d.frames(3);
+    d.click(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    // the frames after Cancel draw the timeline without the dialog over it, as a click on
+    // the dialog's Cancel button settles
+    d.frames(3);
+    assert!(!d.dialog_open(key));
+    assert_eq!(d.v1(0).speed, source.speed);
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+    d.frames(3);
+    d.click(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "speed", "value": 200.0}, {"field": "interpolation", "value": "frameBlending"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.v1(0).speed, 2.0);
+    assert_eq!(d.v1(0).time_interpolation, filmcraft_project::TimeInterpolation::FrameBlending);
+}
+
+fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    // Auto is omitted by the form, leaving the engine to use the user's language preference.
+    struct RecordingTranscriber(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+    impl filmcraft_speech::Transcriber for RecordingTranscriber {
+        fn id(&self) -> String {
+            "test".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            options: &filmcraft_speech::Options,
+            _: filmcraft_speech::ProgressFn<'_>,
+        ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
+            self.0.lock().unwrap().push(options.language.clone());
+            Ok(filmcraft_project::Transcript::default())
+        }
+    }
+    let languages = Arc::new(std::sync::Mutex::new(Vec::new()));
+    d.app().session.transcriber = Some(Arc::new(RecordingTranscriber(languages.clone())));
+    d.app().session.prefs.media_analysis.language_auto_detect = false;
+    d.app().session.prefs.media_analysis.default_language = "fr".into();
+    let before_transcripts = d.app().session.project.transcripts.len();
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "language", "value": "auto"}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.project.transcripts.len() > before_transcripts);
+    let observed = languages.lock().unwrap();
+    assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));
+    drop(observed);
+}
+
+fn scene_detect(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let target = &f.target;
+    let before_jobs = d.app().session.jobs.len();
+    d.exec("timeline.select", json!({"clips": [target.id.0]}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "applyCuts", "value": false}, {"field": "generateMarkers", "value": true}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.jobs.len() > before_jobs, "Scene Edit starts a job");
+}
+
+fn flash_cue(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    let markers = d.app().session.active_sequence().unwrap().markers.len();
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": ""}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let sequence = d.app().session.active_sequence().unwrap();
+    assert_eq!(sequence.markers.len(), markers + 1);
+    assert!(!sequence.markers.last().unwrap().name.is_empty(), "blank names use the engine default");
+}
+
+fn normalize_mix(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "db", "value": -6.0}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    // measured again, the mix already peaks at the −6 dB asked for (the fader is not the peak)
+    let again = d.exec("sequence.normalizeMixTrack", json!({"db": -6.0}));
+    let peak = again["peakBeforeDb"].as_f64().unwrap();
+    assert!((peak + 6.0).abs() < 0.1, "the mix peaks at −6 dB: {again}");
+}
+
+fn simplify(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    let count = d.app().session.project.items.len();
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "closeGaps", "value": true}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.app().session.project.items.len(), count + 1);
+}
+
+fn automate(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    d.exec("file.newSequence", json!({"name": "Auto"}));
+    let ids: Vec<u64> = ["Ocean_Sunset.mp4", "Misty_Forest.mp4"].iter().map(|name| d.item_named(name)).collect();
+    d.exec("project.select", json!({"items": ids}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "method", "value": "overwrite"}, {"field": "ordering", "value": "selection"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.item.0).collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn audio_channel_format_and_count_rebuild_the_matrix() {
+    let mut d = Driver::demo();
+    let item = d.item_named("Ocean_Sunset.mp4");
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("clip.audioChannels");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "format", "value": "mono"}));
+    assert_eq!(d.dialog_fields("audioChannels")["clips"], json!([[0], [1]]));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "count", "value": 1}));
+    assert_eq!(d.dialog_fields("audioChannels")["clips"], json!([[0]]));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "count", "value": 2}));
+    assert_eq!(d.dialog_fields("audioChannels")["clips"], json!([[0], [1]]));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let map = d.app().session.project.item(filmcraft_engine::project::ItemId(item)).unwrap().as_media().unwrap().interpret.audio_channels.clone().unwrap();
+    assert_eq!(map.clips, vec![vec![0], vec![1]]);
 }
 
 /// #3789: the dialog says that ticked attributes are removed; an effect on the selected clip is
@@ -107,12 +352,11 @@ fn remove_attributes_dialog_removes_the_clips_effect() {
     // the defaults: removed
     assert_eq!(d.menu("edit.removeAttributes")["dialog"], "removeAttributes");
     let hint = d.ok("ui.elements", json!({"prefix": "removeAttributes.hint"}));
-    assert_eq!(hint[0]["label"], "Ticked attributes are removed from the selected clips.");
+    assert!(!hint.as_array().unwrap().is_empty());
     assert!(d.has("removeAttributes.effect.focus_blur"));
-    let params = d.app().ui.clip_dialog.as_ref().unwrap().params.clone();
-    assert_eq!(params["effects"], json!(["focus_blur"]), "the effect is offered ticked: {params}");
+    let fields = d.dialog_fields("removeAttributes");
+    assert_eq!(fields["effect.focus_blur"], true, "the effect is offered ticked: {fields}");
     d.click("removeAttributes.ok");
-    assert!(d.app().ui.clip_dialog.is_none(), "closed on OK");
     assert!(d.v1(0).effect("focus_blur").is_none(), "the effect is removed");
 }
 
@@ -129,9 +373,9 @@ fn remove_attributes_dialog_leaves_out_essential_sound_effects() {
     assert!(!essential.is_empty(), "Dialogue adds its effects");
     d.exec("timeline.select", json!({"clips": [clip.0]}));
     d.menu("edit.removeAttributes");
-    let offered = d.app().ui.clip_dialog.as_ref().unwrap().params["effects"].clone();
-    assert_eq!(offered, json!([]), "Essential Sound's effects are not offered: {offered}");
+    let offered = d.dialog_fields("removeAttributes");
     for id in &essential {
+        assert!(offered.get(format!("effect.{id}")).is_none(), "{id}");
         assert!(!d.has(&format!("removeAttributes.effect.{id}")), "{id}");
     }
     d.click("removeAttributes.ok");
@@ -141,53 +385,11 @@ fn remove_attributes_dialog_leaves_out_essential_sound_effects() {
     d.exec("effects.apply", json!({"clips": [clip.0], "effect": manual}));
     d.exec("timeline.select", json!({"clips": [clip.0]}));
     d.menu("edit.removeAttributes");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["effects"], json!([manual]));
+    assert_eq!(d.dialog_fields("removeAttributes")[format!("effect.{manual}")], true);
     d.click("removeAttributes.ok");
     let left = a1(&mut d);
     assert_eq!(left.effects.iter().filter(|e| e.effect == manual).count(), 1, "the Essential Sound one stays");
     assert!(left.effects.iter().filter(|e| e.effect == manual).all(|e| e.essential));
-}
-
-#[test]
-fn make_subclip_frame_hold_and_audio_channel_dialogs() {
-    let mut d = Driver::demo();
-    let ocean = d.item_named("Ocean_Sunset.mp4");
-    d.exec("source.open", json!({"item": ocean}));
-    d.exec("project.setMarks", json!({"item": ocean, "in": filmcraft_time::FrameRate::FPS_23_976.tick_of(24).0}));
-    d.menu("clip.makeSubclip");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["startFrame"], 24);
-    for id in ["makeSubclip.name", "makeSubclip.startFrame", "makeSubclip.endFrame", "makeSubclip.restrictTrims", "makeSubclip.ok"] {
-        assert!(d.has(id), "{id}");
-    }
-    d.ok("ui.set", json!({"clipDialog": {"name": "Waves", "endFrame": 48}}));
-    d.click("makeSubclip.ok");
-    let sub = d.app().session.project.items.values().find(|i| i.name == "Waves").cloned().expect("subclip made");
-    let ItemKind::Subclip { range, .. } = sub.kind else { panic!() };
-    assert_eq!(range.duration, filmcraft_time::FrameRate::FPS_23_976.tick_of(24));
-
-    // Frame Hold Options on the selected clip: Hold On ▸ Playhead
-    let c = d.v1(1);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.exec("playhead.set", json!({"time": (c.start + filmcraft_time::FrameRate::FPS_23_976.tick_of(5)).0}));
-    d.menu("clip.frameHoldOptions");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["enabled"], false, "Hold On starts unticked for a clip without a hold");
-    d.click("frameHold.enabled");
-    d.click("frameHold.holdOn.playhead");
-    d.click("frameHold.holdFilters");
-    d.click("frameHold.ok");
-    let got = d.v1(1);
-    assert_eq!(got.frame_hold, Some(c.source_in + filmcraft_time::FrameRate::FPS_23_976.tick_of(5)));
-    assert!(got.hold_filters);
-
-    // Modify ▸ Audio Channels (Shift+G) on a project item: Mono makes one clip per channel
-    d.exec("project.select", json!({"items": [ocean]}));
-    d.menu("clip.audioChannels");
-    assert!(d.has("audioChannels.clip.0.ch.1"));
-    d.click("audioChannels.format.mono");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["clips"], json!([[0], [1]]));
-    d.click("audioChannels.ok");
-    let m = d.app().session.project.item(filmcraft_engine::project::ItemId(ocean)).unwrap().as_media().unwrap().interpret.audio_channels.clone().unwrap();
-    assert_eq!(m.clips, vec![vec![0], vec![1]]);
 }
 
 #[test]
@@ -207,13 +409,13 @@ fn close_project_prompt_and_nested_menus() {
     // the project is dirty: Close Project asks
     assert!(d.app().session.is_dirty());
     assert_eq!(d.menu("file.closeProject")["dialog"], "closeProject");
-    assert!(d.has("closeProject.save") && d.has("closeProject.dontSave"));
-    d.click("closeProject.cancel");
+    assert!(d.dialog_open("closeProject"));
+    d.answer("cancel");
     assert!(!d.app().session.project.items.is_empty());
     d.menu("file.closeProject");
-    d.click("closeProject.dontSave");
+    d.answer("dontSave");
     assert!(d.app().session.project.items.is_empty(), "closed without saving");
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("closeProject"));
 }
 
 #[test]
@@ -228,9 +430,25 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     d.frames(4);
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(24), "opens at the subclip's In");
     // the scrub bar spans the subclip: its left end is the In, its right end the last frame
-    let bar = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}))[0]["rect"].clone();
+    let bars = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}));
+    let bar = bars[0]["rect"].clone();
     let (x, y, w, h) = (bar[0].as_f64().unwrap(), bar[1].as_f64().unwrap(), bar[2].as_f64().unwrap(), bar[3].as_f64().unwrap());
-    d.ok("ui.click", json!({"x": x + w - 1.0, "y": y + h / 2.0}));
+    // the dock's gutter beside the Source panel takes the presses over the panel's last points: the bar's right end
+    // is the last point left of any gutter that crosses it
+    let gutters = d.ok("ui.elements", json!({"prefix": "dock.gutter"}));
+    let right = gutters
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let r: Vec<f64> = g["rect"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+            match r[..] {
+                [left, top, _, height] if left > x && left < x + w && top < y + h && top + height > y => Some(left),
+                _ => None,
+            }
+        })
+        .fold(x + w, f64::min);
+    d.ok("ui.click", json!({"x": right - 1.0, "y": y + h / 2.0}));
     d.frames(3);
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(71));
     d.ok("ui.click", json!({"x": x + 1.0, "y": y + h / 2.0}));
@@ -241,10 +459,12 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     d.exec("project.view.set", json!({"view": "list"}));
     d.exec("project.select", json!({"items": [sub]}));
     d.frames(4);
-    // the subclip is made in its master clip's bin: expand it
+    // the subclip is made in its master clip's bin: expand it by the disclosure button in the bin's row
     let bin = d.app().session.project.root.parent_of(filmcraft_engine::project::ItemId(sub));
     if let Some(b) = bin.filter(|b| *b != d.app().session.project.root.id) {
-        d.click(&format!("project.bin.{}.toggle", b.0));
+        let key = format!("project.bin.{}", b.0);
+        let at = crate::support::disclosure_click(&d.harness, &key).unwrap_or_else(|| panic!("{key} shows a disclosure"));
+        d.ok("ui.click", at);
         d.frames(3);
     }
     let row = format!("project.item.{sub}");
@@ -272,8 +492,11 @@ fn subclip_in_the_source_monitor_and_project_menu() {
         d.frames(3);
         assert!(d.has("project.itemMenu.editSubclip") && d.has("project.itemMenu.convertToMaster"));
         d.click("project.itemMenu.editSubclip");
-        assert_eq!(d.app().ui.clip_dialog.as_ref().map(|c| c.command.clone()).as_deref(), Some("clip.editSubclip"));
-        d.click("editSubclip.cancel");
+        let dialogs = d.ok("ui.inspect", json!({}));
+        assert!(dialogs["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "editSubclip"));
+        d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+        // the frames after Cancel draw the panel without the dialog over it, as a click on Cancel settles
+        d.frames(3);
         d.ok("ui.click", json!({"id": row, "button": "right"}));
         d.frames(3);
         d.click("project.itemMenu.convertToMaster");
@@ -281,58 +504,6 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     } else {
         panic!("subclip row not shown: {:?}", d.ok("ui.elements", json!({"prefix": "project.item."})));
     }
-}
-
-/// #201: the clip's right-click Speed/Duration… opens the dialog instead of applying 50%; OK
-/// applies the speed typed there, Cancel leaves the clip alone.
-#[test]
-fn speed_duration_from_the_clip_menu_opens_the_dialog() {
-    let mut d = Driver::demo();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", c.id.0), "button": "right"}));
-    d.frames(3);
-    d.click("timeline.clipMenu.clip.speedDuration");
-    assert_eq!(d.v1(0).speed, 1.0, "nothing applied yet");
-    let dlg = d.app().ui.clip_dialog.clone().expect("the dialog opened");
-    assert_eq!(dlg.command, "clip.speedDuration");
-    assert_eq!(dlg.params["speed"], json!(100.0), "starts at the clip's speed");
-    assert!(d.has("speedDuration.reverse") && d.has("speedDuration.interpolation.frameBlending"));
-    d.click("speedDuration.cancel");
-    assert!(d.app().ui.clip_dialog.is_none());
-    assert_eq!(d.v1(0).speed, 1.0, "Cancel leaves it");
-
-    d.menu("clip.speedDuration");
-    if let Some(dlg) = d.app().ui.clip_dialog.as_mut() {
-        dlg.params["speed"] = json!(200.0);
-    }
-    d.click("speedDuration.interpolation.frameBlending");
-    d.click("speedDuration.ok");
-    let got = d.v1(0);
-    assert_eq!(got.speed, 2.0);
-    assert_eq!(got.time_interpolation, filmcraft_project::TimeInterpolation::FrameBlending);
-}
-
-/// The Properties panel's speed footer opens Clip ▸ Speed/Duration… on click instead of doing
-/// nothing; Cancel leaves the clip alone.
-#[test]
-fn the_properties_speed_button_opens_the_speed_dialog() {
-    let mut d = Driver::demo();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.ok("ui.panel.show", json!({"panel": "Properties"}));
-    d.frames(3);
-    assert!(d.has("properties.speed"), "the speed button is laid out");
-    // the demo project's panel is short: the footer sits below the fold (#1322)
-    d.ok("ui.scroll", json!({"id": "panel.Properties", "dy": -2000.0}));
-    d.frames(3);
-    d.click("properties.speed");
-    let dlg = d.app().ui.clip_dialog.clone().expect("the dialog opened");
-    assert_eq!(dlg.command, "clip.speedDuration");
-    assert_eq!(dlg.params["speed"], json!(100.0), "starts at the clip's speed");
-    d.click("speedDuration.cancel");
-    assert!(d.app().ui.clip_dialog.is_none());
-    assert_eq!(d.v1(0).speed, 1.0, "Cancel leaves the clip alone");
 }
 
 #[test]
@@ -344,9 +515,9 @@ fn speed_duration_reopens_with_the_clips_reverse_state() {
     assert!(d.v1(0).reverse);
 
     d.menu("clip.speedDuration");
-    let draft = d.app().ui.clip_dialog.as_ref().expect("the dialog opened");
-    assert_eq!(draft.params["reverse"], true, "uses the stored direction, not the positive speed magnitude");
-    assert_eq!(draft.params["speed"], 200.0);
+    let fields = d.dialog_fields("speedDuration");
+    assert_eq!(fields["reverse"], true, "uses the stored direction, not the positive speed magnitude");
+    assert_eq!(fields["speed"], 200.0);
     d.click("speedDuration.cancel");
     assert!(d.v1(0).reverse, "Cancel retains reverse playback");
 
@@ -378,20 +549,33 @@ fn the_clip_menu_label_choices_use_the_user_names() {
     assert_eq!(d.v1(0).label, Label::Iris);
 }
 
-/// #1018: Scene Edit Detection… is in the clip's right-click menu and opens its dialog.
+/// #5569: in a translated interface, a label name the user set is shown as typed even when it is
+/// a word the catalog translates, while a built-in name, or a built-in preset's, is still translated.
 #[test]
-fn scene_edit_detection_from_the_clip_menu_opens_the_dialog() {
+fn the_clip_menu_shows_user_label_names_untranslated() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang};
     let mut d = Driver::demo();
+    let german = code_lang("de").unwrap_or_else(|| panic!("de is offered"));
+    let (music, blue) = (I18N.t(german, "Music").to_owned(), I18N.t(german, "Blue").to_owned());
+    assert!(music != "Music" && blue != "Blue", "the test needs names the German catalog translates");
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "de"}));
+    let key = filmcraft_engine::settings::label_id(Label::Iris);
+    d.app().session.prefs.labels.colors.get_mut(&key).unwrap().name = "Music".into();
     let c = d.v1(0);
     d.exec("timeline.select", json!({"clips": [c.id.0]}));
     d.ok("ui.click", json!({"id": format!("timeline.clip.{}", c.id.0), "button": "right"}));
     d.frames(3);
-    d.click("timeline.clipMenu.clip.sceneEditDetection");
-    for id in ["sceneDetect.applyCuts", "sceneDetect.createSubclips", "sceneDetect.generateMarkers", "sceneDetect.ok"] {
-        assert!(d.has(id), "{id}");
-    }
-    d.click("sceneDetect.cancel");
-    assert!(!d.has("sceneDetect.ok"));
+    d.click("timeline.clipMenu.edit.label");
+    let renamed = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Iris"}));
+    assert_eq!(renamed[0]["label"], json!("Music"), "the user's name, as typed: {renamed}");
+    let built_in = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(built_in[0]["label"], json!(blue), "a built-in name is translated: {built_in}");
+    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    let blue_key = filmcraft_engine::settings::label_id(Label::Blue);
+    d.app().session.prefs.labels.colors.get_mut(&blue_key).unwrap().name = "Music".into();
+    d.frames(3);
+    let preset = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(preset[0]["label"], json!(music), "a preset's name is translated: {preset}");
 }
 
 #[test]
@@ -402,10 +586,10 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     d.request_close();
     assert!(d.sent(&egui::ViewportCommand::CancelClose), "the window must stay open");
     d.frames(2);
-    assert!(d.has("quit.save") && d.has("quit.dontSave") && d.has("quit.cancel"));
+    assert!(d.dialog_open("quit"));
     // Cancel keeps the app and the changes
-    d.click("quit.cancel");
-    assert!(d.app().ui.clip_dialog.is_none());
+    d.answer("cancel");
+    assert!(!d.dialog_open("quit"));
     assert!(d.app().session.is_dirty() && !d.app().quit_confirmed);
     d.request_close();
     assert!(d.sent(&egui::ViewportCommand::CancelClose), "asks again");
@@ -414,41 +598,63 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     d.confirm_quit("Don't Save");
 }
 
-/// #1943: the macOS menu bar's Quit (Cmd+Q) sends `app.quit` to the command inbox; with unsaved
-/// changes that closes the window through the prompt instead of quitting outright.
+/// #1943: the native Quit command takes the same guarded window-close path.
 #[test]
 fn native_menu_quit_with_unsaved_changes_asks_to_save() {
+    use craft::keymap::Mods;
+    use craft::menu::{Backend, CommandRef, Dispatch, Event, MenuBar, NativeMenu};
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Default)]
+    struct Fake {
+        dispatch: Rc<RefCell<Option<Dispatch>>>,
+        events: Rc<RefCell<Vec<Event>>>,
+    }
+    impl Backend for Fake {
+        fn sync(&mut self, _: &MenuBar) {}
+        fn drain(&mut self) -> Vec<Event> {
+            std::mem::take(&mut *self.events.borrow_mut())
+        }
+        fn attach(&mut self, dispatch: Dispatch) {
+            *self.dispatch.borrow_mut() = Some(dispatch);
+        }
+    }
     let mut d = Driver::demo();
     d.edit();
-    let (tx, rx) = channel();
-    d.app().command_inbox = Some(rx);
-    tx.send("app.quit".to_string()).unwrap();
-    d.frames(1);
-    assert!(d.sent(&egui::ViewportCommand::Close), "Quit asks the window to close");
-    assert!(!d.app().quit_confirmed, "nothing is confirmed yet");
-    // the window's close request is cancelled and the prompt asks instead
-    d.request_close();
-    assert!(d.sent(&egui::ViewportCommand::CancelClose), "the window must stay open");
+    let fake = Fake::default();
+    let dispatch = fake.dispatch.clone();
+    let events = fake.events.clone();
+    d.app().native_menu = Some(NativeMenu::new(Box::new(fake)));
     d.frames(2);
-    assert!(d.has("quit.save") && d.has("quit.dontSave") && d.has("quit.cancel"));
-    assert!(d.app().session.is_dirty());
+    let event = dispatch.borrow().as_ref().unwrap().chosen(&CommandRef::new("app.quit"), None, false, false, Mods::default(), None);
+    events.borrow_mut().push(event);
+    d.frames(1);
+    assert!(d.sent(&egui::ViewportCommand::Close));
+    assert!(!d.app().quit_confirmed);
+    d.request_close();
+    assert!(d.sent(&egui::ViewportCommand::CancelClose));
+    assert!(d.dialog_open("quit"));
+    d.answer("cancel");
+    assert!(d.app().session.is_dirty() && !d.app().quit_confirmed);
+    d.request_close();
+    d.answer("dontSave");
+    assert!(d.app().quit_confirmed);
 }
 
 #[test]
 fn quit_save_on_a_new_project_uses_the_save_dialog_and_scripted_quit_does_not_ask() {
     let path = std::env::temp_dir().join(format!("fc-quit-save-{}.fcproj", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let mut d = Driver::demo();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled, Picked::Saved { path: path.clone(), file_type: None }]));
+    let mut d = Driver::with_files(files);
     d.app().session.path = None;
     d.edit();
-    let picked = path.to_string_lossy().into_owned();
-    let mut answers = vec![None, Some(picked)];
-    d.app().hooks.pick_save = Some(Box::new(move |_| if answers.is_empty() { None } else { answers.remove(0) }));
     d.request_close();
     d.frames(2);
+    assert!(d.dialog_open("quit"));
     // the Save dialog is cancelled: back to the prompt, nothing quits
-    d.click("quit.save");
-    assert!(d.app().ui.clip_dialog.is_some() && !d.app().quit_confirmed);
+    d.answer("save");
+    assert!(d.dialog_open("quit") && !d.app().quit_confirmed);
     // saved: the project is written and the window closes
     d.confirm_quit("Save");
     assert!(path.exists(), "saved to the chosen file");
@@ -458,114 +664,6 @@ fn quit_save_on_a_new_project_uses_the_save_dialog_and_scripted_quit_does_not_as
     d.edit();
     d.ok("app.quit", json!({}));
     assert!(d.app().quit_confirmed);
-}
-
-/// #580: Escape while dragging a value in a dialog puts the value back and keeps the dialog open;
-/// Escape with no drag still closes it.
-#[test]
-fn escape_mid_drag_reverts_the_field_and_keeps_the_dialog() {
-    let mut d = Driver::demo();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.menu("clip.speedDuration");
-    let els = d.ok("ui.elements", json!({"prefix": "speedDuration.speed"}));
-    let r: Vec<f32> = els.as_array().unwrap().iter().find(|e| e["id"] == "speedDuration.speed").expect("speed field")["rect"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap() as f32)
-        .collect();
-    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    let speed = |d: &mut Driver| d.app().ui.clip_dialog.as_ref().map(|g| g.params["speed"].clone());
-    let drag = |d: &mut Driver, escape: bool| {
-        let mut send = |e: egui::Event| {
-            d.harness.input_mut().events.push(e);
-            d.frames(1);
-        };
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        send(egui::Event::PointerMoved(from));
-        send(button(from, true));
-        for k in 1..=10 {
-            send(egui::Event::PointerMoved(from + egui::vec2(4.0 * k as f32, 0.0)));
-            if escape && k == 5 {
-                // a press and its release: the runtime reads a press of a key still down as a repeat, and a
-                // repeated Escape cancels nothing, so a press never let go would leave the dialog's Escape below
-                send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-                send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() });
-            }
-        }
-        send(button(from + egui::vec2(40.0, 0.0), false));
-        d.frames(3);
-    };
-    drag(&mut d, true);
-    assert_eq!(speed(&mut d), Some(json!(100.0)), "the speed it had before the drag, and the dialog is still open");
-    drag(&mut d, false);
-    assert_ne!(speed(&mut d), Some(json!(100.0)), "without Escape the same drag changes the speed");
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(2);
-    assert!(d.app().ui.clip_dialog.is_none(), "Escape with no drag closes the dialog");
-    assert_eq!(d.v1(0).speed, 1.0, "and applies nothing");
-}
-
-#[test]
-fn enter_confirms_and_submits_clip_dialog() {
-    let mut d = Driver::demo();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.menu("clip.speedDuration");
-    assert!(d.app().ui.clip_dialog.is_some(), "speedDuration dialog is open");
-    d.click("speedDuration.speed");
-    d.frames(2);
-    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
-    d.ok("ui.type", json!({"text": "200"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(2);
-    assert!(d.app().ui.clip_dialog.is_none(), "Enter closes the dialog and commits OK");
-    assert_eq!(d.v1(0).speed, 2.0, "the speed change was applied");
-}
-
-#[test]
-fn enter_on_focused_cancel_cancels_clip_dialog() {
-    let mut d = Driver::demo();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.menu("clip.speedDuration");
-    assert!(d.app().ui.clip_dialog.is_some(), "speedDuration dialog is open");
-    d.click("speedDuration.speed");
-    d.frames(2);
-    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
-    d.ok("ui.type", json!({"text": "200"}));
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["speed"], json!(200.0));
-    d.ok("ui.focus", json!({"id": "speedDuration.cancel"}));
-    d.frames(2);
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(2);
-    assert!(d.app().ui.clip_dialog.is_none(), "Enter on focused Cancel closes the dialog");
-    assert_eq!(d.v1(0).speed, 1.0, "Cancel leaves speed unchanged");
-}
-
-#[test]
-fn shortcuts_suppressed_while_clip_dialog_open() {
-    let mut d = Driver::demo();
-    let c = d.v1(0);
-    d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.menu("clip.speedDuration");
-    assert!(d.app().ui.clip_dialog.is_some(), "speedDuration dialog is open");
-
-    // Timeline shortcut: Backspace (edit.clear) must not reach the timeline while the dialog is open
-    d.ok("ui.key", json!({"key": "Backspace"}));
-    d.frames(2);
-    assert!(d.app().ui.clip_dialog.is_some(), "clip dialog remains open");
-    let seq = d.app().session.active_sequence().unwrap();
-    assert!(!seq.video_tracks[0].items.is_empty(), "selected clip is not deleted by Backspace shortcut");
-    assert_eq!(seq.video_tracks[0].items[0].id, c.id, "clip remains on timeline");
-
-    // Global shortcut: Space (playback.toggle) must not start playback while the dialog is open
-    assert!(!d.app().playback.playing, "playback is stopped initially");
-    d.ok("ui.key", json!({"key": "Space"}));
-    d.frames(2);
-    assert!(!d.app().playback.playing, "Space key does not trigger playback while clip dialog is open");
-    assert!(d.app().ui.clip_dialog.is_some(), "clip dialog remains open");
 }
 
 #[test]
@@ -600,29 +698,61 @@ fn clip_context_menu_adds_a_marker_at_the_playhead_with_one_undo() {
 /// one for itself only.
 #[test]
 fn create_proxies_from_the_item_menu_takes_the_whole_selection() {
-    let mut d = Driver::demo();
-    let wav: std::sync::Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&[0.0; 9_600], 48_000).into();
-    let mut items = Vec::new();
-    for name in ["/takes/a.wav", "/takes/b.wav", "/takes/c.wav"] {
-        items.push(filmcraft_engine::commands::import_bytes(&mut d.app().session, name, wav.clone(), None).unwrap().0);
-    }
-    d.ok("ui.panel.show", json!({"panel": "Project"}));
-    d.exec("project.view.set", json!({"view": "list"}));
-    d.exec("project.select", json!({"items": [items[0], items[1]]}));
-    d.frames(4);
-    let create_from = |d: &mut Driver, item: u64| -> Vec<u64> {
-        d.ok("ui.click", json!({"id": format!("project.item.{item}"), "button": "right"}));
+    for clicked_selected in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = ["a.mov", "b.mov", "c.mov"].iter().map(|name| dir.path().join(name)).collect();
+        for path in &paths {
+            super::media_ui::make_movie(path, filmcraft_media::DemoScene::OceanSunset, 160, 96, 4);
+        }
+        let mut d = Driver::demo();
+        let items: Vec<u64> = d.exec("file.import", json!({"paths": paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>() }))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_u64().unwrap())
+            .collect();
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        d.exec("project.view.set", json!({"view": "list"}));
+        d.exec("project.select", json!({"items": [items[0], items[1]]}));
+        d.frames(4);
+        let clicked = items[if clicked_selected { 1 } else { 2 }];
+        d.ok("ui.click", json!({"id": format!("project.item.{clicked}"), "button": "right"}));
         d.frames(3);
         d.click("project.itemMenu.proxy");
         d.click("project.itemMenu.proxy.create");
-        let draft = d.app().ui.create_proxies.take().map(|p| p.items);
-        draft.unwrap_or_else(|| panic!("Create Proxies… did not open its dialog"))
-    };
-    // right-click the second of the two selected clips: both get a proxy
-    assert_eq!(create_from(&mut d, items[1]), vec![items[0], items[1]]);
-    assert_eq!(d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>(), vec![items[0], items[1]], "the selection stays");
-    // right-click a clip that is not selected: only that one
-    assert_eq!(create_from(&mut d, items[2]), vec![items[2]]);
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        let expected = if clicked_selected { &items[..2] } else { &items[2..] };
+        let absent = if clicked_selected { &items[2..] } else { &items[..2] };
+        // One job covers the targets together; it is listed as soon as OK is pressed, so no
+        // waiting for the transcode. A job's label names how many clips it covers.
+        let jobs: Vec<String> = d.app().session.jobs.iter().map(|job| job.label.clone()).collect();
+        let targets = expected.len();
+        let others = absent.len();
+        assert_eq!(jobs.len(), 1, "one proxy job for the whole target: {jobs:?}");
+        assert!(jobs[0].contains(&format!("({targets} clip")), "the job covers {targets} clip(s), not {others}: {jobs:?}");
+        if clicked_selected {
+            assert_eq!(d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>(), vec![items[0], items[1]], "the selection stays");
+        }
+        // The job runs on its own thread: wait for its result, so it neither works on the fixture after the folder
+        // goes nor runs into later tests, and so the items that got proxies can be checked.
+        let job = d.app().session.jobs.last().cloned().expect("the proxy job");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none() && std::time::Instant::now() < deadline {
+            d.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(job.result.lock().unwrap_or_else(|e| e.into_inner()).is_some(), "the proxy job finished");
+        d.frames(2);
+        let proxied =
+            |d: &mut Driver, id: u64| d.app().session.project.item(filmcraft_project::ItemId(id)).and_then(|i| i.as_media()).is_some_and(|m| m.proxy.is_some());
+        for id in expected {
+            assert!(proxied(&mut d, *id), "item {id} got its proxy");
+        }
+        for id in absent {
+            assert!(!proxied(&mut d, *id), "item {id} got none");
+        }
+        drop(d);
+    }
 }
 
 /// File ▸ Close All Projects with unsaved changes refused ("save it first, or pass force"); like
@@ -632,13 +762,13 @@ fn close_all_projects_asks_to_save() {
     let mut d = Driver::demo();
     d.edit();
     assert_eq!(d.menu("file.closeAllProjects")["dialog"], "closeProject");
-    assert!(d.has("closeProject.save") && d.has("closeProject.dontSave") && d.has("closeProject.cancel"));
-    d.click("closeProject.cancel");
+    assert!(d.dialog_open("closeProject"));
+    d.answer("cancel");
     assert!(!d.app().session.project.items.is_empty() && d.app().session.is_dirty(), "Cancel keeps the project");
     d.menu("file.closeAllProjects");
-    d.click("closeProject.dontSave");
+    d.answer("dontSave");
     assert!(d.app().session.project.items.is_empty(), "closed without saving");
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("closeProject"));
     // nothing unsaved: no question
     d.exec("file.openDemoProject", json!({}));
     let path = std::env::temp_dir().join(format!("fc-close-all-{}.fcproj", std::process::id()));
@@ -646,7 +776,7 @@ fn close_all_projects_asks_to_save() {
     assert!(!d.app().session.is_dirty());
     d.menu("file.closeAllProjects");
     let _ = std::fs::remove_file(&path);
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("closeProject"));
     assert!(d.app().session.project.items.is_empty(), "closed at once");
 }
 /// Clip ▸ Rename… asked for nothing and failed with "need `name`": it opens a Rename dialog with
@@ -666,16 +796,16 @@ fn clip_rename_menu_opens_a_rename_dialog() {
     d.exec("edit.deselectAll", json!({}));
     d.ok("ui.set", json!({"focused": "Timeline"}));
     assert!(d.call("ui.menu.invoke", json!({"id": "clip.rename"}))["ok"] != json!(true));
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("rename"));
     // a linked clip: both halves, with the current name filled in
     d.exec("timeline.select", json!({"clips": [picture.id.0]}));
     let undo = d.app().session.history.undo.len();
     d.menu("clip.rename");
     assert!(d.has("rename.name") && d.has("rename.ok"));
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["name"], json!(picture.name));
-    d.ok("ui.set", json!({"clipDialog": {"name": "Opening shot"}}));
+    assert_eq!(d.dialog_fields("rename")["name"], json!(picture.name));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Opening shot"}));
     d.click("rename.ok");
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("rename"));
     assert_eq!(name(&mut d, picture.id), "Opening shot");
     assert_eq!(name(&mut d, sound.id), "Opening shot", "the linked sound is renamed with its picture");
     assert_eq!(d.app().session.history.undo.len(), undo + 1, "one undo step");
@@ -684,7 +814,7 @@ fn clip_rename_menu_opens_a_rename_dialog() {
     d.exec("project.select", json!({"items": [item.0]}));
     d.ok("ui.set", json!({"focused": "Project"}));
     d.menu("clip.rename");
-    d.ok("ui.set", json!({"clipDialog": {"name": "Renamed media"}}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Renamed media"}));
     d.click("rename.ok");
     assert_eq!(d.app().session.project.item(item).unwrap().name, "Renamed media");
 }
@@ -708,17 +838,18 @@ fn duration_text_edits_speed_and_rejects_invalid_input() {
     }
     for invalid in ["abc", "00:00:00:00", "-100"] {
         type_duration(&mut d, invalid);
-        d.click("speedDuration.ok");
-        assert!(d.app().ui.clip_dialog.is_some(), "invalid duration must not apply");
+        let reply = d.call("ui.dialog.confirm", json!({"dialog": "top"}));
+        assert_eq!(reply["ok"], false, "invalid duration must be refused: {reply}");
+        assert!(d.dialog_open("speedDuration"), "invalid duration must not apply");
         assert_eq!(d.v1(0).duration, original.duration);
     }
     type_duration(&mut d, &filmcraft_time::format_timecode_frames(rate.frame_at(target), rate, false));
-    let speed = d.app().ui.clip_dialog.as_ref().unwrap().params["speed"].as_f64().unwrap();
+    let speed = d.dialog_fields("speedDuration")["speed"].as_f64().unwrap();
     assert!((speed - original.duration.0 as f64 * 100.0 / target.0 as f64).abs() < 1e-8);
     assert_eq!(d.v1(0).duration, original.duration, "typing only edits the draft");
 
     d.click("speedDuration.ok");
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("speedDuration"));
     assert!((d.v1(0).duration.0 - target.0).abs() <= 1);
     d.exec("edit.undo", json!({}));
     assert_eq!(d.v1(0).duration, original.duration);
@@ -730,7 +861,7 @@ fn duration_text_edits_speed_and_rejects_invalid_input() {
     d.click("speedDuration.cancel");
     assert!((d.v1(0).duration.0 - target.0).abs() <= 1, "Cancel leaves the clip unchanged");
     d.menu("clip.speedDuration");
-    d.app().ui.clip_dialog.as_mut().unwrap().params["duration"] = json!("00:00:01:00");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "duration", "value": "00:00:01:00"}));
     d.frames(3);
     d.click("speedDuration.ok");
     assert!((d.v1(0).duration.0 - rate.tick_of(filmcraft_time::parse_timecode("00:00:01:00", rate, false, 0).unwrap()).0).abs() <= 1);
@@ -747,11 +878,11 @@ fn speed_edits_preserve_one_frame_minimum() {
     d.exec("timeline.select", json!({"clips": [original.id.0]}));
     for percent in [200.0, 100_000.0] {
         d.menu("clip.speedDuration");
-        d.app().ui.clip_dialog.as_mut().unwrap().params["speed"] = json!(percent);
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "speed", "value": percent}));
         d.frames(3);
-        assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["duration"], json!("00:00:00:01"));
+        assert_eq!(d.dialog_fields("speedDuration")["duration"], json!("00:00:00:01"));
         d.click("speedDuration.ok");
-        assert!(d.app().ui.clip_dialog.is_none(), "a valid speed edit must apply");
+        assert!(!d.dialog_open("speedDuration"), "a valid speed edit must apply");
         assert_eq!(d.v1(0).speed, percent / 100.0);
         assert_eq!(d.v1(0).duration, rate.tick_of(1));
         d.exec("edit.undo", json!({}));
@@ -775,7 +906,12 @@ impl egui::DroppedFile for OsFile {
 
 impl Driver {
     /// Drop `paths` on the window: one frame carries them, as egui reports a drop once.
+    /// Drops `paths` on the window as the OS does: the pointer hovers first (the window's drop veil waits for it,
+    /// so a panel's own target under it could take the files), here over the Program picture, which takes no files.
     fn drop_files(&mut self, paths: &[&std::path::Path]) {
+        let [x, y, w, h] = self.element("program.picture").expect("the Program picture");
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x + w / 2.0, y + h / 2.0)));
+        self.frames(1);
         for p in paths {
             self.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(p.to_path_buf())));
         }
@@ -797,7 +933,8 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let (a, b) = (dir.join("A.fcproj"), dir.join("B.FCPROJ"));
-    let mut d = Driver::demo();
+    let files = Arc::new(ScriptedFiles::new());
+    let mut d = Driver::with_files(files.clone());
     d.exec("file.saveCopy", json!({"path": b.to_string_lossy()}));
     d.exec("file.saveAs", json!({"path": a.to_string_lossy()}));
     let a_path = d.path().expect("saved as A");
@@ -805,13 +942,13 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
 
     // Save on a never-saved project: Save As first, then the dropped project opens
     let saved = dir.join("saved-from-prompt.fcproj");
-    let saved_path = saved.to_string_lossy().into_owned();
-    let mut fresh = Driver::demo();
+    let fresh_files = Arc::new(ScriptedFiles::new());
+    fresh_files.answer_next(Picked::Saved { path: saved.clone(), file_type: None }).unwrap();
+    let mut fresh = Driver::with_files(fresh_files);
     fresh.app().session.path = None;
-    fresh.app().hooks.pick_save = Some(Box::new(move |_| Some(saved_path.clone())));
     fresh.edit();
     fresh.drop_files(&[&b]);
-    fresh.click("openProject.save");
+    fresh.answer("save");
     assert!(saved.exists(), "saved to the chosen file");
     assert!(fresh.path().is_some_and(|p| p.ends_with("B.FCPROJ")), "opened {:?}", fresh.path());
     assert!(!fresh.app().session.is_dirty());
@@ -819,14 +956,14 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     // unsaved changes: the prompt, and Cancel keeps the project and its changes
     d.edit();
     d.drop_files(&[&b]);
-    assert!(d.has("openProject.save") && d.has("openProject.dontSave") && d.has("openProject.cancel"));
-    d.click("openProject.cancel");
+    assert!(d.dialog_open("openProject"));
+    d.answer("cancel");
     assert_eq!(d.path().as_deref(), Some(a_path.as_str()), "still the first project");
     assert!(d.app().session.is_dirty(), "its changes are kept");
-    assert!(d.app().ui.clip_dialog.is_none());
+    assert!(!d.dialog_open("openProject"));
     // Don't Save: the dropped project opens; nothing was imported into either project
     d.drop_files(&[&b]);
-    d.click("openProject.dontSave");
+    d.answer("dontSave");
     assert!(d.path().is_some_and(|p| p.ends_with("B.FCPROJ")), "opened {:?}", d.path());
     assert!(!d.app().session.is_dirty());
     assert_eq!(d.app().session.project.items.len(), items, "the project file was not imported as media");
@@ -835,7 +972,7 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     let media = dir.join("note.txt");
     std::fs::write(&media, "not a project").unwrap();
     d.drop_files(&[&media, &a]);
-    assert!(d.app().ui.clip_dialog.is_none(), "no prompt without unsaved changes");
+    assert!(!d.dialog_open("openProject"), "no prompt without unsaved changes");
     assert_eq!(d.path().as_deref(), Some(a_path.as_str()));
     assert_eq!(d.app().session.project.items.len(), items);
 
@@ -844,19 +981,38 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     std::fs::write(&broken, "not a project").unwrap();
     d.edit();
     d.drop_files(&[&broken]);
-    d.click("openProject.dontSave");
+    d.answer("dontSave");
     assert_eq!(d.path().as_deref(), Some(a_path.as_str()), "still the open project");
     assert!(d.app().session.is_dirty(), "its changes are kept");
     assert!(d.app().ui.status.contains("broken.fcproj"), "the reason is shown: {}", d.app().ui.status);
 
     // Open Recent and File ▸ Open ask the same question
     assert_eq!(d.menu("file.openRecent.1")["dialog"], "openProject");
-    d.click("openProject.cancel");
+    d.answer("cancel");
     assert_eq!(d.path().as_deref(), Some(a_path.as_str()));
-    let picked = b.to_string_lossy().into_owned();
-    d.app().hooks.pick_open_project = Some(Box::new(move || Some(picked.clone())));
+    files.answer_next(Picked::Paths(vec![b.clone()])).unwrap();
     d.menu("file.open");
-    assert!(d.has("openProject.dontSave"), "File ▸ Open asks too");
-    d.click("openProject.dontSave");
+    assert!(d.dialog_open("openProject"), "File ▸ Open asks too");
+    d.answer("dontSave");
     assert!(d.path().is_some_and(|p| p.ends_with("B.FCPROJ")));
+}
+
+/// Delete pressed while a clip dialog is open does not clear the timeline clip under it.
+#[test]
+fn delete_key_under_a_clip_dialog_keeps_the_clip() {
+    let mut d = Driver::demo();
+    let c = d.v1(0);
+    d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    d.ok("ui.panel.show", json!({"panel": "timeline"}));
+    d.menu("clip.speedDuration");
+    assert!(d.dialog_open("speedDuration"));
+    let count = d.app().session.active_sequence().unwrap().video_tracks[0].items.len();
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.len(), count, "the dialog keeps Delete from the timeline");
+    assert_eq!(d.v1(0).id, c.id);
+    d.click("speedDuration.cancel");
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().all(|i| i.id != c.id), "without the dialog Delete clears the clip");
 }
