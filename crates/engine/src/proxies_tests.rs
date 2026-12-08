@@ -177,6 +177,12 @@ fn proxies_pair_with_clips_by_name() {
     assert_eq!(named, [(1, "Scene A.mov"), (2, "scene b_proxy.MOV"), (3, "CAFÉ_Proxy 2.mov")]);
     let pairs = match_by_name(&clips(&["Scene.mov", "Scene_Proxy.mov"]), &files(&["Scene_Proxy.mov", "Scene.mov"])).unwrap();
     assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/Scene.mov" } else { "/Scene_Proxy.mov" })), "{pairs:?}");
+    // Create Proxies for those two clips writes Scene_Proxy and Scene_Proxy_Proxy: picked in either
+    // order, each clip takes the proxy made from it, though Scene_Proxy is also the second clip's name
+    for picked in [["Scene_Proxy.mov", "Scene_Proxy_Proxy.mov"], ["Scene_Proxy_Proxy.mov", "Scene_Proxy.mov"]] {
+        let pairs = match_by_name(&clips(&["Scene.mov", "Scene_Proxy.mov"]), &files(&picked)).unwrap();
+        assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/Scene_Proxy.mov" } else { "/Scene_Proxy_Proxy.mov" })), "{pairs:?}");
+    }
     // refused: two files for one clip (of the same count), no match, different counts, two clips of one name
     for (c, f) in [
         (clips(&["A.mov", "B.mov"]), files(&["A_Proxy.mov", "A_Proxy 2.mov"])),
@@ -184,6 +190,8 @@ fn proxies_pair_with_clips_by_name() {
         (clips(&["A.mov"]), files(&["A.mov", "A_Proxy.mov"])),
         (clips(&["A.mov", "a.mp4"]), files(&["A.mov", "a_Proxy.mov"])),
         (clips(&["A.mov"]), files(&["A_Proxyish.mov"])),
+        // two clips, each named for by both files: no way round is better
+        (clips(&["A.mov", "A_Proxy.mov"]), files(&["A_Proxy.mov", "a_proxy.mp4"])),
     ] {
         assert!(match_by_name(&c, &f).is_err(), "{c:?} {f:?}");
     }
