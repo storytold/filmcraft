@@ -159,8 +159,9 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
     {
         app.ui.status = error;
     }
+    let favorite_ids = app.follow.client().accepted().favorites.clone();
     let themes = app.follow.themes();
-    let favorites: Vec<_> = themes.iter().filter(|def| app.follow.client().accepted().favorites.contains(&def.id)).collect();
+    let favorites: Vec<_> = themes.iter().filter(|def| favorite_ids.contains(&def.id)).collect();
     if !favorites.is_empty() {
         ui.separator();
     }
@@ -168,7 +169,7 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
     let (mode, shown) = (selection.mode, [selection.theme.light.clone(), selection.theme.dark.clone()]);
     let mut picked = None;
     for def in favorites {
-        if MenuItem::new(def.name.as_str()).check(shown.contains(&def.id)).show(ui).ran {
+        if MenuItem::new(def.name.clone()).check(shown.contains(&def.id)).show(ui).ran {
             picked = Some(SelectionChange::pick_theme(def).showing(mode));
         }
     }

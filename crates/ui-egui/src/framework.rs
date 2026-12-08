@@ -47,7 +47,7 @@ fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
     if Host::try_of_ctx(ctx).is_none() {
         // The 128 px app icon: the update dialogs show it beside the name, as production did.
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png"))
+            .app_icon(craft::host::AppIconSource::new(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")))
             .files(files)
             .install(ctx);
     }

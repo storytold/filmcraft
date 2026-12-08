@@ -970,7 +970,11 @@ fn legacy_appearance_keys_load_once_and_leave_the_file() {
         std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": theme}}).to_string()).unwrap();
         let legacy = Preferences::load(&path).appearance.legacy;
         let text = |field: &Option<Value>| settings::LegacyAppearance::text(field).map(str::to_owned);
-        assert_eq!((text(&legacy.appearance_mode), text(&legacy.dark_theme), text(&legacy.light_theme)), (Some(mode.into()), Some(dark.into()), Some(light.into())), "{theme}");
+        assert_eq!(
+            (text(&legacy.appearance_mode), text(&legacy.dark_theme), text(&legacy.light_theme)),
+            (Some(mode.into()), Some(dark.into()), Some(light.into())),
+            "{theme}"
+        );
     }
     std::fs::write(
         &path,
@@ -990,7 +994,10 @@ fn legacy_appearance_keys_load_once_and_leave_the_file() {
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], settings::PREFS_VERSION);
     assert_eq!(saved["appearance"], json!({"highlightColor": "#112233", "uiScale": "auto", "lastSuite": null}));
-    assert!(Session { prefs, ..Session::default() }.execute("prefs.set", json!({"key": "appearance.appearanceMode", "value": "light"})).is_err(), "a retired key is unknown");
+    assert!(
+        Session { prefs, ..Session::default() }.execute("prefs.set", json!({"key": "appearance.appearanceMode", "value": "light"})).is_err(),
+        "a retired key is unknown"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

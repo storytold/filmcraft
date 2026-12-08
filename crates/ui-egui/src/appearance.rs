@@ -25,9 +25,9 @@ use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationContr
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::runtime::env::{RootEnv, SignSpacing};
-use craft::ui::shell::SuiteFollow;
 use craft::ui::runtime::focus::DialogFocus;
 use craft::ui::sections::{DialogButtonLook, DialogFooterLook, SectionHeaderLook};
+use craft::ui::shell::SuiteFollow;
 use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
