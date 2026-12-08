@@ -231,13 +231,16 @@ pub(crate) fn list_devices(devs: impl Iterator<Item = cpal::Device>) -> Vec<List
 }
 
 /// Where in `entries` (label, name, backend id) the saved choice `saved` is: the label Settings
-/// stores, else a backend id (what CPAL 0.16 stored on ALSA: `default`, `pulse`, ...), else a name.
+/// stores, else a backend id (what CPAL 0.16 stored on ALSA: `default`, `pulse`, ...), else a name,
+/// else a card name (the part of a "Card, Device" name before the comma).
 fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<usize> {
     entries
         .iter()
         .position(|(label, ..)| *label == saved)
         .or_else(|| entries.iter().position(|(.., driver)| *driver == Some(saved)))
         .or_else(|| entries.iter().position(|(_, name, _)| *name == saved))
+        // CPAL 0.16 stored a card by its card name alone; CPAL 0.18 names its devices "Card, Device".
+        .or_else(|| entries.iter().position(|(_, name, _)| name.split_once(", ").is_some_and(|(card, _)| card == saved)))
 }
 
 /// The listed device a saved Settings choice stands for.
@@ -277,6 +280,9 @@ fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, Strin
         && let Some(l) = pick_device(list_devices(devs), name)
     {
         return Some(DeviceChoice { device: l.device, fallback: None });
+    }
+    if !name.is_empty() {
+        log::warn!("the saved audio output device '{name}' was not found; using the default device");
     }
     if let Some(d) = h.default_output_device()
         && d.default_output_config().is_ok()
@@ -765,6 +771,8 @@ mod tests {
         assert_eq!(position_of(&entries, "pipewire"), Some(0), "a CPAL 0.16 PCM id");
         assert_eq!(position_of(&entries, "hw:1"), Some(2));
         assert_eq!(position_of(&entries, "Card"), Some(1), "a bare name takes the first");
+        let cards = [("HDA Intel PCH, ALC3232 Analog", "HDA Intel PCH, ALC3232 Analog", Some("hw:CARD=PCH,DEV=0"))];
+        assert_eq!(position_of(&cards, "HDA Intel PCH"), Some(0), "a CPAL 0.16 card name");
         assert_eq!(position_of(&entries, "missing"), None);
     }
 

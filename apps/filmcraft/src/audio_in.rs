@@ -60,6 +60,9 @@ fn device(h: &cpal::Host, name: &str) -> Option<cpal::Device> {
     {
         return Some(l.device);
     }
+    if !name.is_empty() {
+        log::warn!("the saved audio input device '{name}' was not found; using the default device");
+    }
     h.default_input_device()
 }
 
