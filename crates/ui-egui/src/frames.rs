@@ -453,13 +453,15 @@ const PLAYING_MONITORS: usize = 3;
 /// stopped (paused, or closed), and the frames kept for it go back under the budget.
 const PLAYING_STALE: Duration = Duration::from_secs(1);
 
-/// A playing monitor's frames that the cache keeps ([`PLAYING_KEPT`]): those of `at` (the frame due
-/// now) at most `ahead` frames past it in the play direction `dir`.
+/// A playing monitor's frames that the cache keeps (`keep` of them: [`PLAYING_KEPT`], or
+/// [`PREROLL_FRAMES`] while playback waits for them to start): those of `at` (the frame due now) at
+/// most `ahead` frames past it in the play direction `dir`.
 #[derive(Clone, Copy, Debug)]
 struct Playing {
     at: FrameKey,
     dir: i64,
     ahead: i64,
+    keep: usize,
     when: Instant,
 }
 
@@ -469,7 +471,7 @@ impl Playing {
     }
 
     /// The frames of `keys` this monitor keeps: the newest at or behind the playhead and the
-    /// nearest [`PLAYING_KEPT`] − 1 ahead of it.
+    /// nearest `keep` − 1 ahead of it.
     fn kept<'a>(&self, keys: impl Iterator<Item = &'a FrameKey>) -> Vec<FrameKey> {
         let mut behind: Option<(i64, FrameKey)> = None;
         let mut ahead: Vec<(i64, FrameKey)> = Vec::new();
@@ -484,7 +486,7 @@ impl Playing {
             }
         }
         ahead.sort_unstable_by_key(|a| a.0);
-        behind.into_iter().chain(ahead.into_iter().take(PLAYING_KEPT - 1)).map(|(_, k)| k).collect()
+        behind.into_iter().chain(ahead.into_iter().take(self.keep.saturating_sub(1))).map(|(_, k)| k).collect()
     }
 }
 
@@ -554,10 +556,11 @@ impl Cache {
     }
 
     /// Note the monitor showing `at` as playing in the direction `dir`, wanting frames up to
-    /// `ahead` frames past it; frames it no longer keeps go back under the budget.
-    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64) {
+    /// `ahead` frames past it and keeping `keep` of them; frames it no longer keeps go back under
+    /// the budget.
+    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, keep: usize) {
         self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
-        self.playing.push_front(Playing { at, dir, ahead, when: Instant::now() });
+        self.playing.push_front(Playing { at, dir, ahead, keep, when: Instant::now() });
         self.playing.truncate(PLAYING_MONITORS);
         if self.bytes > self.budget {
             self.evict();
@@ -1040,7 +1043,9 @@ impl FrameServer {
         let span = playback_span(lead, ahead, stride, step, source_bound);
         // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
         // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
-        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span);
+        // Preroll keeps all the frames `preroll_ready` waits for, or it could never be ready.
+        let keep = if preroll { PREROLL_FRAMES as usize } else { PLAYING_KEPT };
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, keep);
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
@@ -1649,6 +1654,27 @@ mod tests {
         // playback stopped: the frames kept for it go back under the budget
         fs.shared.done.lock().unwrap().drop_stopped(super::Instant::now() + super::PLAYING_STALE);
         assert!(fs.cache_usage().0 <= budget, "frames of a playback that stopped stayed cached past the budget");
+    }
+
+    #[test]
+    fn preroll_keeps_every_frame_it_waits_for() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::FrameRate;
+        use std::sync::Arc;
+
+        // Frames larger than the whole budget (Full resolution, a small frame cache), away from
+        // the sequence's ends: every frame preroll asked for is rendered, so playback can start.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        fs.schedule_playback(key(100), FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
+        let asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+        for k in &asked {
+            fs.shared.done.lock().unwrap().insert(*k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
+        }
+        assert!(fs.preroll_ready(key(100), 1.0, 1000), "preroll's frames were evicted as they were cached, so playback never became ready");
     }
 
     #[test]
