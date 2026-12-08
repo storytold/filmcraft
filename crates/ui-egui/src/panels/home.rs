@@ -1,24 +1,30 @@
 //! Home page, behind the header's house: starting a project, opening the demo or a recent project, and the community
 //! links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
-//! project.
+//! project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes back
+//! into it, and the red Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
+//! it as File ▸ Close Project does.
 
 mod demo_poster;
 mod recent;
 
 use craft::behavior::{IconId, keyed};
+use craft::theme::variant::{Emphasis, Tone};
 use craft::theme::{ControlSize, Variant};
-use craft::ui::buttons::Button;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, Pad, PadEdges, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, PadEdges, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
 use craft::ui::primitives::{CheckerArea, IconSpec, paint_surround};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::{RecentRows, RecentSort, RecentView, StartLayout, StartPlace, StartScreen};
-use craft::ui::style::{Ink, SurroundLook, TypeRole};
-use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
+use craft::ui::style::{Ink, SurroundLook, TypeRole, UiTokens};
+use craft::ui::tile_grid::{BadgeKind, BadgeSlot, CardText, GridZoom, Tile, TileBadge, TileGrid};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -74,9 +80,58 @@ fn footer(ui: &mut egui::Ui, wordmark: &'static [u8], wide_id: egui::Id) -> Opti
     clicked
 }
 
+/// The card that starts the demo project.
+const DEMO: &str = "file.openDemoProject";
+
+/// Closes the open project as File ▸ Close Project does: the same command, so unsaved changes ask first, and Home
+/// shows no project once it closes.
+fn close(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if let Err(e) = crate::menus::invoke(app, ctx, "file.closeProject", json!({})) {
+        app.status(e);
+    }
+}
+
+/// The red Close box over the open project's card or row, its corner `inset` in from `area`'s top end corner and
+/// `side` across. It shows while the pointer is over `area`, or the card (`item`) or the box itself has keyboard focus,
+/// so Tab reaches it from the card. Returns whether it was pressed.
+pub(super) fn close_box(ui: &mut egui::Ui, area: egui::Rect, item: egui::Id, (inset, side): (f32, f32), name: &str, key: &str) -> bool {
+    let id = egui::Id::unique(("filmcraft.home.close", key));
+    let ctx = ui.ctx().clone();
+    let had_focus = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if !(ui.rect_contains_pointer(area) || ctx.memory(|m| m.has_focus(item)) || had_focus) {
+        return false;
+    }
+    let at = egui::Rect::from_min_size(egui::pos2(area.right() - inset - side, area.top() + inset), egui::Vec2::splat(side));
+    // The box: the bad tone's soft fill edged in its ink, so it reads on any picture; the cross in the same ink.
+    let env = Env::of(ui);
+    let sx = craft::ui::style::StyleCx::of_env(&ctx, &env);
+    let tokens = sx.tokens;
+    let fill = sx.color(Tone::Bad.soft_fill(tokens)).egui();
+    let edge = egui::Stroke::new(tokens.stroke.thin, sx.color(Tone::Bad.ink(tokens)).egui());
+    ui.painter().rect(at, UiTokens::corner(tokens.shape.radius.sm), fill, edge, egui::StrokeKind::Inside);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(id));
+    let button = IconButton::new(IconId::new("close"))
+        .label(tlf!("Close {name}", name))
+        .tooltip(tl!("Close").to_string())
+        .variant(Variant::look(Emphasis::Ghost, Tone::Bad))
+        .size(ControlSize::Sm)
+        .automation_key(key)
+        .show(&mut child);
+    // Read before taking the context's data lock: `has_focus` reads the context too.
+    let focused = button.response.has_focus();
+    ctx.data_mut(|d| d.insert_temp(id, focused));
+    craft::ui::contract::clicked(&button)
+}
+
 /// Shows the Home page: the starting points, the recent projects and the community links.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    // The open project's card: the demo's, or its file's row in Recent Projects (the list holds the paths as
+    // `Session::path` gives them).
+    let open = app.project_open();
+    let demo_open = open && app.session.demo_open();
+    let open_path = if open { app.session.path.clone() } else { None };
+    let mut close_action = false;
     let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &*app.session.services);
     // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
     // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
@@ -134,8 +189,19 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             let result = grid.show_items(ui, &source, &mut |key, _| {
                                 let card = cards.iter().find(|card| card.0 == *key);
                                 let Some((cmd, title, icon)) = card else { return Tile::new("") };
-                                let tile = Tile::new(*title).automation_key(format!("home.{cmd}"));
-                                if *cmd == "file.openDemoProject" {
+                                let mut tile = Tile::new(*title).automation_key(format!("home.{cmd}"));
+                                if *cmd == DEMO && demo_open {
+                                    // In words, not only a look: the badge's tip is part of the card's name.
+                                    let mut badge = TileBadge::new(
+                                        BadgeSlot::StartTop,
+                                        BadgeKind::Text(tl!("Open").into()),
+                                        Tone::Accent,
+                                        Some(tl!("This project is open").into()),
+                                    );
+                                    badge.part = Some("open".into());
+                                    tile = tile.badge(badge);
+                                }
+                                if *cmd == DEMO {
                                     // The demo's opening frame, rendered off the UI thread; the placeholder shows until it lands.
                                     let picture = Picture::rendered(*title, demo_poster::DemoPoster, &thumbnails, &poster);
                                     tile.picture(ThumbAspect::new(16, 9), picture)
@@ -148,21 +214,46 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     })
                                 }
                             });
+                            // The open demo's card: the red Close box in its picture's top end corner, inside the card's
+                            // padding.
+                            if demo_open && let Some(row) = result.response.shown.iter().find(|row| row.key == DEMO) {
+                                let tokens = &Env::of(ui).tokens;
+                                let inset = tokens.space.pad.roomy + tokens.space.pad.control;
+                                if close_box(ui, row.rect, row.id, (inset, tokens.size.control.sm), tl!("Demo project"), "home.close") {
+                                    close_action = true;
+                                }
+                            }
+                            // Only the open project's card has a menu: Close.
+                            if result.response.menu.as_ref().is_some_and(|request| request.key == DEMO && demo_open) {
+                                let choices = [MenuEntry::new("close", tl!("Close")).full_key("home.cardMenu.close")];
+                                if Menu::context(tl!("Start a project"), &result.response.response).pick(ui, &choices).picked == Some("close") {
+                                    close_action = true;
+                                }
+                            }
                             for event in result.response.events {
-                                if let CollectionEvent::Activate(key) = event {
+                                // A press on the Close box is not the card's.
+                                if let CollectionEvent::Activate(key) = event
+                                    && !close_action
+                                {
                                     card_action = Some(key);
                                 }
                             }
                         });
-                        if let Some(action) = recent::show(ui, &rows) {
+                        if let Some(action) = recent::show(ui, &rows, open_path.as_deref()) {
                             recent_action = Some(action);
                         }
                     });
                 })
                 .show(ui);
         });
+    if close_action {
+        close(app, &ctx);
+    }
     if let Some(cmd) = card_action {
-        if let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({})) {
+        // The open demo's card goes back into it, as it stands; the other cards start their project.
+        if !(cmd == DEMO && demo_open)
+            && let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({}))
+        {
             app.status(e);
         }
         app.ui.mode = crate::state::Mode::Edit;
@@ -171,6 +262,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         crate::links::open(app, &ctx, url);
     }
     match recent_action {
+        // The open project's row goes back into it, as it stands, not as its file last saved it.
+        Some(RecentAction::Open(path)) if open_path.as_deref() == Some(path.as_str()) => app.ui.mode = crate::state::Mode::Edit,
+        Some(RecentAction::Close) => close(app, &ctx),
         Some(RecentAction::Open(path)) => {
             if super::save_prompts::ask_before_open(app, &ctx, &path, true).is_none() {
                 match crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})) {

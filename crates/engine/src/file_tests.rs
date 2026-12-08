@@ -279,3 +279,22 @@ fn open_demo_project_clears_saved_path_so_save_does_not_overwrite() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn demo_open_lasts_until_another_project_or_a_file_replaces_the_demo() {
+    let d = temp_dir("demo-open");
+    let mut s = Session::default();
+    assert!(!s.demo_open(), "the empty project is not the demo");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newBin", json!({"name": "Edited"})).unwrap();
+    assert!(s.demo_open(), "an edit keeps the demo the open project");
+    s.execute("file.closeProject", json!({"force": true})).unwrap();
+    assert!(!s.demo_open(), "closed");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newProject", json!({"name": "Other"})).unwrap();
+    assert!(!s.demo_open(), "a new project replaced it");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.saveAs", json!({"path": d.join("cut.fcproj").to_string_lossy()})).unwrap();
+    assert!(!s.demo_open(), "saved, it is that file's project");
+    let _ = std::fs::remove_dir_all(&d);
+}

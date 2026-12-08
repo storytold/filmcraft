@@ -39,6 +39,58 @@ impl Driver {
         nodes.iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str(), n["description"].as_str()]).flatten().collect::<Vec<_>>().join("\n")
     }
 
+    /// Rests the pointer on the element `id`.
+    fn hover(&mut self, id: &str) {
+        self.ok("ui.move", json!({"id": id}));
+        self.frames(2);
+    }
+
+    /// Opens the context menu of the element `id` with a secondary click.
+    fn right_click(&mut self, id: &str) {
+        self.ok("ui.click", json!({"id": id, "button": "right"}));
+        self.frames(3);
+    }
+
+    /// Whether Close Project's Save Project prompt is open.
+    fn close_prompt(&mut self) -> bool {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|ds| ds.iter().any(|d| d["key"] == "closeProject"))
+    }
+
+    fn confirm(&mut self, choice: &str) {
+        self.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": choice}));
+        self.frames(3);
+    }
+
+    /// What the cells of the access tree's row (`ListItem`) named `name` say.
+    fn row_cells(&mut self, name: &str) -> Vec<String> {
+        let tree = self.ok("ui.accessTree", json!({}));
+        let nodes = tree["nodes"].as_array().cloned().unwrap_or_default();
+        let children = nodes.iter().find(|n| n["role"] == "ListItem" && n["name"] == name).map(|n| n["children"].clone()).unwrap_or_default();
+        let ids: Vec<&Value> = children.as_array().into_iter().flatten().collect();
+        nodes.iter().filter(|n| ids.contains(&&n["id"])).filter_map(|n| n["name"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// Gives the keyboard focus to the access node named `name` with `role`.
+    fn focus_node(&mut self, role: &str, name: &str) {
+        let tree = self.ok("ui.accessTree", json!({}));
+        let id = tree["nodes"].as_array().into_iter().flatten().find(|n| n["role"] == role && n["name"] == name).map(|n| n["id"].to_string());
+        self.ok("ui.focus", json!({"id": id.expect("the node is there")}));
+        self.frames(2);
+    }
+
+    fn label(&mut self, id: &str) -> String {
+        self.find_element(id).and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// Home is in the no-project state.
+    fn assert_no_project(&mut self) {
+        assert!(!self.app().project_open(), "no project open");
+        assert_eq!(self.app().ui.mode, Mode::Home);
+        assert_eq!(self.app().document_title(), "FilmCraft");
+        assert!(self.header_disabled().contains(&"header.mode.edit"), "the tabs wait for a project");
+        assert_eq!(self.menu_enabled("file.save"), Some(false), "the project's commands wait for one");
+    }
+
     fn recent(&mut self) -> Vec<String> {
         self.app().session.prefs.general.recent_projects.clone()
     }
@@ -258,4 +310,81 @@ fn the_import_tab_adds_media_to_the_open_project() {
     assert_eq!(d.app().session.document_epoch, epoch, "the same project");
     assert!(d.app().session.project.items.len() > before, "Bars and Tone joined it");
     assert_eq!(d.app().ui.mode, Mode::Edit);
+}
+
+#[test]
+fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
+    let mut d = Driver::demo();
+    d.exec("file.newBin", json!({"name": "Kept"}));
+    let epoch = d.app().session.document_epoch;
+    d.home();
+    assert!(d.label("home.file.openDemoProject").contains("This project is open"), "the card says it is the open one");
+    assert!(!d.label("home.file.newProject").contains("open"));
+    // A click goes back into the project as it stands, not a fresh demo.
+    d.click("home.file.openDemoProject");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+    assert_eq!(d.app().session.document_epoch, epoch, "not opened again");
+    assert!(d.app().session.is_dirty(), "its change is kept");
+    d.home();
+    // The Close box shows over the open project's card only.
+    d.hover("home.file.newProject");
+    assert!(!d.has("home.close"), "New Project has no Close");
+    d.hover("home.file.openDemoProject");
+    assert!(d.has("home.close"), "the open project's card has Close on hover");
+    // Unsaved changes ask first, as File ▸ Close Project does; Cancel keeps the project open.
+    d.click("home.close");
+    assert!(d.close_prompt(), "Save Project asks");
+    d.confirm("cancel");
+    assert!(!d.close_prompt());
+    assert!(d.app().project_open() && d.app().session.is_dirty());
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
+    // From the keyboard: on the focused card, its Close box shows and Shift+F10 opens its menu with Close.
+    d.focus_node("ListBox", "Start a project");
+    d.ok("ui.key", json!({"key": "ArrowRight"}));
+    d.frames(2);
+    assert!(d.has("home.close"), "a focused card shows Close, so Tab reaches it");
+    d.ok("ui.key", json!({"key": "Shift+F10"}));
+    d.frames(3);
+    assert!(d.has("home.cardMenu.close"), "the card's menu from the keyboard");
+    d.click("home.cardMenu.close");
+    assert!(d.close_prompt());
+    d.confirm("dontSave");
+    d.assert_no_project();
+    // The card is a starting point again: no mark, no Close, no menu.
+    assert!(!d.label("home.file.openDemoProject").contains("open"));
+    d.hover("home.file.openDemoProject");
+    assert!(!d.has("home.close"));
+    d.right_click("home.file.openDemoProject");
+    assert!(!d.has("home.cardMenu.close"));
+}
+
+#[test]
+fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
+    let mut d = Driver::demo();
+    let (dir, a, b, _) = projects(&mut d, "closeRow");
+    d.home();
+    let recent = d.recent();
+    let [open_row, other_row] = [&b, &a].map(|path| format!("home.recent.{}", recent.iter().position(|p| p == path).unwrap()));
+    assert!(d.row_cells("b.fcproj").iter().any(|c| c == "Open"), "the row says it is the open one: {:?}", d.row_cells("b.fcproj"));
+    assert!(!d.row_cells("a.fcproj").iter().any(|c| c == "Open"));
+    // A click goes back into it without opening its file again.
+    let epoch = d.app().session.document_epoch;
+    d.click(&open_row);
+    assert_eq!((d.app().ui.mode, d.app().session.document_epoch), (Mode::Edit, epoch));
+    d.home();
+    d.hover(&other_row);
+    assert!(!d.has("home.recent.close"), "another project's row has no Close");
+    d.right_click(&other_row);
+    assert!(!d.has("home.recentMenu.close"));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    d.hover(&open_row);
+    assert!(d.has("home.recent.close"), "the open project's row has Close on hover");
+    // Saved, it closes with no prompt, and stays on the list to open again.
+    d.right_click(&open_row);
+    d.click("home.recentMenu.close");
+    assert!(!d.close_prompt());
+    d.assert_no_project();
+    assert!(d.recent().contains(&b), "still listed");
+    let _ = std::fs::remove_dir_all(&dir);
 }

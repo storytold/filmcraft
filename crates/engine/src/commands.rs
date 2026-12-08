@@ -1680,6 +1680,7 @@ fn build() -> Vec<CommandSpec> {
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
             s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
             s.state = crate::Session::default().state;

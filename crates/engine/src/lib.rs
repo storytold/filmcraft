@@ -544,6 +544,8 @@ pub struct Session {
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
     pub document_epoch: u64,
+    /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
+    pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
@@ -708,6 +710,7 @@ impl Session {
             history: History { limit: 200, ..Default::default() },
             revision: 1,
             document_epoch: 0,
+            demo_epoch: None,
             saved_revision: 1,
             path: None,
             state: EditorState {
@@ -922,6 +925,12 @@ impl Session {
         if clean {
             self.saved_revision = self.revision;
         }
+    }
+
+    /// The open project is the demo project, saved nowhere yet: no other document was installed since
+    /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
+    pub fn demo_open(&self) -> bool {
+        self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }
 
     pub fn is_dirty(&self) -> bool {
