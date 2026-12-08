@@ -91,7 +91,7 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                 }
             },
             '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit())
-                && text.get(..pos).is_some_and(|before| before.ends_with('%'))
+                && text.get(..pos).is_some_and(ends_percentage)
                 && starts_percentage(rest.get(1..).unwrap_or("")) =>
             {
                 // "20%-30%": a range, read "to" as between two plain numbers ("10-20"). A bare '-'
@@ -209,6 +209,11 @@ fn push_words(out: &mut Vec<Token>, words: &[String]) {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphabetic() || c == '\'' || c == '’'
+}
+
+/// Whether `s` ends with a number's percent sign ("20%", "5 %"), not a stray one.
+fn ends_percentage(s: &str) -> bool {
+    s.strip_suffix('%').is_some_and(|number| number.trim_end().ends_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Whether `s` starts with a number (digits, `.` and `,` marks) and a percent sign.
