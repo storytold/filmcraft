@@ -1,4 +1,10 @@
 use super::{Dialog, FilmcraftApp, PanelKind, dock, json, menus, panels};
+use crate::dock::LayoutExt;
+
+struct ShortcutPress {
+    id: String,
+    from_clipboard: bool,
+}
 
 impl FilmcraftApp {
     /// Per-pass shortcut handling: reset the pasted image, rebuild bindings only when the shortcut revision or workspace set changes, and leave unmodified keys
@@ -89,6 +95,8 @@ impl FilmcraftApp {
     /// visible selection, so it must not act on the timeline behind any of them.
     fn dialog_open(&self, ctx: &egui::Context) -> bool {
         let ui = &self.ui;
+        let panel_visible =
+            |panel| ui.dock.is_visible(panel) && ui.keys.maximized.is_none_or(|max| max == panel || !ui.dock.is_docked(max) || !ui.dock.is_docked(panel));
         self.dialog.is_some()
             || self.ui_error.is_some()
             || self.native_dialog_open()
@@ -113,27 +121,34 @@ impl FilmcraftApp {
             || ui.gfx_templates.export.is_some()
             || ui.gfx_templates.replace.is_some()
             || ui.script.pending_rebind.is_some()
+            || !ui.audio_fx_editors.is_empty()
             || panels::remix::is_open(ctx)
             || panels::interchange_export::is_open(ctx)
             || panels::caption_export::is_open(ctx)
             || panels::frame_export::is_open(ctx)
             || panels::voiceover::settings_open(ctx)
             || panels::misc::delete_redoable_open(ctx)
-            || panels::mixer::show_hide_tracks_open(ctx)
-            || panels::text::caption_style_preset_save_open(ctx)
+            || (panels::mixer::show_hide_tracks_open(ctx) && panel_visible(PanelKind::AudioTrackMixer))
+            || (panels::text::caption_style_preset_save_open(self, ctx) && panel_visible(PanelKind::Text))
     }
 
     fn playhead_ripple_delete_enabled(&self) -> bool {
+        let state = &self.session.state;
         self.session.prefs.timeline.ripple_delete_clip_under_playhead
             && self.ui.mode == crate::state::Mode::Edit
             && self.ui.focused == PanelKind::Timeline
             && self.dialog.is_none()
             && self.ui.extras.dialog.is_none()
             && self.ui.workspace_dialog.is_none()
+            && state.selection.is_empty()
+            && state.caption_selection.is_empty()
+            && state.gap_selection.is_none()
+            && state.transition_selection.is_empty()
+            && state.edit_points.is_empty()
     }
 
     /// The binding ids the key presses in `i` fire, consuming those presses.
-    fn match_shortcuts(&mut self, i: &mut egui::InputState, text_focused: bool, divider_focused: bool, label_selected: bool) -> Vec<String> {
+    fn match_shortcuts(&mut self, i: &mut egui::InputState, text_focused: bool, divider_focused: bool, label_selected: bool) -> Vec<ShortcutPress> {
         // Panel shortcuts of the focused panel override application shortcuts on the same chord.
         // A chord fires only with exactly its modifiers held (`menus::chord_held`), except that a
         // punctuation or digit key may carry the Shift or Alt a layout needs to type it, so the
@@ -175,7 +190,7 @@ impl FilmcraftApp {
                 modifiers: m | egui::Modifiers::COMMAND,
             });
         }
-        clipboard_events_as_keys(&mut i.events, modifiers, label_selected);
+        let mut clipboard_keys = clipboard_events_as_keys(&i.events, modifiers, label_selected);
         let panel = self.bindings.iter().filter(|b| b.3.as_deref() == Some(focused));
         let app_wide = self.bindings.iter().filter(|b| b.3.is_none());
         let mut candidates: Vec<&menus::KeyBinding> = panel.chain(app_wide).collect();
@@ -193,17 +208,22 @@ impl FilmcraftApp {
                 continue;
             }
             // One press can move the next clip under the playhead. Repeats must not delete it too.
-            let repeats = repeats_when_held(id) && !(id == "edit.rippleDelete" && self.playhead_ripple_delete_enabled());
-            if consume_chord(i, *m, *k, repeats) {
-                fire.push(id.clone());
+            let playhead_delete = id == "edit.rippleDelete" && self.playhead_ripple_delete_enabled();
+            let pressed = consume_chord(&mut i.events, *m, *k, repeats_when_held(id) && !playhead_delete);
+            let clipboard_pressed = consume_chord(&mut clipboard_keys, *m, *k, true);
+            // Windows sends Shift+Delete as Cut with no repeat or Delete release. Never use an
+            // ambiguous clipboard event to delete a clip that was not selected explicitly.
+            if pressed || (clipboard_pressed && !playhead_delete) {
+                fire.push(ShortcutPress { id: id.clone(), from_clipboard: !pressed });
             }
         }
+        i.events.extend(clipboard_keys);
         fire
     }
 
     /// Run the commands of the bindings `match_shortcuts` fired, as the focused panel scopes them.
-    fn fire_shortcuts(&mut self, ctx: &egui::Context, fire: Vec<String>, text_focused: bool) {
-        for id in fire {
+    fn fire_shortcuts(&mut self, ctx: &egui::Context, fire: Vec<ShortcutPress>, text_focused: bool) {
+        for ShortcutPress { id, from_clipboard } in fire {
             // Clear in the Project panel removes the selected bin when no item is selected (#587).
             let clear = if self.ui.focused == PanelKind::Project && id == "project.delete" {
                 self.ui.project_panel.rename = None;
@@ -250,18 +270,13 @@ impl FilmcraftApp {
                 }
                 continue;
             }
-            let state = &self.session.state;
             let params = if let Some(p) = clear {
                 p
             } else if id == "edit.rippleDelete"
+                && !from_clipboard
                 && self.playhead_ripple_delete_enabled()
                 && !text_focused
                 && !self.dialog_open(ctx)
-                && state.selection.is_empty()
-                && state.caption_selection.is_empty()
-                && state.gap_selection.is_none()
-                && state.transition_selection.is_empty()
-                && state.edit_points.is_empty()
                 && let Some((track, clip)) = self.session.targeted_clip_at_playhead()
             {
                 // The edit can operate on unlocked linked partners, so stop if the chosen track is locked.
@@ -301,9 +316,9 @@ impl FilmcraftApp {
 /// keyboard focus; text fields keep handling the clipboard themselves. Selected label text (a
 /// status bar message, #2295) keeps Copy and Cut the same way: Ctrl+C copies the text, not the
 /// selected clips.
-fn clipboard_events_as_keys(events: &mut Vec<egui::Event>, modifiers: egui::Modifiers, label_selected: bool) {
+fn clipboard_events_as_keys(events: &[egui::Event], modifiers: egui::Modifiers, label_selected: bool) -> Vec<egui::Event> {
     use egui::{Event, Key};
-    let keys: Vec<Key> = events
+    events
         .iter()
         .filter_map(|e| match e {
             Event::Copy | Event::Cut if label_selected => None,
@@ -317,8 +332,8 @@ fn clipboard_events_as_keys(events: &mut Vec<egui::Event>, modifiers: egui::Modi
             Event::Paste(_) | Event::PasteImage(_) => Some(Key::Paste),
             _ => None,
         })
-        .collect();
-    events.extend(keys.into_iter().map(|key| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }));
+        .map(|key| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers })
+        .collect()
 }
 
 /// Whether holding a shortcut's key repeats the command. Transport commands start, stop or
@@ -333,9 +348,9 @@ fn repeats_when_held(id: &str) -> bool {
 /// File ▸ New ▸ Project (Cmd+Alt+N). Every press of the chord is consumed; it fires on key repeats
 /// too when `repeats`, else only on a fresh press, and the repeats are still consumed so they
 /// can't reach a less specific binding.
-fn consume_chord(i: &mut egui::InputState, modifiers: egui::Modifiers, key: egui::Key, repeats: bool) -> bool {
+fn consume_chord(events: &mut Vec<egui::Event>, modifiers: egui::Modifiers, key: egui::Key, repeats: bool) -> bool {
     let mut fires = false;
-    i.events.retain(|e| match e {
+    events.retain(|e| match e {
         egui::Event::Key { key: k, modifiers: m, pressed: true, repeat, .. } if *k == key && menus::chord_held(*m, *k, modifiers) => {
             fires |= repeats || !repeat;
             false
@@ -360,9 +375,10 @@ mod clipboard_key_tests {
     use egui::{Event, Key, Modifiers};
 
     fn keys(events: Vec<Event>, m: Modifiers) -> Vec<(Key, Modifiers)> {
-        let mut events = events;
-        super::clipboard_events_as_keys(&mut events, m, false);
-        events.into_iter().filter_map(|e| if let Event::Key { key, modifiers, pressed: true, .. } = e { Some((key, modifiers)) } else { None }).collect()
+        super::clipboard_events_as_keys(&events, m, false)
+            .into_iter()
+            .filter_map(|e| if let Event::Key { key, modifiers, pressed: true, .. } = e { Some((key, modifiers)) } else { None })
+            .collect()
     }
 
     /// Clipboard Copy/Cut/Paste events become C/X/V key presses so they match the shortcut bindings.
@@ -396,9 +412,9 @@ mod clipboard_key_tests {
 
     #[test]
     fn other_events_are_left_alone() {
-        let mut events = vec![Event::Text("a".into()), Event::Copy];
-        super::clipboard_events_as_keys(&mut events, Modifiers::COMMAND, false);
-        assert_eq!(events.len(), 3);
+        let events = [Event::Text("a".into()), Event::Copy];
+        let keys = super::clipboard_events_as_keys(&events, Modifiers::COMMAND, false);
+        assert_eq!(keys.len(), 1);
         assert!(matches!(events[0], Event::Text(_)));
         assert!(matches!(events[1], Event::Copy));
     }
@@ -406,9 +422,11 @@ mod clipboard_key_tests {
     #[test]
     fn selected_label_text_keeps_copy_and_cut() {
         let c = Modifiers::COMMAND;
-        let mut events = vec![Event::Copy, Event::Cut, Event::Paste("x".into())];
-        super::clipboard_events_as_keys(&mut events, c, true);
-        let keys: Vec<Key> = events.iter().filter_map(|e| if let Event::Key { key, .. } = e { Some(*key) } else { None }).collect();
+        let events = [Event::Copy, Event::Cut, Event::Paste("x".into())];
+        let keys: Vec<Key> = super::clipboard_events_as_keys(&events, c, true)
+            .into_iter()
+            .filter_map(|e| if let Event::Key { key, .. } = e { Some(key) } else { None })
+            .collect();
         assert_eq!(keys, vec![Key::V], "only Paste becomes a key press");
         assert!(matches!(events[0], Event::Copy), "the selection still gets the Copy event");
     }
@@ -472,7 +490,7 @@ mod key_repeat_tests {
         app.ui.focused = crate::dock::PanelKind::Timeline;
         let mut input = egui::InputState::default();
         input.events = events;
-        app.match_shortcuts(&mut input, false, false, false)
+        app.match_shortcuts(&mut input, false, false, false).into_iter().map(|press| press.id).collect()
     }
 
     /// Holding Space sends one press and then OS key repeats: Play/Stop runs once, not once per
@@ -497,12 +515,41 @@ mod key_repeat_tests {
         let event = Event::Key { key: Key::Delete, physical_key: Some(Key::Delete), pressed: true, repeat: true, modifiers: Modifiers::SHIFT };
         let mut input = egui::InputState::default();
         input.events = vec![event.clone()];
-        assert_eq!(app.match_shortcuts(&mut input, false, false, false), ["edit.rippleDelete"]);
+        let presses = app.match_shortcuts(&mut input, false, false, false);
+        assert_eq!(presses.len(), 1);
+        assert_eq!(presses[0].id, "edit.rippleDelete");
+        assert!(!presses[0].from_clipboard);
 
         app.session.prefs.timeline.ripple_delete_clip_under_playhead = true;
         input.events = vec![event];
         assert!(app.match_shortcuts(&mut input, false, false, false).is_empty());
         assert!(input.events.is_empty(), "the repeat cannot reach a less specific binding");
+    }
+
+    #[test]
+    fn clipboard_ripple_delete_cannot_fall_back_if_the_selection_changes_after_matching() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", super::json!({})).unwrap();
+        for track in ["V2", "V3", "A2", "A3"] {
+            session.execute("timeline.setTrack", super::json!({"track": track, "syncLock": false})).unwrap();
+        }
+        session.execute("playhead.set", super::json!({"seconds": 0.5})).unwrap();
+        let clip = session.targeted_clip_at_playhead().unwrap().1.id;
+        session.state.selection = vec![clip];
+        session.prefs.timeline.ripple_delete_clip_under_playhead = true;
+        let mut app = super::FilmcraftApp::new(session);
+        app.bindings = super::menus::bindings(&app);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        let mut input = egui::InputState::default();
+        input.modifiers = Modifiers::SHIFT;
+        input.events = vec![Event::Cut];
+        let presses = app.match_shortcuts(&mut input, false, false, false);
+        assert_eq!(presses.len(), 1);
+        assert!(presses[0].from_clipboard);
+
+        app.session.state.selection.clear();
+        app.fire_shortcuts(&egui::Context::default(), presses, false);
+        assert!(app.session.active_sequence().unwrap().find_item(clip).is_some());
     }
 
     /// Frame stepping is meant to be held: its repeats keep firing.
@@ -533,7 +580,7 @@ mod exact_modifier_tests {
         let mut input = egui::InputState::default();
         input.modifiers = modifiers;
         input.events = vec![Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }];
-        app.match_shortcuts(&mut input, false, false, false)
+        app.match_shortcuts(&mut input, false, false, false).into_iter().map(|press| press.id).collect()
     }
 
     /// The bug: on a Mac, Ctrl+Opt+Cmd+N ran File ▸ New ▸ Project (Cmd+Opt+N) and its "discard

@@ -456,6 +456,8 @@ fn shift_delete_with_the_playhead_option_keeps_caption_selection_and_track_locks
 
 #[test]
 fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_dialogs() {
+    use filmcraft_ui_egui::panels::audio_fx_editor::{FxTarget, open};
+
     let mut d = Driver::new();
     for t in ["V2", "V3", "A2", "A3"] {
         d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
@@ -483,6 +485,18 @@ fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_dialogs() 
         assert_eq!(*d.app().session.project, *before, "{dialog} owns interaction despite the previous Timeline focus");
         d.click(cancel);
     }
+
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
+    let strip = d.app().session.active_sequence().unwrap().audio_tracks[0].id.0;
+    open(d.harness.state_mut(), FxTarget::Insert { strip, slot: 0 });
+    d.frames(3);
+    assert!(d.app().auto.find("fxEditor.highpass.close").is_some(), "Track Fx Editor opened");
+    let before = d.app().session.project.clone();
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert_eq!(*d.app().session.project, *before, "an open Track Fx Editor prevents the playhead edit");
+    d.click("fxEditor.highpass.close");
+
     d.focus("Timeline");
     d.key("Shift+Delete");
     assert!(d.app().session.active_sequence().unwrap().find_item(wanted).is_none(), "the shortcut applies once the dialogs close");
@@ -520,11 +534,48 @@ fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_remix_prop
     assert!(d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).is_none(), "the shortcut applies once the dialog closes");
 }
 
-/// Windows reports Shift+Delete as `Event::Cut` and no key press at all. The shortcut still has to
-/// work from it. Every Cut is a fresh press, so a held key deletes one more clip per repeat: the
-/// limit the preference's note states.
 #[test]
-fn shift_delete_arriving_as_a_cut_event_ripples_the_clip_under_the_playhead() {
+fn shift_delete_with_the_playhead_option_ignores_hidden_panel_dialogs() {
+    let mut d = Driver::new();
+    for t in ["V2", "V3", "A2", "A3"] {
+        d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
+    }
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("playhead.set", json!({"seconds":0.5}));
+    d.menu("mixer.showHideTracks");
+    assert!(d.app().auto.find("mixer.showHide.ok").is_some());
+    d.ok("ui.panel.close", json!({"panel": "Audio Track Mixer"}));
+    d.frames(3);
+    assert!(d.app().auto.find("mixer.showHide.ok").is_none());
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "a closed mixer cannot block ripple delete");
+    d.key("Cmd+Z");
+
+    d.exec("captions.newTrack", json!({"format": "Subtitle"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(3);
+    d.click("text.tab.Captions");
+    d.click("text.captions.style.menu");
+    d.click("text.captions.style.preset.openSave");
+    assert!(d.app().auto.find("text.captions.style.preset.cancel").is_some());
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_some(), "the visible caption preset dialog still blocks ripple delete");
+    assert_eq!(d.menu("textPanel.showProgramTranscript")["tab"], "Transcript");
+    assert!(d.app().auto.find("text.captions.style.preset.cancel").is_none());
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none(), "the hidden caption preset dialog cannot block ripple delete");
+}
+
+/// Windows reports Shift+Delete as `Event::Cut` with neither a repeat flag nor a Delete release.
+/// It can ripple an explicitly selected clip, but cannot unexpectedly remove the clip under the playhead.
+#[test]
+fn shift_delete_arriving_as_a_cut_event_requires_a_selection() {
     let mut d = Driver::new();
     for t in ["V2", "V3", "A2", "A3"] {
         d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
@@ -534,20 +585,23 @@ fn shift_delete_arriving_as_a_cut_event_ripples_the_clip_under_the_playhead() {
     d.exec("timeline.select", json!({"clips": []}));
     d.exec("playhead.set", json!({"seconds":0.5}));
     d.focus("Timeline");
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
     let cut = |d: &mut Driver| {
-        d.harness.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::Cut]);
+        d.harness.input_mut().events.push(egui::Event::Cut);
         d.frames(1);
-        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        d.frames(2);
     };
     let present = |d: &Driver, id| d.app().session.active_sequence().unwrap().find_item(id).is_some();
 
     cut(&mut d);
-    assert!(!present(&d, clips[0]), "the Cut event deleted the clip under the playhead");
-    assert!(present(&d, clips[1]));
     cut(&mut d);
-    assert!(!present(&d, clips[1]), "a repeated Cut is another press: the next clip under the playhead goes too");
-    assert!(present(&d, clips[2]));
+    assert!(present(&d, clips[0]), "the first Cut and held repeats cannot delete without a selection");
+    d.exec("timeline.select", json!({"clips": [clips[0].0]}));
+    cut(&mut d);
+    assert!(!present(&d, clips[0]), "Cut still ripples an explicit selection");
+    cut(&mut d);
+    assert!(present(&d, clips[1]), "holding Shift+Delete cannot ripple the new clip under the playhead");
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(1);
 }
 
 #[test]

@@ -829,9 +829,14 @@ fn caption_style_actions_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: 
     });
 }
 
-/// Whether the Save Caption Style Preset dialog is open.
-pub(crate) fn caption_style_preset_save_open(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<Option<(u64, u64)>>(egui::Id::unique("caption-style-preset-save-open"))).flatten().is_some()
+/// Whether the Captions tab can currently draw its Save Caption Style Preset dialog.
+pub(crate) fn caption_style_preset_save_open(app: &FilmcraftApp, ctx: &egui::Context) -> bool {
+    app.ui.text_tab == "Captions"
+        && app.session.active_sequence().is_some_and(|seq| !seq.caption_tracks.is_empty())
+        && ctx
+            .data(|d| d.get_temp::<Option<(u64, u64)>>(egui::Id::unique("caption-style-preset-save-open")))
+            .flatten()
+            .is_some_and(|(_, epoch)| epoch == app.session.document_epoch)
 }
 
 /// The Save Caption Style Preset dialog, bound to the track (and document) it was opened for: picking
