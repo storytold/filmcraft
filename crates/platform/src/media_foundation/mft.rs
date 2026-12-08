@@ -263,6 +263,16 @@ impl Mft {
         }
         let mft = Mft { transform, format, name };
         let input = api.media_type()?;
+        // The optional colour hints: if they are what an MFT refuses, they are dropped and the
+        // same MFT is tried once more rather than losing the decoder.
+        let color_guids = [
+            windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_PRIMARIES,
+            windows::Win32::Media::MediaFoundation::MF_MT_TRANSFER_FUNCTION,
+            windows::Win32::Media::MediaFoundation::MF_MT_YUV_MATRIX,
+            windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_NOMINAL_RANGE,
+        ];
+        let had_color = spec.attrs.iter().any(|(k, _)| color_guids.contains(k));
+        let mut color_hints = false;
         // SAFETY: plain COM calls on live interfaces.
         unsafe {
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| e.to_string())?;
@@ -277,25 +287,37 @@ impl Mft {
                 .map_err(|e| e.to_string())?;
             }
             if let Err(first_err) = mft.transform.SetInputType(0, &input, 0) {
-                let color_guids = [
-                    windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_PRIMARIES,
-                    windows::Win32::Media::MediaFoundation::MF_MT_TRANSFER_FUNCTION,
-                    windows::Win32::Media::MediaFoundation::MF_MT_YUV_MATRIX,
-                    windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_NOMINAL_RANGE,
-                ];
-                let had_color = spec.attrs.iter().any(|(k, _)| color_guids.contains(k));
-                if had_color {
-                    for g in &color_guids {
-                        let _ = input.DeleteItem(g);
-                    }
-                    mft.transform.SetInputType(0, &input, 0).map_err(|_| format!("{}: does not take this stream: {first_err}", mft.name))?;
-                    log::debug!("{}: SetInputType rejected color hint attributes ({first_err}); continuing without them", mft.name);
-                } else {
+                if !had_color {
                     return Err(format!("{}: does not take this stream: {first_err}", mft.name));
                 }
+                for g in &color_guids {
+                    let _ = input.DeleteItem(g);
+                }
+                if let Err(second_err) = mft.transform.SetInputType(0, &input, 0) {
+                    return Err(format!("{}: does not take this stream: {first_err}; without the colour hints: {second_err}", mft.name));
+                }
+                log::debug!("{}: SetInputType rejected color hint attributes ({first_err}); continuing without them", mft.name);
+            } else {
+                color_hints = had_color;
             }
         }
-        mft.select_output()?;
+        if let Err(out_err) = mft.select_output() {
+            if !color_hints {
+                return Err(out_err);
+            }
+            // The hints may be what the output negotiation refuses too: retry the same MFT once
+            // without them, keeping the error that made the hinted attempt fail.
+            // SAFETY: plain COM calls on live interfaces.
+            unsafe {
+                for g in &color_guids {
+                    let _ = input.DeleteItem(g);
+                }
+                mft.transform
+                    .SetInputType(0, &input, 0)
+                    .map_err(|e| format!("{}: does not take this stream without the colour hints: {e} (with them: {out_err})", mft.name))?;
+            }
+            mft.select_output().map_err(|e| format!("{}: cannot negotiate output without the colour hints either: {e} (with them: {out_err})", mft.name))?;
+        }
         // SAFETY: plain COM calls on live interfaces.
         unsafe {
             let info = mft.transform.GetOutputStreamInfo(0).map_err(|e| format!("{}: no output stream info: {e}", mft.name))?;

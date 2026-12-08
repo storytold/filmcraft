@@ -419,14 +419,21 @@ mod tests {
         use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
         use windows::Win32::Media::MediaFoundation::{
             MFNominalRange_0_255, MFNominalRange_16_235, MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020,
-            MFVideoPrimaries_SMPTE170M, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransFunc_sRGB, MFVideoTransferMatrix_BT601,
-            MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
+            MFVideoPrimaries_SMPTE170M, MFVideoTransFunc_10, MFVideoTransFunc_709, MFVideoTransFunc_2084, MFVideoTransFunc_HLG, MFVideoTransFunc_sRGB,
+            MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10,
         };
         let cases = [
             (
                 ColorInfo::REC709,
                 Some(MFVideoPrimaries_BT709.0 as u32),
                 MFVideoTransFunc_709.0 as u32,
+                MFVideoTransferMatrix_BT709.0 as u32,
+                MFNominalRange_16_235.0 as u32,
+            ),
+            (
+                ColorInfo { primaries: Primaries::Bt709, transfer: Transfer::Linear, matrix: Matrix::Bt709, range: Range::Limited },
+                Some(MFVideoPrimaries_BT709.0 as u32),
+                MFVideoTransFunc_10.0 as u32,
                 MFVideoTransferMatrix_BT709.0 as u32,
                 MFNominalRange_16_235.0 as u32,
             ),
