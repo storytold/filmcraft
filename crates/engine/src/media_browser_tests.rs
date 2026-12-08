@@ -297,6 +297,103 @@ fn probe_and_columns() {
     assert!(media_browser::probe(&mut s, "/home/me/Movies/edit.edl").is_none());
 }
 
+/// A host whose file reader is still fetching the bytes (the web `BlobReader`) for its first
+/// `deferrals` reads: each of those marks the pending flag and fails with `WouldBlock`; after
+/// that the file is served from memory.
+struct Deferring {
+    bytes: Arc<[u8]>,
+    deferrals: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl Deferring {
+    fn new(bytes: Vec<u8>, deferrals: usize) -> Self {
+        Deferring { bytes: bytes.into(), deferrals: deferrals.into(), reads: 0.into() }
+    }
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// The bytes have been fetched: later reads are served.
+    fn data_arrived(&self) {
+        self.deferrals.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Services for Deferring {
+    fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+        Ok(self.bytes.to_vec())
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        use std::sync::atomic::Ordering;
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        if self.deferrals.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+            return Some(Err(filmcraft_media::pending::would_block()));
+        }
+        Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.bytes.clone()))))
+    }
+}
+
+/// A probe the host defers (its bytes are still being fetched) is not cached as a miss: it is
+/// tracked as pending, is not retried before its backoff, then is retried and cached once the
+/// data has arrived.
+#[test]
+fn a_deferred_probe_recovers_instead_of_caching_a_miss() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    let host = Arc::new(Deferring::new(wav, 1));
+    let mut s = Session::new(host.clone());
+    let path = "/files/voice.wav";
+    let t0 = Instant::now();
+    assert!(media_browser::probe_at(&mut s, path, t0).is_none());
+    assert!(!s.browser.probes.contains_key(path), "a deferred probe is not cached as a miss");
+    assert!(s.browser.pending_probes.contains_key(path), "it is tracked as pending");
+    assert_eq!(host.reads(), 1);
+    // before the backoff passes, a repaint does not probe it again
+    assert!(media_browser::probe_at(&mut s, path, t0 + Duration::from_millis(1)).is_none());
+    assert_eq!(host.reads(), 1, "no retry on every repaint");
+    // the data has arrived: the next attempt after the backoff succeeds and is cached
+    let t1 = t0 + Duration::from_secs(5);
+    let info = media_browser::probe_at(&mut s, path, t1).expect("the wav probes once its bytes are there");
+    assert_eq!(info.audio().map(|a| a.channels), Some(2));
+    assert!(s.browser.pending_probes.is_empty(), "the recovered probe is no longer pending");
+    assert!(s.browser.probes.get(path).is_some_and(Option::is_some), "the result is cached");
+    assert!(!filmcraft_media::pending::is_set(), "the deferred probe's flag is consumed, not left set");
+    let reads = host.reads();
+    assert!(media_browser::probe_at(&mut s, path, t1).is_some());
+    assert_eq!(host.reads(), reads, "the cached result is not probed again");
+}
+
+/// While the host keeps deferring, retries are bounded by the backoff: two hundred repaints over
+/// ten seconds read the file a handful of times, not every time; once the data arrives the probe
+/// recovers at the next due attempt.
+#[test]
+fn repeated_deferral_backs_off_instead_of_retrying_every_repaint() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    let host = Arc::new(Deferring::new(wav, usize::MAX));
+    let mut s = Session::new(host.clone());
+    let path = "/files/still-loading.wav";
+    let mut now = Instant::now();
+    for _ in 0..200 {
+        assert!(media_browser::probe_at(&mut s, path, now).is_none());
+        now += Duration::from_millis(50);
+    }
+    let reads = host.reads();
+    assert!(reads >= 3, "it keeps retrying over time: {reads}");
+    assert!(reads <= 10, "but not on every repaint: {reads} reads in 200 calls");
+    assert!(!s.browser.probes.contains_key(path), "still never cached as a miss");
+    assert!(s.browser.pending_probes.contains_key(path));
+    // the data arrives: the next attempt after the backoff recovers
+    host.data_arrived();
+    let info = media_browser::probe_at(&mut s, path, now + Duration::from_secs(5)).expect("the wav probes once its bytes are there");
+    assert_eq!(info.audio().map(|a| a.channels), Some(2));
+    assert!(s.browser.pending_probes.is_empty());
+    assert!(s.browser.probes.get(path).is_some_and(Option::is_some));
+}
+
 #[test]
 fn path_helpers() {
     assert_eq!(media_browser::join("/a", "b"), "/a/b");

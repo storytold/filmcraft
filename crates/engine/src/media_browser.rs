@@ -14,13 +14,16 @@
 //! | `mediaBrowser.settings` | file types, view (list / thumbnails), columns (Edit Columns…) and their widths, Import as Image Sequence, Hover Scrub, thumbnail size |
 //! | `mediaBrowser.import` | Import (the selection or `paths`; a folder becomes a bin, its sub-folders bins inside it; Project ▸ Ingest settings apply) |
 //! | `mediaBrowser.openInSource` | Open In Source Monitor (Shift+O) |
-//! | `mediaBrowser.probe` | a file's media properties (frame rate, duration, video / audio info), cached |
+//! | `mediaBrowser.probe` | a file's media properties (frame rate, duration, video / audio info), cached; a deferred (still loading) probe is retried with a backoff |
 //!
 //! Navigation history and the selection are session state ([`BrowserState`]); Favorites, recent
 //! directories and the view settings are preferences ([`MediaBrowserPrefs`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use filmcraft_media::MediaInfo;
 use filmcraft_project::ItemId;
@@ -120,6 +123,38 @@ impl Default for MediaBrowserPrefs {
     }
 }
 
+/// How long after the first deferral a probe is retried, and the longest it ever waits: the
+/// delay doubles per deferral, so a web Media Browser does not retry a loading file every repaint.
+const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
+const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
+
+/// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
+/// result is not cached as a miss, and it is tried again once the backoff has passed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingProbe {
+    /// Deferrals so far: each doubles the wait, up to [`PROBE_RETRY_MAX`].
+    pub attempts: u32,
+    /// Earliest time of the next attempt (`None` = now).
+    pub retry_at: Option<Instant>,
+}
+
+impl PendingProbe {
+    /// Record one more deferral and schedule the next attempt.
+    fn defer(&mut self, now: Instant) {
+        self.attempts = self.attempts.saturating_add(1);
+        // capped, so a file that takes long is retried at PROBE_RETRY_MAX intervals for as long
+        // as the data takes to arrive, and never on every repaint
+        let doublings = self.attempts.saturating_sub(1).min(8);
+        let delay = PROBE_RETRY_MIN.saturating_mul(1u32 << doublings).min(PROBE_RETRY_MAX);
+        self.retry_at = now.checked_add(delay);
+    }
+
+    /// Whether the next attempt may run at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|t| now >= t)
+    }
+}
+
 /// Session state of the Media Browser.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +167,9 @@ pub struct BrowserState {
     /// Probed media properties by path (None = not a readable media file).
     #[serde(skip)]
     pub probes: BTreeMap<String, Option<MediaInfo>>,
+    /// Probes the host deferred, by path: not in [`Self::probes`] yet, retried with backoff.
+    #[serde(skip)]
+    pub pending_probes: BTreeMap<String, PendingProbe>,
     /// Paths [`probe_background`] is probing, and the results its threads hand back.
     #[serde(skip)]
     pub probing: BTreeSet<String>,
@@ -647,25 +685,57 @@ fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
 /// without a streaming reader is read whole only when small (see [`MediaPool::probe_file`]), so
 /// browsing a folder of large AVI or WAV files doesn't read all of them (#157).
 ///
+/// A probe the host defers (the web's `Blob` reads are asynchronous) is not cached as a miss: it
+/// is kept in [`BrowserState::pending_probes`] and retried with a backoff, so the web Media
+/// Browser does not re-probe a loading file on every repaint.
+///
 /// [`MediaPool::probe_file`]: crate::media_pool::MediaPool::probe_file
 pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
+    probe_at(s, path, Instant::now())
+}
+
+/// [`probe`] at `now`: a deferred probe waits out its backoff instead of being retried on every
+/// call (the web Media Browser probes on every repaint).
+pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<MediaInfo> {
     if let Some(v) = s.browser.probes.get(path) {
         return v.clone();
     }
-    let was_pending = filmcraft_media::pending::take();
+    if s.browser.pending_probes.get(path).is_some_and(|p| !p.due(now)) {
+        return None;
+    }
+    // The pending flag is shared by every read on this thread: take it so only this probe's
+    // reads are attributed to it, and put back a flag left by another operation's.
+    let own_pending = s.browser.pending_probes.contains_key(path);
+    let stale = filmcraft_media::pending::take();
     let info = if kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         s.media.probe_file(path, &*s.services).ok().map(|src| src.info().clone())
     } else {
         None
     };
-    let deferred = filmcraft_media::pending::is_set();
-    if was_pending && !deferred {
+    if filmcraft_media::pending::is_set() {
+        // Still fetching: no answer yet, so nothing is cached as a miss; the next attempt is
+        // scheduled after the backoff. The deferral is tracked here, so the thread's flag is
+        // consumed instead of being left for unrelated work to trip over.
+        let _ = filmcraft_media::pending::take();
+        s.browser.pending_probes.entry(path.to_string()).or_default().defer(now);
+        return None;
+    }
+    if stale && !own_pending {
         filmcraft_media::pending::mark();
     }
-    if !deferred {
-        s.browser.probes.insert(path.to_string(), info.clone());
-    }
+    s.browser.pending_probes.remove(path);
+    s.browser.probes.insert(path.to_string(), info.clone());
     info
+}
+
+/// How long until the next retry of a deferred probe, when one is waiting: the web Media Browser
+/// asks for a repaint then instead of polling, and arriving data repaints as well, so the retry
+/// runs once it is due. `None` when no probe is deferred.
+pub fn probe_retry_in(s: &Session) -> Option<Duration> {
+    let now = Instant::now();
+    // A due probe is either retried this pass or not shown; leaving it out keeps a stale entry
+    // from asking for an immediate repaint over and over.
+    s.browser.pending_probes.values().filter_map(|p| p.retry_at).map(|t| t.saturating_duration_since(now)).filter(|d| !d.is_zero()).min()
 }
 
 /// At most this many [`probe_background`] threads at once.
@@ -682,7 +752,12 @@ pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>
     if let Some(v) = s.browser.probes.get(path) {
         return Some(v.clone());
     }
-    if cfg!(target_arch = "wasm32") || !kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
+    if cfg!(target_arch = "wasm32") {
+        let info = probe(s, path);
+        // a deferred read has no answer yet: None asks the caller to come back later
+        return if s.browser.pending_probes.contains_key(path) { None } else { Some(info) };
+    }
+    if !kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         return Some(probe(s, path));
     }
     if s.browser.probing.contains(path) || s.browser.probing.len() >= PROBE_THREADS {
@@ -772,7 +847,8 @@ pub fn format_date(secs: u64) -> String {
 fn probe_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("mediaBrowser.probe", "need `path`"))?.to_string();
     let info = probe(s, &path);
-    Ok(json!({"path": path, "media": info.is_some(), "info": info}))
+    let pending = s.browser.pending_probes.contains_key(&path);
+    Ok(json!({"path": path, "media": info.is_some(), "pending": pending, "info": info}))
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {

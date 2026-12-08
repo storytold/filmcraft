@@ -549,10 +549,15 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
                 ui.painter().rect_filled(rr, 0.0, t.row_alt);
             }
             let info = if needs_probe && !e.is_dir {
-                mb::probe_background(&mut app.session, &e.path).unwrap_or_else(|| {
-                    ctx.request_repaint_after(PROBE_POLL);
-                    None
-                })
+                match mb::probe_background(&mut app.session, &e.path) {
+                    Some(info) => info,
+                    None => {
+                        // still probing (or deferred by the host): look again later, after its
+                        // backoff when it has one, never on every repaint
+                        ctx.request_repaint_after(mb::probe_retry_in(&app.session).unwrap_or(PROBE_POLL));
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -711,7 +716,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Ent
                 } else {
                     let visible = ui.is_rect_visible(tr);
                     if visible && matches!(e.kind, "video" | "image") && mb::probe_background(&mut app.session, &e.path).is_none() {
-                        ctx.request_repaint_after(PROBE_POLL);
+                        ctx.request_repaint_after(mb::probe_retry_in(&app.session).unwrap_or(PROBE_POLL));
                     }
                     let frac = if hover_scrub && resp.hovered() {
                         ctx.pointer_hover_pos().map(|p| ((p.x - tr.min.x) / tr.width()).clamp(0.0, 1.0)).unwrap_or(0.3)
@@ -823,6 +828,7 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     if item(app, ui, "refresh", tl!("Refresh"), true, None, "") {
         refresh(&ctx);
         app.session.browser.probes.clear();
+        app.session.browser.pending_probes.clear();
         close = true;
     }
     ui.separator();
