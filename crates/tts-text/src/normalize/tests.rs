@@ -244,6 +244,17 @@ fn short_hyphenated_groups_keep_every_number() {
 }
 
 #[test]
+fn a_hyphen_after_a_grouped_number_is_a_range() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        assert_eq!(words("1,000-2,000 people", lang), "one thousand to two thousand people");
+        assert_eq!(words("1,500-2000", lang), "one thousand five hundred to two thousand");
+        assert_eq!(words("10,000-12,500,000", lang), "ten thousand to twelve million five hundred thousand");
+        // a leading zero after the hyphen is no quantity: the old reading stands
+        assert_eq!(words("1,000-0500", lang), words("1,000", lang) + " - " + &words("0500", lang));
+    }
+}
+
+#[test]
 fn percent() {
     assert_eq!(words("20%", Lang::EnUs), "twenty percent");
     assert_eq!(words("100%", Lang::EnUs), "one hundred percent");

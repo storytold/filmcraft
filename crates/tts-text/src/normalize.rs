@@ -748,6 +748,21 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Opti
 /// otherwise `A-B` with two small groups reads "A to B".
 fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
+    let head = rest.get(..used)?;
+    if head.contains(',') {
+        // A number with thousands marks is a quantity, never a phone-number or code group: the
+        // hyphen after it starts a range to another number, "1,000-2,000" → "one thousand to two
+        // thousand". (Its marks also kept `head` from parsing as a number below.)
+        let (b, b_digits, b_used) = grouped_integer(after)?;
+        if has_leading_zero_str(&b_digits) {
+            return None;
+        }
+        let a = head.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok()?;
+        let mut words = english_cardinal(a);
+        words.push("to".into());
+        words.extend(english_cardinal(b));
+        return Some((words.into_iter().map(Token::Word).collect(), used + 1 + b_used));
+    }
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut end = used + 1;
@@ -828,6 +843,28 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// An integer at the start of `s`, with optional valid thousands marks ("2,000"): its value, its
+/// digits and the bytes it takes. `None` without a digit, or past [`MAX_CARDINAL_DIGITS`] digits.
+fn grouped_integer(s: &str) -> Option<(u64, String, usize)> {
+    let mut digits = String::new();
+    let mut used = 0usize;
+    for (i, ch) in s.char_indices() {
+        if ch.is_ascii_digit() {
+            if digits.len() == MAX_CARDINAL_DIGITS {
+                return None;
+            }
+            digits.push(ch);
+            used = i + 1;
+        } else if ch == ',' && !digits.is_empty() && grouping_followed_by_3(s, i) {
+            used = i + 1;
+        } else {
+            break;
+        }
+    }
+    let value = digits.parse::<u64>().ok()?;
+    Some((value, digits, used))
 }
 
 fn is_ordinal_suffix(suffix: &str) -> bool {
