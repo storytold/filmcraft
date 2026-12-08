@@ -281,7 +281,7 @@ impl CpalOut {
         {
             return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
         }
-        let mut config: cpal::StreamConfig = cfg.clone().into();
+        let mut config: cpal::StreamConfig = cfg.into();
         if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
             && (*min..=*max).contains(&self.hw.buffer_size)
         {
@@ -649,7 +649,7 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -
     let host = host(&hw.device_class);
     let dev = output_device(&host, &hw.default_output, &Mutex::new(None)).ok_or("no output device")?.device;
     let cfg = stream_config(hw, document_rate, &dev)?;
-    let mut config: cpal::StreamConfig = cfg.clone().into();
+    let mut config: cpal::StreamConfig = cfg.into();
     if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
         && (*min..=*max).contains(&hw.buffer_size)
     {
