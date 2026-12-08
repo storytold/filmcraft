@@ -90,6 +90,12 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     out.push(Token::Punct(c));
                 }
             },
+            '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit()) && text.get(..pos).is_some_and(|before| before.ends_with('%')) => {
+                // "20%-30%": a range, read "to" as between two plain numbers ("10-20"). A bare '-'
+                // would be dropped by the phonemizer and run the two percentages together.
+                pos += 1;
+                out.push(Token::Word("to".into()));
+            }
             '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit())
                 && text.get(..pos).and_then(|before| before.chars().next_back()).is_none_or(starts_negative_number) =>
             {
@@ -202,11 +208,11 @@ fn is_word_char(c: char) -> bool {
 }
 
 /// Whether a '-' right after `prev` and before a digit is a negative sign. Right after a
-/// letter or digit ("COVID-19", "F-16") the hyphen joins a name to a number, and right after a
-/// percentage ("20%-30%") it is a range, as between two amounts ("$10-$20"); anywhere else
-/// (after whitespace, brackets, '=', quotes, commas, colons) it is a minus.
+/// letter or digit ("COVID-19", "F-16") the hyphen joins a name to a number; anywhere else
+/// (after whitespace, brackets, '=', quotes, commas, colons) it is a minus. (After a percentage,
+/// "20%-30%", it is a range; the caller reads that one before asking.)
 fn starts_negative_number(prev: char) -> bool {
-    !prev.is_alphanumeric() && prev != '%'
+    !prev.is_alphanumeric()
 }
 
 /// The char at byte offset `i` in `s`, if `i` is a char boundary inside `s`.
