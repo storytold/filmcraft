@@ -131,19 +131,23 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         // clips take a proxy, so a selection that also holds sequences or bins asks for the clips' files.
         "media.attachProxies" if file_clips(app).len() > 1 => {
             let items = file_clips(app);
+            // the clip ids name clips of this document only: another project opened meanwhile drops the pick
+            let epoch = app.session.document_epoch;
             let request = PickRequest::open_many("proxies").title(tl!("Attach Proxies")).filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS);
             // By reference, so a browser hands over handles instead of reading every video into memory.
             let browser = || tl!("In the browser, attach a proxy to one clip at a time").to_string();
             Some(app.pick_by_reference(
                 request,
                 move |app, picked| match picked {
+                    Picked::Paths(_) if app.session.document_epoch != epoch => {}
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                         if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
                             app.ui.status = e.to_string();
                         }
                     }
-                    Picked::Cancelled => {}
+                    // a failure's own message is already in the status bar (`finish_pick`)
+                    Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
                     _ => app.ui.status = browser(),
                 },
                 move |app, _| app.ui.status = browser(),
@@ -153,6 +157,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let item = app.session.state.project_selection.first().copied();
             let Some(item) = item else { return Some(Err("select a clip in the Project panel".into())) };
             let command = id.to_string();
+            let epoch = app.session.document_epoch;
             let request = PickRequest::open("relink").filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS).by_reference();
             // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is
             // already open) puts back the hint of the pick that is open.
@@ -164,7 +169,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     move |app, picked| match picked {
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
-                            if let Some(path) = paths.first()
+                            if app.session.document_epoch == epoch
+                                && let Some(path) = paths.first()
                                 && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
                             {
                                 app.ui.status = e.to_string();

@@ -351,6 +351,63 @@ fn attach_proxies_for_several_clips_pairs_the_picked_files_by_name() {
     }
 }
 
+/// Attach Proxies' pick answered after another project replaced the one it was opened for runs
+/// nothing: its clip ids named clips of the old project, and the new one may hold clips of the
+/// same names under the same ids.
+#[test]
+fn attach_proxies_answered_after_the_project_changed_attaches_nothing() {
+    let mut d = Driver::new();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("attach-proxies-replaced");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut files, mut proxies) = (Vec::new(), Vec::new());
+    for name in ["Dawn", "Dusk"] {
+        let (file, proxy) = (dir.join(format!("{name}.wav")), dir.join(format!("{name}_Proxy.wav")));
+        std::fs::copy(wav(), &file).unwrap();
+        std::fs::copy(wav(), &proxy).unwrap();
+        files.push(file.to_string_lossy().into_owned());
+        proxies.push(proxy);
+    }
+    let import = |d: &mut Driver| -> Vec<u64> { files.iter().map(|f| d.exec("file.import", json!({"paths": [f]}))["items"][0].as_u64().unwrap()).collect() };
+    let before = import(&mut d);
+    d.exec("project.select", json!({"items": before}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    // the pick is still open when another project replaces this one, with the same clips in it
+    d.exec("file.newProject", json!({"name": "Other"}));
+    let after = import(&mut d);
+    let status = d.app().ui.status.clone();
+    d.answer(Picked::Paths(proxies.clone()));
+    assert_eq!(d.app().ui.status, status, "the pick ran Attach Proxies against the new project");
+    for id in after {
+        let proxy = d.app().session.project.item(filmcraft_engine::project::ItemId(id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        assert_eq!(proxy, None, "clip {id} of the new project took a proxy picked for the old one");
+    }
+}
+
+/// A desktop picker that fails keeps its own error in the status bar: Attach Proxies' message for a
+/// browser (which attaches one clip at a time) is only for a browser's answer.
+#[test]
+fn attach_proxies_keeps_the_pickers_error() {
+    let mut d = Driver::new();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("attach-proxies-failed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let clips: Vec<u64> = ["Dawn", "Dusk"]
+        .iter()
+        .map(|name| {
+            let file = dir.join(format!("{name}.wav"));
+            std::fs::copy(wav(), &file).unwrap();
+            d.exec("file.import", json!({"paths": [file.to_string_lossy()]}))["items"][0].as_u64().unwrap()
+        })
+        .collect();
+    d.exec("project.select", json!({"items": clips}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    d.answer(Picked::Failed("the picker broke".into()));
+    assert_eq!(d.app().ui.status, "the picker broke");
+}
+
 /// A file the OS dropped on the window, as the native integration hands it to egui.
 #[derive(Debug)]
 struct OsFile(PathBuf);
