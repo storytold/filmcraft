@@ -782,6 +782,14 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
         None
     };
 
+    // The shared importer uses the presence of this key to suppress its OTIO effect warnings.
+    // An explicit null carries no native effects, so let its ordinary warning path run.
+    if let Some(metadata) = clip.pointer_mut("/metadata/filmcraft").and_then(Value::as_object_mut)
+        && metadata.get("effects").is_some_and(Value::is_null)
+    {
+        metadata.remove("effects");
+    }
+
     let filmcraft = clip.pointer("/metadata/filmcraft");
     let own_effects = filmcraft.is_some_and(|m| m.get("effects").is_some());
     let mut effects = None;
@@ -828,7 +836,7 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
         }
     }
 
-    let gain = level.filter(|_| audio && filmcraft.is_none_or(|m| m.get("gain_db").is_none()));
+    let gain = level.filter(|_| audio && filmcraft.and_then(|m| m.get("gain_db")).and_then(Value::as_f64).is_none());
     if effects.is_none() && gain.is_none() {
         return;
     }
@@ -1445,6 +1453,28 @@ mod tests {
         own_effects.iter_mut().find(|e| e.effect == "opacity").unwrap().param_mut("opacity").unwrap().value = film::ParamValue::Float(75.0);
         let (native, _) = import_external_otio(1, "Video", json!(0.5), json!([]), json!({"effects": own_effects}));
         assert_eq!(native.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 75.0);
+    }
+
+    #[test]
+    fn otio_import_treats_null_native_effects_as_absent() {
+        use serde_json::json;
+        let unknown = json!({"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"});
+        let blur = json!({"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"});
+        for with_blur in [false, true] {
+            let effects = if with_blur { json!([unknown, blur]) } else { json!([unknown]) };
+            let (clip, report) = import_external_otio(0, "Video", json!(null), effects, json!({"effects": null}));
+            assert_eq!(clip.effect("gaussian_blur").is_some(), with_blur);
+            assert_eq!(report.entries.iter().filter(|e| e.message.contains("Unknown plugin")).map(|e| e.count).sum::<u32>(), 1);
+        }
+    }
+
+    #[test]
+    fn otio_import_uses_bananav_level_when_native_gain_is_not_numeric() {
+        use serde_json::json;
+        for gain in [json!(null), json!("4.0")] {
+            let (clip, _) = import_external_otio(1, "Audio", json!(0.5), json!([]), json!({"gain_db": gain}));
+            assert_eq!(clip.gain_db, 20.0 * 0.5_f64.log10());
+        }
     }
 
     #[test]
