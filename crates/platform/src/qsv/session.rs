@@ -16,12 +16,12 @@ use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
-    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEError, METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
+    MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_H264,
     MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive, eAVEncAV1VProfile_Main_420_8, eAVEncAV1VProfile_Main_420_10,
     eAVEncH264VProfile_Base, eAVEncH264VProfile_High, eAVEncH264VProfile_Main, eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
@@ -31,7 +31,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 #[cfg(target_os = "windows")]
-use windows::core::{GUID, Interface};
+use windows::core::{GUID, HRESULT, Interface};
 
 use filmcraft_time::FrameRate;
 
@@ -152,6 +152,46 @@ enum AsyncEvent {
     Other,
 }
 
+/// The Media Foundation event types the encoder loop acts on.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MfEventKind {
+    NeedInput,
+    HaveOutput,
+    DrainComplete,
+    Error,
+    Other,
+}
+
+/// The encoder-loop meaning of an event. A `MEError` is only an error when its status is a
+/// failure: the MFT may post it with `S_OK` as a notification.
+#[cfg(any(target_os = "windows", test))]
+fn classify_event(kind: MfEventKind, status: i32) -> std::result::Result<AsyncEvent, i32> {
+    match kind {
+        MfEventKind::NeedInput => Ok(AsyncEvent::NeedInput),
+        MfEventKind::HaveOutput => Ok(AsyncEvent::HaveOutput),
+        MfEventKind::DrainComplete => Ok(AsyncEvent::DrainComplete),
+        MfEventKind::Error if status < 0 => Err(status),
+        MfEventKind::Error | MfEventKind::Other => Ok(AsyncEvent::Other),
+    }
+}
+
+/// The [`MfEventKind`] of an `IMFMediaEvent::GetType` value.
+#[cfg(target_os = "windows")]
+fn mf_event_kind(kind: u32) -> MfEventKind {
+    if kind == METransformNeedInput.0 as u32 {
+        MfEventKind::NeedInput
+    } else if kind == METransformHaveOutput.0 as u32 {
+        MfEventKind::HaveOutput
+    } else if kind == METransformDrainComplete.0 as u32 {
+        MfEventKind::DrainComplete
+    } else if kind == MEError.0 as u32 {
+        MfEventKind::Error
+    } else {
+        MfEventKind::Other
+    }
+}
+
 #[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, Default)]
 struct AsyncInputCredits {
@@ -212,20 +252,24 @@ impl AsyncInputCredits {
 
     fn flush_with(
         &mut self,
-        bound: usize,
+        deadline: std::time::Instant,
         mut next_event: impl FnMut(bool) -> Result<Option<AsyncEvent>, String>,
         mut pull_output: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
         self.credits = 0;
-        for _ in 0..bound {
-            let Some(ev) = next_event(true)? else { break };
-            match ev {
-                AsyncEvent::HaveOutput => pull_output()?,
-                AsyncEvent::DrainComplete => break,
-                AsyncEvent::NeedInput | AsyncEvent::Other => {}
+        loop {
+            if std::time::Instant::now() >= deadline {
+                return Err("Intel async encoder did not signal METransformDrainComplete before the flush deadline".into());
+            }
+            // Never block in GetEvent: an MFT that stops posting events would hang the export.
+            match next_event(false)? {
+                Some(AsyncEvent::HaveOutput) => pull_output()?,
+                Some(AsyncEvent::DrainComplete) => return Ok(()),
+                Some(AsyncEvent::NeedInput | AsyncEvent::Other) => {}
+                // No event right now: the encoder is still draining its queue.
+                None => std::thread::sleep(std::time::Duration::from_millis(1)),
             }
         }
-        Ok(())
     }
 }
 
@@ -480,15 +524,18 @@ impl QsvSession {
         };
         // SAFETY: IMFMediaEvent::GetType on live COM interface.
         let kind = unsafe { event.GetType() }.map_err(|e| format!("Intel async event GetType failed: {e}"))?;
-        let ev = if kind == METransformNeedInput.0 as u32 {
-            AsyncEvent::NeedInput
-        } else if kind == METransformHaveOutput.0 as u32 {
-            AsyncEvent::HaveOutput
-        } else if kind == METransformDrainComplete.0 as u32 {
-            AsyncEvent::DrainComplete
+        let kind = mf_event_kind(kind);
+        let status = if kind == MfEventKind::Error {
+            // SAFETY: IMFMediaEvent::GetStatus on a live event; an MEError carries the encoder's HRESULT.
+            match unsafe { event.GetStatus() } {
+                Ok(status) => status.0,
+                Err(e) => return Err(format!("Intel async encoder error event without a status: {e}")),
+            }
         } else {
-            AsyncEvent::Other
+            0
         };
+        let ev = classify_event(kind, status)
+            .map_err(|status| format!("Intel async encoder error event: {}", windows::core::Error::from_hresult(HRESULT(status))))?;
         Ok(Some(ev))
     }
 
@@ -518,9 +565,10 @@ impl QsvSession {
         }
         let mut packets = Vec::new();
         if let Some(events) = self.events.clone() {
-            let bound = self.pending.len().saturating_mul(16).saturating_add(4096);
+            // A drain of a few buffered pictures is quick; a minute means the MFT is stuck.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let mut async_state = self.async_state;
-            let res = async_state.flush_with(bound, |wait| Self::poll_async_event(&events, wait), || self.pull_one_output(mf_api, &mut packets).map(|_| ()));
+            let res = async_state.flush_with(deadline, |_| Self::poll_async_event(&events, false), || self.pull_one_output(mf_api, &mut packets).map(|_| ()));
             self.async_state = async_state;
             res?;
             return Ok(packets);
@@ -572,10 +620,12 @@ impl QsvSession {
             }
 
             if let Some(sample) = out_sample.as_ref() {
+                // Every output sample consumes one queued input, even when it carries no
+                // bytes: a later packet's pts/dts fallback must not pair with an older input.
+                let (pending_pts, dts) = self.pending.pop_front().unwrap_or((0, 0));
                 // SAFETY: read back sample bytes.
                 let data = unsafe { read_sample_bytes(sample)? };
                 if !data.is_empty() {
-                    let (pending_pts, dts) = self.pending.pop_front().unwrap_or((0, 0));
                     // SAFETY: read back presentation timestamp from sample if available.
                     let pts = unsafe { sample.GetSampleTime() }.ok().and_then(|time| sample_frame(time, self.config.rate)).unwrap_or(pending_pts);
                     let key = is_key_frame(self.config.codec, &data);
@@ -953,6 +1003,54 @@ mod tests {
     }
 
     #[test]
+    fn async_flush_reports_a_drain_that_never_completes() {
+        let mut state = AsyncInputCredits::default();
+        // HaveOutput, then no DrainComplete: the encoder may still hold packets.
+        let mut events = VecDeque::from([(false, Some(AsyncEvent::HaveOutput)), (false, Some(AsyncEvent::Other)), (false, Some(AsyncEvent::NeedInput))]);
+        let mut next_event = |wait: bool| -> Result<Option<AsyncEvent>, String> {
+            let (expected_wait, ev) = events.pop_front().ok_or_else(|| format!("unexpected GetEvent(wait={wait}) on empty queue"))?;
+            assert_eq!(wait, expected_wait);
+            Ok(ev)
+        };
+        let mut outputs = 0usize;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let err = state.flush_with(deadline, &mut next_event, || {
+            outputs += 1;
+            Ok(())
+        });
+        assert!(err.is_err(), "a flush without METransformDrainComplete must not pass");
+        assert_eq!(outputs, 1);
+
+        // The MFT posts nothing more: the flush polls without blocking and gives up at the deadline.
+        let mut next_event = |_wait: bool| -> Result<Option<AsyncEvent>, String> { Ok(None) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5);
+        let err = state.flush_with(deadline, &mut next_event, || Ok(())).unwrap_err();
+        assert!(err.contains("flush deadline"), "{err}");
+
+        // A failed output pull is the encoder's error, not hidden behind an Ok.
+        let mut events = VecDeque::from([(false, Some(AsyncEvent::HaveOutput)), (false, Some(AsyncEvent::DrainComplete))]);
+        let mut next_event = |_wait: bool| -> Result<Option<AsyncEvent>, String> { Ok(events.pop_front().and_then(|(_, ev)| ev)) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert_eq!(state.flush_with(deadline, &mut next_event, || Err("the encoder failed".into())), Err("the encoder failed".to_string()));
+
+        // METransformDrainComplete is what ends a flush successfully.
+        let mut events = VecDeque::from([(false, Some(AsyncEvent::HaveOutput)), (false, Some(AsyncEvent::DrainComplete))]);
+        let mut next_event = |_wait: bool| -> Result<Option<AsyncEvent>, String> { Ok(events.pop_front().and_then(|(_, ev)| ev)) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert_eq!(state.flush_with(deadline, &mut next_event, || Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn an_error_event_is_an_error_only_when_its_status_failed() {
+        // An MFT may post MEError with S_OK as a notification: that is not a failure.
+        assert_eq!(classify_event(MfEventKind::Error, 0), Ok(AsyncEvent::Other));
+        let failed = 0x8000_4005u32 as i32; // E_FAIL
+        assert_eq!(classify_event(MfEventKind::Error, failed), Err(failed));
+        assert_eq!(classify_event(MfEventKind::DrainComplete, 0), Ok(AsyncEvent::DrainComplete));
+        assert_eq!(classify_event(MfEventKind::HaveOutput, 0), Ok(AsyncEvent::HaveOutput));
+    }
+
+    #[test]
     fn async_need_input_credit_preserved_across_output_drain_poll() {
         use std::collections::VecDeque;
 
@@ -970,8 +1068,8 @@ mod tests {
             (false, None),
             (false, Some(AsyncEvent::HaveOutput)),
             (false, None),
-            (true, Some(AsyncEvent::HaveOutput)),
-            (true, Some(AsyncEvent::DrainComplete)),
+            (false, Some(AsyncEvent::HaveOutput)),
+            (false, Some(AsyncEvent::DrainComplete)),
         ]);
 
         let mut next_event = |wait: bool| -> Result<Option<AsyncEvent>, String> {
@@ -1015,8 +1113,9 @@ mod tests {
             .unwrap();
         assert_eq!((inputs, outputs, state.credits), (2, 2, 0));
 
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         state
-            .flush_with(16, &mut next_event, || {
+            .flush_with(deadline, &mut next_event, || {
                 outputs += 1;
                 Ok(())
             })

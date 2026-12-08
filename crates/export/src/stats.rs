@@ -32,14 +32,19 @@ pub fn note_hw_encode_session() {
     HW_SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A hardware encoder declined a request (the software encoder takes it).
+/// A hardware encoder declined a request (the software encoder takes it). Counted in
+/// [`hw_encode_stats`] when the encoder walk ends without a hardware encoder: a later hardware
+/// encoder that takes the export discards it, so the counter never goes down.
 pub fn note_hw_encode_declined() {
-    HW_DECLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    HW_DECLINE_PENDING.with(|c| c.set(c.get().saturating_add(1)));
 }
 
 thread_local! {
     /// Why a hardware encoder last declined a request on this thread ([`note_hw_encode_declined_by`]).
     static HW_DECLINE: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+    /// Declines noted on this thread that are not counted yet: added to the counter only if the
+    /// walk ends without a hardware encoder.
+    static HW_DECLINE_PENDING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A hardware encoder (`encoder`: "NVENC", "VideoToolbox") declined a request, and why: counted as
@@ -50,9 +55,28 @@ pub fn note_hw_encode_declined_by(encoder: &str, why: &str) {
     HW_DECLINE.set(Some(format!("{encoder}: {why}")));
 }
 
-/// Take the reason [`note_hw_encode_declined_by`] kept on this thread.
+/// Take the reason [`note_hw_encode_declined_by`] kept on this thread; the next walk starts
+/// uncounted.
 pub(crate) fn take_hw_encode_decline() -> Option<String> {
+    HW_DECLINE_PENDING.with(|c| c.set(0));
     HW_DECLINE.take()
+}
+
+/// The encoder walk ended without a hardware encoder: count the declines it noted (they ended in
+/// the software encoder or in an error) and hand back why, for the export's report.
+pub(crate) fn flush_hw_encode_declines() -> Option<String> {
+    let noted = HW_DECLINE_PENDING.with(|c| c.replace(0));
+    if noted > 0 {
+        HW_DECLINED.fetch_add(noted, std::sync::atomic::Ordering::Relaxed);
+    }
+    HW_DECLINE.take()
+}
+
+/// A hardware encoder registered later in the walk took the export: the declines before it were
+/// not requests that ended in software, so they are never counted.
+pub(crate) fn discard_hw_encode_declines() {
+    HW_DECLINE_PENDING.with(|c| c.set(0));
+    HW_DECLINE.with(|d| d.set(None));
 }
 
 /// The stages of an export whose wall time [`stage_times`] adds up (`perf.stats` `export.stages`). The

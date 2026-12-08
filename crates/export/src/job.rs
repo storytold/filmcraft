@@ -75,7 +75,8 @@ use crate::pipeline::Pipeline;
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::{
     AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, Out, PrepareAhead, Progress, Report,
-    Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
+    Result, Stage, VideoEncoder, audio_factories, discard_hw_encode_declines, export_range, flush_hw_encode_declines, frame_span, note_stage,
+    take_hw_encode_decline, timed, video_factories,
 };
 
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
@@ -183,6 +184,9 @@ pub struct Exporter {
     queued: Vec<EncodedPacket>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
     mux: Option<Mp4Writer<Out>>,
+    /// The video track was opened before the encoder knew its codec headers: replace its sample
+    /// entry once they exist (the `moov` is written at the end, [`Mp4Writer::set_sample_entry`]).
+    mux_entry_pending: bool,
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
     seq: ItemId,
@@ -255,12 +259,22 @@ fn pick_encoder(
     let mut first_failure: Option<ExportError> = None;
     for fac in factories {
         match fac(format, w, h, rate, settings) {
-            Some(Ok(enc)) => return Ok((enc, take_hw_encode_decline())),
+            Some(Ok(enc)) => {
+                if enc.hardware().is_some() {
+                    // A hardware encoder earlier in the walk declined, but this one took the
+                    // export: that was not a request that ended in software.
+                    discard_hw_encode_declines();
+                    return Ok((enc, None));
+                }
+                return Ok((enc, flush_hw_encode_declines()));
+            }
             Some(Err(e)) if first_failure.is_none() => first_failure = Some(e),
             Some(Err(_)) => {}
             None => {}
         }
     }
+    // no hardware encoder took it: the declines are requests that ended without one
+    flush_hw_encode_declines();
     Err(first_failure.unwrap_or_else(|| ExportError::Unsupported(format!("{} encoder not available yet", format.label()))))
 }
 
@@ -339,6 +353,7 @@ impl Exporter {
             warnings,
             queued: Vec::new(),
             mux: None,
+            mux_entry_pending: false,
             mxf: None,
             seq,
             project: project.clone(),
@@ -463,6 +478,11 @@ impl Exporter {
             })?);
             return Ok(());
         }
+        if !self.venc.sample_entry_ready() {
+            // A hardware encoder may hold its first packet until it is flushed: the track is
+            // opened with what is known now, and its sample entry is replaced after the flush.
+            self.mux_entry_pending = true;
+        }
         let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
@@ -543,6 +563,15 @@ impl Exporter {
         }
         let mut tail = std::mem::take(&mut self.queued);
         tail.extend(self.venc.flush()?);
+        if self.mux_entry_pending {
+            // The encoder has its codec headers now (a QSV one errors in flush when it never
+            // had any): the track opened before them gets the real sample entry.
+            let entry = self.venc.sample_entry();
+            if let Some(mux) = self.mux.as_mut() {
+                mux.set_sample_entry(self.vt, entry).map_err(|e| ExportError::Io(e.to_string()))?;
+            }
+            self.mux_entry_pending = false;
+        }
         self.write_video(tail)?;
         self.write_audio(mixed)?;
         if let (Some(at), Some(a)) = (self.at, self.aenc.as_mut()) {
@@ -747,6 +776,13 @@ mod tests {
         None
     }
 
+    /// `hw_encode_stats` counts in process-wide atomics: the tests that read it take turns.
+    static DECLINE_COUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn count_declines_alone() -> std::sync::MutexGuard<'static, ()> {
+        DECLINE_COUNT.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// An encoder that writes nothing; the walk only needs something that can be handed back. It
     /// says it is the hardware encoder it names, if any.
     struct Dummy(Option<&'static str>);
@@ -815,6 +851,7 @@ mod tests {
     /// reason, once, and the report says the software encoder ran and why.
     #[test]
     fn a_hardware_encoder_that_declines_is_reported_with_its_reason() {
+        let _guard = count_declines_alone();
         let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
         let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
         assert_eq!(venc.hardware(), None, "the software encoder took it");
@@ -842,6 +879,23 @@ mod tests {
         let prores = ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
         assert_eq!(software_fallback(&off, venc.as_ref(), None), None);
         assert_eq!(software_fallback(&prores, venc.as_ref(), None), None);
+    }
+
+    /// Registration prepends, so the AMF/NVENC order puts QSV last: an H.264 export QSV encodes
+    /// may first see NVENC decline. That is not a request that ended in software, and counting it
+    /// made the hardware stats say an export fell back when it did not. A decline the software
+    /// encoder then takes *is* counted.
+    #[test]
+    fn a_decline_is_counted_only_when_no_hardware_encoder_takes_the_export() {
+        let _guard = count_declines_alone();
+        let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        let before = crate::hw_encode_stats().declined;
+        let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes_in_hardware)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!((venc.hardware(), declined.as_deref()), (Some("NVENC"), None));
+        assert_eq!(crate::hw_encode_stats().declined, before, "the decline before the hardware encoder that ran is not counted");
+        let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!((venc.hardware(), declined.as_deref()), (None, Some("NVENC: two-pass VBR")));
+        assert_eq!(crate::hw_encode_stats().declined, before + 1, "a decline the software encoder takes is counted once");
     }
 
     #[test]

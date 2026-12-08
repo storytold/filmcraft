@@ -56,8 +56,7 @@ impl QsvEncoder {
         let mut out = Vec::with_capacity(ps.len());
         for p in ps {
             if self.sample_entry.is_none() {
-                let entry = build_sample_entry(self.codec, self.session.sequence_header(), (self.w, self.h), self.ten_bit, self.signal)
-                    .or_else(|_| build_sample_entry(self.codec, &p.data, (self.w, self.h), self.ten_bit, self.signal))
+                let entry = sample_entry_from(self.codec, self.session.sequence_header(), &p.data, (self.w, self.h), self.ten_bit, self.signal)
                     .map_err(|e| ExportError::Encode(format!("Intel Quick Sync: cannot build container sample entry: {e}")))?;
                 self.sample_entry = Some(entry);
             }
@@ -223,6 +222,23 @@ fn build_sample_entry(codec: Codec, data: &[u8], size: (u32, u32), ten_bit: bool
     }
 }
 
+/// The container sample entry from the headers known so far: the sequence header the MFT exposed
+/// with its output type, else the first packet's in-band parameter sets.
+///
+/// A QSV encoder may hold its first packet until it is flushed, and an export opens the muxer as
+/// soon as its first batch is encoded, so the packet may not exist yet when the track is created.
+/// When neither header is known the track could not decode: the caller must not write it.
+fn sample_entry_from(
+    codec: Codec,
+    sequence_header: &[u8],
+    packet: &[u8],
+    size: (u32, u32),
+    ten_bit: bool,
+    signal: ColorSignal,
+) -> std::result::Result<SampleEntry, String> {
+    build_sample_entry(codec, sequence_header, size, ten_bit, signal).or_else(|_| build_sample_entry(codec, packet, size, ten_bit, signal))
+}
+
 impl VideoEncoder for QsvEncoder {
     fn encode(&mut self, f: &EncoderFrame<'_>) -> Result<Vec<EncodedPacket>> {
         if f.width != self.w || f.height != self.h {
@@ -266,15 +282,26 @@ impl VideoEncoder for QsvEncoder {
         if let Some(ref entry) = self.sample_entry {
             return entry.clone();
         }
-        // Only reachable if called directly before any frame was encoded and MF_MT_MPEG_SEQUENCE_HEADER
-        // was empty; normal exports fail in make_encoded_packets/flush before opening the muxer.
-        log::error!("Intel Quick Sync sample_entry() requested before codec headers were received");
-        let (w, h) = (u16::try_from(self.w).unwrap_or(u16::MAX), u16::try_from(self.h).unwrap_or(u16::MAX));
-        match self.codec {
-            Codec::H264 => SampleEntry::avc(AvcConfig::new(Vec::new(), Vec::new(), 4), w, h),
-            Codec::Hevc => SampleEntry::hevc(filmcraft_isobmff::HevcConfig::default(), w, h),
-            Codec::Av1 => SampleEntry::av1(filmcraft_isobmff::Av1Config::default(), w, h),
+        // No packet has arrived yet: the MFT's sequence header still describes the stream.
+        // `sample_entry_ready` keeps the export from creating the track when it does not.
+        match sample_entry_from(self.codec, self.session.sequence_header(), &[], (self.w, self.h), self.ten_bit, self.signal) {
+            Ok(entry) => entry,
+            Err(e) => {
+                log::error!("Intel Quick Sync sample_entry() requested before codec headers were received: {e}");
+                let (w, h) = (u16::try_from(self.w).unwrap_or(u16::MAX), u16::try_from(self.h).unwrap_or(u16::MAX));
+                match self.codec {
+                    Codec::H264 => SampleEntry::avc(AvcConfig::new(Vec::new(), Vec::new(), 4), w, h),
+                    Codec::Hevc => SampleEntry::hevc(filmcraft_isobmff::HevcConfig::default(), w, h),
+                    Codec::Av1 => SampleEntry::av1(filmcraft_isobmff::Av1Config::default(), w, h),
+                }
+            }
         }
+    }
+
+    /// The track's sample entry is only complete once a packet (or the MFT's sequence header)
+    /// provides the parameter sets: the export replaces it after flushing when it was not.
+    fn sample_entry_ready(&self) -> bool {
+        self.sample_entry.is_some() || sample_entry_from(self.codec, self.session.sequence_header(), &[], (self.w, self.h), self.ten_bit, self.signal).is_ok()
     }
 
     fn timescale(&self) -> u32 {
@@ -442,6 +469,29 @@ mod tests {
         let av1_frame_only = [0x12, 0x00, 0x32, 0x01, 0x10];
         assert!(build_sample_entry(Codec::Av1, &[], (1920, 1080), false, sdr).is_err());
         assert!(build_sample_entry(Codec::Av1, &av1_frame_only, (1920, 1080), true, ColorSignal::PQ).is_err());
+    }
+
+    /// QSV may hold its first packet until the encoder is flushed, and the export opens the muxer
+    /// before that: the track's parameter sets must come from the MFT's sequence header then, and
+    /// an entry must not be written at all while neither header is known.
+    #[test]
+    fn a_first_packet_at_flush_still_yields_valid_headers() {
+        let sdr = ColorSignal::default();
+        let size = (1920, 1080);
+        let h264 = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80];
+
+        // No packet and no sequence header: a track must not be opened with an empty `avcC`.
+        assert!(sample_entry_from(Codec::H264, &[], &[], size, false, sdr).is_err());
+
+        // Sequence header known, packet still buffered in the encoder: readable parameter sets.
+        let entry = sample_entry_from(Codec::H264, &h264, &[], size, false, sdr).unwrap();
+        let CodecConfig::Avc(avcc) = &entry.codec else { panic!("{:?}", entry.codec) };
+        assert_eq!((avcc.sps.len(), avcc.pps.len()), (1, 1));
+
+        // The packet arrives only at flush: its in-band parameter sets are the fallback.
+        let entry = sample_entry_from(Codec::H264, &[], &h264, size, false, sdr).unwrap();
+        let CodecConfig::Avc(avcc) = &entry.codec else { panic!("{:?}", entry.codec) };
+        assert_eq!((avcc.sps.len(), avcc.pps.len()), (1, 1));
     }
 
     #[test]
