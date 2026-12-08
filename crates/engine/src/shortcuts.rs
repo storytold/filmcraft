@@ -1254,7 +1254,8 @@ fn presets_json(s: &Session) -> Value {
 fn list(s: &Session, p: &Value) -> Value {
     let sc = &s.shortcuts;
     let plat = platform_p(p);
-    let q = str_p(p, "query").map(str::to_ascii_lowercase);
+    // Labels can be user-named in any script, so the match folds case beyond ASCII.
+    let q = str_p(p, "query").map(str::to_lowercase);
     let assigned_only = bool_p(p, "assigned").unwrap_or(false);
     let panel = str_p(p, "panel").and_then(|x| check_panel(Some(x)).ok().flatten());
     let rows: Vec<Value> = sc
@@ -1267,10 +1268,10 @@ fn list(s: &Session, p: &Value) -> Value {
             }
             let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or_else(|| c.label.clone());
             if let Some(q) = &q {
-                let hit = label.to_ascii_lowercase().contains(q.as_str())
-                    || c.label.to_ascii_lowercase().contains(q.as_str())
-                    || c.id.to_ascii_lowercase().contains(q.as_str())
-                    || bs.iter().any(|b| b.trigger.portable().to_ascii_lowercase().contains(q.as_str()) || b.trigger.display(plat).to_ascii_lowercase().contains(q.as_str()));
+                let hit = label.to_lowercase().contains(q.as_str())
+                    || c.label.to_lowercase().contains(q.as_str())
+                    || c.id.to_lowercase().contains(q.as_str())
+                    || bs.iter().any(|b| b.trigger.portable().to_lowercase().contains(q.as_str()) || b.trigger.display(plat).to_lowercase().contains(q.as_str()));
                 if !hit {
                     return None;
                 }

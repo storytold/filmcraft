@@ -173,5 +173,9 @@ mod tests {
         assert!(renamed.contains("Hero shot"), "{renamed}");
         let found = s.execute("shortcuts.list", json!({"query": "hero shot"})).unwrap();
         assert!(found.as_array().unwrap().iter().any(|row| row["id"] == "markers.add.rose"), "a search finds it by its new name");
+        // a name outside ASCII matches in either case
+        s.prefs.labels.colors.get_mut("rose").unwrap().name = "Équipe".into();
+        let found = s.execute("shortcuts.list", json!({"query": "équipe"})).unwrap();
+        assert!(found.as_array().unwrap().iter().any(|row| row["id"] == "markers.add.rose"), "a search finds \"Équipe\" as \"équipe\"");
     }
 }
