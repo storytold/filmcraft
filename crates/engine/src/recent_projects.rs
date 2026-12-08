@@ -1,4 +1,4 @@
-//! The recent projects with their details, as the Import page lists them.
+//! The recent projects with their details, as the Home page lists them.
 //!
 //! | Id | What |
 //! |---|---|

@@ -135,11 +135,10 @@ fn retry(app: &mut FilmcraftApp, ctx: &egui::Context, mut prompt: SavePrompt, re
 
 fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
     match after {
-        After::Close => {
-            if let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
-                app.ui.status = e.to_string();
-            }
-        }
+        After::Close => match app.session.execute("file.closeProject", json!({"force": true})) {
+            Ok(_) => app.show_home_without_project(),
+            Err(e) => app.ui.status = e.to_string(),
+        },
         After::Quit => {
             if app.session.is_dirty()
                 && let Err(e) = app.session.execute("file.closeProject", json!({"force": true}))

@@ -226,7 +226,7 @@ pub trait Services: Send + Sync {
     }
     /// Entries of a directory with their kind, size and date (the Media Browser). The default
     /// derives them from [`Services::list_dir`] (every name a file).
-    /// The kind, size and date of one file (the Import page's recent projects). `None`: the host
+    /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
     /// cannot tell without reading the file, so the details stay unknown.
     fn file_entry(&self, _path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
         None

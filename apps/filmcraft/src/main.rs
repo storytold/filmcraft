@@ -5,7 +5,7 @@
 //! unknown option is an error (exit code 2), not a file to open.
 //!
 //! Without a project, media, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (an empty project on the Import page, with New Project, Demo project and the recent projects),
+//! (the Home page with no project open: New Project, Demo project and the recent projects),
 //! Open Most Recent (Home when none is there), or an empty project. `--demo` opens the demo project.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
@@ -526,7 +526,7 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
-        // Home: the Import page over an empty project, when nothing else was asked for.
+        // Home with no project open, when nothing else was asked for.
         let mut show_home = false;
         if let Some(p) = project {
             if let Err(e) = session.execute("file.open", json!({"path": p})) {
@@ -561,7 +561,10 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         }
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
         if show_home {
-            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
+            app.show_home_without_project();
+        } else if app.ui.mode == filmcraft_ui_egui::state::Mode::Home {
+            // A project opened at launch shows in the editor, whatever page the last session left.
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Edit;
         }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {

@@ -1,7 +1,8 @@
-//! Headless UI tests of the Import page: its starting points and its table of recent projects.
+//! Headless UI tests of the Home page: its starting points, its table of recent projects, and the header and menus
+//! while no project is open.
 //!
 //! Set `FILMCRAFT_UI_SNAPSHOT_DIR=<dir>` to also render the window offscreen with wgpu and write
-//! `import-home-*.png` there; without it no GPU is needed.
+//! `home-*.png` there; without it no GPU is needed.
 
 use std::path::PathBuf;
 
@@ -17,11 +18,11 @@ impl Driver {
     }
 
     fn snapshot(&mut self, name: &str) {
-        save_snapshot(self, 2, &format!("import-home-{name}.png"));
+        save_snapshot(self, 2, &format!("home-{name}.png"));
     }
 
     fn home(&mut self) {
-        self.exec("mode.import", json!({}));
+        self.exec("mode.home", json!({}));
         self.frames(3);
     }
 
@@ -57,15 +58,15 @@ fn projects(d: &mut Driver, test: &str) -> (PathBuf, String, String, String) {
 }
 
 #[test]
-fn the_import_page_starts_a_new_project_or_the_demo() {
+fn home_starts_a_new_project_or_the_demo() {
     let mut d = Driver::demo();
     d.home();
-    let cards = d.ids("import.file.");
-    for id in ["import.file.newProject", "import.file.openDemoProject"] {
+    let cards = d.ids("home.file.");
+    for id in ["home.file.newProject", "home.file.openDemoProject"] {
         assert!(cards.iter().any(|c| c == id), "{id} in {cards:?}");
     }
     // Importing files, Bars and Tone and the demo footage are for an open project, not starting points.
-    for id in ["import.file.import", "import.file.newBarsAndTone", "import.file.importDemoFootage"] {
+    for id in ["home.file.import", "home.file.newBarsAndTone", "home.file.importDemoFootage"] {
         assert!(!cards.iter().any(|c| c == id), "{id} is not on the page: {cards:?}");
     }
     // The New Project card is a card named by its visible title, which a keyboard reaches.
@@ -74,7 +75,7 @@ fn the_import_page_starts_a_new_project_or_the_demo() {
     d.wait_until("the demo frame", |d| d.names("Image").iter().any(|n| n.starts_with("Demo project")));
     d.snapshot("cards");
     let before = d.app().session.document_epoch;
-    d.click("import.file.newProject");
+    d.click("home.file.newProject");
     d.frames(3);
     let app = d.app();
     assert_ne!(app.session.document_epoch, before, "a new project replaced the demo");
@@ -87,8 +88,8 @@ fn with_no_recent_projects_the_page_says_so() {
     let mut d = Driver::demo();
     d.app().session.prefs.general.recent_projects.clear();
     d.home();
-    assert!(d.has("import.recent.empty"), "the empty state shows");
-    assert!(!d.has("import.recent.0"), "no rows");
+    assert!(d.has("home.recent.empty"), "the empty state shows");
+    assert!(!d.has("home.recent.0"), "no rows");
 }
 
 #[test]
@@ -96,17 +97,17 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     let mut d = Driver::demo();
     let (dir, a, b, gone) = projects(&mut d, "details");
     d.home();
-    assert!(!d.has("import.recent.empty"));
+    assert!(!d.has("home.recent.empty"));
     // One row per recent project, named by its file name, newest (the list's first) at the top.
     let rows = d.names("ListItem");
     for name in ["a.fcproj", "b.fcproj", "gone.fcproj"] {
         assert!(rows.iter().any(|r| r.starts_with(name)), "{name} in {rows:?}");
     }
-    let tops: Vec<f64> = (0..3).map(|i| d.expect_rect(&format!("import.recent.{i}"))[1]).collect();
+    let tops: Vec<f64> = (0..3).map(|i| d.expect_rect(&format!("home.recent.{i}"))[1]).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "the rows follow the list's order: {tops:?}");
     // The community links stand in a footer under the list, never over it.
-    let last = d.expect_rect("import.recent.2");
-    let discord = d.expect_rect("import.link.discord");
+    let last = d.expect_rect("home.recent.2");
+    let discord = d.expect_rect("home.link.discord");
     assert!(discord[1] >= last[1] + last[3], "the footer {discord:?} is under the last row {last:?}");
     // The columns: the type, the size, the folder, and a missing file said in words.
     let texts = d.texts();
@@ -118,16 +119,16 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     d.snapshot("recent");
     // A click on a missing project keeps the page and says why; Delete then takes it off the list.
     let at = d.recent().iter().position(|p| *p == gone).unwrap();
-    d.click(&format!("import.recent.{at}"));
+    d.click(&format!("home.recent.{at}"));
     d.frames(3);
-    assert_eq!(d.app().ui.mode, Mode::Import, "nothing opened");
+    assert_eq!(d.app().ui.mode, Mode::Home, "nothing opened");
     assert_eq!(d.app().session.path.as_deref(), Some(b.as_str()));
     d.ok("ui.key", json!({"key": "Delete"}));
     d.frames(3);
     assert!(!d.recent().contains(&gone), "Delete took it off the list: {:?}", d.recent());
     // A click on a project opens it and shows the editor.
     let at = d.recent().iter().position(|p| *p == a).unwrap();
-    d.click(&format!("import.recent.{at}"));
+    d.click(&format!("home.recent.{at}"));
     d.frames(3);
     assert_eq!(d.app().session.path.as_deref(), Some(a.as_str()));
     assert_eq!(d.app().ui.mode, Mode::Edit);
@@ -145,4 +146,99 @@ fn file_recent_projects_gives_the_page_details_to_automation() {
     assert!(find(&a)["size"].as_u64().is_some_and(|s| s > 0) && find(&a)["modified"].is_u64());
     assert_eq!(find(&gone)["exists"], json!(false));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The header's controls that are there.
+const HEADER: [&str; 11] = [
+    "header.home",
+    "header.mode.import",
+    "header.mode.edit",
+    "header.discord",
+    "header.workspaceName",
+    "header.appearance",
+    "header.quickExport",
+    "header.notifications",
+    "header.search",
+    "header.volume",
+    "header.fullscreen",
+];
+
+impl Driver {
+    fn header(&mut self) -> Vec<&'static str> {
+        HEADER.into_iter().filter(|id| self.has(id)).collect()
+    }
+
+    /// Whether the menu bar's item for `id` (with no parameters) is enabled; `None` when no menu holds it.
+    fn menu_enabled(&mut self, id: &str) -> Option<bool> {
+        let menus = self.ok("ui.menu.list", json!({}));
+        let rows = menus.as_array().cloned().unwrap_or_default();
+        rows.iter().find(|row| row["id"] == id && row.get("params").is_none_or(Value::is_null)).and_then(|row| row["enabled"].as_bool())
+    }
+}
+
+#[test]
+fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_a_project() {
+    let mut d = Driver::demo();
+    d.app().session.prefs.general.recent_projects = vec![std::env::temp_dir().join("fc-home-recent.fcproj").to_string_lossy().into_owned()];
+    // Closing the project leaves no project open, on Home.
+    d.exec("file.closeProject", json!({"force": true}));
+    d.frames(3);
+    assert_eq!(d.app().ui.mode, Mode::Home, "Close Project shows Home");
+    assert!(!d.app().project_open());
+    assert_eq!(d.header(), ["header.home", "header.appearance", "header.fullscreen"], "the app's own controls only");
+    assert_eq!(d.app().document_title(), "FilmCraft", "the window names the app, not the empty project");
+    let status = d.find_element("status.text").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
+    assert!(!status.contains("marquee"), "no timeline hint: {status}");
+    // The menus' project commands are off; starting or opening one, and the app's settings, are on.
+    for id in ["file.save", "file.saveAs", "mode.export", "file.newSequence", "file.closeProject"] {
+        assert_eq!(d.menu_enabled(id), Some(false), "{id} waits for a project");
+    }
+    for id in ["file.newProject", "file.open", "file.import"] {
+        assert_eq!(d.menu_enabled(id), Some(true), "{id} runs with no project open");
+    }
+    // File ▸ Open Recent still reopens a project.
+    assert_eq!(d.menu_enabled("file.openRecent.0"), Some(true), "Open Recent runs with no project open");
+    // A shortcut or menu click that still names one is answered, not run on the empty project.
+    assert!(d.call("ui.menu.invoke", json!({"id": "file.newSequence"})).get("error").is_some(), "no sequence in no project");
+    assert_eq!(d.app().session.project.sequences().count(), 0);
+    // A project opening brings the editor and its header back.
+    d.click("home.file.newProject");
+    assert!(d.app().project_open());
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+    let header = d.header();
+    for id in ["header.mode.import", "header.mode.edit", "header.discord", "header.workspaceName", "header.quickExport", "header.search"] {
+        assert!(header.contains(&id), "{id} is back: {header:?}");
+    }
+    assert_ne!(d.app().document_title(), "FilmCraft");
+}
+
+#[test]
+fn home_with_a_project_open_keeps_the_way_back_to_it() {
+    let mut d = Driver::demo();
+    d.click("header.home");
+    assert_eq!(d.app().ui.mode, Mode::Home);
+    let header = d.header();
+    assert!(header.contains(&"header.mode.edit"), "the mode tabs go back to the project: {header:?}");
+    assert!(!header.contains(&"header.discord"), "the footer has Discord: {header:?}");
+    assert!(d.app().session.project.sequences().count() > 0, "the project stays open");
+    d.click("header.mode.edit");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+}
+
+#[test]
+fn the_import_tab_adds_media_to_the_open_project() {
+    let mut d = Driver::demo();
+    d.click("header.mode.import");
+    assert_eq!(d.app().ui.mode, Mode::Import);
+    let cards = d.ids("import.file.");
+    for id in ["import.file.import", "import.file.importDemoFootage", "import.file.newBarsAndTone"] {
+        assert!(cards.iter().any(|c| c == id), "{id} in {cards:?}");
+    }
+    assert!(!d.has("home.file.newProject"), "starting a project is Home's");
+    // A source adds to the open project, then the editor shows it.
+    let (epoch, before) = (d.app().session.document_epoch, d.app().session.project.items.len());
+    d.click("import.file.newBarsAndTone");
+    assert_eq!(d.app().session.document_epoch, epoch, "the same project");
+    assert!(d.app().session.project.items.len() > before, "Bars and Tone joined it");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
 }

@@ -174,7 +174,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(HeaderLayout::LabelTarget);
     // Production's path names its current place in the plain text of its ancestors.
     env.values.set(BreadcrumbLook::Plain);
-    // Production's Import page stands a page margin from the window's edges (q842).
+    // Production's start page stands a page margin from the window's edges (q842).
     env.values.set(craft::ui::shell::GreetingInset::PageMargin);
     // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
     // column's whole width.

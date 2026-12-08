@@ -1,4 +1,4 @@
-//! The Import page's recent projects: a table of name, type, date modified, size and folder.
+//! The Home page's recent projects: a table of name, type, date modified, size and folder.
 //!
 //! The rows are File ▸ Open Recent's list (`file.recentProjects` gives the same details to the automation interface).
 //! A click or Enter opens a project, Delete takes it off the list, and the row menu also shows it in its folder or
@@ -50,7 +50,7 @@ struct Read {
 /// The recent projects with their details, read again when the list changed or the last read is older than
 /// [`REFRESH`].
 pub(super) fn rows(ctx: &egui::Context, paths: &[String], services: &dyn filmcraft_engine::Services) -> Vec<RecentProject> {
-    let id = egui::Id::unique("filmcraft.import.recentProjects");
+    let id = egui::Id::unique("filmcraft.home.recentProjects");
     let now = web_time::Instant::now();
     if let Some(read) = ctx.data(|d| d.get_temp::<Read>(id))
         && read.paths == paths
@@ -104,7 +104,7 @@ pub(super) fn show(ui: &mut egui::Ui, rows: &[RecentProject]) -> Option<RecentAc
         if rows.is_empty() {
             Text::new(tl!("No recent projects yet. Projects you open or save are listed here."))
                 .shade(Shade::Muted)
-                .automation_key("import.recent.empty")
+                .automation_key("home.recent.empty")
                 .show(ui);
         } else {
             action = table(ui, rows);
@@ -126,7 +126,7 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject]) -> Option<RecentAction> {
     ];
     let source = Rows(rows);
     let out = Table::<String>::new(tl!("Recent Projects"), specs)
-        .automation_key("import.recent")
+        .automation_key("home.recent")
         .select(SelectMode::Single)
         .allow_empty(true)
         .activate(ActivateOn::Click)
@@ -141,7 +141,7 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject]) -> Option<RecentAction> {
                 .cells(icx.cells())
                 .striped(icx.row.striped)
                 .icon(IconSpec::svg(IconId::new("sequence")))
-                .automation_key(format!("import.recent.{at}"))
+                .automation_key(format!("home.recent.{at}"))
                 .cell(TYPE, kind_text(row))
                 .cell_muted(TYPE)
                 .cell(MODIFIED, modified_text(&env, row, now))
@@ -166,10 +166,10 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject]) -> Option<RecentAction> {
     if let Some(request) = out.menu.as_ref() {
         let path = request.key.clone();
         let choices = [
-            MenuEntry::new("open", tl!("Open")).full_key("import.recentMenu.open"),
-            MenuEntry::new("reveal", tl!("Reveal in Finder")).full_key("import.recentMenu.reveal"),
-            MenuEntry::new("remove", tl!("Remove from Recent Files")).full_key("import.recentMenu.remove"),
-            MenuEntry::new("clear", tl!("Clear Recent Files")).full_key("import.recentMenu.clear"),
+            MenuEntry::new("open", tl!("Open")).full_key("home.recentMenu.open"),
+            MenuEntry::new("reveal", tl!("Reveal in Finder")).full_key("home.recentMenu.reveal"),
+            MenuEntry::new("remove", tl!("Remove from Recent Files")).full_key("home.recentMenu.remove"),
+            MenuEntry::new("clear", tl!("Clear Recent Files")).full_key("home.recentMenu.clear"),
         ];
         match Menu::context(tl!("Recent Projects"), &out.response).pick(ui, &choices).picked {
             Some("open") => action = Some(RecentAction::Open(path)),

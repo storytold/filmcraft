@@ -195,11 +195,11 @@ fn home_recent_with_unsaved_changes_asks_first() {
     let label = d.recent(&other);
     d.click_recent(&label);
     assert_eq!(d.path(), Some(current.clone()), "nothing opens before an answer");
-    assert_eq!(d.app().ui.mode, Mode::Import, "Home stays while it asks");
+    assert_eq!(d.app().ui.mode, Mode::Home, "Home stays while it asks");
     // Cancel: Home stays, with this project and its changes
     d.confirm("cancel");
     assert!(!d.prompt());
-    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Import));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
     assert!(d.app().session.is_dirty());
     d.click_recent(&label);
     assert!(d.prompt());
@@ -224,7 +224,7 @@ fn home_recent_save_on_a_never_saved_project_switches_to_edit_once_it_opens() {
     d.click("header.home");
     let label = d.recent(&other);
     d.click_recent(&label);
-    assert_eq!(d.app().ui.mode, Mode::Import);
+    assert_eq!(d.app().ui.mode, Mode::Home);
     d.confirm("save");
     d.answer(Picked::Saved { path: saved.into(), file_type: None });
     assert!(!d.prompt());

@@ -19,6 +19,7 @@ pub mod eyedropper;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
+pub mod home;
 pub mod import_mode;
 pub mod info;
 pub(crate) mod info_dialogs;

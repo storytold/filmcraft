@@ -25,7 +25,7 @@ macOS.
 ## 2. Build and run
 
 ```sh
-cargo run --release -p filmcraft                      # desktop app, on the Import page (Home)
+cargo run --release -p filmcraft                      # desktop app, on the Home page
 cargo run --release -p filmcraft -- --demo            # start with the demo project
 cargo run --release -p filmcraft -- --empty           # start in the editor with an empty project
 cargo run --release -p filmcraft -- --control 9886    # plus the JSON-lines control server
