@@ -122,34 +122,40 @@ pub struct Scan {
     word: usize,
     window: VecDeque<String>,
     items_read: usize,
+    /// Still reading words; once the search stops early the rest of the items are only counted.
+    searching: bool,
     done: bool,
     report: Report,
 }
 
 impl Scan {
-    /// Check the query and count the sources; no transcript is read yet.
+    /// Check the query; no item is read yet. The sources are counted as [`Scan::step`] reaches
+    /// them, within its budget, so a host that steps on its UI thread never walks the whole
+    /// project in one go.
     pub fn new(project: &Project, query: &str, limit: usize) -> std::result::Result<Self, QueryError> {
         if !(1..=500).contains(&limit) {
             return Err(QueryError::BadLimit);
         }
         let needle = terms(query)?;
-        let mut report = Report::default();
-        for item in project.items.values().take(MAX_ITEMS) {
-            if matches!(&item.kind, ItemKind::Media(m) if m.info.has_audio()) {
-                if project.transcripts.contains_key(&item.id) {
-                    report.transcribed_sources += 1;
-                } else {
-                    report.untranscribed_sources += 1;
-                }
-            }
-        }
-        report.incomplete = project.items.len() > MAX_ITEMS;
-        let done = needle.is_empty();
+        let report = Report { incomplete: project.items.len() > MAX_ITEMS, ..Report::default() };
+        let searching = !needle.is_empty();
         let window = VecDeque::with_capacity(needle.len());
-        Ok(Scan { needle, limit, at: None, word: 0, window, items_read: 0, done, report })
+        Ok(Scan { needle, limit, at: None, word: 0, window, items_read: 0, searching, done: false, report })
     }
 
-    /// Read up to about `budget` words (each item also counts one); true once the search is finished.
+    /// Count `item` among the transcribed or untranscribed sources, if it is one.
+    fn count(&mut self, project: &Project, item: &filmcraft_project::ProjectItem) {
+        if matches!(&item.kind, ItemKind::Media(m) if m.info.has_audio()) {
+            if project.transcripts.contains_key(&item.id) {
+                self.report.transcribed_sources += 1;
+            } else {
+                self.report.untranscribed_sources += 1;
+            }
+        }
+    }
+
+    /// Read up to about `budget` words (each item also counts one); true once the search is finished
+    /// and every source counted.
     pub fn step(&mut self, project: &Project, budget: usize) -> bool {
         let mut spent = 0;
         while !self.done {
@@ -166,25 +172,28 @@ impl Scan {
                 break;
             }
             self.at = Some(id);
-            if let (ItemKind::Media(media), Some(transcript)) = (&item.kind, project.transcripts.get(&id)) {
+            if self.searching
+                && let (ItemKind::Media(media), Some(transcript)) = (&item.kind, project.transcripts.get(&id))
+            {
                 while self.word < transcript.words.len() {
                     if spent >= budget {
                         return false;
                     }
                     if self.report.scanned_words >= MAX_WORDS {
                         self.report.incomplete = true;
-                        self.done = true;
-                        return true;
+                        self.searching = false;
+                        break;
                     }
                     spent += 1;
                     let index = self.word;
                     self.word += 1;
                     if !self.read(item, media, transcript, index) {
-                        self.done = true;
-                        return true;
+                        self.searching = false;
+                        break;
                     }
                 }
             }
+            self.count(project, item);
             spent += 1;
             self.items_read += 1;
             self.word = 0;
@@ -371,6 +380,40 @@ mod tests {
             assert_eq!(key(&stepped), key(&whole), "budget {budget}");
             assert_eq!(stepped.scanned_words, whole.scanned_words);
         }
+    }
+
+    #[test]
+    fn sources_are_counted_in_steps_and_past_an_early_stop() {
+        // many sources without a transcript, and a limit of one result, which stops the search at
+        // the first item with a match: every source is still counted, a few per step
+        let (mut s, a, _) = session();
+        let untranscribed = s
+            .project
+            .items
+            .values()
+            .filter(|i| matches!(&i.kind, ItemKind::Media(m) if m.info.has_audio()) && !s.project.transcripts.contains_key(&i.id))
+            .count();
+        let item = s.project.item(a).unwrap().clone();
+        let project = Arc::make_mut(&mut s.project);
+        for i in 0..200 {
+            let mut it = item.clone();
+            it.id = ItemId(1_000_000 + i);
+            project.items.insert(it.id, it);
+        }
+        let whole = search(&s.project, "hello world", 1, || true).unwrap();
+        assert!(whole.incomplete, "the limit stopped the search");
+        assert_eq!(whole.untranscribed_sources, untranscribed + 200);
+        assert_eq!(whole.transcribed_sources, 2);
+        let mut scan = Scan::new(&s.project, "hello world", 1).unwrap();
+        let mut steps = 0;
+        while !scan.step(&s.project, 8) {
+            steps += 1;
+            assert!(steps < 10_000, "a scan always finishes");
+        }
+        assert!(steps * 8 >= 200, "the sources were counted within the step budget");
+        let stepped = scan.into_report();
+        assert_eq!((stepped.transcribed_sources, stepped.untranscribed_sources), (whole.transcribed_sources, whole.untranscribed_sources));
+        assert_eq!(stepped.matches.len(), whole.matches.len());
     }
 
     #[test]

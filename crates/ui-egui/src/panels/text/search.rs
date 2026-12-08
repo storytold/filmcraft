@@ -140,7 +140,7 @@ impl Search {
         if self.worker.is_none() && self.stepped.is_none() && self.changed.is_some_and(|at| at.elapsed().as_millis() >= 200) {
             self.changed = None;
             if !self.query.trim().is_empty() && self.inline {
-                // the first step runs next frame: this one only checks the query and counts sources
+                // the first step runs next frame: this one only checks the query
                 match transcript_search::Scan::new(project, &self.query, 100) {
                     Ok(scan) => self.stepped = Some(Stepped { project: project.clone(), scan }),
                     Err(error) => self.answer = Some(Arc::new(Err(Failure::Query(error)))),
