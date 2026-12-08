@@ -10,7 +10,7 @@
 //! and at least every *N* seconds while edits keep coming). Each running app holds an OS lock on
 //! `<session>/lock`; when the process dies (crash, `kill -9`, power cut) the lock is released, so on
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
-//! recovery candidate ("Recover unsaved changes from <time>?").
+//! recovery candidate ("Recover unsaved changes from `<time>`?").
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
@@ -241,17 +241,17 @@ impl Default for Preferences {
 #[serde(rename_all = "camelCase", default)]
 pub struct Integrations {
     #[serde(flatten)]
-    pub agents: craft_control::agents::AgentSettings,
+    pub agents: craft::control::agents::AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
     /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
     /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
-    /// turn it on); the `legacy` consent of `craft_control::agents::agents_allowed`. With the flag
+    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
     /// the ArtCraft Launcher's switch decides instead.
     pub connect_agents: bool,
 }
 
 impl std::ops::Deref for Integrations {
-    type Target = craft_control::agents::AgentSettings;
+    type Target = craft::control::agents::AgentSettings;
     fn deref(&self) -> &Self::Target {
         &self.agents
     }
@@ -315,6 +315,9 @@ pub struct MediaPrefs {
     pub growing_refresh_seconds: u32,
     pub hardware_decoding: bool,
     pub prores_hardware_encoding: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
+    pub find_media: String,
 }
 
 impl Default for MediaPrefs {
@@ -339,6 +342,7 @@ impl Default for MediaPrefs {
             growing_refresh_seconds: 60,
             hardware_decoding: true,
             prores_hardware_encoding: true,
+            find_media: "relativeFirst".into(),
         }
     }
 }

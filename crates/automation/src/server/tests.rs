@@ -528,7 +528,7 @@ fn publish(dir: &std::path::Path, addr: &str) {
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let port = addr.rsplit_once(':').unwrap().1.parse().unwrap();
-    craft_control::agents::write_connection(dir, &craft_control::agents::Connection::new(port, token_file, "FilmCraft test")).unwrap();
+    craft::control::agents::write_connection(dir, &craft::control::agents::Connection::new(port, token_file, "FilmCraft test")).unwrap();
 }
 
 /// Settings ▸ AI Integrations saved in `dir`, as the app saves them.

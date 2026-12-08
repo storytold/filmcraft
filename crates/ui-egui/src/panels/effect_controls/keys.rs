@@ -1,0 +1,214 @@
+//! Keyframe identities, selection and commands for Effect Controls.
+
+use std::hash::{Hash, Hasher};
+
+use craft::behavior::{EditEvent, Selection, SelectionChange};
+use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, KeyframeMark};
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::Divider;
+use craft::ui::menu::{Menu, MenuItem};
+use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, TrackItem};
+use filmcraft_time::Tick;
+use serde_json::json;
+
+use crate::{FilmcraftApp, state::KeyframeRef};
+
+/// Marks and their corresponding project references, in lane order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LaneKeys {
+    /// Marks drawn on the lane.
+    pub marks: Vec<KeyframeMark>,
+    /// Project reference for each mark.
+    pub refs: Vec<KeyframeRef>,
+}
+
+/// A stable identity derived from the complete project reference.
+pub(crate) fn key_id(r: &KeyframeRef) -> KeyframeId {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (r.clip, r.effect, r.mask, &r.param, r.time.0).hash(&mut h);
+    KeyframeId::new(h.finish())
+}
+
+/// Builds the lane marks and their project references.
+pub(crate) fn lane_keys(clip: ClipId, it: &TrackItem, effect: usize, mask: Option<usize>, param: &str, p: &Param) -> LaneKeys {
+    let mut lane = LaneKeys::default();
+    for key in &p.keyframes {
+        let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time: key.time };
+        let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(key.interp));
+        lane.marks.push(mark.key(key.time.0.to_string()));
+        lane.refs.push(r);
+    }
+    lane
+}
+
+/// The framework's interpolation of a project keyframe, for its lane mark and its graph key.
+pub(crate) fn interpolation(interp: Interpolation) -> KeyframeInterpolation {
+    match interp {
+        Interpolation::Linear => KeyframeInterpolation::Linear,
+        Interpolation::Hold => KeyframeInterpolation::Hold,
+        Interpolation::Bezier => KeyframeInterpolation::Bezier,
+        Interpolation::AutoBezier => KeyframeInterpolation::AutoBezier,
+        Interpolation::ContinuousBezier => KeyframeInterpolation::ContinuousBezier,
+        Interpolation::EaseIn => KeyframeInterpolation::EaseIn,
+        Interpolation::EaseOut => KeyframeInterpolation::EaseOut,
+    }
+}
+
+/// Applies a lane's or the graph's selection change to the selected keyframes; `refs` are the keys it was made over.
+pub(crate) fn select(app: &mut FilmcraftApp, change: &SelectionChange<KeyframeId>, refs: &[KeyframeRef]) {
+    let find = |id: KeyframeId| refs.iter().find(|r| key_id(r) == id).cloned();
+    match change {
+        SelectionChange::Set(ids) => app.ui.keyframe_selection = ids.iter().filter_map(|id| find(*id)).collect(),
+        SelectionChange::Toggle(id) => {
+            if let Some(r) = find(*id) {
+                if let Some(i) = app.ui.keyframe_selection.iter().position(|k| *k == r) {
+                    app.ui.keyframe_selection.remove(i);
+                } else {
+                    app.ui.keyframe_selection.push(r);
+                }
+            }
+        }
+        SelectionChange::Clear => app.ui.keyframe_selection.clear(),
+        _ => {}
+    }
+}
+
+/// The current project selection expressed as lane identities.
+pub(crate) fn selection(app: &FilmcraftApp) -> Selection<KeyframeId> {
+    let items: Vec<_> = app.ui.keyframe_selection.iter().map(key_id).collect();
+    Selection::new(items.clone(), items.last().copied(), items.first().copied())
+}
+
+fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
+    let Some(e) = it.effects.get(k.effect) else { return false };
+    let param = match k.mask {
+        Some(m) => e.masks.get(m).and_then(|m| m.param(&k.param)),
+        None => e.params.get(&k.param),
+    };
+    param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
+}
+
+fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
+    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph)))
+}
+
+/// Removes keys that no longer exist or cannot be selected on the displayed clips.
+pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
+    let ph = app.session.playhead();
+    let Some(seq) = app.session.active_sequence() else {
+        app.ui.keyframe_selection.clear();
+        return;
+    };
+    let retained: Vec<_> = app
+        .ui
+        .keyframe_selection
+        .iter()
+        .filter(|k| {
+            clips.contains(&ClipId(k.clip)) && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(it, k, ph))
+        })
+        .cloned()
+        .collect();
+    app.ui.keyframe_selection = retained;
+}
+
+/// Applies only the key events reported by this pass.
+pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRef]) {
+    let find = |id: KeyframeId| refs.iter().find(|r| key_id(r) == id).cloned();
+    if let Some(change) = &keys.select {
+        select(app, change, refs);
+    }
+    if let Some(r) = keys.clicked.and_then(find)
+        && let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(ClipId(r.clip)))
+    {
+        let time = super::timeline_time_of(it, r.time);
+        if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
+            app.ui.status = e.to_string();
+        }
+    }
+    if keys.delete {
+        let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
+        prune(app, &clips);
+        if !app.ui.keyframe_selection.is_empty() {
+            match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
+                Ok(_) => app.ui.keyframe_selection.clear(),
+                Err(error) => app.ui.status = error.to_string(),
+            }
+        }
+        return;
+    }
+    if let Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = &keys.delta {
+        // A row may have become disabled during the gesture.
+        let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
+        prune(app, &clips);
+        if *after == Tick::ZERO || app.ui.keyframe_selection.is_empty() {
+            return;
+        }
+        match app.session.execute("effects.moveKeyframes", json!({"keyframes": app.ui.keyframe_selection, "delta": after.0})) {
+            Ok(result) => {
+                if let Ok(selection) = serde_json::from_value(result["keyframes"].clone()) {
+                    app.ui.keyframe_selection = selection;
+                }
+            }
+            Err(e) => app.ui.status = e.to_string(),
+        }
+    }
+}
+
+/// Opens the interpolation and deletion menu for a lane key.
+pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Response, target: &KeyframeRef, current: Interpolation) {
+    let mut params = json!({"clip": target.clip, "effect": target.effect, "param": target.param, "mediaTime": target.time.0});
+    if let Some(mask) = target.mask {
+        params["mask"] = json!(mask);
+    }
+    // A selected keyframe stands for the whole selection, as when dragging it (#1916): Clear acts on this key
+    // only, the interpolation rows act on all.
+    let selected = if app.ui.keyframe_selection.contains(target) { json!({"keyframes": app.ui.keyframe_selection}) } else { params.clone() };
+    Menu::context(tl!("Keyframe"), opener).show(ui, |ui, _| {
+        if MenuItem::new(tl!("Clear")).automation_key("effectControls.keyframeMenu.clear").show(ui).ran
+            && let Err(e) = app.session.execute("effects.deleteKeyframe", params.clone())
+        {
+            app.ui.status = e.to_string();
+        }
+        Divider::horizontal().show(ui);
+        for (label, name, interpolation) in [
+            (tl!("Linear"), "linear", Interpolation::Linear),
+            (tl!("Bezier"), "bezier", Interpolation::Bezier),
+            (tl!("Auto Bezier"), "autoBezier", Interpolation::AutoBezier),
+            (tl!("Continuous Bezier"), "continuousBezier", Interpolation::ContinuousBezier),
+            (tl!("Hold"), "hold", Interpolation::Hold),
+            (tl!("Ease In"), "easeIn", Interpolation::EaseIn),
+            (tl!("Ease Out"), "easeOut", Interpolation::EaseOut),
+        ] {
+            if name == "easeIn" {
+                Divider::horizontal().show(ui);
+            }
+            if MenuItem::new(label).automation_key(format!("effectControls.keyframeMenu.{name}")).check(current == interpolation).show(ui).ran {
+                let mut p = selected.clone();
+                p["interpolation"] = json!(name);
+                if let Err(e) = app.session.execute("effects.setInterpolation", p) {
+                    app.ui.status = e.to_string();
+                }
+            }
+        }
+    });
+}
+
+/// Whether Scale Width is ignored, using the same Uniform Scale value as the renderer.
+/// Motion reads the stored value and defaults to on; Transform reads the stored value and
+/// defaults to off. Graphic layers evaluate keyframes at graphic time and use the definition's
+/// default when the parameter is missing.
+pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if param != "scale_width" {
+        return false;
+    }
+    let uniform = e.param("uniform_scale");
+    if filmcraft_project::graphic::is_layer(e) {
+        let t = filmcraft_render::graphic_clip::graphic_time(it, mt).0;
+        let value = match uniform {
+            Some(p) => Some(p.value_at(t)),
+            None => e.def().and_then(|d| d.param("uniform_scale")).map(|d| d.default.clone()),
+        };
+        return value.and_then(|v| v.as_bool()).unwrap_or(false);
+    }
+    uniform.and_then(|p| p.value.as_bool()).unwrap_or(e.effect == "motion")
+}
