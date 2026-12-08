@@ -405,8 +405,12 @@ impl Front {
 
     fn parse_partition_sizes(frame: &[u8], hdr_offset: usize, first_part_size: usize, num_parts: usize, macroblock_offset: usize) -> Result<[u32; 9], String> {
         let mut part_sizes = [0u32; 9];
+        // VA-API's partition_size[0] is what remains of the control partition after the parsed
+        // header, and the driver normalises it assuming the current byte is still counted when
+        // macroblock_offset is byte-aligned (iHD: `uiPartitionSize[0] -= (macroblock_offset & 7) ?
+        // 0 : 1`, reading from `(macroblock_offset + 8) >> 3`), so the bytes to subtract round up.
         part_sizes[0] =
-            first_part_size.checked_sub(macroblock_offset / 8 + 1).ok_or_else(|| "VP8 compressed header exceeds the control partition".to_string())? as u32;
+            first_part_size.checked_sub(macroblock_offset.div_ceil(8)).ok_or_else(|| "VP8 compressed header exceeds the control partition".to_string())? as u32;
         let mut pos = hdr_offset + first_part_size;
         let mut size_table_pos = pos;
         pos += (num_parts - 1) * 3;
@@ -436,6 +440,13 @@ impl Front {
         let version = (tag >> 1) & 7;
         let show_frame = ((tag >> 4) & 1) != 0;
         let first_part_size = (tag >> 5) as usize;
+
+        // A seek resets the reference slots. An inter frame is decoded from them (the driver gets
+        // their surfaces), so it must not reach VA-API until a key frame has refilled all three;
+        // refusing is an error, as in the software decoder, so HybridDecoder falls back to it.
+        if !key_frame && (self.last.is_none() || self.golden.is_none() || self.altref.is_none()) {
+            return Err("VP8 inter frame before a key frame".into());
+        }
 
         let mut hdr_offset = 3usize;
         if key_frame {
@@ -678,7 +689,7 @@ mod tests {
         for _ in 0..7 {
             assert!(!decoder.read_flag().unwrap());
         }
-        for (offset, count, remaining) in [(7, 1, 3), (8, 0, 2), (9, 7, 2)] {
+        for (offset, count, remaining) in [(7, 1, 3), (8, 0, 3), (9, 7, 2)] {
             assert!(!decoder.read_flag().unwrap());
             assert_eq!(decoder.bit_offset(), offset);
             assert_eq!(decoder.va_context().count, count);
@@ -710,5 +721,50 @@ mod tests {
         front.golden = Some(1);
         front.altref = Some(2);
         assert_eq!(front.pick_target(), 3);
+    }
+
+    /// A VP8 frame tag (RFC 6386 9.1): key frame, shown or hidden, first partition size.
+    fn frame_tag(key_frame: bool, show_frame: bool, first_part_size: usize) -> [u8; 3] {
+        let tag = u32::from(!key_frame) | (u32::from(show_frame) << 4) | ((first_part_size as u32) << 5);
+        [tag as u8, (tag >> 8) as u8, (tag >> 16) as u8]
+    }
+
+    /// A key frame of `width` x `height` with a 256-byte all-zero control partition: every
+    /// bool-coded flag and literal reads as 0, which is a valid header (segmentation off, no
+    /// probability updates, no token partitions).
+    fn key_frame(width: u16, height: u16) -> Vec<u8> {
+        let control = 256;
+        let mut frame = frame_tag(true, false, control).to_vec();
+        frame.extend_from_slice(&[0x9d, 0x01, 0x2a]);
+        frame.extend_from_slice(&width.to_le_bytes());
+        frame.extend_from_slice(&height.to_le_bytes());
+        frame.resize(frame.len() + control, 0);
+        frame
+    }
+
+    /// An inter frame with an all-zero control partition (no reference refreshes or copies).
+    fn inter_frame() -> Vec<u8> {
+        let control = 256;
+        let mut frame = frame_tag(false, false, control).to_vec();
+        frame.resize(frame.len() + control, 0);
+        frame
+    }
+
+    #[test]
+    fn inter_frame_after_reset_is_refused_until_a_key_frame() {
+        let mut front = Front::new(320, 240);
+        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0 };
+        let key = key_frame(320, 240);
+        let inter = inter_frame();
+
+        assert!(front.decode_frame(&mut accel, &key).unwrap().is_none());
+        front.reset();
+        let err = front.decode_frame(&mut accel, &inter).unwrap_err();
+        assert!(err.contains("key frame"), "{err}");
+        assert_eq!(accel.decoded, 1, "the inter frame reached the driver with empty references");
+
+        assert!(front.decode_frame(&mut accel, &key).unwrap().is_none());
+        assert!(front.decode_frame(&mut accel, &inter).unwrap().is_none());
+        assert_eq!(accel.decoded, 3, "the inter frame after the key frame was not decoded");
     }
 }
