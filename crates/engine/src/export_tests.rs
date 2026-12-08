@@ -179,7 +179,46 @@ fn an_export_over_the_projects_own_media_is_refused() {
     assert!(e.contains("media of"), "{e}");
     assert!(std::fs::read(&last).unwrap() == last_before, "a later frame of the sequence changed");
     gif["path"] = json!(dir.path("stills/still.gif"));
-    s.execute("file.exportMedia", gif).unwrap();
+    s.execute("file.exportMedia", gif.clone()).unwrap();
+    // the sequence's numbering says what its frames are, so they stay protected once its first
+    // frame is gone
+    std::fs::remove_file(dir.path("stills/still000.gif")).unwrap();
+    gif["path"] = json!(last);
+    let e = s.execute("file.exportMedia", gif).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&last).unwrap() == last_before, "a later frame of the sequence changed");
+
+    // an image sequence never writes the name it is numbered from, so media by that name doesn't
+    // block it and is left as it was
+    let base = dir.path("base.png");
+    std::fs::copy(&frame, &base).unwrap();
+    s.execute("file.import", json!({"paths": [base]})).unwrap();
+    let mut sequence = range.clone();
+    sequence["format"] = json!("png");
+    sequence["path"] = json!(base);
+    s.execute("file.exportMedia", sequence).unwrap();
+    assert!(std::fs::read(&base).unwrap() == before, "the media the frames are numbered from changed");
+
+    // the frames to check are the export's own names, found without listing the folder: one that
+    // can be written to but not listed still refuses a frame that is media
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let mut shots = range.clone();
+        shots["format"] = json!("png");
+        shots["path"] = json!(dir.path("locked/shot.png"));
+        s.execute("file.exportMedia", shots.clone()).unwrap();
+        let shot = dir.path("locked/shot001.png");
+        s.execute("file.import", json!({"paths": [shot]})).unwrap();
+        let shot_before = std::fs::read(&shot).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let r = s.execute("file.exportMedia", shots);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains("media of")), "{r:?}");
+        assert!(std::fs::read(&shot).unwrap() == shot_before, "the frame changed");
+    }
 }
 
 /// An export reads its own copy of each file, not the source the monitors read: the two would

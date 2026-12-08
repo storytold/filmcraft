@@ -548,9 +548,8 @@ pub fn spawn_export(
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
     }
     // A queued item renders a snapshot of the project: media imported since then counts too.
-    if !s.services.export_in_memory()
-        && let Some(name) = media_at(&project, &settings, &*s.services).or_else(|| media_at(&s.project, &settings, &*s.services))
-    {
+    let written = if s.services.export_in_memory() { Vec::new() } else { written_files(&project, seq, &settings) };
+    if let Some(name) = media_at(&project, &written).or_else(|| media_at(&s.project, &written)) {
         return Err(EngineError::Other(format!(
             "exporting to {} would write over the media of “{name}” in this project, footage the export reads. Choose another file.",
             settings.path
@@ -595,62 +594,63 @@ pub fn spawn_export(
     Ok(id)
 }
 
-/// The name of the project item whose media or proxy file the export would write over, if any
-/// (#2793): the destination itself, or for image sequences and MXF OP-Atom the numbered frames and
-/// `_A<n>` audio files written beside it ([`filmcraft_export::image_sequence_path`],
-/// [`filmcraft_export::opatom_audio_paths`]). Every frame of an imported image sequence is media,
-/// not only the first one the project stores. Paths are compared canonically, so a link the export
-/// would write through counts as the file it leads to.
-fn media_at(project: &Project, settings: &ExportSettings, services: &dyn crate::Services) -> Option<String> {
-    let dest = Path::new(&settings.path);
-    let dir = std::fs::canonicalize(dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).ok()?;
-    let stem = dest.file_stem()?.to_str()?;
-    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("png");
-    // The files the export writes that exist already, canonically: the destination, and the
-    // entries of its folder named like an output (`stem`, `infix`, a number of at least `min`
-    // digits, then `suffix`, any case). Each entry stands for the path the export gives its number,
-    // resolved on its own, so a case-insensitive file system matches `Shot001.png` to
-    // `shot001.png`, a case-sensitive one keeps them apart, and a link is followed to its target.
-    // The stem can end in digits itself (`Scene 12.png` writes `Scene 12000.png`).
-    let mut written: Vec<PathBuf> = std::fs::canonicalize(dest).into_iter().collect();
-    let numbered = match settings.format {
-        f if f.is_image_sequence() => Some(("", format!(".{ext}"), 3)),
-        Format::MxfOpAtom => Some(("_A", ".mxf".to_string(), 1)),
-        _ => None,
-    };
-    if let Some((infix, suffix, min)) = numbered
-        && let Ok(entries) = std::fs::read_dir(&dir)
-    {
-        let head = format!("{stem}{infix}").to_lowercase();
-        let tail = suffix.to_lowercase();
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_lowercase) else { continue };
-            let Some(n) = name.strip_prefix(&head).and_then(|r| r.strip_suffix(&tail)) else { continue };
-            if n.len() >= min && n.bytes().all(|b| b.is_ascii_digit()) {
-                written.extend(std::fs::canonicalize(dir.join(format!("{stem}{infix}{n}{suffix}"))).ok());
-            }
+/// The files an export of `seq` writes, as they resolve now (#2793): the destination; for an
+/// image sequence the numbered stills instead, never the destination itself
+/// ([`filmcraft_export::image_sequence_path`], counted the way the export counts its frames); for
+/// MXF OP-Atom the `_A<n>` audio files too ([`filmcraft_export::opatom_audio_paths`]). Each path is
+/// the exporter's own, resolved canonically, so a case-insensitive file system matches it to
+/// media named in other case and a link is followed to its target. Files that don't exist yet
+/// can't be media and are left out.
+fn written_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if settings.format.is_image_sequence() {
+        if let Some(q) = project.sequence(seq)
+            && let Ok(range) = filmcraft_export::export_range(project, seq, settings)
+        {
+            let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
+            let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
+            let count = u64::try_from(f1.saturating_sub(f0)).unwrap_or(0);
+            paths.extend((0..count).map(|i| filmcraft_export::image_sequence_path(&settings.path, i, count)));
+        }
+    } else {
+        paths.push(settings.path.clone());
+        if settings.format == Format::MxfOpAtom
+            && let Some(q) = project.sequence(seq)
+        {
+            let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
+            paths.extend(filmcraft_export::opatom_audio_paths(&settings.path, r.channels as usize));
         }
     }
+    paths.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect()
+}
+
+/// The name of the project item whose media or proxy file is one of `written` (canonical paths
+/// from [`written_files`]), if any (#2793). An imported image sequence stores only its first
+/// frame, but every file its numbering takes in, from that number on, is a frame of it: that is
+/// decided from the stored path, so it holds when the first frame is gone or the folder can't be
+/// listed.
+fn media_at(project: &Project, written: &[PathBuf]) -> Option<String> {
     if written.is_empty() {
         return None;
     }
     project.items.values().find_map(|item| {
         let ItemKind::Media(m) = &item.kind else { return None };
-        let mut paths: Vec<&str> = std::iter::once(&m.media)
-            .chain(m.proxy.as_ref())
-            .filter_map(|f| match f {
+        fn file(f: &MediaRef) -> Option<&str> {
+            match f {
                 MediaRef::File { path } => Some(path.as_str()),
                 _ => None,
-            })
-            .collect();
-        let frames = match &m.media {
-            MediaRef::File { path } if m.info.kind == filmcraft_media::MediaKind::ImageSequence => {
-                crate::media_pool::image_sequence_frames(path, services).unwrap_or_default()
             }
-            _ => Vec::new(),
+        }
+        let is_file = std::iter::once(&m.media).chain(m.proxy.as_ref()).filter_map(file).any(|f| std::fs::canonicalize(f).is_ok_and(|p| written.contains(&p)));
+        let is_frame = || {
+            let Some(first) = file(&m.media).filter(|_| m.info.kind == filmcraft_media::MediaKind::ImageSequence) else { return false };
+            let Some(n) = filmcraft_media::sequence::Numbered::parse(first) else { return false };
+            let Ok(dir) = std::fs::canonicalize(if n.dir.is_empty() { "." } else { n.dir.as_str() }) else { return false };
+            written.iter().any(|w| {
+                w.parent() == Some(dir.as_path()) && w.file_name().and_then(|f| f.to_str()).and_then(|f| n.number_of(f)).is_some_and(|k| k >= n.number)
+            })
         };
-        paths.extend(frames.iter().flatten().map(String::as_str));
-        paths.into_iter().any(|f| std::fs::canonicalize(f).is_ok_and(|p| written.contains(&p))).then(|| item.name.clone())
+        (is_file || is_frame()).then(|| item.name.clone())
     })
 }
 
