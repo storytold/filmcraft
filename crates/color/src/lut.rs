@@ -668,7 +668,8 @@ mod tests {
         // a LUT that swaps red and blue, so orientation errors show
         let swap = Lut::from_cube(Lut3d::from_fn(17, |c| [c[2], c[1] * 0.5, c[0]]));
         let text = swap.to_3dl().unwrap();
-        assert!(text.lines().any(|l| l.starts_with("0 64 128")));
+        // the input mesh is the line right after the `3DMESH` / `Mesh` header
+        assert!(text.lines().filter(|l| !l.starts_with('#')).nth(2).unwrap().starts_with("0 64 128"));
         let back = Lut::parse_3dl(&text).unwrap();
         for c in [[0.1, 0.2, 0.9], [0.8, 0.5, 0.3]] {
             let (a, b) = (swap.apply(c), back.apply(c));
