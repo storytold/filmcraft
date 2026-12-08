@@ -65,6 +65,25 @@ fn dragging_a_range_end_changes_the_duration_and_undo_restores_it() {
     assert_eq!(m.start, before.start);
 }
 
+/// Only a moved start lands on a frame: a start between frames (set through `markers.edit`) survives a drag of the end.
+#[test]
+fn dragging_only_the_end_keeps_a_start_between_frames() {
+    let mut d = Driver::demo();
+    let id = add(&mut d, 30, "Between");
+    let rate = d.harness.state().session.sequence_rate();
+    let start = Tick(rate.tick_of(30).0 + 1);
+    d.exec("markers.edit", json!({"marker": id, "time": start.0}));
+    d.frames(2);
+    assert_eq!(marker(&d, id).start, start, "set between frames");
+    let before = marker(&d, id);
+    let (x, y) = d.centre(&format!("timeline.markerEnd.{id}"));
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 120.0, "y": y}, "steps": 10}));
+    d.frames(3);
+    let after = marker(&d, id);
+    assert!(after.duration > before.duration, "the end moved: {:?} -> {:?}", before.duration, after.duration);
+    assert_eq!(after.start, start, "the start the drag left alone keeps its exact tick");
+}
+
 #[test]
 fn option_drag_on_a_point_marker_gives_it_a_range() {
     let mut d = Driver::demo();

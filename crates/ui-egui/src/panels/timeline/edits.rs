@@ -37,11 +37,14 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Playhead(event) => playhead(app, event),
         TimelineEdit::WorkArea(event) => work_area(app, event),
         TimelineEdit::MarkerSpan(event) => {
-            // The strip drags in ticks; a marker lands on a frame, as one added at the playhead does (#1348).
+            // The strip drags in ticks; a moved start lands on a frame, as a marker added at the playhead does (#1348).
+            // A start the gesture left alone (an end-handle drag) stays exactly where it was, even between frames.
             if let Some(span) = committed(event)
-                && let Some(rate) = app.session.active_sequence().map(|seq| seq.settings.frame_rate)
+                && let Some(seq) = app.session.active_sequence()
             {
-                let start = rate.snap_nearest(span.start).max(Tick::ZERO);
+                let rate = seq.settings.frame_rate;
+                let unmoved = seq.markers.iter().any(|m| m.id.0 == span.id.0 && m.start == span.start);
+                let start = if unmoved { span.start } else { rate.snap_nearest(span.start).max(Tick::ZERO) };
                 exec(app, "markers.edit", json!({"marker": span.id.0, "time": start.0, "durationFrames": rate.frame_at(span.duration)}));
             }
         }
