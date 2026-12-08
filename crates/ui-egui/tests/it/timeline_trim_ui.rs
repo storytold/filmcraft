@@ -265,9 +265,10 @@ fn locating_a_one_frame_clip_returns_points_that_hit_its_edges() {
     let sequence = std::sync::Arc::make_mut(&mut session.project).sequence_mut(active).unwrap();
     sequence.find_item_mut(ClipId(clip)).unwrap().1.duration = filmcraft_time::Tick(frame);
     d.frames(3);
+    let (_, _, y) = d.edges(clip);
     for edge in ["In", "Out"] {
         let located = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge}));
-        let hit = d.ok("ui.timeline.hit", json!({"x": located["x"], "y": located["y"]}));
+        let hit = d.ok("ui.timeline.hit", json!({"x": located["x"], "y": y}));
         assert_eq!((hit["clip"].as_u64(), hit["edge"].as_str()), (Some(clip), Some(edge)), "one-frame clip, {edge}: {hit}");
     }
 }
