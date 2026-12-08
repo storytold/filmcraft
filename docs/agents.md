@@ -524,6 +524,7 @@ marker's sequence or source in turn. A match that can't be shown (a clip's marke
 the clip) reports why, and the next Find Next moves past it. A colour or kind alone is enough to
 search. The scope searches for one text that the name or comment contains: it refuses a second
 non-empty row and any operator but `contains`. In the dialog, `find.scope.markers` chooses the
-scope, `find.in.<all|name|comment>` the field, `find.color` the colour (the presets, the project
-palette, then up to 64 more custom colours that markers use outside the palette) and `find.kind`
-the kind.
+scope, `find.markerIn.<all|name|comment>` the field, `find.markerColor` the colour (the presets, the
+project palette, then up to 64 more custom colours that markers use outside the palette) and
+`find.markerKind` the kind; `find.row.0.text` and `find.caseSensitive` are shared with the other
+scopes.
