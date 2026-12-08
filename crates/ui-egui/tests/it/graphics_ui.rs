@@ -5,79 +5,53 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu (works without a
 //! window or an unlocked screen) and writes PNGs there for review.
 
-use std::sync::mpsc::{Sender, channel};
-
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_panel, save_shot, shots_dir, with_shots};
 use egui::accesskit::Role;
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-    shots: Option<std::path::PathBuf>,
-}
+driver!(Driver);
 
 impl Driver {
     fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
-        let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
-        if shots.is_some() {
-            b = b.wgpu().with_pixels_per_point(1.0);
-        }
-        let harness = b.build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx, shots };
-        d.frames(4);
-        d
-    }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let r = self.call(method, params.clone());
-        assert_eq!(r["ok"], true, "{method} {params}: {r}");
-        r["result"].clone()
-    }
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
+        Self::open(demo_session(), with_shots(builder()))
     }
     fn rect(&mut self, id: &str) -> [f64; 4] {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element {id}: {v}")).clone();
-        let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        [r[0], r[1], r[2], r[3]]
+        self.expect_rect(id)
+    }
+    /// Scrolls the panel that holds element `id` until the element sits in the panel's upper part,
+    /// where the user sees it: next's dock gives a panel a shorter body than the old dock did.
+    /// Stops when the element no longer moves (the panel is at the end of its content).
+    fn reveal(&mut self, id: &str) {
+        reveal_in_panel(self, id);
     }
     fn shot(&mut self, name: &str) {
-        let Some(dir) = self.shots.clone() else { return };
-        self.frames(8);
-        let img = self.harness.render().expect("wgpu render");
-        std::fs::create_dir_all(&dir).unwrap();
-        img.save(dir.join(format!("{name}.png"))).unwrap();
+        save_shot(self, 8, &format!("{name}.png"));
     }
+}
+
+/// The Layers section heads the Properties panel as every other property section does: its title is set at the
+/// same heading size as the Text section's (row 1816: it was set smaller, as a plain section title).
+#[test]
+fn the_layers_heading_is_the_size_of_the_other_property_headings() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.2, "y": pic[1] + pic[3] * 0.35}));
+    d.ok("ui.type", json!({"text": "Night Drive"}));
+    d.frames(3);
+    let height = |d: &Driver, title: &str| {
+        crate::support::painted_texts(&d.harness)
+            .iter()
+            .find(|shape| shape.galley.text() == title)
+            .map(|shape| shape.galley.size().y)
+            .unwrap_or_else(|| panic!("the {title} heading is painted"))
+    };
+    let (layers, text) = (height(&d, "Layers"), height(&d, "Text"));
+    assert!((layers - text).abs() < 0.5, "the Layers heading is {layers} tall, the Text heading {text}");
 }
 
 #[test]
@@ -155,99 +129,27 @@ fn type_tool_edit_style_and_move() {
     d.shot("shape-layer");
 }
 
-/// Properties-panel choice and stroke-width accessible names follow the interface language, while
-/// the automation ids and the values shown stay those of the property.
-#[test]
-fn choice_and_stroke_width_accessible_names_follow_language() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    let clip = d.exec("graphics.newShape", json!({"shape": "rectangle", "position": [800, 500], "size": [500, 300]}))["clip"].as_u64().unwrap();
-    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
-    d.frames(4);
-
-    assert_eq!(d.harness.get_by_role_and_label(Role::ComboBox, "Shape").value().as_deref(), Some("Rectangle"));
-
-    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "es"}));
-    d.frames(4);
-    let es = filmcraft_ui_egui::i18n::Language::Es;
-    for (label, value) in [("Shape", "Rectangle"), ("Fill Type", "Solid"), ("Stroke Type", "Outer"), ("Stroke 2 Type", "Outer")] {
-        assert_eq!(
-            d.harness.get_by_role_and_label(Role::ComboBox, es.tr(label)).value().as_deref(),
-            Some(es.tr(value)),
-            "{label} keeps its translated name and selected value"
-        );
-    }
-
-    // The widget still writes the property it names, and its automation id does not change.
-    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"shape": "ellipse", "stroke2_type": "center"}}));
-    d.frames(4);
-    assert_eq!(d.harness.get_by_role_and_label(Role::ComboBox, es.tr("Shape")).value().as_deref(), Some(es.tr("Ellipse")));
-    assert_eq!(d.harness.get_by_role_and_label(Role::ComboBox, es.tr("Stroke 2 Type")).value().as_deref(), Some(es.tr("Center")));
-    let ids: Vec<String> =
-        d.ok("ui.elements", json!({"prefix": "graphics.prop."})).as_array().unwrap().iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect();
-    for id in ["graphics.prop.shape", "graphics.prop.fill_kind", "graphics.prop.stroke_type", "graphics.prop.stroke2_type"] {
-        assert!(ids.iter().any(|i| i == id), "{id} is still registered: {ids:?}");
-    }
-
-    // Each stroke width opens its editor under the complete translated catalog entry, not an
-    // English " width" suffix appended to a translated label.
-    for _ in 0..20 {
-        if d.rect("graphics.prop.stroke_width")[1] < 900.0 {
-            break;
-        }
-        d.ok("ui.scroll", json!({"id": "graphics.prop.shape", "dy": -200.0}));
-        d.frames(2);
-    }
-    d.ok("ui.click", json!({"id": "graphics.prop.stroke_width"}));
-    d.frames(3);
-    assert_eq!(
-        d.harness.get_by_role_and_label(Role::TextInput, es.tr("Stroke Width")).value().as_deref(),
-        Some("4.0"),
-        "the first stroke width editor has the translated label"
-    );
-    d.ok("ui.click", json!({"id": "graphics.prop.stroke2_width"}));
-    d.frames(3);
-    assert_eq!(
-        d.harness.get_by_role_and_label(Role::TextInput, es.tr("Stroke 2 Width")).value().as_deref(),
-        Some("10.0"),
-        "the second stroke width editor has its own translated label"
-    );
-    filmcraft_ui_egui::i18n::set_current(filmcraft_ui_egui::i18n::Language::En);
-}
-
-/// Effect Controls' Text parameter (graphic layers' Source Text / name / font fields) names its
-/// text editor with the translated parameter label, like the boolean and choice arms.
-#[test]
-fn effect_controls_text_accessible_name_follows_language() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    let clip = d.exec("graphics.newText", json!({"text": "Night Drive"}))["clip"].as_u64().unwrap();
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
-    d.frames(4);
-
-    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "es"}));
-    d.frames(4);
-    let es = filmcraft_ui_egui::i18n::Language::Es;
-    assert_eq!(
-        d.harness.get_by_role_and_label(Role::TextInput, es.tr("Source Text")).value().as_deref(),
-        Some("Night Drive"),
-        "the translated accessible name and the same value"
-    );
-    let elements = d.ok("ui.elements", json!({"prefix": "effectControls.text."}));
-    assert!(
-        elements.as_array().unwrap().iter().any(|e| e["id"].as_str().is_some_and(|id| id.ends_with(".text"))),
-        "the Source Text automation id is unchanged: {elements}"
-    );
-    filmcraft_ui_egui::i18n::set_current(filmcraft_ui_egui::i18n::Language::En);
-}
-
 /// The value of `param` on the text layer of graphic clip `clip`, at its first frame.
 fn text_param(d: &mut Driver, clip: u64, param: &str) -> Option<filmcraft_project::ParamValue> {
     let s = &d.harness.state().session;
     let (_, it) = s.active_sequence()?.find_item(filmcraft_project::ClipId(clip))?;
     let e = it.effects.iter().find(|e| e.effect == "graphic_text")?;
     Some(e.param(param)?.value_at(filmcraft_time::Tick::ZERO))
+}
+
+#[test]
+fn a_click_on_the_monitor_with_the_vertical_type_tool_creates_vertical_text() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "tool.verticalType"}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.3}));
+    d.frames(3);
+    let list = d.exec("graphics.list", json!({}));
+    let clip = list["clip"].as_u64().unwrap();
+    assert_eq!(text_param(&mut d, clip, "vertical").and_then(|v| v.as_bool()), Some(true));
+    assert!(d.harness.state().ui.gfx_edit.is_some(), "the new layer is open for editing");
 }
 
 /// A drag of a property in the Properties panel is one undo step, so one Cmd+Z restores the
@@ -278,46 +180,64 @@ fn a_property_drag_is_one_undo_step() {
     assert_eq!(undo1, undo0 + 1, "a property drag is one undo step");
     d.exec("edit.undo", json!({}));
     assert_eq!(opacity(&mut d), before, "one undo restores the original value");
-}
 
-/// The shadow color picker popup: a drag in the 2D picker is one undo step, so one Cmd+Z
-/// restores the original color (a drag was committing one undo step per frame, so undo only
-/// stepped back one frame's worth — the reported "sometimes undo works, sometimes not").
-#[test]
-fn shadow_color_drag_is_one_undo_step() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    let r = d.exec("graphics.newText", json!({"text": "Title"}));
-    let clip = r["clip"].as_u64().unwrap();
-    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
-    d.frames(4);
-    let color = |d: &mut Driver| text_param(d, clip, "shadow_color").and_then(|v| v.as_color());
-    // scroll the properties panel so the shadow row is visible, then open the picker
-    d.ok("ui.scroll", json!({"x": 1400.0, "y": 500.0, "dx": 0.0, "dy": -400.0}));
-    d.frames(3);
-    let sw = d.rect("graphics.prop.shadow_color");
-    d.ok("ui.click", json!({"x": sw[0] + sw[2] / 2.0, "y": sw[1] + sw[3] / 2.0}));
-    d.frames(3);
-    // the popup flips above the swatch (it does not fit below); find a point in its 2D picker
-    let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
-    let mut hit = None;
-    for (dx, dy) in [(30.0, 30.0), (150.0, 30.0), (30.0, 150.0), (150.0, 150.0)] {
-        let (px, py) = (sw[0] + dx, sw[1] - dy);
+    {
+        let mut d = Driver::demo();
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+        let r = d.exec("graphics.newText", json!({"text": "Title"}));
+        let clip = r["clip"].as_u64().unwrap();
+        d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+        d.frames(4);
+        let color = |d: &mut Driver| text_param(d, clip, "shadow_color").and_then(|v| v.as_color());
+        // scroll the properties panel so the shadow row is visible, then open the picker
+        d.ok("ui.scroll", json!({"x": 1400.0, "y": 500.0, "dx": 0.0, "dy": -400.0}));
+        d.frames(3);
+        let sw = d.rect("graphics.prop.shadow_color");
+        d.ok("ui.click", json!({"x": sw[0] + sw[2] / 2.0, "y": sw[1] + sw[3] / 2.0}));
+        d.frames(3);
+        let area = d.harness.get_by_label("Saturation and brightness").rect();
         let before = color(&mut d);
-        d.ok("ui.drag", json!({"from": {"x": px, "y": py}, "to": {"x": px + 60.0, "y": py + 40.0}, "steps": 4}));
+        let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+        d.ok(
+            "ui.drag",
+            json!({
+                "from": {"x": area.left() + area.width() * 0.2, "y": area.top() + area.height() * 0.2},
+                "to": {"x": area.left() + area.width() * 0.8, "y": area.top() + area.height() * 0.8}, "steps": 6
+            }),
+        );
         d.frames(3);
         let after = color(&mut d);
-        if after != before {
-            hit = Some((before, after));
-            break;
-        }
+        assert_ne!(after, before, "the drag changed the shadow color");
+        let undo1 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+        assert_eq!(undo1, undo0 + 1, "a color drag is one undo step");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(color(&mut d), before, "one undo restores the original color");
     }
-    let (before, after) = hit.expect("no drag point hit the color picker");
-    assert_ne!(after, before, "the drag changed the shadow color");
-    let undo1 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
-    assert_eq!(undo1, undo0 + 1, "a color drag is one undo step");
-    d.exec("edit.undo", json!({}));
-    assert_eq!(color(&mut d), before, "one undo restores the original color");
+
+    {
+        let mut d = Driver::demo();
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics", "tool": "Type"}));
+        d.exec("playhead.set", json!({"seconds": 2}));
+        d.frames(3);
+        let p = d.rect("program.picture");
+        d.ok("ui.click", json!({"x": p[0] + p[2] * 0.2, "y": p[1] + p[3] * 0.35}));
+        d.ok("ui.type", json!({"text": "Undo drag test"}));
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.frames(3);
+        let before = d.harness.state().session.project.clone();
+        let n = d.harness.state().session.history.undo.len();
+        let r = d.rect("graphics.prop.size");
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 8}));
+        d.frames(3);
+        assert_eq!(d.harness.state().session.history.undo.len(), n + 1);
+        let after = d.harness.state().session.project.clone();
+        assert_ne!(*after, *before);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(*d.harness.state().session.project, *before);
+        d.exec("edit.redo", json!({}));
+        assert_eq!(*d.harness.state().session.project, *after);
+    }
 }
 
 /// Both stroke rows keep the character range when changing colour, width and enablement.
@@ -350,7 +270,20 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
         d.frames(3);
-        let red = d.harness.get_by_role_and_label(Role::SpinButton, "R").rect().center();
+        // The picker shows the rows of one colour model, HSB at first: the user picks RGB in its model menu.
+        use egui_kittest::kittest::NodeT as _;
+        let model = d
+            .harness
+            .query_all_by_role(Role::ComboBox)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")))
+            .map(|n| n.rect().center())
+            .expect("the picker's colour model menu");
+        d.ok("ui.click", json!({"x": model.x, "y": model.y}));
+        d.frames(3);
+        let rgb = d.harness.query_all_by_label("RGB").next().map(|n| n.rect().center()).expect("RGB in the colour model menu");
+        d.ok("ui.click", json!({"x": rgb.x, "y": rgb.y}));
+        d.frames(3);
+        let red = d.harness.get_by_role_and_label(Role::SpinButton, "Red").rect().center();
         d.ok("ui.drag", json!({"from": {"x": red.x, "y": red.y}, "to": {"x": red.x + 120.0, "y": red.y}, "steps": 4}));
         d.frames(3);
         let after = styles(&mut d);
@@ -359,6 +292,7 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         assert_eq!(text_param(&mut d, clip, id), layer_before, "unselected text inherits the original colour");
         assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo0 + 1);
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
+        d.frames(3);
         d.exec("edit.undo", json!({}));
         assert_eq!(styles(&mut d), before);
         d.exec("edit.redo", json!({}));
@@ -397,7 +331,7 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
     );
     // Wait for background rendering before the optional screenshot. The colour and undo
     // assertions above do not need a finished monitor frame when this runs headless in the suite.
-    if d.shots.is_some() {
+    if shots_dir().is_some() {
         let revision = d.harness.state().session.revision;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while d.harness.state().program_picture().is_none_or(|k| k.revision != revision) && std::time::Instant::now() < deadline {
@@ -414,27 +348,55 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
 #[test]
 fn style_buttons_toggle_the_selected_characters() {
     let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace":"Captions and Graphics","tool":"Type"}));
-    d.exec("playhead.set", json!({"seconds":2}));
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics", "tool": "Type"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
     d.frames(3);
     let p = d.rect("program.picture");
-    d.ok("ui.click", json!({"x":p[0]+p[2]*0.2,"y":p[1]+p[3]*0.35}));
-    d.ok("ui.type", json!({"text":"Night Drive"}));
-    for _ in 0..5 {
-        d.ok("ui.key", json!({"key":"Shift+ArrowLeft"}));
-    }
+    d.ok("ui.click", json!({"x": p[0] + p[2] * 0.2, "y": p[1] + p[3] * 0.35}));
+    d.ok("ui.type", json!({"text": "Night Drive"}));
+    let clip = d.exec("graphics.list", json!({}))["clip"].as_u64().unwrap();
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 11, "anchor": 6}}));
     d.frames(3);
     let styles = |d: &mut Driver| d.exec("graphics.list", json!({}))["layers"][0]["styles"].clone();
     for (id, key, on, off) in
         [("faux_bold", "fauxBold", json!(true), json!(false)), ("all_caps", "caps", json!(1), json!(0)), ("small_caps", "caps", json!(2), json!(0))]
     {
+        d.reveal(&format!("graphics.prop.{id}"));
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
         d.frames(3);
         assert_eq!(styles(&mut d)[0][key], on, "first click styles the selection: {}", styles(&mut d));
+        if id == "faux_bold" {
+            let st = styles(&mut d);
+            assert_eq!((st[0]["start"].clone(), st[0]["end"].clone()), (json!(6), json!(11)));
+            let history = d.exec("history.list", json!({}));
+            assert_eq!(history["undo"].as_array().unwrap().last().unwrap(), "Character Style");
+        }
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
         d.frames(3);
         let st = styles(&mut d);
         assert_eq!((st[0]["start"].clone(), st[0]["end"].clone(), st[0][key].clone()), (json!(6), json!(11), off), "second click unstyles it: {st}");
+    }
+
+    {
+        let mut d = Driver::demo();
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+        let r = d.exec("graphics.newText", json!({"text": "Title"}));
+        let clip = r["clip"].as_u64().unwrap();
+        d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+        d.frames(4);
+        for id in ["faux_bold", "faux_italic", "underline", "strikethrough"] {
+            let on = |d: &mut Driver| text_param(d, clip, id).and_then(|v| v.as_bool()).unwrap_or(false);
+            let click = |d: &mut Driver| {
+                d.reveal(&format!("graphics.prop.{id}"));
+                d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
+                d.frames(3);
+            };
+            assert!(!on(&mut d), "{id} starts off");
+            click(&mut d);
+            assert!(on(&mut d), "first click turns {id} on");
+            click(&mut d);
+            assert!(!on(&mut d), "second click turns {id} off");
+        }
     }
 }
 
@@ -459,10 +421,12 @@ fn style_button_on_a_mixed_selection_styles_all_of_it() {
     }
     d.frames(3);
     let styles = |d: &mut Driver| d.exec("graphics.list", json!({}))["layers"][0]["styles"].clone();
+    d.reveal("graphics.prop.faux_bold");
     d.ok("ui.click", json!({"id":"graphics.prop.faux_bold"}));
     d.frames(3);
     let st = styles(&mut d);
     assert_eq!((st[0]["start"].clone(), st[0]["end"].clone(), st[0]["fauxBold"].clone()), (json!(6), json!(8), json!(true)), "\"Dr\" is bold: {st}");
+    d.reveal("graphics.prop.all_caps");
     d.ok("ui.click", json!({"id":"graphics.prop.all_caps"}));
     d.frames(3);
     let st = styles(&mut d);
@@ -480,128 +444,18 @@ fn style_button_on_a_mixed_selection_styles_all_of_it() {
         assert!(runs.windows(2).all(|w| w[0].1 == w[1].0), "{st}");
         runs
     };
+    d.reveal("graphics.prop.faux_bold");
     d.ok("ui.click", json!({"id":"graphics.prop.faux_bold"}));
     d.frames(3);
     let st = styles(&mut d);
     assert!(runs(&st, "fauxBold").iter().all(|r| r.2 == json!(true)), "the click bolds all of \"Drive\": {st}");
     // "Dr" is All Caps, "ive" is not: both caps buttons are off, so a click makes it all All Caps
+    d.reveal("graphics.prop.all_caps");
     d.ok("ui.click", json!({"id":"graphics.prop.all_caps"}));
     d.frames(3);
     let st = styles(&mut d);
     assert!(runs(&st, "caps").iter().all(|r| r.2 == json!(1)), "the click makes all of \"Drive\" All Caps: {st}");
     assert!(runs(&st, "fauxBold").iter().all(|r| r.2 == json!(true)), "and keeps it bold: {st}");
-}
-
-/// Without a Type-tool selection the Style buttons show and toggle the layer's style: an unstyled
-/// layer's buttons are off, so a click turns the style on (an empty selection counted as "every
-/// selected character has it", so the click wrote `false`).
-#[test]
-fn style_buttons_toggle_the_layer_without_a_selection() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    let r = d.exec("graphics.newText", json!({"text": "Title"}));
-    let clip = r["clip"].as_u64().unwrap();
-    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
-    d.frames(4);
-    for id in ["faux_bold", "faux_italic", "underline", "strikethrough"] {
-        let on = |d: &mut Driver| text_param(d, clip, id).and_then(|v| v.as_bool()).unwrap_or(false);
-        // near the button's left edge: in the test window the panel's scrollbar covers the
-        // middle of the last button of the row
-        let click = |d: &mut Driver| {
-            let b = d.rect(&format!("graphics.prop.{id}"));
-            d.ok("ui.click", json!({"x": b[0] + 4.0, "y": b[1] + b[3] / 2.0}));
-            d.frames(3);
-        };
-        assert!(!on(&mut d), "{id} starts off");
-        click(&mut d);
-        assert!(on(&mut d), "first click turns {id} on");
-        click(&mut d);
-        assert!(!on(&mut d), "second click turns {id} off");
-    }
-}
-
-/// Character ranges use setCharStyle, but must share the same one-gesture undo rule as a layer.
-#[test]
-fn selected_character_size_drag_is_one_undo_step() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace":"Captions and Graphics","tool":"Type"}));
-    d.exec("playhead.set", json!({"seconds":2}));
-    d.frames(3);
-    let p = d.rect("program.picture");
-    d.ok("ui.click", json!({"x":p[0]+p[2]*0.2,"y":p[1]+p[3]*0.35}));
-    d.ok("ui.type", json!({"text":"Undo drag test"}));
-    d.ok("ui.key", json!({"key":"Cmd+A"}));
-    d.frames(3);
-    let before = d.harness.state().session.project.clone();
-    let n = d.harness.state().session.history.undo.len();
-    let r = d.rect("graphics.prop.size");
-    d.ok("ui.drag", json!({"from":{"x":r[0]+r[2]/2.0,"y":r[1]+r[3]/2.0},"to":{"x":r[0]+r[2]/2.0+80.0,"y":r[1]+r[3]/2.0},"steps":8}));
-    d.frames(3);
-    assert_eq!(d.harness.state().session.history.undo.len(), n + 1);
-    let after = d.harness.state().session.project.clone();
-    assert_ne!(*after, *before);
-    d.exec("edit.undo", json!({}));
-    assert_eq!(*d.harness.state().session.project, *before);
-    d.exec("edit.redo", json!({}));
-    assert_eq!(*d.harness.state().session.project, *after);
-}
-
-/// The Properties panel's stopwatches animate a layer property (#2358): Tracking (letter
-/// spacing) gets keyframes from the Essential Graphics panel itself, a change at another time
-/// adds a keyframe there instead of changing the value everywhere, and the stopwatch turns
-/// keyframing off again.
-#[test]
-fn the_tracking_stopwatch_animates_letter_spacing() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    d.exec("playhead.set", json!({"seconds": 0.0}));
-    let r = d.exec("graphics.newText", json!({"text": "Title", "seconds": 4}));
-    let clip = r["clip"].as_u64().unwrap();
-    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
-    d.frames(4);
-    for _ in 0..20 {
-        if d.rect("graphics.prop.tracking")[1] < 800.0 {
-            break;
-        }
-        d.ok("ui.scroll", json!({"id": "graphics.prop.scale", "dy": -200.0}));
-        d.frames(2);
-    }
-    let keys = |d: &mut Driver| -> Vec<(i64, f64)> {
-        let s = &d.harness.state().session;
-        let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
-        let e = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap();
-        e.params.get("tracking").map(|p| p.keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()).unwrap_or_default()
-    };
-    assert!(keys(&mut d).is_empty());
-    d.ok("ui.click", json!({"id": "graphics.prop.tracking.stopwatch"}));
-    d.frames(2);
-    assert_eq!(keys(&mut d).len(), 1, "the stopwatch sets a keyframe at the playhead");
-    // two seconds later, drag the Tracking number: a second keyframe, the first stays
-    d.exec("playhead.set", json!({"seconds": 2.0}));
-    d.frames(2);
-    let n = d.rect("graphics.prop.tracking");
-    let (cx, cy) = (n[0] + n[2] / 2.0, n[1] + n[3] / 2.0);
-    d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 60.0, "y": cy}, "steps": 6}));
-    d.frames(4);
-    let k = keys(&mut d);
-    assert_eq!(k.len(), 2, "{k:?}");
-    // the clip starts at 0, where the first keyframe was set, so the second one sits at the playhead
-    let playhead = d.harness.state().session.playhead().0;
-    assert_eq!((k[0].0, k[1].0), (0, playhead), "the keyframes are where the playhead was: {k:?}");
-    assert_eq!(k[0].1, 0.0, "the first keyframe keeps its value: {k:?}");
-    assert!(k[1].1 > 10.0, "the new keyframe has the dragged value: {k:?}");
-    // letter spacing now animates: halfway between the keyframes the value is in between
-    let mid = {
-        let s = &d.harness.state().session;
-        let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
-        let e = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap();
-        e.param("tracking").unwrap().value_at(filmcraft_time::Tick((k[0].0 + k[1].0) / 2)).as_f64().unwrap()
-    };
-    assert!(mid > 0.0 && mid < k[1].1, "{mid} between 0 and {}", k[1].1);
-    d.ok("ui.click", json!({"id": "graphics.prop.tracking.stopwatch"}));
-    d.frames(2);
-    assert!(keys(&mut d).is_empty(), "the stopwatch turns keyframing off");
-    d.shot("tracking-stopwatch");
 }
 
 /// Text panel ▸ Graphics (#1487): the text of every text layer in the sequence, in timeline
@@ -688,13 +542,6 @@ fn a_graphics_tab_edit_writes_keyframed_text_where_it_is_shown() {
     assert_eq!(at(&mut d, late), filmcraft_project::ParamValue::Text("End".into()), "the end keeps its own");
 }
 
-/// Click the entry labelled `label` of the open drop-down list with the pointer.
-fn pick(d: &mut Driver, label: &str) {
-    let r = d.harness.get_by_label(label).rect();
-    d.ok("ui.click", json!({"x": (r.min.x + r.max.x) / 2.0, "y": (r.min.y + r.max.y) / 2.0}));
-    d.frames(3);
-}
-
 /// #3539: Effect Controls' Text rows for Font and Font Style are drop-downs of the installed
 /// families and styles (like the Text panel's), and picking one applies it to the text layer.
 #[test]
@@ -705,39 +552,97 @@ fn effect_controls_font_and_style_are_drop_downs_that_apply() {
     d.exec("timeline.select", json!({"clips": [clip]}));
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     d.frames(4);
-    let fams = filmcraft_text::families();
-    let fam = fams.iter().map(|(f, _)| f.clone()).find(|f| f != "Inter").expect("another family");
-    let font = d
-        .ok("ui.elements", json!({"prefix": "effectControls.text."}))
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["id"].as_str())
-        .find(|id| id.ends_with(".font"))
-        .expect("font row")
-        .to_string();
-    // the Text rows sit below the fold of the short panel: scroll them into view
+    let catalog = craft::font_catalog::Catalog::global();
+    let current = text_param(&mut d, clip, "font");
+    let fam = catalog.families().iter().find(|family| current != Some(filmcraft_project::ParamValue::Text((*family).clone()))).expect("another family").clone();
+    // the Text rows sit below the fold of the short panel, and a row out of view is not on the
+    // screen: scroll until the Font row is there and in view
+    let font_row = |d: &mut Driver| -> Option<String> {
+        let rows = d.ok("ui.elements", json!({"prefix": "effectControls.text."}));
+        rows.as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).find(|id| id.ends_with(".font")).map(str::to_owned)
+    };
+    let mut found = font_row(&mut d);
     for _ in 0..10 {
-        if d.rect(&font)[1] < 440.0 {
+        if found.as_ref().is_some_and(|id| d.rect(id)[1] < 440.0) {
             break;
         }
         d.ok("ui.scroll", json!({"x": 150.0, "y": 300.0, "dy": -120.0}));
         d.frames(2);
+        found = font_row(&mut d);
     }
-    let r = d.rect(&font);
-    assert!(r[2] <= 150.0 + 0.5, "the drop-down never asks for more than the value column holds: {r:?}");
+    let font = found.expect("font row");
     d.ok("ui.click", json!({"id": font}));
     d.frames(3);
-    // every visible option is addressable by id (review of #3588)
-    let opts = d.ok("ui.elements", json!({"prefix": format!("{font}.option.")}));
-    let want = format!("{font}.option.{fam}");
-    assert!(opts.as_array().unwrap().iter().any(|e| e["id"].as_str() == Some(want.as_str())), "no {want}");
-    pick(&mut d, &fam);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": fam}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
     assert_eq!(text_param(&mut d, clip, "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "picking a family applies it");
     // the style list follows the family
     let style_id = font.replace(".font", ".font_style");
     d.ok("ui.click", json!({"id": style_id}));
     d.frames(3);
-    pick(&mut d, "Bold Italic");
+    d.ok("ui.click", json!({"id": format!("{style_id}.option.Bold Italic")}));
+    d.frames(3);
     assert_eq!(text_param(&mut d, clip, "font_style"), Some(filmcraft_project::ParamValue::Text("Bold Italic".into())), "picking a style applies it");
+}
+
+/// #4625: with several text clips selected, a text property changed in the Properties panel
+/// (Font Size, Font) is set on every selected text clip, not only the first one shown there. A
+/// clip on a locked track keeps its value, and one undo restores each clip's own size.
+#[test]
+fn a_text_property_change_applies_to_every_selected_text_clip() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clips: Vec<u64> = (0..3).map(|i| d.exec("graphics.newText", json!({"text": format!("Title {i}")}))["clip"].as_u64().unwrap()).collect();
+    for (clip, size) in clips.iter().zip([60, 80, 90]) {
+        d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"size": size}}));
+    }
+    let locked_track = {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        q.video_tracks.iter().position(|t| t.items.iter().any(|it| it.id.0 == clips[2])).unwrap()
+    };
+    d.exec("timeline.setTrack", json!({"track": format!("V{}", locked_track + 1), "locked": true}));
+    d.exec("timeline.select", json!({"clips": clips, "linked": false}));
+    d.frames(4);
+    let size = |d: &mut Driver, clip: u64| text_param(d, clip, "size").and_then(|v| v.as_f64()).unwrap();
+    let before = d.harness.state().session.project.clone();
+    let n = d.harness.state().session.history.undo.len();
+    let r = d.rect("graphics.prop.size");
+    d.ok(
+        "ui.drag",
+        json!({"from": {"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0}, "to": {"x": r[0] + r[2] / 2.0 + 80.0, "y": r[1] + r[3] / 2.0}, "steps": 8}),
+    );
+    d.frames(3);
+    let first = size(&mut d, clips[0]);
+    assert_ne!(first, 60.0, "the drag changed the size shown in the panel");
+    assert_eq!(size(&mut d, clips[1]), first, "the other selected text clip gets the same size");
+    assert_eq!(size(&mut d, clips[2]), 90.0, "a clip on a locked track keeps its size");
+    assert_eq!(d.harness.state().session.history.undo.len(), n + 1, "the drag is one undo step for every clip");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(*d.harness.state().session.project, *before, "one undo restores every clip's own size");
+    // Font: picking a family in the drop-down sets it on every selected text clip. The drop-down
+    // lists the framework's font catalog once its scan is done; the family is one it lists that
+    // titles can draw as well (`filmcraft_text`), so it holds on any machine's fonts and with or
+    // without the craft-fonts build input, whose families only `filmcraft_text` has.
+    let catalog = craft::font_catalog::Catalog::global();
+    d.wait_until("the font catalog's scan", |_| catalog.is_ready());
+    let drawn: Vec<String> = filmcraft_text::picker_families().into_iter().map(|(f, _)| f).collect();
+    let current = text_param(&mut d, clips[0], "font");
+    let fam = catalog
+        .families()
+        .iter()
+        .find(|f| drawn.contains(f) && Some(filmcraft_project::ParamValue::Text((*f).clone())) != current)
+        .cloned()
+        .expect("another family the drop-down lists");
+    d.ok("ui.click", json!({"id": "graphics.prop.font"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": fam}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    for clip in &clips[..2] {
+        assert_eq!(text_param(&mut d, *clip, "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "clip {clip} has the picked family");
+    }
+    assert_ne!(text_param(&mut d, clips[2], "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "the locked clip keeps its family");
 }

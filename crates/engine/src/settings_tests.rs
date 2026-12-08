@@ -23,6 +23,23 @@ fn set(s: &mut Session, key: &str, value: Value) {
 }
 
 #[test]
+fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
+    let old = Preferences::from_value(json!({"playback": {"prerollSeconds": 4.0}}));
+    assert_eq!(old.playback.start_wait(), 0.5);
+    assert_eq!(old.playback.preroll_seconds, 4.0);
+    let mut session = Session::default();
+    set(&mut session, "playback.startWaitSeconds", json!(0.1));
+    let restored = Preferences::from_value(session.prefs.to_value());
+    assert_eq!(restored.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(0.0));
+    assert_eq!(session.prefs.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(3.0));
+    assert_eq!(session.prefs.playback.start_wait(), 2.0);
+    session.prefs.playback.start_wait_seconds = f64::NAN;
+    assert_eq!(session.prefs.playback.start_wait(), 0.5);
+}
+
+#[test]
 fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");
@@ -128,7 +145,9 @@ fn categories_follow_premiere_order() {
             "playback",
             "plugins",
             "timeline",
-            "trim"
+            "trim",
+            // FilmCraft's own: the agent settings, after the reference categories
+            "integrations"
         ]
     );
 }
@@ -1256,4 +1275,94 @@ fn selection_follows_playhead_is_in_the_settings_registry() {
     assert_eq!(cat, "timeline");
     assert!(matches!(f.kind, Kind::Bool));
     assert_eq!(settings::field("timeline.selectionFollowsPlayhead").map(|f| f.key), Some("timeline.selectionFollowsPlayhead"));
+}
+
+/// The saved suite theme selection rides the preferences file whole: a file from before it loads
+/// with none (and keeps the old appearance values that seed the store), a written selection comes
+/// back as written, and a later write the way the interface makes it (assign, then save) replaces it.
+#[test]
+fn a_saved_suite_selection_round_trips_and_older_files_load() {
+    let dir = tmp_dir("prefs-last-suite");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": "dark"}}).to_string()).unwrap();
+    let older = Preferences::load(&path);
+    assert_eq!(older.appearance.last_suite, Value::Null, "a file without the key has no saved selection");
+    assert_eq!(older.appearance.dark_theme, "dark", "and keeps the values that seed the store");
+
+    let mut prefs = Preferences::default();
+    let first = json!({"theme": "studio", "mode": "dark", "accent": [47, 107, 223, 255]});
+    prefs.appearance.last_suite = first.clone();
+    prefs.save(&path).unwrap();
+    let mut loaded = Preferences::load(&path);
+    assert_eq!(loaded.appearance.last_suite, first, "a written selection loads as written");
+
+    let second = json!({"theme": "pro", "mode": "light", "contrast": "high"});
+    loaded.appearance.last_suite = second.clone();
+    loaded.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).appearance.last_suite, second, "a later write replaces the first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only the interface writes the saved suite theme selection: `prefs.set` refuses the slot and every
+/// key under it, whether the slot holds a selection or is still `null`.
+#[test]
+fn prefs_set_refuses_the_saved_suite_selection() {
+    let mut s = Session::default();
+    let refused = |s: &mut Session| {
+        for params in [
+            json!({"key": "appearance.lastSuite", "value": {"mode": "light"}}),
+            json!({"key": "appearance.lastSuite.mode", "value": "light"}),
+            json!({"values": {"appearance.lastSuite.suite": {"mode": "light"}}}),
+        ] {
+            assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        }
+    };
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, Value::Null, "a null slot stays null");
+    let accepted = json!({"suite": {"mode": "dark"}});
+    s.prefs.appearance.last_suite = accepted.clone();
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, accepted);
+    assert!(s.execute("prefs.set", json!({"key": "appearance.lastSuiteNote", "value": 1})).is_err(), "an unknown key is still unknown");
+}
+
+/// The agent settings (Settings ▸ AI Integrations) name the folders agents may use, so no command
+/// changes them: an agent could otherwise widen its own folders over `prefs.set` or put them back to
+/// the defaults with `prefs.reset`. The dialog saves them through `set_agent_settings`.
+#[test]
+fn commands_leave_the_agent_settings_alone() {
+    let dir = tmp_dir("agent-settings");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    let mut mine = s.prefs.integrations.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    s.set_agent_settings(mine.clone()).unwrap();
+    assert_eq!(Preferences::load(&path).integrations, mine, "the dialog's way in saves them");
+
+    let wider = json!(dir.parent().unwrap_or(&dir).to_string_lossy());
+    for params in [json!({"key": "integrations.readRoot", "value": wider}), json!({"values": {"integrations.writeRoot": wider}})] {
+        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+    }
+    assert!(s.execute("prefs.reset", json!({"category": "integrations"})).is_err());
+    s.execute("prefs.reset", json!({})).unwrap();
+    assert_eq!(s.prefs.integrations, mine, "a full reset keeps them");
+    assert_eq!(Preferences::load(&path).integrations, mine);
+    // Every other setting still goes through the commands.
+    set(&mut s, "autoSave.maxVersions", json!(7));
+}
+
+/// A save that fails leaves the agent settings as they were, so the dialog's next OK sees the change
+/// again and retries instead of closing with the old settings on disk.
+#[test]
+fn a_failed_agent_settings_save_changes_nothing() {
+    let dir = tmp_dir("agent-settings-fail");
+    // The preferences file's place is taken by a folder: every save fails.
+    let path = dir.join("preferences.json");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut s = Session { prefs_path: Some(path), ..Session::default() };
+    let before = s.prefs.integrations.clone();
+    let mut mine = before.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    assert!(s.set_agent_settings(mine).is_err());
+    assert_eq!(s.prefs.integrations, before);
 }

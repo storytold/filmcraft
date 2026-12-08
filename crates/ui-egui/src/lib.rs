@@ -9,17 +9,23 @@
 /// FilmCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
-pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")),
     accent: Some([0x8b, 0x5c, 0xf6]),
-    ..craft_update::suite::FILMCRAFT
+    ..craft::update::suite::FILMCRAFT
 };
 
-/// A literal UI string in the language the interface is drawn in (`i18n::t`). Only literals: the
+/// Raises a deliberate fault for the crash-recovery tests.
+#[expect(clippy::panic, reason = "a deliberate fault for the crash-recovery tests")]
+pub(crate) fn injected_fault(what: &str) -> ! {
+    panic!("{what}")
+}
+
+/// A literal UI string in the language the interface is drawn in (`i18n::I18N`). Only literals: the
 /// i18n tests read every `tl!` literal in the crate and require a Spanish translation for it.
 macro_rules! tl {
     ($s:literal) => {
-        $crate::i18n::t($s)
+        $crate::i18n::I18N.t($crate::i18n::lang(), $s)
     };
 }
 
@@ -34,102 +40,108 @@ macro_rules! tlf {
         $k
     };
     ($s:literal $(, $k:ident $(= $v:expr)?)* $(,)?) => {
-        $crate::i18n::fmt($crate::i18n::t($s), &[$((stringify!($k), ToString::to_string(&tlf!(@v $k $(= $v)?)).as_str())),*])
+        craft::i18n::fmt(tl!($s), &[$((stringify!($k), ToString::to_string(&tlf!(@v $k $(= $v)?)).as_str())),*])
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
+pub mod appearance;
+// Kept for readers not yet migrated: automation::Registry; remove when they migrate
 pub mod automation;
-pub mod brand;
-pub mod calc;
-pub mod capture;
-mod cjk;
 pub mod control;
-pub mod crash;
-pub mod credits;
+pub mod control_holds;
 pub mod dock;
 mod dock_ui;
-pub use dock_ui::area_id as dock_area_id;
+mod drag;
+pub mod exit_hook;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 
 pub mod frames;
+pub mod framework;
 pub mod graphics_notice;
 pub mod header;
 pub mod i18n;
-pub mod icons;
-mod ime_reset;
+pub mod jobs;
 pub mod links;
+pub mod menu_model;
 pub mod menus;
 pub mod native_dialogs;
+pub mod notices;
+pub mod os_window;
 pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
-mod rtl;
+pub mod scope_worker;
 pub mod scrub;
+pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
-pub mod theme;
-mod theme_favorites;
 pub mod updates_ui;
+mod value_edit;
 pub mod widgets;
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use egui::ime_context::ImeTarget;
 use egui::{TextureHandle, TextureOptions};
 use filmcraft_engine::{Services, Session};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-pub use control::ControlRequest;
+pub use control::ControlStatus;
+pub use craft::automation::ControlRequest;
 use dock::{LayoutExt as _, PanelKind};
 use frames::{FrameKey, FrameServer, Target};
-use native_dialogs::FileDialog;
 use state::UiState;
-use theme::{ThemeKind, Tokens};
 
 mod app;
 mod audio;
 mod gpu;
 mod hooks;
-mod raw_input;
 
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
-pub use gpu::{gpu_compositor_unsupported, software_rasterizer};
-pub use hooks::{AudioDevices, AudioOut, ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
-pub(crate) use raw_input::rewrite_native_window_input;
+pub use gpu::gpu_compositor_unsupported;
+pub use hooks::{AudioDevices, AudioOut};
+// Kept for readers not yet migrated: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when they migrate
+pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
 
-pub use ime_reset::install_ime_reset_callbacks;
 pub(crate) use native_dialogs::EXPORT_SAVE_DIALOGS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     About,
-    Shortcuts,
     NewSequence,
     /// Settings (Preferences window; page in `UiState::settings`).
     Preferences,
     /// "Recover unsaved changes from `<time>`?" (shown at startup when a dead session left some).
+    // Kept for readers not yet migrated: Dialog::Recovery; remove when they migrate
     Recovery,
     /// "Are you sure you want to discard your changes?" (File ▸ Revert).
+    // Kept for readers not yet migrated: Dialog::RevertConfirm; remove when they migrate
     RevertConfirm,
     /// Clip ▸ Audio Gain… (G).
+    // Kept for readers not yet migrated: Dialog::AudioGain; remove when they migrate
     AudioGain,
     /// Sequence ▸ Delete Tracks….
+    // Kept for readers not yet migrated: Dialog::DeleteTracks; remove when they migrate
     DeleteTracks,
     /// Sequence ▸ Add Tracks….
+    // Kept for readers not yet migrated: Dialog::AddTracks; remove when they migrate
     AddTracks,
     /// Sequence ▸ Sequence Settings….
+    // Kept for readers not yet migrated: Dialog::SequenceSettings; remove when they migrate
     SequenceSettings,
     /// Set Transition Duration (double-click a transition in the Timeline).
+    // Kept for readers not yet migrated: Dialog::TransitionDuration; remove when they migrate
     TransitionDuration,
     /// Clip Mismatch Warning: the first clip put in an empty sequence doesn't match its settings
     /// (Settings ▸ Timeline ▸ Show Clip Mismatch Warning dialog; `panels::clip_mismatch`).
+    // Kept for readers not yet migrated: Dialog::ClipMismatch; remove when they migrate
     ClipMismatch,
 }
 
@@ -173,16 +185,16 @@ pub struct Playback {
     /// of jumping a frame at a time or by a device buffer. The session playhead stays on the
     /// frame shown.
     smooth_playhead: Option<(Tick, f64)>,
-}
-
-/// Incoming composition identity for the Program monitor. Interrupted compositions remain
-/// Stale until the matching opaque native reset fence; output or old terminal input is not
-/// acknowledgement. The retired origin and current destination live in the UI reset adapter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ImeComposition {
-    Active(ImeTarget),
-    TerminalPending(ImeTarget),
-    Stale,
+    /// The stop under way is playback's own (its end or a stop point), not a press: the frame
+    /// (`cumulative_frame_nr`) it happens in.
+    stopping_by_itself: Option<u64>,
+    /// The frame of the stop a live switching pass is held open at (`panels::multicam::on_stop`).
+    held_since: Option<u64>,
+    /// Where a stop by itself rests on the end of its range rather than on the last frame played (a
+    /// postroll's end): a pass held there cuts on the frame before, and ends here.
+    pub(crate) stop_end: Option<Tick>,
+    /// The end a held live switching pass ends at, when it is not the time it is held at.
+    pub(crate) held_end: Option<Tick>,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar
@@ -190,91 +202,167 @@ pub(crate) enum ImeComposition {
 /// `control_server::DisabledWhy` onto this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlNotice {
-    /// `FILMCRAFT_CONTROL_TOKEN` is missing or malformed. (A bind failure is only logged until
-    /// #3318 reworks port-collision reporting.)
+    /// `FILMCRAFT_CONTROL_TOKEN` is missing or malformed.
     Token,
+    /// The port could not be bound — usually another program is already listening on it (#3313).
+    Bind { port: u16, error: String },
 }
 
 pub struct FilmcraftApp {
     pub session: Session,
+    /// Help's practice script and its private example monitor while Lined Script shows Help (#5364).
+    pub(crate) script_practice: Option<panels::script::Practice>,
+    /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
+    /// drained once per frame by `handle_shortcuts`.
+    pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// The undo mark of each running value gesture, forgotten when it ends.
+    pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
+    /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
+    /// pointer when it began, and the media time and level of the two keyframes then.
+    pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
+    /// The mask corners as the running roundness drag shows them: the mask is rounded once, on
+    /// release, so the widget is bound to its own live radius until then.
+    pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
+    /// What a capture holds in place of the live values.
+    pub holds: control_holds::CaptureHolds,
+    /// The relink command and its params of a web Locate pick; never saved.
+    pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
+    /// the bin each goes into: they are imported, a project into the current one, where a dropped
+    /// file in the same or another batch opens; never saved.
+    pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    /// Whether the startup recovery offer is still to be shown.
+    pub(crate) offer_recovery: bool,
+    /// The control channel the automation interface serves.
+    pub(crate) control: Option<craft::automation::ControlChannel>,
+    /// The `ui.resize` requests waiting for the window to present a frame at their size.
+    pub(crate) resizes: Vec<app::control::ResizeWait>,
+    /// The running control server; dropping it stops the server, so the app holds it beside `control`.
+    #[allow(dead_code)] // held for its drop
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) control_listener: Option<craft::automation::server::Listening>,
+    /// The file panels the app's frame pumps on the main window's dialog host each pass; the app is their one owner.
+    #[allow(dead_code)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
+    /// The menu bar the framework draws, rebuilt when the commands change.
+    #[allow(dead_code)]
+    pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
+    /// The native menu on platforms that have one.
+    #[allow(dead_code)]
+    pub native_menu: Option<craft::menu::NativeMenu>,
+    /// The intake of OS open requests, set by the web `start` (`None` by default).
+    #[allow(dead_code)]
+    pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// Where the app colour editor gets its system panel from.
+    pub color_panel: widgets::color_picker::ColorPanelSource,
+    /// The one app-held system colour panel the app colour editor lends to its picker.
+    pub color_panel_slot: Option<craft::color_ui::SystemPanel>,
+    /// Which hosted colour editor the app-held panel serves (`color_picker::poll_hosted`).
+    pub(crate) hosted_color_panel: widgets::color_picker::HostedPanel,
+    /// The open Save changes prompt.
+    pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
+    /// The open Delete Redoable prompt.
+    pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
+    /// The open hosted forms.
+    pub(crate) forms: panels::command_forms::OpenForms,
+    /// The mask pen in progress.
+    #[allow(dead_code)]
+    pub(crate) mask_pen: Option<panels::masks::MaskPen>,
+    /// The armed eyedropper.
+    pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
+    /// The graphics tools' state.
+    #[allow(dead_code)]
+    pub(crate) graphics_tools: panels::graphics::GraphicsTools,
+    /// The suite's theme store.
+    pub(crate) theme: craft::theme_store::SuiteClient,
+    /// The app-scope command states handed to the runtime; rewritten only when they differ, so the
+    /// runtime sees one revision while nothing changes.
+    pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
+    pub(crate) template_watch: craft::platform::watch::FileWatch<()>,
     pub ui: UiState,
-    pub tokens: Tokens,
+    // Kept for readers not yet migrated: app.hooks; remove when they migrate
+    pub hooks: HostHooks,
+    // Kept for readers not yet migrated: app.auto; remove when they migrate
+    pub auto: automation::Registry,
     pub frames: Arc<FrameServer>,
+    /// Video Scopes signals and images, computed off the UI pass.
+    pub scope_worker: scope_worker::ScopeWorker,
     pub playback: Playback,
     pub source_playback: source_playback::SourcePlayback,
     pub audio: Option<Box<dyn AudioOut>>,
+    /// Audio during scrubbing (#211), on its own output so opening it never waits for the device
+    /// (#2633). Falls back to `audio` when the platform layer installs none (headless tests).
+    pub scrub_out: Option<Box<dyn scrub::ScrubOut>>,
+    /// The sequence sample rate `scrub_out` was last configured for (`sync_scrub_output`).
+    pub(crate) scrub_rate: Option<u32>,
+    /// The sequence the open scrub stream's fill was built for (`sync_scrub_output`).
+    pub(crate) scrub_sequence: Option<filmcraft_project::ItemId>,
     /// Audio during scrubbing (#211).
     pub scrub: scrub::ScrubAudio,
-    pub hooks: HostHooks,
     pub dialog: Option<Dialog>,
     pub(crate) updates_rt: updates_ui::Runtime,
-    pub file_dialogs: panels::file_dialogs::FileDialogState,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
-    /// A save dialog's answer waiting for Replace or Cancel ([`native_dialogs`]).
-    overwrite_prompt: Option<native_dialogs::PendingOverwrite>,
-    pub auto: automation::Registry,
-    /// Bumped when the custom text edit target is (re)created, a sequence/document context
-    /// changes, or a control request replaces `gfxEdit`. It is the replacement epoch of the
-    /// otherwise stable sequence/clip/component owner.
-    pub(crate) ime_replacement_epoch: u64,
-    /// The composition in flight (including an empty preedit awaiting its terminal event), or a
-    /// tombstone for a composition whose target was replaced or caret/focus was interrupted.
-    pub(crate) ime_composition: Option<ImeComposition>,
-    ime_reset: ime_reset::State,
-    ime_composition_viewport: Option<egui::ViewportId>,
-    /// The input method at the Program monitor's text caret: event order, the keys it uses, the
-    /// marked text drawn on the video until it commits, and the published IME descriptor.
-    pub(crate) ime_composer: craft_ui::ime::Composer,
-    /// The edit target `ime_composer` was made for; another target gets a new composer, so a
-    /// new IME context.
-    pub(crate) ime_composer_target: Option<ImeTarget>,
-    /// The editor drawn in this pass; the end-of-pass check runs after control drain.
-    pub(crate) ime_drawn_editor: Option<panels::graphics::DrawnImeEditor>,
-    /// Project document generation last seen by the UI (the engine bumps it on replacement).
-    ime_document_epoch: u64,
-    /// Active sequence last seen by the UI; `sequence.close` need not emit `OpenSequence`.
-    ime_active_sequence: Option<filmcraft_project::ItemId>,
-    /// Viewports the Program monitor's editor published in, released when the app exits.
-    ime_viewports: Vec<egui::ViewportId>,
     /// Named textures (monitors, thumbnails) with the key they show.
     textures: HashMap<String, (FrameKey, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
     /// [`MAX_THUMB_TEXTURES`] are freed, least recently used first (#1682).
     thumb_used: HashMap<String, u64>,
-    control_rx: Option<Receiver<ControlRequest>>,
     /// Why the control server is not serving although `--control` was given (a malformed
     /// `FILMCRAFT_CONTROL_TOKEN`, a port that cannot be bound): shown whenever the status bar is
     /// idle (#3436). It is also in `filmcraft.log`; `None` when the server is running.
     pub(crate) control_notice: Option<ControlNotice>,
-    /// One explicit panel reveal; consumed by the custom renderer, never repeated per frame.
-    pub(crate) pending_panel_raise: Option<PanelKind>,
+    /// How the `--control` listener came up (set by the host): `ui.inspect` reports it under
+    /// `control`, so a port that failed to bind is visible to agents, not just stderr (#3313).
+    pub control_status: Option<ControlStatus>,
+    /// Agents in the open window through the ArtCraft Launcher's switch (set by the host).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: agents::Agents,
+    /// The workspace the dock area shows: `ui.dock` stays the saved source of truth, and this
+    /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
+    pub(crate) dock_live: Arc<dock::Workspace>,
+    /// The panels' specs the dock area reads (titles, window kinds).
+    pub(crate) dock_specs: craft::ui::contract::Tracked<dock_ui::FilmSpecs>,
+    /// The OS windows the floating windows showed in last pass, by a panel of each.
+    pub(crate) dock_windows: Vec<(PanelKind, egui::ViewportId)>,
+    pub(crate) dock_id: Option<egui::Id>,
+    /// Where the dock area floated panels last pass, for docking commands run outside it.
+    pub(crate) dock_float_space: Option<craft::ui::docking::FloatSpace<PanelKind>>,
+    /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
+    /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
+    pub(crate) dock_focus: Option<PanelKind>,
+    /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
+    /// request belongs to the whole pass, and the shell can run its body more than once in a pass
+    /// (a measuring run before the real one), so every run passes it.
+    pub(crate) dock_focus_pass: Option<PanelKind>,
+    /// The floating panel the app brought forward since the last dock pass (the last applied
+    /// Activate): the next pass asks the dock area to raise its window once. Key focus stays where
+    /// it was, as production's raised window put no focus on a control.
+    pub(crate) dock_raise: Option<PanelKind>,
+    /// The panel this pass asks the dock area to raise: `dock_raise` as the pass began, for every
+    /// run of the pass, as `dock_focus_pass`.
+    pub(crate) dock_raise_pass: Option<PanelKind>,
+    /// The panel whose group held key focus after the last dock pass (`DockOutput::focused`): a
+    /// change of it (an access click or the keyboard moving focus into another group) focuses
+    /// that panel, as a press in its body does.
+    pub(crate) dock_key_focus: Option<PanelKind>,
+    /// Whether the current or the previous frame's first pass had input events: a key focus move in a
+    /// later pass, or in the frame after an access click, came from that input.
+    pub(crate) dock_frame_input: bool,
+    /// Whether the previous frame's first pass had input events.
+    pub(crate) dock_last_frame_input: bool,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
-    /// Backend focus before synthetic input changes egui's effective focus for this frame.
+    /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a
+    /// dialog to ask for parameters runs the engine command instead (an agent cannot see or
+    /// close a dialog; `ui.menu.invoke` keeps the menu behaviour, #1540).
+    pub(crate) engine_call: bool,
+    /// Backend focus of the root window, as the raw input of the frame reported it.
     pub(crate) native_window_focused: Option<bool>,
-    /// Modifiers owned by an in-flight control gesture, carried between its input frames.
-    synthetic_modifiers: egui::Modifiers,
-    /// Requests waiting for the UI to show an element: (request, give-up time).
-    deferred: Vec<(ControlRequest, f64)>,
-    /// Control requests that need a fresh layout/response; processed only in a real UI pass.
-    ui_requests: Vec<(ControlRequest, f64)>,
-    last_ui_time: f64,
-    pub(crate) synthetic: Vec<egui::Event>,
-    /// One synthetic step handed to `raw_input_hook` but not yet consumed by a real UI pass.
-    /// Hidden `run_logic` callbacks do not process raw input: the same step is offered again until
-    /// an actual pass consumes it, rather than being dropped or advancing the queue.
-    synthetic_pending_step: Option<Vec<egui::Event>>,
-    /// The pending step is already present in the `RawInput` the eframe integration preserves
-    /// across hidden logic ticks. Appending it again on the next hook would duplicate it.
-    synthetic_step_offered: bool,
-    /// Same for the `ModifiersChanged`/focus boundary events, which hidden ticks would otherwise
-    /// accumulate without bound.
-    synthetic_modifiers_offered: bool,
-    /// An image delivered by `Event::PasteImage` for the paste action this frame. Native and web
-    /// hosts deliver the bytes in the event; re-reading the OS clipboard can see a different image
-    /// (or none, on the web), so the menu path consumes this payload first.
-    pub(crate) pasted_image: Option<std::sync::Arc<egui::ColorImage>>,
+    /// This frame's UI pass got control (injected) input: what it clicks or types is an agent's or a
+    /// script's, not the person's (Settings › AI Integrations refuses to save it).
+    pub(crate) synthetic_pass: bool,
     /// Monotonic host clock for playback, deadlines and hidden work. Never `ctx.input(i.time)`.
     clock_start: web_time::Instant,
     /// The latest time egui itself reported for a layout pass. Native and web hosts supply a
@@ -289,30 +377,10 @@ pub struct FilmcraftApp {
     ui_clock_offset: Option<f64>,
     #[cfg(test)]
     test_now: Option<f64>,
-    /// macOS: a Control+Click already translated to a secondary (context) click, so its release is
-    /// translated too even if Control is let go mid-click. AppKit delivers Control+Click to the
-    /// view as a *primary* press with the Control modifier (`rightMouseDown:` only fires for a
-    /// right button or two-finger click), so the app does the platform's translation itself.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    mac_ctrl_click_armed: bool,
-    /// [`Self::mac_ctrl_click_armed`] for each dock panel's own OS window, shared with the dock
-    /// area's input hook.
-    pub(crate) native_ctrl_click_armed: Arc<Mutex<HashMap<egui::ViewportId, bool>>>,
-    /// The mouse press in progress (its start time) and the undo history when it began, for Escape
-    /// to take back what the press changed (#580).
-    value_press: Option<(f64, filmcraft_engine::UndoMark)>,
-    /// Escape was pressed during the current press in pass 0; apply the rollback after the final
-    /// non-discarded UI pass (pass 1+ has no key event to re-read).
-    escape_cancel: bool,
     /// BS.1770 loudness of the programme as it plays, and the next sample position to feed.
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
-    /// Admitted `ui.screenshot` requests and their completion slots.
-    pub(crate) shots: capture::Shots,
-    /// Fresh raw-input surface geometry, refreshed in `raw_input_hook` for UI and logic callbacks.
-    pub(crate) capture_geometry: Option<capture::CaptureGeometry>,
-    pub(crate) capture_epoch: u64,
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is
     /// still decoding.
     pub(crate) monitor_inexact: bool,
@@ -321,16 +389,14 @@ pub struct FilmcraftApp {
     pub(crate) monitor_asked: HashMap<String, std::collections::VecDeque<FrameKey>>,
     /// The frame whose picture the Program monitor drew last: the frame due, or its stand-in.
     pub(crate) program_shown: Option<FrameKey>,
-    /// Consecutive frames the timeline zoom / scroll has been at rest. `ui.elements` answers from
-    /// the frame before the last one, so its timeline rects are final from 2 on.
-    pub(crate) timeline_still: u32,
-    input_waiters: Vec<Sender<Value>>,
-    styled: bool,
-    /// A panic in the UI pass, shown in an error window until dismissed (see [`crash`]).
+    /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
     /// button back to the default mode (see [`graphics_notice`]).
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,
+    /// A plain notice the host posts (Nightly session health), shown above the status bar
+    /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
+    pub notice: Option<notices::Notice>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
@@ -338,47 +404,25 @@ pub struct FilmcraftApp {
     /// quit prompt, or the control channel's `app.quit`).
     pub quit_confirmed: bool,
     fonts_ready: bool,
-    pub integrated_titlebar: bool,
-    pub last_timeline_width: f32,
+    /// Where every language change installs the interface fonts from.
+    font_source: appearance::FontSource,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
-    /// Items imported by an OS file drop, to place on the Timeline at the drop point this frame
-    /// (in the coordinates of the viewport the files were dropped on).
-    pending_timeline_drop: Option<(Vec<filmcraft_engine::project::ItemId>, egui::Pos2, egui::ViewportId)>,
-    /// The edit the Clip Mismatch Warning asks about (command, parameters); it runs with
-    /// `matchSequence` once answered.
-    clip_mismatch: Option<(String, serde_json::Value)>,
-    /// Files being dragged over a window from the OS (count, pointer, viewport): the Timeline previews where they would land.
-    file_drag_hover: Option<(usize, egui::Pos2, egui::ViewportId)>,
-    /// Files dragged over or dropped on dock panels in their own OS windows last frame; the
-    /// dock area reports them after the panels have drawn, so they are imported next frame.
-    window_files: Vec<craft_ui::docking::WindowFiles<PanelKind>>,
+    /// Files dropped on the dock's floating windows last frame; the dock area reports them after
+    /// the panels have drawn, so they are imported next frame.
+    window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
     pub fps: f32,
     last_time: f64,
-    bindings: Vec<menus::KeyBinding>,
-    /// Shortcut-set revision `bindings` were built from.
-    bindings_rev: u64,
-    /// The menu tree last sent to `hooks.menu_changed` (the native menu bar).
-    menu_sent: Vec<menus::MenuItem>,
-    /// Keyboard Shortcuts dialog state.
-    pub shortcut_editor: panels::shortcuts_dialog::EditorState,
     pub tl: panels::timeline::TlState,
+    /// The audio meters' levels per strip.
+    pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
-    /// Commands from outside the UI (native menu bar), invoked on the UI thread.
-    pub command_inbox: Option<Receiver<String>>,
-    /// A V key press (or a Ctrl+V paste) reached the app and its release hasn't yet.
-    v_down: bool,
-    /// OS files/image that were already on the clipboard when the last Copy/Cut ran. Paste ignores
-    /// that same media so it pastes the copied clips instead (#697).
-    pub(crate) stale_clipboard_media: Option<String>,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
-    /// The status bar's running-job text as last shown.
-    job_text: Option<panels::JobText>,
     /// Running jobs' texts in the export queue and the Progress panel as last shown.
     steady_texts: panels::SteadyTexts,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
@@ -386,10 +430,11 @@ pub struct FilmcraftApp {
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
-    /// Window ▸ Workspaces: saved layouts ([`dock::WORKSPACES_FILE`] in the data directory).
-    pub workspaces: dock::WorkspacePrefs,
-    /// Workspace names and the current one, as last handed to the native menu.
-    menu_workspaces: (Vec<String>, String),
+    /// The layout `workspaces.json` remembered (`last`) when the workspace in use it names is none (an edited or
+    /// damaged file): no workspace's edit, so it is written back as it was while no workspace is current.
+    pub(crate) unrestored_layout: Option<dock::SavedWorkspace>,
+    /// The app's workspaces: built with `.edits(WorkspaceEdits::UntilSaved)`.
+    pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 
 pub struct GpuState {
