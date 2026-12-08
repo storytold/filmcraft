@@ -692,6 +692,16 @@ mod tests {
     }
 
     #[test]
+    fn threedl_header_names_the_mesh_size_and_12_bit_output() {
+        // Lustre's `Mesh <a> <b>`: a mesh of 2^a + 1 points, b-bit output
+        for (size, header) in [(17, "Mesh 4 12"), (33, "Mesh 5 12")] {
+            let text = Lut::from_cube(Lut3d::identity(size)).to_3dl().unwrap();
+            let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).take(2).collect();
+            assert_eq!(lines, ["3DMESH", header], "size {size}");
+        }
+    }
+
+    #[test]
     fn huge_3dl_mesh_is_rejected() {
         let text = (0..1u32 << 22).map(|i| i.to_string()).collect::<Vec<_>>().join(" ") + "\n";
         let r = std::panic::catch_unwind(|| Lut::parse_3dl(&text).map(|l| l.apply([0.5; 3])));
