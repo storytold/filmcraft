@@ -184,9 +184,21 @@ fn an_export_over_the_projects_own_media_is_refused() {
     // frame is gone
     std::fs::remove_file(dir.path("stills/still000.gif")).unwrap();
     gif["path"] = json!(last);
-    let e = s.execute("file.exportMedia", gif).unwrap_err().to_string();
+    let e = s.execute("file.exportMedia", gif.clone()).unwrap_err().to_string();
     assert!(e.contains("media of"), "{e}");
     assert!(std::fs::read(&last).unwrap() == last_before, "a later frame of the sequence changed");
+    // a frame that links elsewhere protects the file it leads to
+    #[cfg(unix)]
+    {
+        let target = dir.path("elsewhere/linked-frame.gif");
+        std::fs::create_dir_all(dir.path("elsewhere")).unwrap();
+        std::fs::copy(&last, &target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path("stills/still003.gif")).unwrap();
+        gif["path"] = json!(target);
+        let e = s.execute("file.exportMedia", gif).unwrap_err().to_string();
+        assert!(e.contains("media of"), "{e}");
+        assert!(std::fs::read(&target).unwrap() == last_before, "the frame's target changed");
+    }
 
     // an image sequence never writes the name it is numbered from, so media by that name doesn't
     // block it and is left as it was
@@ -219,6 +231,21 @@ fn an_export_over_the_projects_own_media_is_refused() {
         assert!(r.as_ref().is_err_and(|e| e.to_string().contains("media of")), "{r:?}");
         assert!(std::fs::read(&shot).unwrap() == shot_before, "the frame changed");
     }
+
+    // OP-Atom writes `_A<n>` audio files beside the video only when it has audio: media by those
+    // names blocks an export with audio and not a video-only one
+    let mut atom = range.clone();
+    atom["format"] = json!("mxf-opatom");
+    atom["path"] = json!(dir.path("cut.mxf"));
+    s.execute("file.exportMedia", atom.clone()).unwrap();
+    let track = dir.path("cut_A1.mxf");
+    s.execute("file.import", json!({"paths": [track]})).unwrap();
+    let track_before = std::fs::read(&track).unwrap();
+    let e = s.execute("file.exportMedia", atom.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    atom["audio"] = json!(false);
+    s.execute("file.exportMedia", atom).unwrap();
+    assert!(std::fs::read(&track).unwrap() == track_before, "the audio media changed");
 }
 
 /// An export reads its own copy of each file, not the source the monitors read: the two would
