@@ -1,11 +1,12 @@
 use super::convert::{
-    Matrix, Planes444, covers, rgba_to_rgb24, rgba_to_uyvy8, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10,
-    rgbf_to_yuv422_10, to_yuv444_10, yuv422_10_to_v210,
+    Matrix, Planes444, covers, rgba_to_rgb24, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_8, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10,
+    rgbf_to_yuv422_10, to_yuv444_10,
 };
 use super::format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
 use super::registry::{AudioEncoder, EncodedPacket, EncoderFrame, PrepareAhead, VideoEncoder};
 use super::stats::{Stage, timed};
 use super::{BitrateMode, ExportError, FrameRate, H264Profile, Result, SampleEntry, SampleFormat, UncompressedPixelFormat};
+use craft_video::rawvideo;
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[path = "mjpeg.rs"]
@@ -47,10 +48,8 @@ struct UncompressedEncoder {
     w: u32,
     h: u32,
     rate: FrameRate,
-    /// `v210`'s 10-bit 4:2:2 planes, kept between frames.
-    y: Vec<u16>,
-    cb: Vec<u16>,
-    cr: Vec<u16>,
+    /// Planar scratch space for the shared 4:2:2 packer, reused between frames.
+    yuv: Option<(rawvideo::Layout, rawvideo::Frame)>,
 }
 
 impl VideoEncoder for UncompressedEncoder {
@@ -113,21 +112,26 @@ impl VideoEncoder for UncompressedEncoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        if (f.width, f.height) != (self.w, self.h) {
+            return Err(ExportError::Encode("uncompressed frame size differs from the sample entry".into()));
+        }
         let (w, h) = (f.width as usize, f.height as usize);
-        let layout = self.layout;
-        let mut data = Vec::with_capacity(layout.frame_bytes(f.width, f.height));
-        timed(Stage::Convert, || match layout {
-            UncompressedPixelFormat::Uyvy8 => rgba_to_uyvy8(f.rgba, w, h, &mut data),
-            UncompressedPixelFormat::Rgb24 => rgba_to_rgb24(f.rgba, w, h, &mut data),
-            UncompressedPixelFormat::V210 => {
-                self.y.resize(w * h, 0);
-                self.cb.resize(w.div_ceil(2) * h, 0);
-                self.cr.resize(w.div_ceil(2) * h, 0);
-                // the shared 4:2:2 10-bit conversion, used by the DNxHR and APV encoders too
-                rgba_to_yuv422_10(f.rgba, w, h, &mut self.y, &mut self.cb, &mut self.cr);
-                yuv422_10_to_v210(&self.y, &self.cb, &self.cr, w, h, &mut data);
+        let data = timed(Stage::Convert, || match &mut self.yuv {
+            Some((layout, frame)) => {
+                let [y, cb, cr] = &mut frame.planes;
+                if *layout == rawvideo::Layout::Uyvy {
+                    rgba_to_yuv422_8(f.rgba, w, h, y, cb, cr);
+                } else {
+                    rgba_to_yuv422_10(f.rgba, w, h, y, cb, cr);
+                }
+                rawvideo::encode(*layout, frame).map_err(|e| ExportError::Encode(e.to_string()))
             }
-        });
+            None => {
+                let mut rgb = Vec::with_capacity(self.layout.frame_bytes(f.width, f.height));
+                rgba_to_rgb24(f.rgba, w, h, &mut rgb);
+                Ok(rgb)
+            }
+        })?;
         Ok(vec![EncodedPacket { data, key: true, duration: self.rate.den as u32, composition_offset: 0 }])
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
@@ -137,8 +141,17 @@ impl VideoEncoder for UncompressedEncoder {
 
 pub(crate) fn uncompressed_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     (format == Format::Uncompressed).then(|| {
-        Ok(Box::new(UncompressedEncoder { layout: s.uncompressed_pixel_format, w, h, rate, y: Vec::new(), cb: Vec::new(), cr: Vec::new() })
-            as Box<dyn VideoEncoder>)
+        let layout = s.uncompressed_pixel_format;
+        let packing = match layout {
+            UncompressedPixelFormat::Uyvy8 => Some(rawvideo::Layout::Uyvy),
+            UncompressedPixelFormat::V210 => Some(rawvideo::Layout::V210),
+            UncompressedPixelFormat::Rgb24 => None,
+        };
+        let yuv = packing
+            .map(|packing| rawvideo::Frame::new(w, h, packing.kind(), packing.bit_depth()).map(|frame| (packing, frame)))
+            .transpose()
+            .map_err(|e| ExportError::Encode(e.to_string()))?;
+        Ok(Box::new(UncompressedEncoder { layout, w, h, rate, yuv }) as Box<dyn VideoEncoder>)
     })
 }
 

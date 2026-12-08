@@ -67,6 +67,35 @@ fn settings(layout: UncompressedPixelFormat, path: &str, size: (u32, u32)) -> Ex
     }
 }
 
+/// Encode a red row and a blue row through the actual v210 writer.
+fn encode_v210_rows(w: u32) -> Vec<u8> {
+    let h = 2;
+    let mut rgba = [255, 0, 0, 255].repeat(w as usize);
+    rgba.extend([0, 0, 255, 255].repeat(w as usize));
+    let s = settings(UncompressedPixelFormat::V210, "", (w, h));
+    let mut encoder = super::encoders::uncompressed_factory(s.format, w, h, FrameRate::FPS_24, &s).unwrap().unwrap();
+    let frame = super::registry::EncoderFrame { width: w, height: h, rgba: &rgba, hdr: None, index: 0 };
+    encoder.encode(&frame).unwrap().remove(0).data
+}
+
+#[test]
+fn every_v210_row_is_packed_from_its_own_source_row() {
+    let out = encode_v210_rows(48);
+    let first_word = |row: usize| u32::from_le_bytes(out[row * 128..row * 128 + 4].try_into().unwrap());
+    // The first packed word carries Cb0, Y0 and Cr0 for the row's colour.
+    assert_eq!(first_word(0), 409 | (250 << 10) | (960 << 20), "red row");
+    assert_eq!(first_word(1), 960 | (127 << 10) | (471 << 20), "blue row");
+}
+
+#[test]
+fn v210_padding_does_not_borrow_from_the_next_row() {
+    let out = encode_v210_rows(320);
+    // The group at pixel 318 carries the row's last two pixels. All following groups are padding.
+    assert!(out[53 * 16..54 * 16].iter().any(|&b| b != 0));
+    assert!(out[54 * 16..896].iter().all(|&b| b == 0));
+    assert!(out[896..896 + 16].iter().any(|&b| b != 0));
+}
+
 #[test]
 fn uncompressed_quicktime_export_roundtrip() {
     let (p, seq, m) = project();
