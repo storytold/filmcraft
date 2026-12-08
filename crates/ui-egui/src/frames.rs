@@ -8,7 +8,7 @@
 //! render (see `filmcraft_engine::previews`).
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -438,6 +438,56 @@ impl PlanCache {
 /// Trim Monitor's two pictures.
 const ON_SCREEN_KEPT: usize = 6;
 
+/// How many of the frames playback has rendered around the playhead the cache keeps outside its
+/// budget, per playing monitor: the newest one at or behind the playhead (the picture on screen)
+/// and the nearest ones ahead of it. When frames cost more than the frame interval, playback asks
+/// for nothing but frames ahead ([`playback_plan`]), and a frame larger than the budget would be
+/// evicted as it is cached, before the playhead reaches it.
+const PLAYING_KEPT: usize = 4;
+
+/// Monitors playing at once whose frames [`Cache::playing`] keeps: the Program and Source monitors
+/// and the Multi-Camera grid.
+const PLAYING_MONITORS: usize = 3;
+
+/// A playing monitor asks for its frames on every refresh; one that hasn't for this long has
+/// stopped (paused, or closed), and the frames kept for it go back under the budget.
+const PLAYING_STALE: Duration = Duration::from_secs(1);
+
+/// A playing monitor's frames that the cache keeps ([`PLAYING_KEPT`]): those of `at` (the frame due
+/// now) at most `ahead` frames past it in the play direction `dir`.
+#[derive(Clone, Copy, Debug)]
+struct Playing {
+    at: FrameKey,
+    dir: i64,
+    ahead: i64,
+    when: Instant,
+}
+
+impl Playing {
+    fn same_picture(&self, k: &FrameKey) -> bool {
+        k.target == self.at.target && k.size == self.at.size && k.revision == self.at.revision && k.draft == self.at.draft
+    }
+
+    /// The frames of `keys` this monitor keeps: the newest at or behind the playhead and the
+    /// nearest [`PLAYING_KEPT`] − 1 ahead of it.
+    fn kept<'a>(&self, keys: impl Iterator<Item = &'a FrameKey>) -> Vec<FrameKey> {
+        let mut behind: Option<(i64, FrameKey)> = None;
+        let mut ahead: Vec<(i64, FrameKey)> = Vec::new();
+        for k in keys.filter(|k| self.same_picture(k)) {
+            let off = (k.frame - self.at.frame).saturating_mul(self.dir);
+            if off <= 0 {
+                if behind.is_none_or(|(b, _)| off > b) {
+                    behind = Some((off, *k));
+                }
+            } else if off <= self.ahead {
+                ahead.push((off, *k));
+            }
+        }
+        ahead.sort_unstable_by_key(|a| a.0);
+        behind.into_iter().chain(ahead.into_iter().take(PLAYING_KEPT - 1)).map(|(_, k)| k).collect()
+    }
+}
+
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
     bytes: usize,
@@ -449,6 +499,9 @@ struct Cache {
     /// or two monitors' frames that don't fit it together, would otherwise be evicted before they
     /// are shown, asked for again and rendered again on every refresh.
     on_screen: VecDeque<FrameKey>,
+    /// The monitors playing now, newest first ([`FrameServer::schedule_playback`]): their frames
+    /// around the playhead are kept outside the budget too ([`PLAYING_KEPT`]).
+    playing: VecDeque<Playing>,
 }
 
 impl Cache {
@@ -464,10 +517,17 @@ impl Cache {
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
     /// and not counted.
     fn evict(&mut self) {
-        let kept: usize = self.on_screen.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
+        if self.bytes <= self.budget {
+            return;
+        }
+        let mut protected: HashSet<FrameKey> = self.on_screen.iter().copied().collect();
+        for p in &self.playing {
+            protected.extend(p.kept(self.map.keys()));
+        }
+        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
         if self.bytes > self.budget + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
-                self.map.iter().filter(|(k, _)| !self.on_screen.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
+                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
             all.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in all {
                 if self.bytes <= self.budget * 8 / 10 + kept {
@@ -489,6 +549,27 @@ impl Cache {
         self.on_screen.push_front(k);
         if self.on_screen.len() > ON_SCREEN_KEPT {
             self.on_screen.truncate(ON_SCREEN_KEPT);
+            self.evict();
+        }
+    }
+
+    /// Note the monitor showing `at` as playing in the direction `dir`, wanting frames up to
+    /// `ahead` frames past it; frames it no longer keeps go back under the budget.
+    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64) {
+        self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
+        self.playing.push_front(Playing { at, dir, ahead, when: Instant::now() });
+        self.playing.truncate(PLAYING_MONITORS);
+        if self.bytes > self.budget {
+            self.evict();
+        }
+    }
+
+    /// Forget the monitors that stopped playing ([`PLAYING_STALE`] before `now`): the frames kept
+    /// for them go back under the budget.
+    fn drop_stopped(&mut self, now: Instant) {
+        let before = self.playing.len();
+        self.playing.retain(|p| now.saturating_duration_since(p.when) < PLAYING_STALE);
+        if self.playing.len() != before {
             self.evict();
         }
     }
@@ -668,7 +749,7 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new() }),
+            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
@@ -834,6 +915,7 @@ impl FrameServer {
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            c.drop_stopped(Instant::now());
             if shown && !prefetch {
                 c.show(key);
             }
@@ -956,6 +1038,9 @@ impl FrameServer {
         }
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         let span = playback_span(lead, ahead, stride, step, source_bound);
+        // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
+        // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span);
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
@@ -1520,6 +1605,50 @@ mod tests {
         assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == current), "asking for the reference dropped the current frame's job");
         fs.shared.done.lock().unwrap().insert(reference, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
         assert!(fs.get(&reference).is_some(), "the comparison reference was evicted before it was shown");
+    }
+
+    #[test]
+    fn frames_rendered_ahead_stay_cached_until_the_playhead_reaches_them() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::FrameRate;
+        use std::sync::Arc;
+
+        // Frames that cost more than the frame interval: playback asks only for frames ahead of the
+        // playhead, none of them as shown (#5670). With the frame cache at its smallest and each
+        // frame larger than the whole budget, the next one must still be cached when the playhead
+        // reaches it, while the rest of what playback prefetched stays within the budget.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        *fs.shared.render_cost.lock().unwrap() = 0.5;
+        let rate = FrameRate::FPS_24;
+        assert!(playback_plan(fs.render_cost(), rate.as_f64(), 1).0 > 1, "the frames are not costly enough to play ahead only");
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let finish = |k, bytes: usize| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] }));
+        let play_at = |frame| {
+            fs.schedule_playback(key(frame), rate, 1.0, &s.project, 1.0, false);
+            let mut asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+            asked.sort_unstable_by_key(|k| k.frame);
+            for k in &asked {
+                finish(*k, budget * 2);
+            }
+            asked
+        };
+
+        let asked = play_at(100);
+        assert!(asked.iter().all(|k| k.frame > 100), "playback asked for the frame due now");
+        let next = asked[0];
+        assert!(fs.get(&next).is_some(), "the next frame playback rendered was evicted before the playhead reached it");
+        assert!(asked.iter().any(|k| fs.get(k).is_none()), "every frame playback prefetched was kept outside the budget");
+
+        // the playhead reaches it, and playback renders further ahead: it stays until it is passed
+        play_at(next.frame);
+        assert!(fs.get(&next).is_some(), "the frame due now was evicted for the frames rendered after it");
+
+        // playback stopped: the frames kept for it go back under the budget
+        fs.shared.done.lock().unwrap().drop_stopped(super::Instant::now() + super::PLAYING_STALE);
+        assert!(fs.cache_usage().0 <= budget, "frames of a playback that stopped stayed cached past the budget");
     }
 
     #[test]
