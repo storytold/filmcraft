@@ -51,6 +51,7 @@
 
 pub mod atomic;
 pub mod autosave;
+mod schema;
 
 use filmcraft_project::{Project, ProjectView};
 #[cfg(test)]
@@ -58,7 +59,8 @@ use serde_json::Value;
 
 pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
 
-pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
+pub use craft_fcproj_format::{FORMAT_ID, FormatError, Migration, OLDEST_SCHEMA, detect_version, migrate_with};
+pub use schema::{MIGRATIONS, SCHEMA_VERSION};
 
 /// Largest project file this build will read (256 MiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
@@ -104,7 +106,7 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// outside the schema's promises: builds that do not know it ignore it, and it is dropped rather
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
-    craft_fcproj_format::encode(project, view, generator(), pretty)
+    schema::encode(project, view, generator(), pretty)
 }
 
 /// Read a project file (any supported schema).
@@ -112,7 +114,7 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     if bytes.len() as u64 > MAX_PROJECT_BYTES {
         return Err(FormatError::Corrupt(format!("project file is {} bytes, over the {MAX_PROJECT_BYTES} byte limit", bytes.len())));
     }
-    let (env, found) = craft_fcproj_format::decode::<Project>(bytes)?;
+    let (env, found) = schema::decode(bytes)?;
     validate_loaded(loaded(env, found))
 }
 
