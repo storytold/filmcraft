@@ -250,14 +250,17 @@ fn a_hyphen_after_a_grouped_number_is_a_range() {
         assert_eq!(words("1,500-2000", lang), "one thousand five hundred to two thousand");
         assert_eq!(words("10,000-12,500,000", lang), "ten thousand to twelve million five hundred thousand");
         // no range with a leading zero on either side, or when the right side goes on as a
-        // fraction or decimal: those keep their readings
-        for text in ["1,000-0500", "01,000-2", "1,000-1/4", "1,000-2.5"] {
+        // fraction, decimal or another hyphenated group: those keep their readings
+        for text in ["1,000-0500", "01,000-2", "1,000-1/4", "1,000-2.5", "1,000-15-3"] {
             assert!(!words(text, lang).contains(" to "), "{text}: {}", words(text, lang));
         }
         assert!(words("1,000-1/4", lang).ends_with("one quarter"));
         // a range that crosses a thousand, and one of percentages
         assert_eq!(words("900-1,100 people", lang), "nine hundred to one thousand one hundred people");
         assert_eq!(words("1,000-2,000%", lang), "one thousand to two thousand percent");
+        // an ordinal on the right stays an ordinal
+        assert_eq!(words("1,000-2,000th", lang), "one thousand to two thousandth");
+        assert_eq!(words("1,000-1st", lang), "one thousand to first");
     }
 }
 
