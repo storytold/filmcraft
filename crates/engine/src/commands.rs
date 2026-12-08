@@ -199,6 +199,17 @@ fn has_previews(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn has_project_selection(s: &Session) -> std::result::Result<(), String> {
     if s.state.project_selection.is_empty() { Err("select an item in the Project panel".into()) } else { Ok(()) }
 }
+fn has_project_clipboard(s: &Session) -> std::result::Result<(), String> {
+    if s.state.item_clipboard.is_empty() { Err("copy or cut an item in the Project panel first".into()) } else { Ok(()) }
+}
+
+/// The items a Project clipboard command works on: those it names, else the panel's selection.
+fn project_clipboard_items(s: &Session, p: &Value) -> Vec<ItemId> {
+    p.get("items")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect())
+        .unwrap_or_else(|| s.state.project_selection.clone())
+}
 fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() { Err("clipboard is empty".into()) } else { Ok(()) }
@@ -2359,6 +2370,57 @@ fn build() -> Vec<CommandSpec> {
             s.state.caption_selection.clear();
             s.state.gap_selection = None;
             Ok(Value::Null)
+        }),
+        // Project-panel clipboard: Copy and Cut fill it, Paste puts its items in a bin (Copy
+        // duplicates them, Cut moves them). The panel routes Cmd+C / Cmd+X / Cmd+V here while it
+        // has the focus, so the Edit menu's timeline clipboard keeps its own commands.
+        cmd!("project.copy", "Copy Items", [], None, r#"{"items":[id]?}"#, has_project_selection, |s, p| {
+            let items = project_clipboard_items(s, p);
+            if items.is_empty() {
+                return Err(bad("project.copy", "need `items` (or a Project panel selection)"));
+            }
+            s.state.item_clipboard = items.clone();
+            s.state.item_clipboard_cut = false;
+            Ok(json!({"copied": items.len()}))
+        }),
+        cmd!("project.cut", "Cut Items", [], None, r#"{"items":[id]?}"#, has_project_selection, |s, p| {
+            let items = project_clipboard_items(s, p);
+            if items.is_empty() {
+                return Err(bad("project.cut", "need `items` (or a Project panel selection)"));
+            }
+            s.state.item_clipboard = items.clone();
+            s.state.item_clipboard_cut = true;
+            Ok(json!({"cut": items.len()}))
+        }),
+        cmd!("project.paste", "Paste Items", [], None, r#"{"bin":binId?}"#, has_project_clipboard, |s, p| {
+            let items = s.state.item_clipboard.clone();
+            let cut = s.state.item_clipboard_cut;
+            // Without a bin the items go back where they were copied from.
+            let bin = u64_p(p, "bin").map(filmcraft_project::BinId).or_else(|| items.first().and_then(|i| s.project.root.parent_of(*i)));
+            let Some(bin) = bin else { return Err(bad("project.paste", "need `bin`")) };
+            if cut {
+                let moved = s.edit("Paste", |pr, _| pr.move_to_bin(&items, Some(bin)).ok_or_else(|| bad("project.paste", "no such bin")))?;
+                s.state.project_selection = items.clone();
+                s.state.item_clipboard.clear();
+                s.state.item_clipboard_cut = false;
+                return Ok(json!({"moved": moved}));
+            }
+            let ids = s.edit("Paste", |pr, st| {
+                let mut out = Vec::new();
+                for id in &items {
+                    let Some(it) = pr.item(*id).cloned() else { continue };
+                    let mut kind = it.kind;
+                    kind.reassign_ids(&mut || pr.alloc_id());
+                    let nid = pr.add_item(&it.name, it.label, kind, Some(bin));
+                    if let Some(copy) = pr.item_mut(nid) {
+                        copy.custom_label_color = it.custom_label_color;
+                    }
+                    out.push(nid);
+                }
+                st.project_selection = out.clone();
+                Ok(out)
+            })?;
+            Ok(json!({"items": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
         }),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Shift+/"), "{}", has_project_selection, |s, _| {
             let sel = s.state.project_selection.clone();
