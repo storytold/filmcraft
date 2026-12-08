@@ -655,6 +655,7 @@ mod overlay_budget_tests {
         assert_eq!((stored.w, stored.h), (3, 2));
         assert_eq!((upright.w, upright.h), (stored.h, stored.w));
         assert_eq!(upright.px[..4], stored.px[stored.w * 4..stored.w * 4 + 4]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -684,6 +685,7 @@ mod overlay_budget_tests {
         assert_eq!((upright.w, upright.h), (stored.h, stored.w));
         let (top, bottom) = (upright.px[0], upright.px[(upright.h - 1) * upright.w * 4]);
         assert!(top < bottom, "the dark stored left half is on top: {top} < {bottom}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
