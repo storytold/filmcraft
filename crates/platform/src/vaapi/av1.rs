@@ -80,8 +80,6 @@ struct FrameInfo {
     seg_update_map: bool,
     seg_temporal_update: bool,
     seg_update_data: bool,
-    seg_tree_probs: [u8; 7],
-    seg_pred_probs: [u8; 3],
     seg_feature_enabled: [[bool; SEG_LVL_MAX]; MAX_SEGMENTS],
     seg_feature_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
     // loop_filter_params
@@ -96,6 +94,7 @@ struct FrameInfo {
     // read_tx_mode / frame_reference_mode / skip_mode_params
     tx_mode: u8,
     reference_select: bool,
+    reduced_tx_set: bool,
     skip_mode_present: bool,
     // cdef_params
     cdef_damping_minus_3: u8,
@@ -121,10 +120,12 @@ const SELECT_SCREEN_CONTENT_TOOLS: u32 = 2;
 const SELECT_INTEGER_MV: u32 = 2;
 const PRIMARY_REF_NONE: u32 = 7;
 const MAX_SEGMENTS: usize = 8;
-const SEG_LVL_MAX: usize = 4;
-const SEGMENTATION_FEATURE_BITS: [u32; SEG_LVL_MAX] = [8, 6, 2, 0];
-const SEGMENTATION_FEATURE_SIGNED: [bool; SEG_LVL_MAX] = [true, true, false, false];
-const SEGMENTATION_FEATURE_MAX: [i32; SEG_LVL_MAX] = [255, 63, 3, 0];
+/// AV1 segmentation features (SEG_LVL_ALT_Q, the four loop-filter alternates, REF_FRAME,
+/// SKIP and GLOBALMV).
+const SEG_LVL_MAX: usize = 8;
+const SEGMENTATION_FEATURE_BITS: [u32; SEG_LVL_MAX] = [8, 6, 6, 6, 6, 3, 0, 0];
+const SEGMENTATION_FEATURE_SIGNED: [bool; SEG_LVL_MAX] = [true, true, true, true, true, false, false, false];
+const SEGMENTATION_FEATURE_MAX: [i32; SEG_LVL_MAX] = [255, 63, 63, 63, 63, 7, 0, 0];
 const TOTAL_REFS_PER_FRAME: usize = 8;
 const MAX_TILE_WIDTH: u32 = 4096;
 const MAX_TILE_AREA: u32 = 4096 * 2304;
@@ -152,8 +153,6 @@ const RESTORE_SWITCHABLE: u8 = 3;
 struct HeaderState {
     seg_enabled: [[bool; SEG_LVL_MAX]; MAX_SEGMENTS],
     seg_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
-    seg_tree_probs: [u8; 7],
-    seg_pred_probs: [u8; 3],
     ref_deltas: [i8; TOTAL_REFS_PER_FRAME],
     mode_deltas: [i8; 2],
     prev_gm: [[i32; 6]; TOTAL_REFS_PER_FRAME],
@@ -164,8 +163,6 @@ impl Default for HeaderState {
         Self {
             seg_enabled: [[false; SEG_LVL_MAX]; MAX_SEGMENTS],
             seg_data: [[0; SEG_LVL_MAX]; MAX_SEGMENTS],
-            seg_tree_probs: [255; 7],
-            seg_pred_probs: [255; 3],
             ref_deltas: [1, 0, 0, 0, -1, 0, -1, -1],
             mode_deltas: [0, 0],
             prev_gm: default_gm_params(),
@@ -441,8 +438,8 @@ fn read_frame_size_and_refs(
             info.frame_width = w;
             info.frame_height = h;
             info.upscaled_width = uw;
+            render_size(r)?;
         }
-        render_size(r)?;
         info.allow_high_precision_mv = if info.force_integer_mv { false } else { flag(r)? };
         if flag(r)? {
             info.interpolation_filter = 4; // SWITCHABLE
@@ -533,7 +530,7 @@ fn parse_frame_tail(
     info.reference_select = if info.frame_is_intra { false } else { flag(r)? };
     read_skip_mode(r, seq, info, ref_order_hint)?;
     info.allow_warped_motion = if info.frame_is_intra || info.error_resilient_mode || !seq.enable_warped_motion { false } else { flag(r)? };
-    let _reduced_tx_set = flag(r)?;
+    info.reduced_tx_set = flag(r)?;
     global_motion_params(r, seq, state, info)?;
     if seq.film_grain_params_present {
         // The frame grain syntax depends on the references' grain state, which the front does not
@@ -563,22 +560,10 @@ fn read_segmentation(r: &mut BitReader, state: &mut HeaderState, info: &mut Fram
                 read_segmentation_data(r, state, true)?;
             }
         }
-        if info.seg_update_map {
-            for p in &mut state.seg_tree_probs {
-                *p = read_prob(r)?;
-            }
-            if info.seg_temporal_update {
-                for p in &mut state.seg_pred_probs {
-                    *p = read_prob(r)?;
-                }
-            }
-        }
     } else {
         state.seg_enabled = [[false; SEG_LVL_MAX]; MAX_SEGMENTS];
         state.seg_data = [[0; SEG_LVL_MAX]; MAX_SEGMENTS];
     }
-    info.seg_tree_probs = state.seg_tree_probs;
-    info.seg_pred_probs = state.seg_pred_probs;
     info.seg_feature_enabled = state.seg_enabled;
     info.seg_feature_data = state.seg_data;
     Ok(())
@@ -629,18 +614,14 @@ fn read_cdef(r: &mut BitReader, seq: &SequenceHeader, info: &mut FrameInfo, code
     info.cdef_damping_minus_3 = f(r, 2)? as u8;
     info.cdef_bits = f(r, 2)? as u8;
     for i in 0..(1usize << info.cdef_bits) {
+        // The ABI packs the coded 2-bit secondary strength beside the primary one
+        // (`va_dec_av1.h`); the spec's 3 -> 4 remap is re-applied by the filter.
         let pri = f(r, 4)? as u8;
-        let mut sec = f(r, 2)? as u8;
-        if sec == 3 {
-            sec += 1;
-        }
+        let sec = f(r, 2)? as u8;
         info.cdef_y_strengths[i] = (pri << 2) | sec;
         if seq.color.num_planes > 1 {
             let pri = f(r, 4)? as u8;
-            let mut sec = f(r, 2)? as u8;
-            if sec == 3 {
-                sec += 1;
-            }
+            let sec = f(r, 2)? as u8;
             info.cdef_uv_strengths[i] = (pri << 2) | sec;
         }
     }
@@ -727,11 +708,6 @@ fn read_skip_mode(r: &mut BitReader, seq: &SequenceHeader, info: &mut FrameInfo,
 /// quantization_params( )'s `read_delta_q( )`.
 fn read_delta_q(r: &mut BitReader) -> Result<i32> {
     if flag(r)? { su(r, 7) } else { Ok(0) }
-}
-
-/// `read_prob( )`.
-fn read_prob(r: &mut BitReader) -> Result<u8> {
-    Ok(if flag(r)? { f(r, 8)? as u8 } else { 255 })
 }
 
 /// The update_data part of segmentation_params( ).
@@ -924,51 +900,85 @@ fn read_global_param(r: &mut BitReader, info: &mut FrameInfo, prev: &[[i32; 6]; 
     Ok(())
 }
 
-/// set_frame_refs( ): derive ref_frame_idx from the two indices short signaling carries.
+/// The reference with the highest output order after the current picture (`find_latest_backward`).
+fn find_latest_backward(used: &[bool; NUM_REFS], shifted: &[i32; NUM_REFS], cur: i32) -> Option<usize> {
+    let mut pick: Option<usize> = None;
+    for i in 0..NUM_REFS {
+        if used[i] || shifted[i] < cur {
+            continue;
+        }
+        if pick.is_none_or(|p| shifted[i] >= shifted[p]) {
+            pick = Some(i);
+        }
+    }
+    pick
+}
+
+/// The reference with the lowest output order after the current picture (`find_earliest_backward`).
+fn find_earliest_backward(used: &[bool; NUM_REFS], shifted: &[i32; NUM_REFS], cur: i32) -> Option<usize> {
+    let mut pick: Option<usize> = None;
+    for i in 0..NUM_REFS {
+        if used[i] || shifted[i] < cur {
+            continue;
+        }
+        if pick.is_none_or(|p| shifted[i] < shifted[p]) {
+            pick = Some(i);
+        }
+    }
+    pick
+}
+
+/// The reference with the highest output order before the current picture (`find_latest_forward`).
+fn find_latest_forward(used: &[bool; NUM_REFS], shifted: &[i32; NUM_REFS], cur: i32) -> Option<usize> {
+    let mut pick: Option<usize> = None;
+    for i in 0..NUM_REFS {
+        if used[i] || shifted[i] >= cur {
+            continue;
+        }
+        if pick.is_none_or(|p| shifted[i] >= shifted[p]) {
+            pick = Some(i);
+        }
+    }
+    pick
+}
+
+/// set_frame_refs( ) (spec 7.8): derive ref_frame_idx from the two indices short signaling carries.
 fn set_frame_refs(seq: &SequenceHeader, ref_frame_idx: &mut [u8; REFS_PER_FRAME], ref_order_hint: &[u32; NUM_REFS], order_hint: u32, last: usize, gold: usize) {
+    let cur = 1i32 << (seq.order_hint_bits - 1);
+    let shifted: [i32; NUM_REFS] = std::array::from_fn(|i| cur + relative_dist(seq, ref_order_hint[i], order_hint));
+    let mut idx = [-1i32; REFS_PER_FRAME];
     let mut used = [false; NUM_REFS];
-    ref_frame_idx[0] = last as u8; // LAST_FRAME - LAST_FRAME
-    ref_frame_idx[3] = gold as u8; // GOLDEN_FRAME - LAST_FRAME
+    idx[0] = last as i32; // LAST_FRAME
+    idx[3] = gold as i32; // GOLDEN_FRAME
     used[last] = true;
     used[gold] = true;
-    let cur = 1i32 << (seq.order_hint_bits - 1);
-    let shifted = |i: usize| cur + relative_dist(seq, ref_order_hint[i], order_hint);
+
     // ALTREF: the latest backward reference; BWDREF and ALTREF2 the closest ones.
-    for (slot, latest) in [(6usize, true), (4, false), (5, false)] {
-        let mut pick = None;
-        for i in 0..NUM_REFS {
-            if used[i] || shifted(i) < cur {
-                continue;
-            }
-            let better = match pick {
-                None => true,
-                Some(p) if latest => shifted(i) >= shifted(p),
-                Some(p) => shifted(i) < shifted(p),
-            };
-            if better {
-                pick = Some(i);
-            }
-        }
-        if let Some(i) = pick {
-            ref_frame_idx[slot] = i as u8;
+    if let Some(i) = find_latest_backward(&used, &shifted, cur) {
+        idx[6] = i as i32; // ALTREF_FRAME
+        used[i] = true;
+    }
+    for slot in [4usize, 5] {
+        // BWDREF_FRAME, ALTREF2_FRAME
+        if let Some(i) = find_earliest_backward(&used, &shifted, cur) {
+            idx[slot] = i as i32;
             used[i] = true;
         }
     }
-    // LAST2 and LAST3: the closest unused references before the current picture.
-    for slot in [1usize, 2] {
-        let mut pick = None;
-        for i in 0..NUM_REFS {
-            if used[i] || shifted(i) >= cur {
-                continue;
-            }
-            if pick.is_none_or(|p: usize| shifted(i) >= shifted(p)) {
-                pick = Some(i);
-            }
-        }
-        if let Some(i) = pick {
-            ref_frame_idx[slot] = i as u8;
+    // The remaining references, in Ref_Frame_List order (LAST2, LAST3, BWDREF, ALTREF2,
+    // ALTREF), take forward references in anti-chronological order.
+    for slot in [1usize, 2, 4, 5, 6] {
+        if idx[slot] < 0
+            && let Some(i) = find_latest_forward(&used, &shifted, cur)
+        {
+            idx[slot] = i as i32;
             used[i] = true;
         }
+    }
+    // Whatever is still unset takes the reference with the smallest output order.
+    let earliest = (0..NUM_REFS).min_by_key(|&i| shifted[i]).unwrap_or(0);
+    for (slot, v) in idx.iter().enumerate() {
+        ref_frame_idx[slot] = if *v < 0 { earliest as u8 } else { *v as u8 };
     }
 }
 
@@ -1143,6 +1153,10 @@ impl<A: Accel> Front<A> {
                 self.slot_surfaces = [Some(surface); NUM_REFS];
                 self.slot_is_key = [true; NUM_REFS];
                 self.ref_order_hint = [self.ref_order_hint[slot]; NUM_REFS];
+                // The reference loading process restores the shown frame's state and the
+                // update process saves it into every slot.
+                let state = self.header[slot].clone();
+                self.header = std::array::from_fn(|_| state.clone());
             }
             return Ok(frames);
         }
@@ -1151,6 +1165,16 @@ impl<A: Accel> Front<A> {
         // made for `self.size`, so a different coded size has to go to software.
         if (frame_info.frame_width, frame_info.frame_height) != self.size {
             return Err(unsupported("a picture size change"));
+        }
+
+        // Every named reference must already hold a decoded picture; a hole means the
+        // hardware cannot reconstruct this frame, so the stream goes back to software.
+        if !frame_info.frame_is_intra {
+            for &slot in &frame_info.ref_frame_idx {
+                if self.refs[usize::from(slot)] == ffi::VA_INVALID_SURFACE {
+                    return Err(decode_err("AV1 references a frame that has not been decoded"));
+                }
+            }
         }
 
         let target = self.free_surface().ok_or_else(|| decode_err("no free surface"))?;
@@ -1216,6 +1240,7 @@ impl<A: Accel> Front<A> {
             return Err(decode_err("no tile group OBU in sample"));
         }
         let num_tiles = frame_info.tile_cols.saturating_mul(frame_info.tile_rows).max(1);
+        let tile_bits = u32::from(frame_info.tile_cols_log2) + u32::from(frame_info.tile_rows_log2);
         let mut slices = Vec::new();
         for (obu_type, payload) in tile_obus {
             // OBU_FRAME carries the frame header before its tile group; OBU_TILE_GROUP is the
@@ -1225,7 +1250,7 @@ impl<A: Accel> Front<A> {
             } else {
                 (payload.get(frame_info.header_bytes..).ok_or_else(|| decode_err("AV1 frame shorter than its header"))?, frame_info.header_bytes)
             };
-            for mut s in parse_tile_group_slices(tg_data, num_tiles, frame_info.tile_cols, frame_info.tile_size_bytes)? {
+            for mut s in parse_tile_group_slices(tg_data, num_tiles, frame_info.tile_cols, tile_bits, frame_info.tile_size_bytes)? {
                 s.slice_data_offset = s.slice_data_offset.saturating_add(base as u32);
                 slices.push((s, payload));
             }
@@ -1276,7 +1301,8 @@ impl<A: Accel> Front<A> {
 
 /// Parse `OBU_TILE_GROUP` tile boundaries (`tile_start_and_end_present_flag`, `tg_start`, `tg_end`,
 /// byte alignment, and per-tile `tile_size_minus_1`) into `VASliceParameterBufferAV1` records.
-fn parse_tile_group_slices(data: &[u8], num_tiles: u16, tile_cols: u16, tile_size_bytes: u8) -> Result<Vec<VASliceParameterBufferAV1>> {
+/// `tg_start` / `tg_end` are `tile_bits` wide: `TileColsLog2 + TileRowsLog2` (spec 5.11.1).
+fn parse_tile_group_slices(data: &[u8], num_tiles: u16, tile_cols: u16, tile_bits: u32, tile_size_bytes: u8) -> Result<Vec<VASliceParameterBufferAV1>> {
     if data.is_empty() || num_tiles == 0 || tile_cols == 0 {
         return Err(decode_err("empty AV1 tile group"));
     }
@@ -1286,7 +1312,6 @@ fn parse_tile_group_slices(data: &[u8], num_tiles: u16, tile_cols: u16, tile_siz
     if num_tiles > 1 {
         let tile_start_and_end_present = r.read_flag().map_err(decode_err)?;
         if tile_start_and_end_present {
-            let tile_bits = (num_tiles as u32).next_power_of_two().trailing_zeros().max(1);
             tg_start = r.read_bits(tile_bits).map_err(decode_err)? as u16;
             tg_end = r.read_bits(tile_bits).map_err(decode_err)? as u16;
             if tg_start > tg_end || tg_end >= num_tiles {
@@ -1397,7 +1422,7 @@ fn pack_av1_mode_control(info: &FrameInfo) -> u32 {
         (u32::from(info.delta_lf_multi), 1),
         (u32::from(info.tx_mode), 2),
         (u32::from(info.reference_select), 1),
-        (0, 1), // reduced_tx_set_used
+        (u32::from(info.reduced_tx_set), 1),
         (u32::from(info.skip_mode_present), 1),
     ])
 }
@@ -1477,7 +1502,7 @@ mod tests {
 
     /// The rest of a minimal key frame header after the size: render size, tile info,
     /// quantization, segmentation and the trailing flags.
-    fn key_tail(w: &mut filmcraft_bitstream::BitWriter) {
+    fn key_tail(w: &mut filmcraft_bitstream::BitWriter, reduced_tx_set: bool) {
         w.write_bit(false); // render_size
         w.write_bit(true); // uniform_tile_spacing_flag
         w.write_bit(false); // no extra tile columns
@@ -1486,7 +1511,7 @@ mod tests {
         w.write_bit(false); // y_dc_delta_q
         w.write_bit(false); // using_qmatrix
         w.write_bit(false); // segmentation enabled
-        w.write_bit(false); // reduced_tx_set
+        w.write_bit(reduced_tx_set); // reduced_tx_set
     }
 
     #[test]
@@ -1501,10 +1526,132 @@ mod tests {
         w.write_bit(true); // frame_size_override_flag
         w.write_bits(160 - 1, seq.frame_width_bits);
         w.write_bits(92 - 1, seq.frame_height_bits);
-        key_tail(&mut w);
+        key_tail(&mut w, false);
         let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
         let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
+    }
+
+    #[test]
+    fn av1_reduced_tx_set_reaches_the_driver_fields() {
+        let seq = SequenceHeader { max_frame_width: 320, max_frame_height: 184, ..Default::default() };
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(u32::from(KEY_FRAME), 2);
+        w.write_bit(true); // show_frame
+        w.write_bit(true); // disable_cdf_update
+        w.write_bit(false); // frame_size_override_flag
+        key_tail(&mut w, true);
+        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        assert!(info.reduced_tx_set);
+        // mode_control_fields bit 10 is reduced_tx_set_used (va_dec_av1.h).
+        assert_eq!((pack_av1_mode_control(&info) >> 10) & 1, 1);
+    }
+
+    #[test]
+    fn av1_render_size_is_not_read_when_a_reference_size_is_copied() {
+        // found_ref = 1 copies the reference's size (and render size); no render_size bits are
+        // coded, so the very next bit is allow_high_precision_mv.
+        let seq = SequenceHeader { max_frame_width: 320, max_frame_height: 184, ..Default::default() };
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(1, 2); // frame_type = INTER
+        w.write_bit(true); // show_frame
+        w.write_bit(false); // error_resilient_mode
+        w.write_bit(false); // disable_cdf_update
+        w.write_bit(true); // frame_size_override_flag
+        w.write_bits(0, 3); // primary_ref_frame
+        w.write_bits(0x01, 8); // refresh_frame_flags
+        for i in 0..REFS_PER_FRAME as u32 {
+            w.write_bits(i, 3); // ref_frame_idx[i]
+        }
+        w.write_bit(true); // found_ref[0] = 1
+        w.write_bit(true); // allow_high_precision_mv
+        w.write_bit(true); // interpolation filter: SWITCHABLE
+        w.write_bit(false); // is_motion_mode_switchable
+        w.write_bit(false); // disable_frame_end_update_cdf
+        w.write_bit(true); // uniform_tile_spacing_flag
+        w.write_bit(false); // no extra tile columns
+        w.write_bit(false); // no extra tile rows
+        w.write_bits(0, 8); // base_q_idx = 0 (lossless)
+        w.write_bit(false); // y_dc_delta_q
+        w.write_bit(false); // using_qmatrix
+        w.write_bit(false); // segmentation enabled
+        w.write_bit(false); // reference_select
+        w.write_bit(false); // reduced_tx_set
+        for _ in 0..REFS_PER_FRAME {
+            w.write_bit(false); // global motion: IDENTITY
+        }
+        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        assert!(info.allow_high_precision_mv, "the first bit after found_ref");
+        assert_eq!(info.interpolation_filter, 4, "SWITCHABLE");
+    }
+
+    #[test]
+    fn av1_segmentation_reads_all_eight_features_and_no_probabilities() {
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(true); // segmentation_enabled
+        for s in 0..MAX_SEGMENTS {
+            for j in 0..SEG_LVL_MAX {
+                let enabled = matches!((s, j), (0, 0) | (0, 1) | (3, 5) | (7, 7));
+                w.write_bit(enabled);
+                match (s, j) {
+                    (0, 0) => w.write_bits(5, 9),   // su(9): ALT_Q = 5
+                    (0, 1) => w.write_bits(126, 7), // su(7): ALT_LF_Y_V = -2
+                    (3, 5) => w.write_bits(6, 3),   // REF_FRAME = 6
+                    _ => {}                         // GLOBALMV has no value bits
+                }
+            }
+        }
+        let bits = w.finish();
+        let mut info = FrameInfo { primary_ref_frame: PRIMARY_REF_NONE as u8, ..FrameInfo::default() };
+        let mut state = HeaderState::default();
+        let mut r = BitReader::new(&bits);
+        read_segmentation(&mut r, &mut state, &mut info).unwrap();
+        assert!(info.seg_enabled);
+        assert!(state.seg_enabled[0][0]);
+        assert_eq!(state.seg_data[0][0], 5);
+        assert!(state.seg_enabled[0][1]);
+        assert_eq!(state.seg_data[0][1], -2);
+        assert!(state.seg_enabled[3][5]);
+        assert_eq!(state.seg_data[3][5], 6);
+        assert!(state.seg_enabled[7][7]);
+        assert_eq!(state.seg_data[7][7], 0);
+        assert!(!state.seg_enabled[1][0]);
+        // 1 + 8*8 feature-enable bits + 9 + 7 + 3 + 0 value bits; AV1 has no tree or
+        // prediction probabilities after them (those are VP9's).
+        assert_eq!(r.position(), 1 + MAX_SEGMENTS * SEG_LVL_MAX + 9 + 7 + 3);
+    }
+
+    #[test]
+    fn av1_cdef_packs_the_coded_two_bit_secondary_strength() {
+        let mut seq = SequenceHeader { enable_cdef: true, ..Default::default() };
+        seq.color.num_planes = 3;
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bits(0, 2); // cdef_damping_minus_3
+        w.write_bits(0, 2); // cdef_bits: one strength
+        w.write_bits(14, 4); // y primary strength
+        w.write_bits(3, 2); // y secondary strength (the spec maps 3 to 4 at filter time)
+        w.write_bits(1, 4); // uv primary strength
+        w.write_bits(2, 2); // uv secondary strength
+        let mut info = FrameInfo::default();
+        read_cdef(&mut BitReader::new(&w.finish()), &seq, &mut info, false).unwrap();
+        assert_eq!(info.cdef_y_strengths[0], (14 << 2) | 3, "the secondary strength keeps its two bits");
+        assert_eq!(info.cdef_uv_strengths[0], (1 << 2) | 2);
+    }
+
+    #[test]
+    fn av1_set_frame_refs_fills_forward_refs_in_list_order() {
+        // No backward references: after LAST/GOLDEN the spec fills Ref_Frame_List in order
+        // (LAST2, LAST3, BWDREF, ALTREF2, ALTREF) from the forward references.
+        let seq = SequenceHeader { enable_order_hint: true, order_hint_bits: 3, ..Default::default() };
+        let ref_order_hint = [4, 5, 6, 7, 4, 5, 6, 7];
+        let mut refs = [0u8; REFS_PER_FRAME];
+        set_frame_refs(&seq, &mut refs, &ref_order_hint, 0, 0, 1);
+        // shiftedOrderHints: [0, 1, 2, 3, 0, 1, 2, 3], cur = 4: every other reference is forward.
+        assert_eq!(refs, [0, 7, 3, 1, 6, 2, 5]);
     }
 
     #[test]
@@ -1620,7 +1767,7 @@ mod tests {
 
     #[test]
     fn av1_tile_group_splits_single_and_multiple_tiles() {
-        let single = parse_tile_group_slices(&[0xaa, 0xbb, 0xcc], 1, 1, 1).unwrap();
+        let single = parse_tile_group_slices(&[0xaa, 0xbb, 0xcc], 1, 1, 0, 1).unwrap();
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].slice_data_offset, 0);
         assert_eq!(single[0].slice_data_size, 3);
@@ -1628,10 +1775,27 @@ mod tests {
         // 2 tiles: tile_start_and_end_present=0 (1 bit -> byte aligned at byte 1),
         // tile 0 size_minus_1 = 1 (4 bytes little-endian), tile 1 = remaining 2 bytes.
         let data = [0x00, 0x01, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44];
-        let two = parse_tile_group_slices(&data, 2, 2, 4).unwrap();
+        let two = parse_tile_group_slices(&data, 2, 2, 1, 4).unwrap();
         assert_eq!(two.len(), 2);
         assert_eq!((two[0].slice_data_offset, two[0].slice_data_size, two[0].tile_column), (5, 2, 0));
         assert_eq!((two[1].slice_data_offset, two[1].slice_data_size, two[1].tile_column), (7, 2, 1));
+    }
+
+    #[test]
+    fn av1_tile_group_reads_tg_start_and_end_with_tile_log2_bits() {
+        // 5 tile columns (log2 3) and 3 rows (log2 2): 15 tiles, so tg_start / tg_end are
+        // TileColsLog2 + TileRowsLog2 = 5 bits each, not ceil(log2(15)) = 4.
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(true); // tile_start_and_end_present_flag
+        w.write_bits(1, 5); // tg_start
+        w.write_bits(2, 5); // tg_end
+        let mut data = w.finish(); // byte_alignment
+        data.extend_from_slice(&[0x01, 0xaa, 0xbb, 0xcc]); // tile 1: size_minus_1 = 1 (2 bytes), tile 2: the rest
+        let slices = parse_tile_group_slices(&data, 15, 5, 5, 1).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert_eq!((slices[0].tg_start, slices[0].tg_end), (1, 2));
+        assert_eq!((slices[0].tile_row, slices[0].tile_column), (0, 1));
+        assert_eq!((slices[1].tile_row, slices[1].tile_column), (0, 2));
     }
 
     #[test]
