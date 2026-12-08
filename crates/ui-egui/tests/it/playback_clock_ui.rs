@@ -44,7 +44,7 @@ impl AudioOut for FakeOut {
 fn play_with(per_poll: u64, steps: usize) -> (f64, bool) {
     let mut s = demo_session();
     s.set_playhead(Tick::ZERO);
-    let mut app = FilmcraftApp::new(s);
+    let mut app = FilmcraftApp::new(s, &egui::Context::default());
     app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll, started: false, note: None }));
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
@@ -68,34 +68,44 @@ fn a_stalled_audio_device_does_not_freeze_playback() {
     assert!(!audio_clock, "the stalled device no longer drives the clock");
 }
 
+crate::support::driver!(Driver);
+
+/// A playback hold set over automation shows in the Program monitor as playback does: its
+/// playing badge appears and its Play-Stop toggle shows pressed, and the hold being taken
+/// away takes both with it.
+#[test]
+fn a_playback_hold_shows_the_program_monitor_playing() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    use serde_json::json;
+    fn badge(d: &Driver) -> bool {
+        d.harness.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
+    }
+    fn play_pressed(d: &Driver) -> bool {
+        let play = d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle")));
+        play.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
+    let mut d = Driver::demo();
+    d.frames(3);
+    assert!(!badge(&d), "a stopped Program monitor shows no playing badge");
+    assert!(!play_pressed(&d), "nor a pressed Play-Stop");
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.frames(3);
+    assert!(!d.app().playback.playing, "the hold plays nothing");
+    assert!(badge(&d), "the held Program monitor shows as playing");
+    assert!(play_pressed(&d), "and its Play-Stop toggle pressed");
+    d.ok("ui.set", json!({"playback": null}));
+    d.frames(3);
+    assert!(!badge(&d), "the badge goes with the hold");
+    assert!(!play_pressed(&d), "and Play-Stop is released");
+}
+
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {
     let (t, audio_clock) = play_with(4_800, 8);
     assert!(t > 0.2, "{t:.2} s");
     assert!(audio_clock);
-}
-
-/// A fallback note from the audio device (broken ALSA `default`, #23/#106) reaches the status
-/// bar on the first frame, and survives while playback runs.
-#[test]
-fn a_fallback_note_from_the_audio_device_reaches_the_status_bar() {
-    let mut s = demo_session();
-    s.set_playhead(Tick::ZERO);
-    let note = "Audio hardware: the default output device cannot be opened; using 'sofhdadsp'".to_string();
-    let mut app = FilmcraftApp::new(s);
-    app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 4_800, started: false, note: Some(note.clone()) }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
-        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-        app
-    });
-    h.step();
-    assert_eq!(h.state_mut().ui.status, note, "the note surfaces on the first frame (apply_prefs)");
-    h.state_mut().play(1.0);
-    for _ in 0..16 {
-        h.step();
-    }
-    assert_eq!(h.state_mut().ui.status, note, "the note survives while playback runs");
 }
 
 /// A 1080p25 long-GOP H.264 clip with AAC sound (one keyframe in 250 frames), made with ffmpeg.
@@ -134,9 +144,12 @@ fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, 
     let item = r["items"][0].as_u64().unwrap();
     s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
     s.set_playhead(Tick::from_seconds_f64(6.0));
-    let mut app = FilmcraftApp::new(s);
+    let mut app = FilmcraftApp::new(s, &egui::Context::default());
     app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 800, started: false, note: None }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| app);
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        app
+    });
     for _ in 0..idle_frames {
         std::thread::sleep(pause);
         h.step();

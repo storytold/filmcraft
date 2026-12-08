@@ -27,25 +27,42 @@ fn community_links_everywhere() {
         let r = d.ok("engine.execute", json!({"command": id, "params": {}}));
         assert_eq!(r["url"], json!(url), "{id}");
     }
+    // Help menu rows (the menu model): each link row says the address it opens.
     let menu = d.ok("ui.menu.list", json!({}));
-    let text = menu.to_string();
-    for (id, label, _) in links::ALL {
-        assert!(text.contains(id) && text.contains(label), "Help menu lists {id}");
+    let rows = menu.as_array().expect("the menu rows");
+    for (id, _, url) in links::ALL {
+        let row = rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("Help menu lists {id}"));
+        assert_eq!(row["tooltip"], json!(url), "{id}'s row says its own address");
     }
     // Header: the Discord button is always there.
     assert_eq!(d.ids("header.discord"), vec!["header.discord".to_string()]);
     d.snapshot("header");
-    // About dialog: Discord first, then website, app page, GitHub, issues.
+    // About dialog (the framework's): the Discord button, then website, app page, GitHub, issues,
+    // read from its access tree by their visible labels.
     d.ok("engine.execute", json!({"command": "app.about", "params": {}}));
     d.frames(3);
-    let about = d.ids("about.");
-    for id in ["about.discord", "about.website", "about.appPage", "about.github", "about.reportIssue"] {
-        assert!(about.iter().any(|a| a == id), "{id} in {about:?}");
+    {
+        use egui_kittest::kittest::Queryable as _;
+        for (label, url) in [
+            ("Join the ArtCraft Discord", links::DISCORD),
+            ("getartcraft.com", links::WEBSITE),
+            ("FilmCraft on getartcraft.com", links::APP_PAGE),
+            ("Source code on GitHub", links::GITHUB),
+            ("Report an issue", links::ISSUES),
+        ] {
+            d.harness.query_by_label(label).unwrap_or_else(|| panic!("About lists {label}")).click();
+            crate::support::step(&mut d.harness, |_| {});
+            let output = craft::ui::runtime::frame::take_output(&d.harness.ctx);
+            assert!(
+                output.opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Url { url: target, .. } if target == url)),
+                "{label} opens {url}"
+            );
+        }
     }
     d.snapshot("about");
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(3);
-    assert!(d.ids("about.").is_empty(), "Escape closes About");
+    assert!(d.harness.state().dialog.is_none(), "Escape closes About");
     // Home screen (Import mode): community links.
     d.ok("engine.execute", json!({"command": "mode.import", "params": {}}));
     d.frames(3);
