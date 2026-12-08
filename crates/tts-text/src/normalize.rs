@@ -87,7 +87,10 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     // "$10-$20" is a range, read like "10-20": "ten dollars to twenty dollars".
                     // An amount that itself follows a hyphen is inside a chain, which is left alone.
                     let after_hyphen = text.get(..pos - used).and_then(|before| before.chars().next_back()) == Some('-');
-                    if !after_hyphen && let Some((upper, upper_used)) = money_range_end(text.get(pos..).unwrap_or(""), has_scale_word(rest, lang), lang) {
+                    if !after_hyphen
+                        && let Some(lower) = amount_shape(rest, lang)
+                        && let Some((upper, upper_used)) = money_range_end(text.get(pos..).unwrap_or(""), lower, lang)
+                    {
                         pos += upper_used;
                         out.push(Token::Word("to".into()));
                         push_words(&mut out, &upper);
@@ -347,15 +350,41 @@ fn parse_money(rest: &str, lang: Lang) -> Option<(Vec<String>, usize)> {
     Some((words, used + skip))
 }
 
-/// The upper end of a money range: `after` is what follows an amount, and the range is
-/// a hyphen with no space around it, then a second amount (`-$20` in `$10-$20`). Returns
-/// the second amount's words and the bytes consumed, hyphen included, or `None` for:
+/// How `parse_money` reads the amount at the start of a money string (symbol first).
+#[derive(Clone, Copy)]
+struct AmountShape {
+    /// Read with its unit. An amount with a leading zero or past [`MAX_CARDINAL_DIGITS`]
+    /// is read digit by digit with no unit instead.
+    with_unit: bool,
+    /// Followed by a scale word, as in `$5 million`.
+    scaled: bool,
+}
+
+fn amount_shape(money: &str, lang: Lang) -> Option<AmountShape> {
+    let amount = money.get(peek(money, 0)?.len_utf8()..)?;
+    let (value, digits, used, _, _) = parse_amount(amount, lang)?;
+    Some(AmountShape {
+        with_unit: digits <= MAX_CARDINAL_DIGITS && !has_leading_zero(&value, digits),
+        scaled: amount.get(used..).and_then(scale_word_after).is_some(),
+    })
+}
+
+/// The upper end of a money range: `after` is what follows an amount shaped `lower`, and
+/// the range is a hyphen with no space around it, then a second amount (`-$20` in
+/// `$10-$20`). Returns the second amount's words and the bytes consumed, hyphen included,
+/// or `None` for:
 /// - a chain (`$1-$2-$3`, `$1-$2-3`), which is not a range of two amounts;
 /// - `$5-$10 million`, where only the upper end has a scale word: that usually means
-///   five to ten million, and "five dollars to ten million dollars" would say otherwise.
-fn money_range_end(after: &str, lower_scaled: bool, lang: Lang) -> Option<(Vec<String>, usize)> {
+///   five to ten million, and "five dollars to ten million dollars" would say otherwise;
+/// - an end read digit by digit without its unit (`$05`), which a "to" would not make a
+///   range anyone could follow.
+fn money_range_end(after: &str, lower: AmountShape, lang: Lang) -> Option<(Vec<String>, usize)> {
     let upper = after.strip_prefix('-')?;
-    if !matches!(peek(upper, 0), Some('$' | '€' | '£')) || (has_scale_word(upper, lang) && !lower_scaled) {
+    if !matches!(peek(upper, 0), Some('$' | '€' | '£')) {
+        return None;
+    }
+    let shape = amount_shape(upper, lang)?;
+    if !lower.with_unit || !shape.with_unit || (shape.scaled && !lower.scaled) {
         return None;
     }
     let (words, used) = parse_money(upper, lang)?;
@@ -364,13 +393,6 @@ fn money_range_end(after: &str, lower_scaled: bool, lang: Lang) -> Option<(Vec<S
         return None;
     }
     Some((words, used + 1))
-}
-
-/// Whether the amount at the start of `money` (symbol first) is followed by a scale word,
-/// as in `$5 million`.
-fn has_scale_word(money: &str, lang: Lang) -> bool {
-    let skip = peek(money, 0).map_or(0, char::len_utf8);
-    money.get(skip..).and_then(|amount| parse_amount(amount, lang).and_then(|(_, _, used, _, _)| amount.get(used..))).and_then(scale_word_after).is_some()
 }
 
 /// A scale word (`thousand`, `million`, `billion`, `trillion`, any case) after optional

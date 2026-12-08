@@ -203,9 +203,10 @@ fn a_hyphen_between_two_amounts_reads_to_like_a_number_range() {
         assert_eq!(words("$5 million-$10 million", lang), "five million dollars to ten million dollars");
         // Read like the plain range it is written as.
         assert_eq!(words("$10-$20", lang).replace(" dollars", ""), words("10-20", lang));
-        // Not a range of two amounts: a chain, a spaced hyphen, or a scale word on the upper
-        // end only ("$5-$10 million" is five to ten million). These read as before.
-        for text in ["$1-$2-$3", "$1-$2-3", "a-$5-$10", "$10 - $20", "$5-$10 million", "$10-$x"] {
+        // Not a range of two amounts: a chain, a spaced hyphen, a scale word on the upper end
+        // only ("$5-$10 million" is five to ten million), or an end read digit by digit
+        // without its unit. These read as before.
+        for text in ["$1-$2-$3", "$1-$2-3", "a-$5-$10", "$10 - $20", "$5-$10 million", "$10-$x", "$10-$05", "$05-$10", "$1234567890123-$5"] {
             assert!(!words(text, lang).split(' ').any(|w| w == "to"), "{text:?} -> {:?}", words(text, lang));
         }
     }
