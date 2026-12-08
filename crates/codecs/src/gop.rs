@@ -208,6 +208,10 @@ struct State {
     bytes: usize,
     /// When a frame was last asked of this cache.
     last_used: Instant,
+    /// Bumped when the cache is emptied on purpose ([`GopCache::release_now`]). A decoder that was
+    /// out on loan for an intra decode at that moment belongs to a source nobody owns any more: it
+    /// must be dropped, not pushed back into the spare list (CodeRabbit on #5377).
+    epoch: u64,
     /// Presentation pts of the frame the last request wanted: eviction keeps a window around it
     /// (not around the newest decoded picture). Walking a long GOP dumps pictures in decode
     /// order; a window around those would throw away the playhead frame and force another walk.
@@ -702,6 +706,7 @@ impl GopCache {
                 decoder: None,
                 intra: false,
                 spare: Vec::new(),
+                epoch: 0,
                 next: usize::MAX,
                 start: 0,
                 out_max: i64::MIN,
@@ -738,6 +743,7 @@ impl GopCache {
     /// cache lock held: a hardware session waits for its frames in flight there.
     pub fn release_now(&self) {
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.epoch = st.epoch.wrapping_add(1);
         let pool = Arc::clone(&self.shared.pool);
         st.release_frames(&pool, || true);
         let released = st.release_decoder(&pool);
@@ -1134,6 +1140,7 @@ impl GopCache {
     fn intra_frame(&self, st: std::sync::MutexGuard<'_, State>, s: &dyn VideoSamples, i: usize, want_pts: i64) -> crate::Result<Taken> {
         let mut st = st;
         let spare = st.spare.pop();
+        let epoch = st.epoch;
         drop(st);
         let mut dec = match spare {
             Some(d) => d,
@@ -1145,27 +1152,45 @@ impl GopCache {
         });
         let res = res.inspect(|out| count_frames(out));
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.spare.len() < 16 {
+        // The cache may have been emptied while this decoder was out on loan: pushing it back would
+        // resurrect a decoder of a source nobody owns (CodeRabbit on #5377). Dropped after the
+        // guard is released, because dropping a hardware decoder can block.
+        let mut orphan = None;
+        if st.epoch != epoch || st.spare.len() >= 16 {
+            orphan = Some(dec);
+        } else {
             st.spare.push(dec);
         }
         // cached raw: the request that takes a frame crops and turns it off the lock, or leaves
         // the turn to the GPU (`frame_late_unturned`)
         // what this decode produced, kept apart from the cache: a concurrent request can move the pin and
         // have the cache evict this frame before it is read back
+        let pics = match res {
+            Ok(pics) => pics,
+            Err(e) => {
+                drop(st);
+                drop(orphan);
+                return Err(e);
+            }
+        };
         let mut mine: Option<Taken> = None;
-        for d in res? {
+        for d in pics {
             let t = self.store(&mut st, d.pts, d.frame, d.draft);
             if d.pts <= want_pts && mine.as_ref().is_none_or(|m| d.pts > m.pts) {
                 mine = Some(t);
             }
         }
-        match (st.at_or_before(want_pts, true), mine) {
+        let taken = match (st.at_or_before(want_pts, true), mine) {
             // a closer frame of this decode beats an older cached one
-            (Some(c), Some(m)) if m.pts > c.pts => Ok(m),
-            (Some(c), _) => Ok(c),
-            (None, Some(m)) => Ok(m),
-            (None, None) => Err(CodecError::Decode("frame not produced".into())),
-        }
+            (Some(c), Some(m)) if m.pts > c.pts => Some(m),
+            (Some(c), _) => Some(c),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        };
+        // out of the cache lock before a decoder dies: dropping a hardware one can block
+        drop(st);
+        drop(orphan);
+        taken.ok_or_else(|| CodecError::Decode("frame not produced".into()))
     }
 }
 

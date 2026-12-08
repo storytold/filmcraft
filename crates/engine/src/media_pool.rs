@@ -510,14 +510,18 @@ impl MediaPool {
     /// else — a second project's export source, or a monitor of another document, is not in here.
     pub fn release_cached(&self) {
         let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for map in [&self.sources, &self.proxies] {
-            let map = map.read().unwrap_or_else(PoisonError::into_inner);
-            for (_, src) in map.values() {
-                // the same source can sit in both maps (a proxy that is the source, or one file
-                // opened for two items): release each object once
-                if seen.insert(Arc::as_ptr(src) as *const () as usize) {
-                    src.release_cached();
-                }
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
+        let held = sources
+            .cached
+            .values()
+            .map(|cached| &cached.source)
+            .chain(proxies.values().map(|(_, src, _)| src));
+        for src in held {
+            // the same source can sit in both maps (a proxy that is the source, or one file
+            // opened for two items): release each object once
+            if seen.insert(Arc::as_ptr(src) as *const () as usize) {
+                src.release_cached();
             }
         }
     }
@@ -980,6 +984,11 @@ impl UnsupportedAsSlate {
 impl MediaSource for UnsupportedAsSlate {
     fn info(&self) -> &MediaInfo {
         self.inner.info()
+    }
+    /// The frames and the decoder are the inner source's, not this wrapper's: forward, or a close
+    /// would free nothing for any file the pool wrapped (which is every file it imports).
+    fn release_cached(&self) {
+        self.inner.release_cached();
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         match self.inner.video_frame(req) {
