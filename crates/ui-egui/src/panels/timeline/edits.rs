@@ -37,9 +37,12 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Playhead(event) => playhead(app, event),
         TimelineEdit::WorkArea(event) => work_area(app, event),
         TimelineEdit::MarkerSpan(event) => {
-            if let Some(span) = committed(event) {
-                let duration = app.session.active_sequence().map_or(0, |seq| seq.settings.frame_rate.frame_at(span.duration));
-                exec(app, "markers.edit", json!({"marker": span.id.0, "time": span.start.0, "durationFrames": duration}));
+            // The strip drags in ticks; a marker lands on a frame, as one added at the playhead does (#1348).
+            if let Some(span) = committed(event)
+                && let Some(rate) = app.session.active_sequence().map(|seq| seq.settings.frame_rate)
+            {
+                let start = rate.snap_nearest(span.start).max(Tick::ZERO);
+                exec(app, "markers.edit", json!({"marker": span.id.0, "time": start.0, "durationFrames": rate.frame_at(span.duration)}));
             }
         }
         TimelineEdit::Marker(marker) => match marker {
