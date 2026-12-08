@@ -78,18 +78,9 @@ fn rle(t: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A zlib stream of stored blocks.
-fn zlib_stored(t: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = t.chunks(65535).collect();
-    for (k, b) in blocks.iter().enumerate() {
-        out.push(u8::from(k + 1 == blocks.len()));
-        out.extend_from_slice(&(b.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
-        out.extend_from_slice(b);
-    }
-    out.extend_from_slice(&[0; 4]); // Adler-32 (not checked)
-    out
+/// A zlib stream, as OpenEXR writers make it (with its Adler-32).
+fn zlib(t: &[u8]) -> Vec<u8> {
+    craft_exr::zlib::zlib(t, &mut craft_exr::zlib::Tables::default())
 }
 
 /// Encode one sample of type `ty` (0 uint, 1 half, 2 float).
@@ -148,14 +139,16 @@ fn exr_file(chans: &[Chan], data: [i32; 4], display: [i32; 4], comp: u8, value: 
             }
         }
         let packed = match comp {
-            0 => raw,
+            0 => raw.clone(),
             1 => rle(&predict(&raw)),
             5 => {
                 let lines = (data[3] - y0 + 1).min(16) as usize;
-                zlib_stored(&pxr24(&raw, chans, (data[2] - data[0] + 1) as usize, lines))
+                zlib(&pxr24(&raw, chans, (data[2] - data[0] + 1) as usize, lines))
             }
-            _ => zlib_stored(&predict(&raw)),
+            _ => zlib(&predict(&raw)),
         };
+        // a chunk that compression would not shrink is stored as it is, as the format says
+        let packed = if packed.len() < raw.len() { packed } else { raw };
         let off = f.len() as u64;
         f[table + i * 8..table + i * 8 + 8].copy_from_slice(&off.to_le_bytes());
         f.extend_from_slice(&y0.to_le_bytes());
@@ -182,20 +175,20 @@ fn pattern(c: usize, x: i32, y: i32) -> f32 {
     }
 }
 
+/// NaN is 0, colour stays within the half range and alpha within 0–1, whatever the file holds.
 #[test]
-fn half_floats() {
-    assert_eq!(half(0x3C00), 1.0);
-    assert_eq!(half(0x3800), 0.5);
-    assert_eq!(half(0xC000), -2.0);
-    assert_eq!(half(0x7BFF), 65504.0);
-    assert_eq!(half(0x0001), 2f32.powi(-24));
-    assert_eq!(half(0x03FF), 1023.0 * 2f32.powi(-24));
-    assert_eq!(half(0x8000).to_bits(), (-0.0f32).to_bits());
-    assert_eq!(half(0x7C00), f32::INFINITY);
-    assert!(half(0x7E00).is_nan());
-    for v in [0.0, 1.0, 0.5, 2.0, 0.0625, 1000.0] {
-        assert_eq!(half(f16(v)), v);
-    }
+fn non_finite_samples_become_finite() {
+    let v = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0e9, 0.5];
+    let f = exr_file(&[("A", 2), ("B", 2), ("G", 2), ("R", 2)], [0, 0, 4, 0], [0, 0, 4, 0], 0, |c, x, _| {
+        if c == 0 { [f32::NAN, 2.0, -1.0, 0.25, 1.0][x as usize] } else { v[x as usize] }
+    });
+    let d = decode("n.exr", &f).unwrap();
+    let px = floats(&d);
+    assert!(px.iter().all(|v| v.is_finite()));
+    let colour: Vec<f32> = px.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+    assert_eq!(colour, [0.0, 65504.0, -65504.0, 65504.0, 0.5]);
+    let alpha: Vec<f32> = px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    assert_eq!(alpha, [0.0, 1.0, 0.0, 0.25, 1.0]);
 }
 
 #[test]
@@ -238,7 +231,7 @@ fn pxr24_keeps_half_and_uint_exactly_and_floats_to_24_bits() {
         let p = &px[(y * 40 + x) * 4..][..4];
         let (x, y) = (x as i32, y as i32);
         let cut = |v: f32| f32::from_bits(v.to_bits() & 0xFFFF_FF00);
-        assert_eq!(p, &[cut(value(2, x, y)), half(f16(value(1, x, y))), cut(value(0, x, y)), 1.0], "pixel ({x}, {y})");
+        assert_eq!(p, &[cut(value(2, x, y)), value(1, x, y), cut(value(0, x, y)), 1.0], "pixel ({x}, {y})");
     }
 }
 
@@ -251,7 +244,7 @@ fn damaged_pxr24_is_an_error() {
     assert!(decode("p.exr", &f).is_err());
     // a chunk whose deflate data is garbage
     let mut g = exr_file(RGBA_HALF, [0, 0, 9, 19], [0, 0, 9, 19], 5, pattern);
-    let at = g.windows(2).rposition(|w| w == [0x78, 0x01]).unwrap();
+    let at = g.windows(2).rposition(|w| w == [0x78, 0x9C]).unwrap();
     g[at] = 0;
     assert!(decode("p.exr", &g).is_err());
 }
@@ -306,20 +299,13 @@ fn still_source_reports_exr() {
 
 #[test]
 fn unsupported_files_say_why() {
-    let f = exr_file(RGBA_HALF, [0, 0, 1, 1], [0, 0, 1, 1], 0, pattern);
-    let mut tiled = f.clone();
-    tiled[5] |= 0x02;
-    assert!(matches!(decode("t.exr", &tiled), Err(MediaError::Unsupported(m)) if m.contains("tiled")));
-    let piz = exr_file(RGBA_HALF, [0, 0, 1, 1], [0, 0, 1, 1], 4, pattern);
-    assert!(matches!(decode("p.exr", &piz), Err(MediaError::Unsupported(m)) if m.contains("PIZ")));
-    let b44 = exr_file(RGBA_HALF, [0, 0, 1, 1], [0, 0, 1, 1], 6, pattern);
-    assert!(matches!(decode("b.exr", &b44), Err(MediaError::Unsupported(m)) if m.contains("B44")));
-    let dwab = exr_file(RGBA_HALF, [0, 0, 1, 1], [0, 0, 1, 1], 9, pattern);
-    assert!(matches!(decode("d.exr", &dwab), Err(MediaError::Unsupported(m)) if m.contains("DWAB")));
     let ry = exr_file(&[("BY", 1), ("RY", 1), ("Y", 1)], [0, 0, 1, 1], [0, 0, 1, 1], 0, pattern);
     assert!(matches!(decode("c.exr", &ry), Err(MediaError::Unsupported(_))));
     let depth = exr_file(&[("Z", 2)], [0, 0, 1, 1], [0, 0, 1, 1], 0, pattern);
     assert!(matches!(decode("z.exr", &depth), Err(MediaError::Unsupported(m)) if m.contains("no R, G, B or Y")));
+    // named layers alone are not the main picture
+    let layers = exr_file(&[("diffuse.B", 1), ("diffuse.G", 1), ("diffuse.R", 1)], [0, 0, 1, 1], [0, 0, 1, 1], 0, pattern);
+    assert!(matches!(decode("l.exr", &layers), Err(MediaError::Unsupported(m)) if m.contains("no R, G, B or Y")));
 }
 
 #[test]
@@ -364,7 +350,7 @@ fn huge_scan_lines_are_refused_before_allocating() {
 }
 
 #[test]
-fn uncompressed_chunk_of_the_wrong_size_fails_before_the_picture_is_allocated() {
+fn uncompressed_chunk_of_the_wrong_size_is_an_error() {
     let (w, h) = (7, 3);
     let mut f = exr_file(RGBA_HALF, [0, 0, w - 1, h - 1], [0, 0, w - 1, h - 1], 0, pattern);
     // the offset table follows the header; shorten chunk 0's stored length by one byte
@@ -372,6 +358,66 @@ fn uncompressed_chunk_of_the_wrong_size_fails_before_the_picture_is_allocated() 
     let off = u64::from_le_bytes(f[table..table + 8].try_into().unwrap()) as usize;
     let size = u32::from_le_bytes(f[off + 4..off + 8].try_into().unwrap());
     f[off + 4..off + 8].copy_from_slice(&(size - 1).to_le_bytes());
-    let e = decode("a.exr", &f).err().expect("a wrong-size chunk is an error").to_string();
-    assert!(e.contains("chunk 0 has the wrong size"), "{e}");
+    assert!(matches!(decode("a.exr", &f), Err(MediaError::Decode(_))), "a wrong-size chunk is damage");
+}
+
+fn half_plane(w: usize, h: usize, c: usize) -> Vec<exr::prelude::f16> {
+    (0..w * h).map(|i| exr::prelude::f16::from_f32(pattern(c, (i % w) as i32, (i / w) as i32))).collect()
+}
+
+/// Every compression `craft-exr` writes opens, PIZ, B44 and DWA included; the lossless ones give
+/// the uncompressed file's pixels exactly, the lossy ones pixels near them.
+#[test]
+fn every_written_compression_decodes() {
+    use craft_exr::decode::{Channel, Compression, Samples, write};
+    let (w, h) = (37usize, 45usize); // more than one block for every compression, the last partial
+    let chans: Vec<Channel> =
+        ["A", "B", "G", "R"].iter().enumerate().map(|(c, n)| Channel { name: (*n).into(), samples: Samples::F16(half_plane(w, h, c)) }).collect();
+    let file = |c| write(w as u32, h as u32, &chans, c).unwrap();
+    let base = decode("a.exr", &file(Compression::None)).unwrap();
+    let want = floats(&base).to_vec();
+    assert_eq!(&want[(2 * w + 3) * 4..][..4], &[pattern(3, 3, 2), pattern(2, 3, 2), pattern(1, 3, 2), pattern(0, 3, 2)]);
+    for c in [Compression::Rle, Compression::Zip1, Compression::Zip16, Compression::Piz, Compression::Pxr24] {
+        let d = decode("a.exr", &file(c)).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+        assert_eq!(floats(&d), &want[..], "{c:?}");
+    }
+    for c in [Compression::B44, Compression::B44a, Compression::Dwaa, Compression::Dwab] {
+        let d = decode("a.exr", &file(c)).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+        let worst = floats(&d).iter().zip(&want).map(|(a, b)| (a - b).abs() / b.abs().max(1.0)).fold(0.0, f32::max);
+        assert!(worst < 0.1, "{c:?} is off by {worst}");
+    }
+}
+
+/// A multi-part file shows the part holding the main picture, here a tiled one after a depth part,
+/// placed in its display window.
+#[test]
+fn tiled_and_multi_part_files_show_their_main_picture() {
+    use exr::prelude::*;
+    let (w, h) = (37usize, 23usize); // partial tiles on both edges
+    let depth = Layer::new(
+        (w, h),
+        LayerAttributes::named("depth"),
+        Encoding { compression: Compression::ZIP16, blocks: Blocks::ScanLines, line_order: LineOrder::Increasing },
+        AnyChannels::sort(SmallVec::from_vec(vec![AnyChannel::new("Z", FlatSamples::F32(vec![7.0; w * h]))])),
+    );
+    let channels = ["A", "B", "G", "R"].iter().enumerate().map(|(c, n)| AnyChannel::new(*n, FlatSamples::F16(half_plane(w, h, c)))).collect();
+    let beauty = Layer::new(
+        (w, h),
+        LayerAttributes::named("beauty"),
+        Encoding { compression: Compression::PIZ, blocks: Blocks::Tiles(Vec2(16, 16)), line_order: LineOrder::Increasing },
+        AnyChannels::sort(SmallVec::from_vec(channels)),
+    );
+    let image = Image::from_layers(ImageAttributes::new(IntegerBounds::from_dimensions((w, h))), vec![depth, beauty]);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write().to_buffered(&mut bytes).unwrap();
+    let bytes = bytes.into_inner();
+    assert_eq!(geometry("m.exr", &bytes).map(|(w, h, _)| (w, h)), Some((37, 23)));
+    let d = decode("m.exr", &bytes).unwrap();
+    assert_eq!((d.frame.width, d.frame.height), (37, 23));
+    assert_eq!(d.pixel_format, "RGBA 16-bit float");
+    let px = floats(&d);
+    for (x, y) in [(0usize, 0usize), (16, 0), (36, 22), (20, 17)] {
+        let (xi, yi) = (x as i32, y as i32);
+        assert_eq!(&px[(y * w + x) * 4..][..4], &[pattern(3, xi, yi), pattern(2, xi, yi), pattern(1, xi, yi), pattern(0, xi, yi)], "pixel ({x}, {y})");
+    }
 }
