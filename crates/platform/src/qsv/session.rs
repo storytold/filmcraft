@@ -940,6 +940,7 @@ fn find_encoder_activate(api: &MfApi, subtype: GUID) -> Result<Option<IMFActivat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     #[test]
     fn media_foundation_sample_times_round_trip_without_drift() {
@@ -1048,12 +1049,12 @@ mod tests {
         assert_eq!(classify_event(MfEventKind::Error, failed), Err(failed));
         assert_eq!(classify_event(MfEventKind::DrainComplete, 0), Ok(AsyncEvent::DrainComplete));
         assert_eq!(classify_event(MfEventKind::HaveOutput, 0), Ok(AsyncEvent::HaveOutput));
+        assert_eq!(classify_event(MfEventKind::NeedInput, 0), Ok(AsyncEvent::NeedInput));
+        assert_eq!(classify_event(MfEventKind::Other, 0), Ok(AsyncEvent::Other));
     }
 
     #[test]
     fn async_need_input_credit_preserved_across_output_drain_poll() {
-        use std::collections::VecDeque;
-
         // Sequence:
         // 1. Frame 0 wait -> NeedInput -> submit frame 0
         // 2. Output-drain no-wait poll sees HaveOutput then NeedInput (for frame 1!) -> must preserve credit
