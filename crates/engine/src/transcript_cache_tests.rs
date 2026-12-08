@@ -304,6 +304,48 @@ fn a_transcript_of_a_deferred_read_is_not_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A channel, a range or a merge read while the host is still fetching the file is refused: the
+/// pool's stand-in would otherwise be spliced into the transcript or replace it. The transcript
+/// stays as it was and the deferral stays flagged for the caller that retries.
+#[test]
+fn a_deferred_read_refuses_a_channel_range_or_merge() {
+    let dir = tmp_dir("transcript-deferred-partial");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, _) = project(&dir.join("cache"), "whisper-base");
+    let item = import(&mut s, &file);
+    generate(&mut s, item, json!({}));
+    let before = s.project.transcripts.get(&item).cloned().unwrap();
+    let src = s.source(item).unwrap();
+    s.media.insert_keyed(item, String::new(), Arc::new(Deferred(src)));
+    for extra in [json!({"channel": 0}), json!({"range": {"start": 0, "end": Tick::from_seconds_f64(1.0).0}}), json!({"merge": true})] {
+        let mut p = json!({"items": [item.0]});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let r = s.execute("transcript.generate", p);
+        assert!(r.is_err(), "{extra} transcribed a deferred read: {r:?}");
+        assert!(filmcraft_media::pending::take(), "{extra}: the deferral is still flagged for the caller");
+        assert!(Arc::ptr_eq(&before, s.project.transcripts.get(&item).unwrap()), "{extra} changed the transcript");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A deferral flagged before the run belongs to whoever set it: a channel of a readable file is
+/// still transcribed, and the earlier flag is left set for its caller.
+#[test]
+fn an_earlier_deferral_neither_refuses_a_readable_channel_nor_is_lost() {
+    let dir = tmp_dir("transcript-earlier-pending");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&dir.join("cache"), "whisper-base");
+    let item = import(&mut s, &file);
+    filmcraft_media::pending::mark();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "channel": 0}));
+    let r = r.unwrap_or_else(|e| panic!("an earlier deferral refused a readable channel: {e}"));
+    assert_eq!(r["items"][0]["item"], json!(item.0), "{r}");
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert!(s.project.transcripts.get(&item).is_some_and(|t| !t.words.is_empty()), "{r}");
+    assert!(filmcraft_media::pending::take(), "the earlier deferral is still flagged for its caller");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recording that is silent throughout is the file's own audio, not a placeholder.
 #[test]
 fn a_silent_recording_is_cached() {
@@ -370,5 +412,31 @@ fn a_transcript_too_large_for_the_cache_is_kept_in_the_project() {
     let kept = s.project.transcripts.get(&item).expect("the project keeps its transcript");
     assert!(kept.words[0].text.len() as u64 > crate::transcript_cache::MAX_ENTRY_BYTES);
     assert!(entries(&cache).is_empty(), "an entry the reader refuses was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A transcript of one channel, of a range or merged into the existing one is not the file's
+/// transcript: it neither comes from the media cache nor goes into it.
+#[test]
+fn a_channel_range_or_merge_neither_reuses_nor_fills_the_cache() {
+    let dir = tmp_dir("transcript-cache-partial");
+    let cache = dir.join("cache");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &file);
+    let partial = [json!({"channel": 0}), json!({"range": {"start": 0, "end": Tick::from_seconds_f64(1.0).0}}), json!({"merge": true})];
+    for extra in &partial {
+        generate(&mut s, item, extra.clone());
+        assert!(entries(&cache).is_empty(), "{extra} was cached");
+    }
+    // the whole file goes in; a channel, a range or a merge after that still runs the recogniser
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((r["cached"].clone(), entries(&cache).len()), (json!([]), 1));
+    for extra in &partial {
+        let before = rec.runs.load(Ordering::SeqCst);
+        let r = generate(&mut s, item, extra.clone());
+        assert_eq!(r["cached"], json!([]), "{extra} came from the cache");
+        assert!(rec.runs.load(Ordering::SeqCst) > before, "{extra} did not run the recogniser");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

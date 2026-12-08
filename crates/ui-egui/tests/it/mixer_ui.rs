@@ -8,6 +8,7 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, start, with_snapshots};
+use egui_kittest::kittest::Queryable as _;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -366,4 +367,48 @@ fn escape_during_a_fader_drag_in_a_touch_pass_records_nothing() {
     let session = &d.harness.state().session;
     let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes(LANE_VOLUME);
     assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
+}
+
+/// The effect and send slots say what they hold: a bypassed effect's slot names why it reads faint, a slot past the
+/// first empty one offers nothing to add, a pre-fader send's slot says "pre", and New Submix in an empty send slot adds
+/// a submix and sends to it.
+#[test]
+fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix() {
+    let bypassed = |d: &mut Driver| {
+        d.harness.query_all(egui_kittest::kittest::by().predicate(|node| node.description().is_some_and(|text| text.contains("Bypassed")))).count()
+    };
+    let label = |d: &mut Driver, id: &str| {
+        let elements = d.ok("ui.elements", json!({"prefix": id}));
+        elements.as_array().unwrap().iter().find(|e| e["id"] == id).and_then(|e| e["label"].as_str()).unwrap_or_default().to_owned()
+    };
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "dynamics"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    assert_eq!(bypassed(&mut d), 0, "an effect in use is not called bypassed");
+    d.exec("mixer.setInsert", json!({"strip": "A1", "slot": 0, "enabled": false}));
+    d.frames(2);
+    assert_eq!(bypassed(&mut d), 1, "the bypassed effect's slot says so");
+
+    // slot 1 is the first empty one; slot 2 can't take an effect yet
+    d.click("mixer.A1.fx.2");
+    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+
+    d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
+    d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1", "preFader": true}));
+    d.frames(2);
+    assert!(label(&mut d, "mixer.A1.send.0").starts_with("pre "), "{}", label(&mut d, "mixer.A1.send.0"));
+    let submixes = d.harness.state().session.active_sequence().unwrap().submix_tracks.len();
+    d.click("mixer.A1.send.1");
+    d.click("mixer.A1.send.1.newSubmix");
+    d.frames(2);
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    assert_eq!(seq.submix_tracks.len(), submixes + 1, "New Submix adds a submix");
+    assert_eq!(seq.audio_tracks[0].mixer.sends.len(), 2, "and sends to it");
+    // slot 2 is now the first empty send slot; slot 3 can't take a send yet
+    d.click("mixer.A1.send.3");
+    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }

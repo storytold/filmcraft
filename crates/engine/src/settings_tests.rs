@@ -973,6 +973,19 @@ fn appearance_defaults_and_legacy_theme_migrate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Agents connect only when the person said so: a file saved before `connectAgents` existed loads
+/// with it off, even with a Control Port saved; one that turned it on keeps it on.
+#[test]
+fn agents_stay_off_unless_the_file_turns_them_on() {
+    let dir = tmp_dir("prefs-connect-agents");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886}}"#).unwrap();
+    assert!(!Preferences::load(&path).integrations.connect_agents, "a saved Control Port alone is no consent");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886,"connectAgents":true}}"#).unwrap();
+    assert!(Preferences::load(&path).integrations.connect_agents);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn appearance_choices_validate_and_legacy_theme_still_selects() {
     let mut s = Session::default();
