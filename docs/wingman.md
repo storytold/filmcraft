@@ -1,5 +1,7 @@
 # Wingman in FilmCraft
 
+Save as .fcproj projects to retain chats, drafts, earlier threads and context summaries. **Threads** reopens or deletes them; save afterward. Sharing a project also shares its chat text and tool receipts. Credentials, provider configuration, approvals and preview pixels are not automatically embedded, and reopening never runs an action. Rendered or lossy exports do not retain conversations.
+
 Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/pull/226), so long as `../craft-ai-integrations/integrations/wingman/.cargo/editor.toml` exists, the build includes the wingman bridge, similar to how `craft-fonts` works when the adjacent folder is present for craft-related fonts' inclusion in the build, the ai-integrations layer must be cloned adjacently, the build will automatically include this layer thereafter.
 
 From the directory containing this editor, run `git clone --branch feat/wingman https://github.com/CommanderTurtle/craft-ai-integrations.git craft-ai-integrations`. Then run `cargo build --release` inside the editor checkout. Without the integration, the same command builds the regular app.

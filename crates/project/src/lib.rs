@@ -90,6 +90,8 @@ id_type!(MarkerId);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, std::sync::Arc<serde_json::Value>>,
     pub name: String,
     /// Custom marker/clip swatches saved only with this project (schema v16).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -158,6 +160,7 @@ impl Project {
 
     pub fn new(name: &str) -> Self {
         Self {
+            extensions: BTreeMap::new(),
             name: name.into(),
             custom_colors: Vec::new(),
             custom_color_names: BTreeMap::new(),
