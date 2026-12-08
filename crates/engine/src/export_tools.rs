@@ -21,6 +21,7 @@
 //! `export.resolve`, `export.queue.{add,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -548,7 +549,7 @@ pub fn spawn_export(
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
     }
     // A queued item renders a snapshot of the project: media imported since then counts too.
-    let written = if s.services.export_in_memory() { Vec::new() } else { written_files(&project, seq, &settings) };
+    let written = if s.services.export_in_memory() { HashSet::new() } else { written_files(&project, seq, &settings) };
     if let Some(name) = media_at(&project, &written).or_else(|| media_at(&s.project, &written)) {
         return Err(EngineError::Other(format!(
             "exporting to {} would write over the media of “{name}” in this project, footage the export reads. Choose another file.",
@@ -601,9 +602,9 @@ pub fn spawn_export(
 /// the exporter's own, resolved canonically, so a case-insensitive file system matches it to
 /// media named in other case and a link is followed to its target. Files that don't exist yet
 /// can't be media and are left out.
-fn written_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<PathBuf> {
+fn written_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> HashSet<PathBuf> {
     // resolved as they are named, so a long sequence's names are never all held at once
-    let mut written = Vec::new();
+    let mut written = HashSet::new();
     let mut add = |path: String| written.extend(std::fs::canonicalize(path).ok());
     if settings.format.is_image_sequence() {
         if let Some(q) = project.sequence(seq)
@@ -634,7 +635,7 @@ fn written_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> V
 /// decided from the stored path, so it holds when the first frame is gone or the folder can't be
 /// listed. Where the folder can be listed, each frame also counts as the file it resolves to, so a
 /// frame that links elsewhere protects its target.
-fn media_at(project: &Project, written: &[PathBuf]) -> Option<String> {
+fn media_at(project: &Project, written: &HashSet<PathBuf>) -> Option<String> {
     if written.is_empty() {
         return None;
     }
