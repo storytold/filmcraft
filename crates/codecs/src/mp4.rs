@@ -814,8 +814,11 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
 /// on the same one: a frame that far off was placed there (variable frame rate), so a file with one
 /// such picture keeps all its times. A picture one unit off a grid point that falls between two
 /// units is left where it is: that can't be told from the timescale's rounding. On a grid point that
-/// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off is drift and
-/// is snapped. Snapping keeps the samples' presentation order. Only the video samples move: the first picture, which the audio and
+/// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off there is drift
+/// and is snapped, but only on a steady clock: one where at most one whole-unit grid point in ten
+/// sits at a different offset from the one before it. A camera clock that slips a unit holds the
+/// new offset for thousands of frames; timing that moves pictures by a unit here and there keeps
+/// them. Snapping keeps the samples' presentation order. Only the video samples move: the first picture, which the audio and
 /// `rebase_unedited_video` go by, is the grid's origin, and the clip's duration comes from the
 /// track header.
 fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
@@ -830,20 +833,33 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     if step_num <= 0 || step_den <= 0 {
         return;
     }
-    // a sample's grid index and its new time
-    let snap = |pts: i64| -> Option<(i128, i64)> {
+    // a sample's grid index, its grid point, and whether that point falls between two units
+    let place = |pts: i64| -> Option<(i128, i128, bool)> {
         let off = i128::from(pts) - i128::from(first);
         // the nearest grid index, then its grid point (both rounded half up)
         let n = (2 * off * step_den + step_num).div_euclid(2 * step_num);
         let at = i128::from(first) + (2 * n * step_num + step_den).div_euclid(2 * step_den);
-        let off_grid = (i128::from(pts) - at).abs();
-        if off_grid * 4 * step_den >= step_num {
+        if (i128::from(pts) - at).abs() * 4 * step_den >= step_num {
             return None;
         }
-        let rounded = (n * step_num).rem_euclid(step_den) != 0;
-        Some((n, if off_grid == 0 || (off_grid == 1 && rounded) { pts } else { i64::try_from(at).ok()? }))
+        Some((n, at, (n * step_num).rem_euclid(step_den) != 0))
     };
-    let Some(snapped) = t.samples.iter().map(|s| snap(s.pts)).collect::<Option<Vec<_>>>() else { return };
+    let Some(placed) = t.samples.iter().map(|s| place(s.pts)).collect::<Option<Vec<_>>>() else { return };
+    // the offsets at whole-unit grid points, in grid order: a steady clock rarely changes them
+    let mut whole: Vec<(i128, i128)> = t.samples.iter().zip(&placed).filter(|(_, p)| !p.2).map(|(s, &(n, at, _))| (n, i128::from(s.pts) - at)).collect();
+    whole.sort_unstable();
+    let steady = whole.windows(2).filter(|w| w[0].1 != w[1].1).count() * 10 <= whole.len();
+    let snapped: Option<Vec<(i128, i64)>> = t
+        .samples
+        .iter()
+        .zip(&placed)
+        .map(|(s, &(n, at, rounded))| {
+            let off_grid = (i128::from(s.pts) - at).abs();
+            let keep = off_grid == 0 || (off_grid == 1 && (rounded || !steady));
+            Some((n, if keep { s.pts } else { i64::try_from(at).ok()? }))
+        })
+        .collect();
+    let Some(snapped) = snapped else { return };
     // Two pictures by one grid point: not a constant rate. Checked on the index, not the new time:
     // one picture kept a unit after the point and another moved onto it would be distinct times in
     // the wrong order.
