@@ -81,10 +81,10 @@ pub struct MkvSource {
 /// the block size in their header (RFC 9639 §9.1); they run on the same way, resynchronising across
 /// gaps of more than two ticks (ffmpeg writes PCM and FLAC in blocks of 1024 samples, stamped 0, 21,
 /// 43… ms at 48 kHz). A Vorbis packet lasts a quarter of the previous packet's block and a quarter
-/// of its own, the block size of its mode (see [`crate::vorbis`]); Vorbis packets run on the same
-/// way, resynchronising across gaps of more than two ticks (ffmpeg stamps libvorbis's packets -3, 0,
-/// 12, 33, 55… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their timestamps.
-/// Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
+/// of its own, the block size of its mode (see [`vorbis_packet_samples`]); Vorbis packets run on the
+/// same way, resynchronising across gaps of more than two ticks (ffmpeg stamps libvorbis's packets
+/// -3, 0, 12, 33, 55… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their
+/// timestamps. Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
 ///
 /// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
 ///
@@ -135,21 +135,22 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         // track whose setup header does not read, or whose rate is not `rate`, starts at its stamp.
         // A packet still being fetched (`WouldBlock`) fails the open instead, so that it is opened
         // again once the bytes are there.
-        let blocks = match headers.as_slice() {
-            [id, _, setup] => crate::vorbis::VorbisBlocks::parse(id, setup).filter(|b| i64::from(b.rate) == rate),
+        let modes = match headers.as_slice() {
+            [id, _, setup] => craft_media::ogg::VorbisInfo::parse(id)
+                .filter(|info| i64::from(info.sample_rate) == rate)
+                .and_then(|_| craft_media::ogg::VorbisModes::parse(id, setup)),
             _ => None,
         };
         let block = |i: usize| {
-            let Some(b) = &blocks else { return Ok(None) };
+            let Some(m) = &modes else { return Ok(None) };
             match sample_head(file, bytes, ti, i, 1) {
-                Ok(head) => Ok(head.and_then(|h| b.block_size(&h))),
+                Ok(head) => Ok(head.and_then(|h| h.first().and_then(|&first| m.blocksize(first)))),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
                 Err(_) => Ok(None),
             }
         };
         let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
-        let packets =
-            t.samples.iter().zip(crate::vorbis::packet_samples(blocks)).map(|(s, n)| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: n });
+        let packets = t.samples.iter().zip(vorbis_packet_samples(blocks)).map(|(s, n)| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: n });
         return Ok(contiguous_starts(packets, stamp_tolerance(t, rate)));
     }
     let first = || file.read_sample(bytes, ti, 0).unwrap_or_default();
@@ -166,6 +167,21 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
     };
     let packets = t.samples.iter().map(|s| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: Some(frame) });
     Ok(contiguous_starts(packets, (frame / 2).max(stamp_tolerance(t, rate))))
+}
+
+/// The samples each Vorbis packet stands for, from the packets' block sizes in stream order (Vorbis
+/// I specification §4.3.8): a quarter of the previous packet's block plus a quarter of its own. The
+/// first packet returns nothing, but stands for half its block, as if the block before it were as
+/// long: ffmpeg stamps it that much before the second, and stores that half block as the track's
+/// `CodecDelay`. A packet whose block size is unknown has no known length, nor has the packet after
+/// it.
+fn vorbis_packet_samples(blocks: impl IntoIterator<Item = Option<u32>>) -> impl Iterator<Item = Option<i64>> {
+    let mut prev: Option<Option<u32>> = None;
+    blocks.into_iter().map(move |block| {
+        let n = prev.unwrap_or(block).zip(block).map(|(a, b)| i64::from(a / 4 + b / 4));
+        prev = Some(block);
+        n
+    })
 }
 
 /// Sample-exact Opus packet start positions (48 kHz frames, pre-skip removed).
