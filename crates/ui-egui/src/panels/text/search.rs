@@ -204,12 +204,12 @@ fn status(answer: Option<&Answer>, busy: bool) -> Vec<String> {
         None => vec![tl!("Find spoken words in any transcribed source, including unused clips.").to_string()],
         Some(Err(failure)) => vec![failure.text()],
         Some(Ok(report)) => {
-            let mut lines = vec![tlf!(
-                "{count} results · {sources} transcribed · {missing} not transcribed",
-                count = report.matches.len(),
-                sources = report.transcribed_sources,
-                missing = report.untranscribed_sources
-            )];
+            let (count, sources, missing) = (report.matches.len(), report.transcribed_sources, report.untranscribed_sources);
+            let mut lines = vec![if count == 1 {
+                tlf!("1 result · {sources} transcribed · {missing} not transcribed", sources, missing)
+            } else {
+                tlf!("{count} results · {sources} transcribed · {missing} not transcribed", count, sources, missing)
+            }];
             if report.incomplete {
                 lines.push(tl!("Search limit reached. Refine your query.").to_string());
             }
@@ -274,10 +274,13 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         let Some(hit) = report.matches.get(*index) else { return ListRow::spacer() };
                         let rate = rates.and_then(|rates| rates.get(&hit.item)).copied().unwrap_or_default();
                         let tc = |t| format_time(t, rate, false, TimeDisplay::Timecode, 48_000);
+                        // The lead column's lines aren't read out: the name carries the source and its In and Out too.
                         ListRow::new(hit.context.clone())
+                            .accessible_name(format!("{} · {} · {} – {}", hit.context, hit.name, tc(hit.start), tc(hit.end)))
                             .automation_key(format!("text.search.result.{index}"))
                             .striped(icx.row.striped)
-                            .lead_column(LeadColumn::new("00:00:00:00").time(tc(hit.start)).text(hit.name.clone()))
+                            // the matched words' In and Out, then the source they are in
+                            .lead_column(LeadColumn::new("00:00:00:00").time(tc(hit.start)).time(tc(hit.end)).text(hit.name.clone()))
                     },
                 ));
             });

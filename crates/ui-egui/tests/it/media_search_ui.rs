@@ -62,7 +62,14 @@ fn search_unused_sources_and_open_a_hit_without_editing_the_document() {
     d.snapshot("project-search");
     // screen readers find the field by name and hear the result count, though focus stays in the field
     assert!(d.harness.query_by_label("Search all source transcripts").is_some(), "the query field is named");
-    assert!(d.announced("1 results"), "the result count is in a live region");
+    assert!(d.announced("1 result ·"), "the result count is in a live region, in the singular for one");
+    // the row gives the matched words' Out as well as their In (1 s to 2 s)
+    let rate = filmcraft_engine::clip_ops::source_view(&d.app().session, item).unwrap().rate;
+    let tc = |t| filmcraft_time::format_time(filmcraft_time::Tick(t), rate, false, filmcraft_time::TimeDisplay::Timecode, 48_000);
+    let (inn, out) = (tc(254016000000), tc(508032000000));
+    let shows = |d: &Driver, text: &str| d.harness.query_all(By::new().label_contains(text)).next().is_some();
+    assert!(shows(&d, &inn), "the result shows where the matched words start");
+    assert!(shows(&d, &out), "the result shows where the matched words end");
     let project = d.app().session.project.clone();
     d.ok("ui.click", json!({"id":"text.search.result.0"}));
     assert_eq!(d.app().session.state.source_item, Some(item));
