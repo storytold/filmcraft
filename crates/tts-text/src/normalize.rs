@@ -745,7 +745,8 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str, lang: L
 }
 
 /// `555-0134` → digit words (any group with a leading zero, or 7+ digits in total);
-/// otherwise `A-B` with two small groups reads "A to B".
+/// otherwise `A-B` with two small groups reads "A to B". Two years (`2019-2020`) are
+/// checked first and read as years: see [`year_range`].
 fn parse_digit_groups(rest: &str, used: usize, lang: Lang) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
     let mut groups: Vec<String> = Vec::new();
