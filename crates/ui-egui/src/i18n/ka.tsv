@@ -7,6 +7,428 @@
 # are count-neutral (კლიპი: {n}); Georgian has no capitals, so no Mtavruli. Product, codec and
 # format names (FilmCraft, ProRes, H.264…) keep their spelling. Covers every Spanish entry.
 
+	(none)	(არცერთი)
+	A centered title with a single editable text layer.	ცენტრში მოთავსებული ტიტრი ერთი რედაქტირებადი ტექსტური შრით.
+	A save dialog is unavailable	შენახვის დიალოგი მიუწვდომელია
+	A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window	საძიებო ბინი ნაპოვნ ელემენტებს საკუთარ გასაშლელ სიაში აჩვენებს; ის არ იხსნება ადგილზე, ჩანართში ან ფანჯარაში
+	AI Integrations	AI ინტეგრაციები
+	AI apps reach the open FilmCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with FilmCraft without a window.	AI აპლიკაციები FilmCraft-ის ღია ფანჯარას დაუკავშირდება, როცა ამ კომპიუტერზე ხელმისაწვდომი გახდება ArtCraft Launcher › პარამეტრები › AI აგენტები. მანამდე ისინი FilmCraft-თან ფანჯრის გარეშე მუშაობს.
+	AI apps work with the desktop app; the web version has no connection for them.	AI აპლიკაციები დესკტოპის აპლიკაციასთან მუშაობს; ვებვერსიას მათთან კავშირი არ აქვს.
+	Action	მოქმედება
+	Add Another Candle	კიდევ ერთი დუბლის ხაზის დამატება
+	Add Custom Color…	მორგებული ფერის დამატება…
+	Add Script Mark	სცენარის ნიშნის დამატება
+	Add a mark at the Source playhead; cues the selected candle's source if needed	ნიშნის დასმა წყაროს დაკვრის კურსორთან; საჭიროებისას წყაროში გაიხსნება მონიშნული დუბლის ხაზის კლიპი
+	Add candle to this setup	დუბლის ხაზის დამატება კამერის ამ პოზიციაზე
+	Add or edit Page on the selected line	გვერდის დამატება ან რედაქტირება მონიშნულ სტრიქონზე
+	Add or edit Scene on the selected line	სცენის დამატება ან რედაქტირება მონიშნულ სტრიქონზე
+	Add pause	პაუზის დამატება
+	Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].	„პაუზის დამატება“ ტექსტში სვამს [pause 1s]-ს. უფრო გრძელი ან მოკლე პაუზისთვის შეცვალეთ რიცხვი, მაგ. [pause 500ms] ან [pause 2s].
+	Add to timeline	ტაიმლაინზე დამატება
+	All files	ყველა ფაილი
+	Apply Candle Color	დუბლის ხაზის ფერის გამოყენება
+	As Shot	როგორც გადაღებულია
+	As shot: {temperature} K, tint {tint}	როგორც გადაღებულია: {temperature} K, ტონირება {tint}
+	At its saved location first	ჯერ შენახულ მდებარეობაზე
+	Audio Previews	აუდიოს წინასწარი რენდერები
+	Audio analysis	აუდიოს ანალიზი
+	Audio hardware: the default output device cannot be opened; using '{device}'	აუდიოაპარატურა: ნაგულისხმევი გამოტანის მოწყობილობა ვერ იხსნება; გამოიყენება „{device}“
+	Audio {n}	აუდიო {n}
+	Audio: {value}	აუდიო: {value}
+	Average Data Rate: {value}	მონაცემთა საშუალო სიჩქარე: {value}
+	B	B
+	Basic voices (built in)	საბაზო ხმები (ჩაშენებული)
+	C	C
+	Camera	კამერა
+	Cancel relink	ხელახლა დაკავშირების გაუქმება
+	Candle	დუბლის ხაზი
+	Candle Color	დუბლის ხაზის ფერი
+	Candle color	დუბლის ხაზის ფერი
+	Cannot read script as UTF-8 text: {error}	სცენარი UTF-8 ტექსტად ვერ წაიკითხება: {error}
+	Cannot read script: {error}	სცენარი ვერ წაიკითხება: {error}
+	Caption font	სუბტიტრის შრიფტი
+	Caption font style	სუბტიტრის შრიფტის სტილი
+	Caption in	სუბტიტრის შესვლა
+	Caption out	სუბტიტრის გამოსვლა
+	Caption size	სუბტიტრის ზომა
+	Caption style	სუბტიტრის სტილი
+	Caption style actions and presets	სუბტიტრის სტილის მოქმედებები და პრესეტები
+	Caption text	სუბტიტრის ტექსტი
+	Caption tools	სუბტიტრების ხელსაწყოები
+	Caption track	სუბტიტრების ტრეკი
+	Capture Format	ჩაწერის ფორმატი
+	Captured View	გადაღებული ხედი
+	Captured and Generated	ჩაწერილი და გენერირებული
+	Category	კატეგორია
+	Channel Format	არხების ფორმატი
+	Choose a script	აირჩიეთ სცენარი
+	Choose folder	საქაღალდის არჩევა
+	Choose linked take ({count})	აირჩიეთ დაკავშირებული დუბლი ({count})
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	აირჩიეთ „იმპორტი“ და გახსენით UTF-8 კოდირების უბრალო ტექსტური ფაილი. ან აირჩიეთ „ცარიელი“ და შიგნით ჩასვით სცენარის ტექსტი.
+	Clear Offscreen	„კადრს მიღმა“ ნიშნის მოხსნა
+	Clip Overlap	კლიპების გადაფარვა
+	Codec	კოდეკი
+	Color Picker	ფერის ამრჩევი
+	Colors	ფერები
+	Colour: {value}	ფერი: {value}
+	Column	სვეტი
+	Comments	კომენტარები
+	Confirm Same Footage and Relink	ვიდეომასალის იგივეობის დადასტურება და ხელახლა დაკავშირება
+	Constant QP needs a hardware encoder that takes these settings	მუდმივ QP-ს სჭირდება აპარატული კოდერი, რომელიც ამ პარამეტრებს იღებს
+	Copy Caption Track Style	სუბტიტრების ტრეკის სტილის კოპირება
+	Copy Track Style	ტრეკის სტილის კოპირება
+	Corner radius	კუთხის რადიუსი
+	Couldn't open {path}: {error}	{path} ვერ გაიხსნა: {error}
+	Couldn't show {path} in the file manager: {error}	{path} ფაილების მენეჯერში ვერ გამოჩნდა: {error}
+	Create New Graphic	ახალი გრაფიკის შექმნა
+	Create rectangle mask	მართკუთხა ნიღბის შექმნა
+	Crossover 1	გამყოფი სიხშირე 1
+	Crossover 2	გამყოფი სიხშირე 2
+	Crossover 3	გამყოფი სიხშირე 3
+	Cy	Cy
+	DV	DV
+	Decode Quality	დეკოდირების ხარისხი
+	Decrease Interface Zoom	ინტერფეისის მასშტაბის შემცირება
+	Default clip size	კლიპის ნაგულისხმევი ზომა
+	Delete Keyframes	საკვანძო კადრების წაშლა
+	Delete Line	სტრიქონის წაშლა
+	Delete Mark	ნიშნის წაშლა
+	Delete Mask Vertices	ნიღბის წვეროების წაშლა
+	Demosaic	დემოზაიკა
+	Disk space	ადგილი დისკზე
+	Display	ჩვენება
+	Display Format	ჩვენების ფორმატი
+	Dot Spacing	წერტილებს შორის მანძილი
+	Download	ჩამოტვირთვა
+	Download natural voices ({mb} MB)…	ბუნებრივი ხმების ჩამოტვირთვა ({mb} MB)…
+	Download the natural voices? {mb} MB, once.	ჩამოიტვირთოს ბუნებრივი ხმები? {mb} MB, ერთჯერადად.
+	Downloading natural voices	ბუნებრივი ხმების ჩამოტვირთვა
+	Drag Audio Only	მხოლოდ აუდიოს გადათრევა
+	Drag Video Only	მხოლოდ ვიდეოს გადათრევა
+	Drag Video and Audio	ვიდეოსა და აუდიოს გადათრევა
+	Drag the tab to move the panel	პანელის გადასატანად მისი ჩანართი გადაათრიეთ
+	Drop clip on these script lines	ჩააგდეთ კლიპი სცენარის ამ სტრიქონებზე
+	Dropping frames	კადრები იკარგება
+	Edit Line	სტრიქონის რედაქტირება
+	Editable properties	რედაქტირებადი თვისებები
+	Editing Mode	მონტაჟის რეჟიმი
+	Editing the selected narration	რედაქტირდება დიქტორის მონიშნული ტექსტი
+	Effect properties	ეფექტის თვისებები
+	Effects menu	ეფექტების მენიუ
+	Enable hardware two-pass / multipass rate control	ბიტრეიტის აპარატული ორგავლიანი / მრავალგავლიანი მართვის ჩართვა
+	Enable lookahead frame analysis	მომდევნო კადრების წინასწარი ანალიზის ჩართვა
+	Enable spatial adaptive quantization	სივრცითი ადაპტური კვანტიზაციის ჩართვა
+	Enabled	ჩართული
+	End	დასასრული
+	Enter a name and path	შეიყვანეთ სახელი და მდებარეობა
+	Entry	ელემენტი
+	Example clip unavailable	სამაგალითო კლიპი მიუწვდომელია
+	Expansion	გაფართოება
+	Exposure (stops)	ექსპოზიცია (საფეხურები)
+	Eyedropper: the clip's effects changed; arm it again	პიპეტი: კლიპის ეფექტები შეიცვალა; პიპეტი ხელახლა ჩართეთ
+	Family	შრიფტის ოჯახი
+	Fast (bilinear)	სწრაფი (ბიწრფივი)
+	Fields	ნახევარკადრები
+	File Path: {value}	ფაილის მისამართი: {value}
+	File Size: {value}	ფაილის ზომა: {value}
+	Files	ფაილები
+	Files can't be imported here	აქ ფაილების იმპორტი შეუძლებელია
+	FilmCraft GPU Acceleration (wgpu)	FilmCraft-ის GPU-აჩქარება (wgpu)
+	FilmCraft Software Only (CPU)	FilmCraft-ის რენდერი მხოლოდ პროგრამულად (CPU)
+	FilmCraft Updates	FilmCraft-ის განახლებები
+	FilmCraft cannot confirm this is the same footage used by linked Lined Script takes.	FilmCraft ვერ ადასტურებს, რომ ეს იგივე ვიდეომასალაა, რომელსაც ხაზებიანი სცენარის დაკავშირებული დუბლები იყენებს.
+	FilmCraft shortcuts	FilmCraft-ის მალსახმობები
+	Find in	ძებნის არე
+	Find in Lined Script	ხაზებიან სცენარში პოვნა
+	Find in Project	პროექტში პოვნა
+	Find in Script	სცენარში ძებნა
+	Find media	მედიის ძებნა
+	Folders	საქაღალდეები
+	Fonts used in the project	პროექტში გამოყენებული შრიფტები
+	Frames per Still	კადრი თითო სურათზე
+	Free draw mask	ნიღბის თავისუფალი ხატვა
+	From {source} and github.com/cmusphinx/cmudict (pronunciations). Licence: {licence}. Every file is checked against a pinned SHA-256.	წყარო: {source} და github.com/cmusphinx/cmudict (წარმოთქმა). ლიცენზია: {licence}. თითოეული ფაილი ფიქსირებულ SHA-256-თან მოწმდება.
+	Get started with Lined Script	ხაზებიან სცენართან მუშაობის დაწყება
+	Gradient Position	გრადიენტის პოზიცია
+	Graphic text	გრაფიკის ტექსტი
+	Graphics template	გრაფიკის შაბლონი
+	Grid spacing	ბადის ბიჯი
+	HDV	HDV
+	HELP	დახმარება
+	HLG to SDR	HLG-დან SDR-ში
+	HLG to SDR conversion:	HLG-დან SDR-ში გარდაქმნა:
+	Halftone Wipe	ნახევარტონური წმენდა
+	Hardware encoders support neither two-pass encoding nor constant quality mode	აპარატულ კოდერებს არც ორგავლიანი კოდირება აქვს და არც მუდმივი ხარისხის რეჟიმი
+	Hear this voice	ამ ხმის მოსმენა
+	Help script unavailable	დახმარების სცენარი მიუწვდომელია
+	High (gradient-corrected)	მაღალი (გრადიენტული კორექციით)
+	Highlights: clipped (highlight recovery is not available yet)	ღია ტონები: მოკვეთილია (ღია ტონების აღდგენა ჯერ მიუწვდომელია)
+	How do I add a take?	როგორ დავამატო დუბლი?
+	How do I get back to a line?	როგორ დავუბრუნდე რეპლიკას?
+	How do I get my script in?	როგორ შემოვიტანო ჩემი სცენარი?
+	INT. CUTTING ROOM - DAY	ინტ. სამონტაჟო - დღე
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script.	თუ ეს იგივე ვიდეომასალაა, დაადასტურეთ ხელახლა დაკავშირება, რომ ნიშნები შენარჩუნდეს. წინააღმდეგ შემთხვევაში გააუქმეთ და დუბლები ხაზებიან სცენარში ჩაანაცვლეთ.
+	Import Text…	ტექსტის იმპორტი…
+	Import into project	პროექტში იმპორტი
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	სცენარით გადაღებულ ფილმსა და სატელევიზიო პროექტში მემონტაჟეები მას იყენებენ, რომ ნახონ, რომელი დუბლები ფარავს თითოეულ რეპლიკას, და შეადარონ ერთი და იმავე დიალოგის შესრულებები. ეს კლიპები მაგალითებია. ჩვეულებრივ, აქ მსახიობებს დაინახავდით, რომლებიც ამ რეპლიკებს წარმოთქვამენ.
+	Include Handles	სახელურების ჩართვა
+	Include {row}	{row}: ჩართვა
+	Increase Interface Zoom	ინტერფეისის მასშტაბის გაზრდა
+	Input	შემავალი
+	Insert Line Below	სტრიქონის ჩასმა ქვემოთ
+	Invalid duration	არასწორი ხანგრძლივობა
+	Jump to {caption} label	{caption} იარლიყზე გადასვლა
+	Keep	შენარჩუნება
+	Keyboard shortcuts	კლავიატურის მალსახმობები
+	Keyframe	საკვანძო კადრი
+	L	L
+	Layout	განლაგება
+	Left margin	მარცხენა ველი
+	Line {current} of {total}	სტრიქონი {current} / {total}
+	Lined Script	ხაზებიანი სცენარი
+	Lined Script Pre-Roll Playback	წინა მარაგი ხაზებიანი სცენარის დაკვრისას
+	Lined Script Thumbnail Back	ხაზებიანი სცენარის ესკიზი უკან
+	Lined Script Thumbnail Forward	ხაზებიანი სცენარის ესკიზი წინ
+	Link Clip	კლიპის დაკავშირება
+	Link address	ბმულის მისამართი
+	Lookahead	წინასწარი ანალიზი
+	M	M
+	Mark Offscreen	„კადრს მიღმა“ ნიშნის დასმა
+	Mark or clear the selected candle rows as off-screen	დუბლის ხაზის მონიშნულ სტრიქონებზე „კადრს მიღმა“ ნიშნის დასმა ან მოხსნა
+	Mark this line at the Source playhead	ამ სტრიქონზე ნიშნის დასმა წყაროს დაკვრის კურსორთან
+	Marker Properties…	მარკერის თვისებები…
+	Marker menu	მარკერის მენიუ
+	Mask	ნიღაბი
+	Mask mode	ნიღბის რეჟიმი
+	Mask offsets	ნიღბის წანაცვლებები
+	Mask path	ნიღბის ტრაექტორია
+	Mask roundness	ნიღბის სიმრგვალე
+	Match	დამთხვევა
+	Max	მაქსიმუმი
+	Media Name	მედიის სახელი
+	Mg	Mg
+	Min	მინიმუმი
+	Monitor controls	მონიტორის მართვა
+	Move Left	მარცხნივ გადატანა
+	Move Right	მარჯვნივ გადატანა
+	Move down	ჩამოწევა
+	Move up	აწევა
+	Multipass	მრავალგავლიანი კოდირება
+	Name the preset	დაარქვით პრესეტს სახელი
+	Natural voices	ბუნებრივი ხმები
+	Natural voices are not included in this build.	ბუნებრივი ხმები ამ ვერსიაში არ შედის.
+	Natural voices need a one-time download.	ბუნებრივ ხმებს ერთჯერადი ჩამოტვირთვა სჭირდება.
+	New narration	დიქტორის ახალი ტექსტი
+	Next Mode	შემდეგი რეჟიმი
+	Next match	შემდეგი დამთხვევა
+	Next match (Enter)	შემდეგი დამთხვევა (Enter)
+	No audio output device found: playing without sound (check Settings > Audio Hardware)	აუდიოს გამოტანის მოწყობილობა ვერ მოიძებნა: დაკვრა ხმის გარეშე (შეამოწმეთ პარამეტრები > აუდიოაპარატურა)
+	No file dialog is available here; type the path instead.	ფაილის დიალოგი აქ მიუწვდომელია; ამის ნაცვლად აკრიფეთ ფაილის მისამართი.
+	No file service is available	ფაილების სერვისი მიუწვდომელია
+	No matches	დამთხვევა არ არის
+	Normalize Mix Track to	მიქსის ტრეკის ნორმალიზება დონემდე
+	Number of Channels	არხების რაოდენობა
+	Off Screen	ეკრანის მიღმა
+	Offset Audio by	აუდიოს წანაცვლება
+	Only you can change AI Integrations: control input can't set its values.	AI ინტეგრაციების შეცვლა მხოლოდ თქვენ შეგიძლიათ: მართვის არხიდან მათი მნიშვნელობები არ იცვლება.
+	Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.	AI ინტეგრაციების შეცვლა მხოლოდ თქვენ შეგიძლიათ: ეს მნიშვნელობები აგენტმა ან სკრიპტმა შეცვალა, ამიტომ წინანდელი დაბრუნდა. დააყენეთ ისინი თავად და დაწკაპეთ „OK“.
+	Open Help first	ჯერ გახსენით დახმარება
+	Open a project clip in Source to insert or overwrite.	ჩასასმელად ან გადასაწერად გახსენით პროექტის კლიპი წყაროში.
+	Open in Lined Script	ხაზებიან სცენარში გახსნა
+	Open scripts	ღია სცენარები
+	Operator	შედარების პირობა
+	Ordering	დალაგება
+	Outline	კონტური
+	Outline Color	კონტურის ფერი
+	Outline Width	კონტურის სისქე
+	Output color space: scene-linear Rec. 709	გამოტანის ფერთა სივრცე: სცენის წრფივი Rec. 709
+	Pace	ტემპი
+	Passed	შემოწმება გავლილია
+	Paste Caption Track Style	სუბტიტრების ტრეკის სტილის ჩასმა
+	Paste Track Style	ტრეკის სტილის ჩასმა
+	Pasted text exceeds the 4 MiB limit.	ჩასმული ტექსტი 4 MiB-ის ზღვარს აჭარბებს.
+	Peak Amplitude:	პიკური ამპლიტუდა:
+	Picture	გამოსახულება
+	Pixel Aspect Ratio	პიქსელის გვერდების თანაფარდობა
+	Plain text .txt supported.	მხარდაჭერილია უბრალო ტექსტი (.txt).
+	Plain-text script	უბრალო ტექსტის სცენარი
+	Play Lined Script Take	ხაზებიანი სცენარის დუბლის დაკვრა
+	Play take	დუბლის დაკვრა
+	Play the selected take in Source.	მონიშნული დუბლის დაკვრა წყაროში.
+	Play the take and click candle rows to time script marks.	დაუკარით დუბლი და სცენარის ნიშნების დროის დასაყენებლად დაწკაპეთ დუბლის ხაზის სტრიქონებზე.
+	Playing in time	დაკვრა ჩამორჩენის გარეშე
+	Pre-roll	ჩაწერამდე
+	Presets can't be renamed here.	პრესეტების სახელის შეცვლა აქ შეუძლებელია.
+	Preview File Format	გადახედვის ფაილის ფორმატი
+	Previous match	წინა დამთხვევა
+	Previous match (Shift+Enter)	წინა დამთხვევა (Shift+Enter)
+	Project Auto Save	პროექტის ავტოშენახვა
+	Projection	პროექცია
+	Property	თვისება
+	Property name	თვისების სახელი
+	Quantizer	კვანტიზატორი
+	Quantizer (QP)	კვანტიზატორი (QP)
+	R	R
+	Read the Lined Script guide	ხაზებიანი სცენარის სახელმძღვანელოს წაკითხვა
+	Reattach this candle's source first.	ჯერ ხელახლა დააკავშირეთ ამ დუბლის ხაზის წყარო.
+	Rebind to Selected Project Clip	პროექტში მონიშნულ კლიპთან ხელახლა დაკავშირება
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	ყველა სცენარში ყველა შესაბამისი დუბლის ხაზის ხელახლა დაკავშირება. თუ ვიდეომასალა ემთხვევა, ნიშნები შენარჩუნდება; სხვა ჩანაცვლებებს გადამოწმება სჭირდება.
+	Reconnect matching candles	შესაბამისი დუბლის ხაზების ხელახლა დაკავშირება
+	Reconnect matching practice candles. Changes reset when you leave Help.	შესაბამისი სავარჯიშო დუბლის ხაზების ხელახლა დაკავშირება. დახმარებიდან გასვლისას ცვლილებები გაუქმდება.
+	Reconnect the candle’s source first.	ჯერ ხელახლა დააკავშირეთ დუბლის ხაზის წყარო.
+	Reconnected {count} Script candle(s)	ხელახლა დაკავშირებულია სცენარის დუბლის ხაზი: {count}
+	Record Lined Script Marks	ხაზებიანი სცენარის ნიშნების ჩაწერა
+	Record script marks	სცენარის ნიშნების ჩაწერა
+	Reference track	საყრდენი ტრეკი
+	Relative to the project first	ჯერ პროექტის მდებარეობის მიმართ
+	Relink canceled; Script marks were preserved.	ხელახლა დაკავშირება გაუქმდა; სცენარის ნიშნები შენარჩუნებულია.
+	Remove from Recent Files	ბოლოს გახსნილი ფაილებიდან ამოშლა
+	Renderer	რენდერერი
+	Replace and Clear Marks	ჩანაცვლება და ნიშნების წაშლა
+	Replace matching candles and clear their marks?	ჩანაცვლდეს შესაბამისი დუბლის ხაზები და წაიშალოს მათი ნიშნები?
+	Replace take?	ჩანაცვლდეს დუბლი?
+	Reset to As Shot	გადაღებისას არსებულ მნიშვნელობებზე დაბრუნება
+	Resize folders	საქაღალდეების არის ზომის შეცვლა
+	Response	სიხშირული მახასიათებელი
+	Review Script marks	სცენარის ნიშნების გადამოწმება
+	Rulers	სახაზავები
+	Run on Items	ელემენტებზე შესრულება
+	Save Caption Style Preset	სუბტიტრის სტილის პრესეტის შენახვა
+	Save Current Style as Preset…	მიმდინარე სტილის პრესეტად შენახვა…
+	Save changes to “{name}” before closing?	შევინახო ცვლილებები „{name}“-ში დახურვამდე?
+	Scope	მოქმედების არე
+	Scope settings	სკოპების პარამეტრები
+	Script	სცენარი
+	Script help	სცენარის დახმარება
+	Script line	სცენარის სტრიქონი
+	Script mark	სცენარის ნიშანი
+	Script section copied	სცენარის მონაკვეთი დაკოპირდა
+	Script settings	სცენარის პარამეტრები
+	Script text exceeds the 4 MiB import limit	სცენარის ტექსტი იმპორტის 4 MiB ზღვარს აჭარბებს
+	Script text needs room for five leading setup lines	სცენარის ტექსტში ადგილი უნდა დარჩეს კამერის პოზიციების ხუთი საწყისი სტრიქონისთვის
+	Script toolbar	სცენარის ხელსაწყოთა ზოლი
+	Search captions	სუბტიტრების ძიება
+	Search graphics text	გრაფიკის ტექსტის ძიება
+	Search text	ტექსტის ძიება
+	Search transcript	ტრანსკრიპტში ძიება
+	Select Playback Resolution	აირჩიეთ დაკვრის გარჩევადობა
+	Select Zoom Level	აირჩიეთ მასშტაბის დონე
+	Select a candle first.	ჯერ მონიშნეთ დუბლის ხაზი.
+	Select one available media clip, subclip, or multicamera source in Project first.	ჯერ პროექტში მონიშნეთ ერთი ხელმისაწვდომი მედიაკლიპი, ქვეკლიპი ან მრავალკამერიანი წყარო.
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	მონიშნეთ დუბლის ხაზის სტრიქონი, იპოვეთ კადრი წყაროში და დაწკაპეთ „სცენარის ნიშნის დამატება“. ნიშანზე დაწკაპუნებისას წყარო, ნაგულისხმევად, ნახევარი წამით ადრე დადგება.
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	მონიშნეთ სტრიქონები, რომლებსაც დუბლი ფარავს. პროექტის პანელიდან ამ მონიშვნაზე გადაათრიეთ კლიპი ან ჯგუფი.
+	Send level	გაგზავნის დონე
+	Send slot	გაგზავნის სლოტი
+	Set Playhead	დაკვრის კურსორის დაყენება
+	Set selected candle rows to the current color; right-click for palette	დუბლის ხაზის მონიშნული სტრიქონებისთვის მიმდინარე ფერის მინიჭება; პალიტრა — მარჯვენა დაწკაპუნებით
+	Setup	კამერის პოზიცია
+	Shot/Take	კადრი/დუბლი
+	Show Audio Waveforms	აუდიოს ტალღის ფორმების ჩვენება
+	Show Help script	დახმარების სცენარის ჩვენება
+	Show line numbers	სტრიქონების ნომრების ჩვენება
+	Show row colors	სტრიქონების ფერების ჩვენება
+	Show: Search fields	ჩვენება: ველების ძიება
+	Signal scale	სიგნალის შკალა
+	Slip Monitor	ცურვის მონიტორი
+	Source and sequence	წყარო და სეკვენცია
+	Spatial AQ	სივრცითი AQ
+	Start	დასაწყისი
+	Step #1: Import a script	ნაბიჯი #1: შემოიტანეთ სცენარი
+	Step #2: Add clips	ნაბიჯი #2: დაამატეთ კლიპები
+	Step #3: Follow candles	ნაბიჯი #3: მიჰყევით დუბლის ხაზებს
+	Step #4: Add marks	ნაბიჯი #4: დასვით ნიშნები
+	Step #{number}: {answer}	ნაბიჯი #{number}: {answer}
+	Stop take playback	დუბლის დაკვრის შეწყვეტა
+	Stop the running take before marking another candle.	სხვა დუბლის ხაზზე ნიშნის დასმამდე შეწყვიტეთ მიმდინარე დუბლის დაკვრა.
+	Subclip:	ქვეკლიპი:
+	Sync with System	სისტემასთან სინქრონიზაცია
+	Synthesizing speech	მეტყველების სინთეზი
+	Synthesizing…	მიმდინარეობს სინთეზი…
+	T	T
+	Take	დუბლი
+	Target	სამიზნე
+	Target Duration	სამიზნე ხანგრძლივობა
+	Temperature (K)	ტემპერატურა (K)
+	Template Name	შაბლონის სახელი
+	Template: {name}	შაბლონი: {name}
+	Templates	შაბლონები
+	Text colour	ტექსტის ფერი
+	Text layer	ტექსტური შრე
+	Text size	ტექსტის ზომა
+	That session was already recovered or discarded.	ეს სესია უკვე აღდგენილი ან უარყოფილია.
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	ეს დუბლის ხაზია. ის აჩვენებს, რომელ სტრიქონებს ფარავს დუბლი. დუბლის წყაროში გასახსნელად ორჯერ დაწკაპეთ ხაზზე ან მის ესკიზზე. დასაკრავად დააჭირეთ Space-ს.
+	The clip or the sequence changed while the Clip Mismatch question was open; the edit was not made.	სანამ კლიპის შეუსაბამობის შეკითხვა ღია იყო, კლიპი ან სეკვენცია შეიცვალა; მონტაჟი არ შესრულდა.
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	LUT-ის არჩევისას კლიპის ეფექტები შეიცვალა; LUT არ დაყენებულა.
+	The control server can't listen on 127.0.0.1:{port}: {error}	მართვის სერვერი 127.0.0.1:{port} მისამართზე კავშირებს ვერ იღებს: {error}
+	The frame rate changed. Reopen the marker to continue.	კადრების სიხშირე შეიცვალა. გასაგრძელებლად მარკერი ხელახლა გახსენით.
+	The mask could not be placed on the clip	ნიღაბი კლიპზე ვერ განთავსდა
+	These are the settings of “{name}”, which is no longer the active sequence. Cancel and open Sequence Settings again.	ეს „{name}“ სეკვენციის პარამეტრებია, რომელიც აქტიური აღარ არის. გააუქმეთ და სეკვენციის პარამეტრები ხელახლა გახსენით.
+	These tracks belong to a sequence that is no longer active. Make it active again, or cancel.	ეს ტრეკები ეკუთვნის სეკვენციას, რომელიც აქტიური აღარ არის. ხელახლა გაააქტიურეთ ის ან გააუქმეთ.
+	This format does not support 16 bit	ამ ფორმატს 16 ბიტის მხარდაჭერა არ აქვს
+	This replacement could be different footage. Old script marks would point to the wrong frames.	ეს ჩანაცვლება შეიძლება სხვა ვიდეომასალა იყოს. სცენარის ძველი ნიშნები არასწორ კადრებზე მიუთითებს.
+	This updates every matching candle in all scripts.	განახლდება ყველა შესაბამისი დუბლის ხაზი ყველა სცენარში.
+	This updates matching candles in Help.	განახლდება შესაბამისი დუბლის ხაზები დახმარებაში.
+	Thumbnail size	ესკიზის ზომა
+	Thumbnail width; picture keeps a 16:9 aspect ratio	ესკიზის სიგანე; გამოსახულება ინარჩუნებს 16:9 თანაფარდობას
+	Time ruler	დროის სახაზავი
+	Timebase	დროის ბაზა
+	Times	დროები
+	Title – Basic	ტიტრი – საბაზო
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	დაკვრისას ნიშნების დასასმელად მონიშნეთ დუბლის ხაზი და აირჩიეთ „ჩაწერა“. ყოველი რეპლიკის გაგონებისას დაწკაპეთ ხაზის შესაბამის სტრიქონზე. შესაწყვეტად კვლავ დაწკაპეთ „ჩაწერა“.
+	Toggle Lined Script Offscreen	ხაზებიანი სცენარის „კადრს მიღმა“ ნიშნის გადართვა
+	Toggle off-screen passage	„კადრს მიღმა“ მონაკვეთის გადართვა
+	Total Duration: {value}	საერთო ხანგრძლივობა: {value}
+	Tracking method	ტრეკინგის მეთოდი
+	Transcript words	ტრანსკრიპტის სიტყვები
+	Transfer curve	გადაცემის მრუდი
+	Transition	გადასვლა
+	Transition controls	გადასვლის მართვა
+	Transition settings	გადასვლის პარამეტრები
+	Transition timeline	გადასვლის ტაიმლაინი
+	Transport	დაკვრის მართვა
+	Trim Monitor	მოკვეთის მონიტორი
+	True Peak	ჭეშმარიტი პიკი
+	Type what you want the voice to say	აკრიფეთ, რა უნდა თქვას ხმამ
+	Type: {value}	ტიპი: {value}
+	UI	ინტერფეისი
+	USER	მომხმარებელი
+	Untitled Script	უსახელო სცენარი
+	Update check is not supported in the web browser.	ბრაუზერში განახლებების შემოწმება არ არის მხარდაჭერილი.
+	Uses	გამოყენება
+	Variations	ვარიაციები
+	Vertical text cannot wrap in a box	ვერტიკალური ტექსტი ჩარჩოში ახალ სტრიქონზე ვერ გადავა
+	Video {n}	ვიდეო {n}
+	Video: {value}	ვიდეო: {value}
+	Vocal pitch	ხმის სიმაღლე
+	Wait for playback frames	დაკვრის კადრების ლოდინი
+	What’s a lined script for?	რისთვისაა ხაზებიანი სცენარი?
+	What’s the vertical line?	რა არის ეს ვერტიკალური ხაზი?
+	White Balance	თეთრის ბალანსი
+	White balance	თეთრის ბალანსი
+	With	ამით
+	Wrap margin	გადატანის ველი
+	X	X
+	Y	Y
+	Yl	Yl
+	audio	აუდიო
+	fr	კადრი
+	no clip	კლიპი არ არის
+	no sequence	სეკვენცია არ არის
+	the installed fonts cannot draw this language; the interface stays in English	დაყენებული შრიფტებით ამ ენის გამოსახვა შეუძლებელია; ინტერფეისი ინგლისურად დარჩება
+	the presets folder is not available in this session	პრესეტების საქაღალდე ამ სესიაში მიუწვდომელია
+	video	ვიდეო
+	video + audio	ვიდეო + აუდიო
+	{current} of {count}	{current} / {count}
+	{db} dB	{db} dB
+	{field} (metadata)	{field} (მეტამონაცემები)
+	{label}:	{label}:
+	{name} on/off	{name}: ჩართვა/გამორთვა
+	{name} · {mode} · {secs} s	{name} · {mode} · {secs} წმ
+	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	სცენართან დაკავშირებული გადასამოწმებელი კლიპი: {n}. ხელახლა დასაკავშირებლად მონიშნეთ თითოეული დარჩენილი წყარო.
+	{n} bins	ბინი: {n}
+	{voice} (download)	{voice} (ჩამოსატვირთი)
+	{v}/s	{v}/წმ
+	{width} px	{width} px
 	About FilmCraft	FilmCraft-ის შესახებ
 	Add Audio Submix Track	აუდიოს ქვემიქსის ტრეკის დამატება
 	Add Caption at Playhead	სუბტიტრის დამატება დაკვრის კურსორთან
