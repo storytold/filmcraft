@@ -31,11 +31,13 @@ pub(super) struct Row {
     pub(super) accent: bool,
     transition: bool,
     badges: Vec<(&'static str, &'static str)>,
+    /// The effect runs on the GPU: a gauge icon at the row's end, after the text badges.
+    accelerated: bool,
     texture: Option<egui::TextureId>,
 }
 impl Row {
     pub(super) fn leaf(kind: RowKind, label: String, depth: usize) -> Self {
-        Self { kind, label, depth, open: None, tip: None, accent: false, transition: false, badges: Vec::new(), texture: None }
+        Self { kind, label, depth, open: None, tip: None, accent: false, transition: false, badges: Vec::new(), accelerated: false, texture: None }
     }
     pub(super) fn folder(key: String, label: String, depth: usize, open: bool, preset: bool) -> Self {
         let mut row = Self::leaf(RowKind::Folder(key, preset), label, depth);
@@ -160,11 +162,12 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
             for d in items.iter().filter(|d| d.category.get(1).copied().unwrap_or("") == sub) {
                 let mut row = Row::leaf(RowKind::Effect(d.id.into()), d.name.into(), if sub.is_empty() { 1 } else { 2 });
                 row.transition = matches!(d.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition);
-                for (on, text, name) in [(d.yuv, "YUV", "YUV"), (d.float32, "32", "32-bit"), (d.accelerated, "⚡", "Accelerated")] {
+                for (on, text, name) in [(d.yuv, "YUV", "YUV"), (d.float32, "32", "32-bit")] {
                     if on {
                         row.badges.push((text, name));
                     }
                 }
+                row.accelerated = d.accelerated;
                 rows.push(row);
             }
         }
@@ -341,8 +344,8 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
             if matches!(row.kind, RowKind::Effect(_)) {
                 item = item.icon(if row.transition { IconSpec::initial("/") } else { IconSpec::svg(IconId::new("fx_boxed")) });
             }
-            // Each capability is a small filled tag in the muted ink: `32` for 32-bit colour, the bolt for GPU
-            // acceleration.
+            // Each capability is a small filled tag in the muted ink: `32` for 32-bit colour; GPU acceleration is an
+            // icon, as no bundled font draws a bolt glyph.
             for (badge, name) in &row.badges {
                 let name = crate::i18n::t(name).to_string();
                 let tag = craft::ui::display::Badge::new(*badge)
@@ -352,6 +355,9 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                     .tooltip(name.clone())
                     .description(name);
                 item = item.trailing_field(tag, |_| {});
+            }
+            if row.accelerated {
+                item = item.trailing_icon(IconSpec::svg(IconId::new("gauge")), crate::i18n::t("Accelerated").to_string());
             }
             if let Some(tip) = &row.tip {
                 item = item.tooltip(crate::i18n::t(tip).to_string());
