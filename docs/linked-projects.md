@@ -7,7 +7,7 @@ adapters, not supported formats in this PR. No new EffectCraft dependency is lin
 ## Try it
 
 1. Install EffectCraft with `effectcraft-cli` (tested against 0.16.0).
-2. Choose **File > Dynamic Link > Import EffectCraft Composition**. Enter the absolute path to the installed CLI
+2. Choose **File > Import EffectCraft Composition**. Enter the absolute path to the installed CLI
    executable and enable it. This is session-only: a project file cannot select an executable.
 3. Browse folders in the centered Import modal, select an `.ecproj`, choose a composition and click Import. A project path can also be entered directly. Drag the new item onto
    the timeline like ordinary media. The initial placeholder is transparent; the dialog reports
@@ -72,6 +72,11 @@ One worker per session checks/renders links serially. Work is panic-guarded. The
 window, stdin or shell; arguments are passed separately. Cancel kills and reaps the active child;
 there is a ten-minute subprocess timeout. Status exposes the current object/phase, not a fabricated
 frame percentage. Results from a removed/undone/relinked descriptor are discarded.
+
+Each automatic scan inspects at most 128 descriptors, rotating by item ID and advancing past
+baked/offline entries as well. This keeps each scan bounded without starving later links when
+native project imports assemble more than the direct-import limit of 128 links. Removing earlier
+items does not strand the cursor. Export preflight still checks every reachable, unbaked link.
 
 Cache retention remains a prototype limitation: distinct revisions and interrupted-render files
 can accumulate in the per-user cache folder described below. A quota/cleanup policy still needs

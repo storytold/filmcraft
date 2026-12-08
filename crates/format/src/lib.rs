@@ -46,7 +46,9 @@
 //!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
 //! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
 //!   (#2726), defined in storytold/craft-libs.
-//! - **v20**: linked-project descriptors; older readers must refuse files to avoid dropping links.
+//! - **v20**: mask colour ranges, defined in storytold/craft-libs. This build keeps a mask's range as read
+//!   (`Mask::color`) and writes it back unchanged; it does not apply it yet.
+//! - **v23**: linked-project descriptors; older readers refuse files to avoid dropping links.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
@@ -62,7 +64,7 @@ pub use craft_fcproj_format::{FORMAT_ID, FormatError, Migration, OLDEST_SCHEMA, 
 
 // Keep all shipped migrations in the shared crate; only the linked-project no-op belongs here.
 const fn linked_migrations() -> [Migration; craft_fcproj_format::MIGRATIONS.len() + 1] {
-    let mut table = [v19_to_v20 as Migration; craft_fcproj_format::MIGRATIONS.len() + 1];
+    let mut table = [linked_project_step as Migration; craft_fcproj_format::MIGRATIONS.len() + 1];
     let mut i = 0;
     while i < craft_fcproj_format::MIGRATIONS.len() {
         table[i] = craft_fcproj_format::MIGRATIONS[i];
@@ -76,7 +78,7 @@ pub const MIGRATIONS: &[Migration] = &linked_migrations();
 /// Linked projects must not be silently discarded by readers of the preceding schema.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32 + 1;
 
-fn v19_to_v20(doc: Value) -> Result<Value, String> {
+fn linked_project_step(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
@@ -137,7 +139,7 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     }
     let (env, found) = match craft_fcproj_format::decode::<Project>(bytes) {
         Ok(file) => file,
-        // Schema 20 adds a defaulted map and needs no JSON transformation. Reuse the shared
+        // The linked schema adds a defaulted map and needs no JSON transformation. Reuse the shared
         // decoder for all earlier shapes, and its typed envelope for current linked files.
         Err(FormatError::TooNew { found, .. }) if found == SCHEMA_VERSION => {
             let env = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
@@ -251,9 +253,33 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
 mod tests {
     use super::*;
 
+    /// The schema this build writes is the last row of the schema history in docs/project-files.md, whose rows run
+    /// 1, 2, … without a gap: a schema bump (here or in craft-fcproj-format) fails until the table records it, with
+    /// one migration step for each row after the first. The format example shows the same version.
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 20);
+        let doc = include_str!("../../../docs/project-files.md");
+        let history = doc.split("### Schema history").nth(1).expect("the schema history section");
+        let table = history.split("\n### ").next().unwrap_or(history);
+        let versions: Vec<u32> = table.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next()?.trim().parse().ok()).collect();
+        let expected: Vec<u32> = (1..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected, "the schema history lists every version up to the one this build writes");
+        assert_eq!(MIGRATIONS.len() + 1, versions.len(), "one migration step per row after the first");
+        assert!(doc.contains(&format!("\"schema_version\": {SCHEMA_VERSION},")), "the format example shows the written schema");
+    }
+
+    /// Schema 22 allows a discrete 7.1 master, which this build cannot hold yet: such a file is refused, not opened
+    /// with the layout dropped (a save would then lose it).
+    #[test]
+    fn a_7_1_audio_master_is_refused_rather_than_dropped() {
+        let mut p = Project::new("Surround");
+        let id = p.new_sequence("Mix", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let mut file: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_ok());
+        let settings = &mut file["project"]["items"][id.0.to_string()]["kind"]["Sequence"]["settings"];
+        assert!(settings.get("audio_master").is_some(), "the master layout is in the sequence settings: {settings}");
+        settings["audio_master"] = Value::from("Surround71");
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
     }
 
     #[test]
@@ -275,31 +301,33 @@ mod tests {
         );
         for pretty in [false, true] {
             let bytes = encode(&project, pretty);
-            assert!(matches!(craft_fcproj_format::decode::<Value>(&bytes), Err(FormatError::TooNew { found: 20, supported: 19 })));
+            assert!(matches!(craft_fcproj_format::decode::<Value>(&bytes), Err(FormatError::TooNew { found: 23, supported: 22 })));
             let loaded = decode(&bytes).unwrap();
-            assert_eq!(loaded.schema_version, 20);
+            assert_eq!(loaded.schema_version, 23);
             assert!(!loaded.migrated());
             assert_eq!(loaded.project.project_links, project.project_links);
-            // Earlier versions of this contribution wrote links as v18. Preserve
-            // those links while running the shared migrations through Script v19.
-            let mut old: Value = serde_json::from_slice(&bytes).unwrap();
-            old["schema_version"] = Value::from(18);
-            let upgraded = decode(&serde_json::to_vec(&old).unwrap()).unwrap();
-            assert!(upgraded.migrated());
-            assert_eq!(upgraded.project.project_links, project.project_links);
+            // Earlier versions of this unmerged contribution wrote links as v18 or v20.
+            // Preserve those descriptors while applying the shared historical migrations.
+            for version in [18, 20] {
+                let mut old: Value = serde_json::from_slice(&bytes).unwrap();
+                old["schema_version"] = Value::from(version);
+                let upgraded = decode(&serde_json::to_vec(&old).unwrap()).unwrap();
+                assert!(upgraded.migrated());
+                assert_eq!(upgraded.project.project_links, project.project_links);
+            }
         }
     }
 
     #[test]
-    fn shared_schema_nineteen_loads_and_is_saved_as_link_capable() {
+    fn shared_schema_twenty_two_loads_and_is_saved_as_link_capable() {
         let project = Project::new("Before links");
         let bytes = craft_fcproj_format::encode(&project, None::<&ProjectView>, "FilmCraft before links".into(), false);
         let loaded = decode(&bytes).unwrap();
-        assert_eq!(loaded.schema_version, 19);
+        assert_eq!(loaded.schema_version, 22);
         assert!(loaded.migrated());
         assert!(loaded.project.project_links.is_empty());
         let saved: Value = serde_json::from_slice(&encode(&loaded.project, false)).unwrap();
-        assert_eq!(saved["schema_version"], 20);
+        assert_eq!(saved["schema_version"], 23);
     }
 
     #[test]

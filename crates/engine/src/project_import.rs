@@ -17,7 +17,7 @@ pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_form
 
 pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<Value> {
     let mut source = read(&*s.services, path)?.project;
-    crate::doc_path::absolutize(&mut source, Some(path));
+    crate::doc_path::absolutize(&mut source, Some(path), crate::doc_path::FindMedia::of(s));
     // Linked compositions belong to the source document too. Keep their source identity when
     // the copied media receives a new id, and do not resolve relative links beside the destination.
     if !cfg!(target_arch = "wasm32") {

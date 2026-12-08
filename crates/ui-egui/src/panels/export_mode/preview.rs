@@ -1,8 +1,5 @@
-use super::settings::{DragOptions, combo, drag};
-use super::{
-    Align2, CUSTOM, Color32, ExportUi, FilmcraftApp, FrameKey, Rect, Reg, Scaling, Sense, Target, Tick, Tokens, Value, active_export_job, export_params,
-    format_bytes, is_export_busy, json, output_path, pos2, vec2,
-};
+use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json, output_path};
+use egui::{Rect, vec2};
 
 // ---------------------------------------------------------------------------------------------
 // right: preview, range, summary, buttons
@@ -56,63 +53,65 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
     app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())
 }
 
-/// Render the export transport and bounded scrubber with stable automation IDs.
-fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+/// The export transport: the timecode, the scrubber over the export range and the transport buttons. Each runs an
+/// `export.preview.*` command, so automation does what the controls do.
+fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    use craft::timeline::ui::{TransportBar, TransportButton};
+    use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
+    use craft::ui::display::Text;
+    use craft::ui::style::TypeRole;
+    use craft::ui::value_drag::Slider;
+
     let Some((first, last)) = preview_bounds(app) else { return };
     let rate = app.session.sequence_rate();
     let frame = rate.frame_at(app.session.playhead());
     let drop = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let tc = |f| filmcraft_time::format_timecode_frames(f, rate, drop);
-    let response = ui.label(egui::RichText::new(format!("{} / {}", tc(frame), tc(last))).monospace());
-    app.auto.add_response("export.preview.timecode", &response, &format!("{} / {}", tc(frame), tc(last)));
-    let mut at = frame.clamp(first, last);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().slider_width = ui.available_width().max(40.0);
-            ui.add(egui::Slider::new(&mut at, first..=last).show_value(false))
-        })
-        .inner;
-    app.auto.add_response("export.preview.scrub", &response, "Preview");
-    if response.changed()
-        && let Err(e) = crate::menus::invoke(app, ui.ctx(), "export.preview.seek", json!({"frame": at}))
+    Text::new(format!("{} / {}", tc(frame), tc(last))).role(TypeRole::Mono).automation_key("export.preview.timecode").show(ui);
+    let scrub = Slider::new(Bind::given(frame.clamp(first, last) as f64), first as f64..=last as f64)
+        .step(1.0)
+        .label(tl!("Preview"))
+        .sizing(Sizing::FillWidth)
+        .automation_key("export.preview.scrub")
+        .show(ui);
+    if let Some(at) = scrub.value().copied()
+        && let Err(e) = crate::menus::invoke(app, ui.ctx(), "export.preview.seek", json!({"frame": at.round() as i64}))
     {
         app.ui.status = e;
     }
-    ui.horizontal(|ui| {
-        use crate::icons::{self, Icon};
-        for (id, icon, label) in [
-            ("export.preview.first", Icon::GoToIn, tl!("Go to In (Shift+I)")),
-            ("export.preview.stepBack", Icon::StepBack, tl!("Step Back 1 Frame (Left)")),
-            ("export.preview.toggle", if app.playback.playing { Icon::Pause } else { Icon::Play }, tl!("Play-Stop Toggle (Space)")),
-            ("export.preview.stepForward", Icon::StepFwd, tl!("Step Forward 1 Frame (Right)")),
-            ("export.preview.last", Icon::GoToOut, tl!("Go to Out (Shift+O)")),
-        ] {
-            let response = icons::button(ui, icon, 28.0, false, &app.tokens, label);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label));
-            if response.has_focus() {
-                ui.painter().rect_stroke(response.rect, 4.0, egui::Stroke::new(1.0, app.tokens.accent), egui::StrokeKind::Inside);
-            }
-            app.auto.add_response(id, &response, label);
-            if response.clicked()
-                && let Err(e) = crate::menus::invoke(app, ui.ctx(), id, json!({}))
-            {
-                app.ui.status = e;
-            }
-        }
-    });
-    ui.add_space(4.0);
+    // Production's ids, so the buttons keep `export.preview.first|stepBack|toggle|stepForward|last`.
+    let ids = [
+        (TransportButton::GoToIn, "first"),
+        (TransportButton::StepBack, "stepBack"),
+        (TransportButton::PlayStop, "toggle"),
+        (TransportButton::StepForward, "stepForward"),
+        (TransportButton::GoToOut, "last"),
+    ];
+    let buttons = ids.clone().map(|(button, _)| button);
+    let pressed =
+        TransportBar::new(tl!("Preview"), &buttons).editable(false).playing(app.playback.playing).button_keys("export.preview").ids(&ids).show(ui).pressed;
+    if let Some(id) = pressed.and_then(|pressed| ids.iter().find(|(button, _)| *button == pressed).map(|(_, id)| *id))
+        && let Err(e) = crate::menus::invoke(app, ui.ctx(), &format!("export.preview.{id}"), json!({}))
+    {
+        app.ui.status = e;
+    }
 }
-pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, seq_id: filmcraft_engine::project::ItemId) {
-    let t = app.tokens;
-    let mut reg = Reg::default();
+
+/// The picture's backdrop and the letterbox around the frame: video black, the same in every theme, as a monitor's.
+const VIDEO_BLACK: egui::Color32 = egui::Color32::BLACK;
+/// Video has square corners.
+const SQUARE: f32 = 0.0;
+
+pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: filmcraft_engine::project::ItemId) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{LeastWidth, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+    use craft::ui::layout_components::{Row, Stack};
+    use craft::ui::style::Variant;
+
     let Some(q) = app.session.active_sequence().cloned() else { return };
     let rate = q.settings.frame_rate;
-    // preview (aspect of the output frame)
-    let r = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, q.settings.sample_rate);
-    let pv_area = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(rect.width() - 28.0, (rect.height() * 0.42).max(160.0)));
-    let pic = crate::panels::monitor::fit(pv_area, r.width as f32, r.height as f32);
-    ui.painter().rect_filled(pic, 0.0, Color32::BLACK);
-    if app.ui.export.settings.has_video() {
+    let video = app.ui.export.settings.has_video();
+    let texture = if video {
         let frame = rate.frame_at(app.session.playhead());
         let key = FrameKey { target: Target::Sequence(seq_id), frame, size: 500, revision: app.session.revision, draft: false };
         let project = app.session.project.clone();
@@ -125,210 +124,92 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             app.frames.request(key, rate.tick_of(frame), 0.5, &project, 0);
         }
         let asked = crate::panels::monitor::asked_before(app, "export-preview", key, app.playback.playing);
-        // Keep one texture, but never show a previous sequence while its replacement renders.
-        let name = "export-preview";
-        if app.texture_key(name).is_some_and(|old| old.target != key.target) {
-            app.textures.remove(name);
+        if app.texture_key("export-preview").is_some_and(|old| old.target != key.target) {
+            app.textures.remove("export-preview");
         }
-        let (mut texture, mut shown) = crate::panels::monitor::cpu_texture(app, ui.ctx(), name, key, &asked, None, crate::state::DisplayMode::Composite);
-        // The shared monitor may fall back to an older cached frame. Playing or requesting
-        // a frame within the range must not show an out-of-range stand-in. Preserve the
-        // existing ability to inspect an explicitly positioned frame while paused.
+        let (mut texture, mut shown) =
+            crate::panels::monitor::cpu_texture(app, ui.ctx(), "export-preview", key, &asked, None, crate::state::DisplayMode::Composite);
         if shown.is_some_and(|old| {
             preview_bounds(app)
                 .is_some_and(|(first, last)| (app.playback.playing || (first..=last).contains(&key.frame)) && !(first..=last).contains(&old.frame))
         }) {
-            app.textures.remove(name);
+            app.textures.remove("export-preview");
             texture = None;
             shown = None;
         }
         if shown != Some(key) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
-        if let Some(tex) = texture {
-            let inner = match app.ui.export.settings.scaling {
-                Scaling::StretchToFill => pic,
-                Scaling::ScaleToFit => crate::panels::monitor::fit(pic, q.settings.width as f32, q.settings.height as f32),
-                Scaling::ScaleToFill => {
-                    let s = (pic.width() / q.settings.width as f32).max(pic.height() / q.settings.height as f32);
-                    Rect::from_center_size(pic.center(), vec2(q.settings.width as f32 * s, q.settings.height as f32 * s))
-                }
-            };
-            ui.painter().with_clip_rect(pic).image(tex, inner, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
+        texture
     } else {
         app.playback.preroll_ready = true;
-        ui.painter().text(pic.center(), Align2::CENTER_CENTER, tl!("Audio only"), Tokens::ui(13.0), t.text_dim);
-    }
-    reg.add("export.preview", pic, "Preview");
-    let busy = is_export_busy(app);
-    let active_job = active_export_job(app);
-    let queue_active = app.session.export_queue.is_active();
-    // range + scaling
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, pv_area.max.y + 8.0), pos2(rect.max.x - 14.0, rect.max.y - 50.0)))
-            .id_salt("export-right"),
-    );
-    egui::ScrollArea::vertical().id_salt("export-preview-details").show(&mut child, |child| {
-        preview_controls(app, child);
-        let ex = &mut app.ui.export;
-        let has_work_area = q.work_area.is_some();
-        child.add_enabled_ui(!busy, |child| {
-            child.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(tl!("Range")).color(t.text_dim));
-                let cur = RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("Entire Source");
-                let labels: Vec<(String, bool)> = RANGES.iter().map(|(k, l)| (l.to_string(), *k != "workArea" || has_work_area)).collect();
-                if let Some(i) = combo(ui, &mut reg, "export.range", cur, &labels, 140.0) {
-                    ex.range = RANGES[i].0.into();
-                }
-                if ex.range == "custom" {
-                    drag(
-                        ui,
-                        &mut reg,
-                        "export.range.start",
-                        &mut ex.custom_start,
-                        DragOptions { range: 0.0..=86_400.0, speed: 0.04, suffix: " s", decimals: 2 },
-                    );
-                    drag(ui, &mut reg, "export.range.end", &mut ex.custom_end, DragOptions { range: 0.0..=86_400.0, speed: 0.04, suffix: " s", decimals: 2 });
-                }
-                let (start, end) = range_ticks(ex, &q);
-                let span = filmcraft_time::TimeRange::from_bounds(start, end);
-                let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
-                let seconds = format!("{:.3}", span.duration.seconds());
-                let label = if frames == 1 {
-                    tlf!("1 frame ({seconds} s)", seconds = seconds)
-                } else {
-                    tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds)
-                };
-                let resp = ui.label(egui::RichText::new(&label).color(t.text_dim));
-                reg.add("export.range.duration", resp.rect, label);
-            });
-            let (start, end) = range_ticks(ex, &q);
-            if ex.range == "inOut" && filmcraft_engine::export_tools::single_frame_in_out(&q, filmcraft_time::TimeRange::from_bounds(start, end)) {
-                let warning = tl!("Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence.");
-                let resp = child.add(egui::Label::new(egui::RichText::new(warning).color(t.danger)).wrap());
-                reg.add("export.range.warning", resp.rect, warning);
-            }
-            if ex.settings.has_video() {
-                child.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tl!("Scaling")).color(t.text_dim));
-                    let o = [
-                        (Scaling::ScaleToFit, tl!("Scale To Fit")),
-                        (Scaling::ScaleToFill, tl!("Scale To Fill")),
-                        (Scaling::StretchToFill, tl!("Stretch To Fill")),
-                    ];
-                    let cur = o.iter().find(|(x, _)| *x == ex.settings.scaling).map_or(o[0].1, |x| x.1);
-                    let labels: Vec<(String, bool)> = o.iter().map(|(_, l)| (l.to_string(), true)).collect();
-                    if let Some(i) = combo(ui, &mut reg, "export.scaling", cur, &labels, 140.0) {
-                        ex.settings.scaling = o[i].0;
-                    }
-                });
-            }
-        });
-        // summary
-        let range = range_ticks(ex, &q);
-        let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, q.settings.sample_rate, range.1 - range.0);
-        child.add_space(8.0);
-        let resp = egui::Frame::NONE
-            .fill(t.field_bg)
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(child, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(tl!("Summary")).strong());
-                egui::Grid::new("export-summary-grid").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-                    let line = |ui: &mut egui::Ui, k: &str, v: &str| {
-                        ui.label(egui::RichText::new(crate::i18n::t(k)).color(t.text_dim).size(11.5));
-                        ui.add(egui::Label::new(egui::RichText::new(v).size(11.5)).wrap_mode(egui::TextWrapMode::Wrap).halign(egui::Align::Min));
-                        ui.end_row();
-                    };
-                    line(ui, "Output", &output_path(ex));
-                    line(ui, "", &sum.format);
-                    line(ui, "", &sum.video);
-                    line(ui, "", &sum.audio);
-                    line(
-                        ui,
-                        "Source",
-                        &tlf!(
-                            "Sequence, {w}x{h}, {fps} fps, {rate} Hz",
-                            w = q.settings.width,
-                            h = q.settings.height,
-                            fps = rate.label(),
-                            rate = q.settings.sample_rate
-                        ),
-                    );
-                    line(
-                        ui,
-                        "Range",
-                        &format!(
-                            "{} ({:.2} s)",
-                            crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")),
-                            (range.1 - range.0).seconds()
-                        ),
-                    );
-                });
-            })
-            .response;
-        reg.add("export.summary", resp.rect, sum.video.clone());
-        child.add_space(4.0);
-        let est = child.label(egui::RichText::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).color(t.text_dim));
-        reg.add("export.estimate", est.rect, sum.estimated_size.clone());
-    });
-    // buttons
-    let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
-    let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
-    let qresp = ui.interact(queue, egui::Id::unique("export-queue-send"), if busy { Sense::hover() } else { Sense::click() });
-    let stroke_color = if busy {
-        t.text_faint
-    } else if qresp.hovered() {
-        t.text
-    } else {
-        t.text_dim
+        None
     };
-    let text_color = if busy { t.text_faint } else { t.text };
-    ui.painter().rect_stroke(queue, 15.0, egui::Stroke::new(1.0, stroke_color), egui::StrokeKind::Inside);
-    ui.painter().text(queue.center(), Align2::CENTER_CENTER, tl!("Send to Queue"), Tokens::semibold(12.5), text_color);
-    reg.add("export.sendToQueue", queue, "Send to Queue");
-
-    let button_label = if queue_active {
+    let busy = is_export_busy(app);
+    let queue_active = app.session.export_queue.is_active();
+    // The export the button cancels: the click acts on the job its label was drawn for, not one looked up again.
+    let running = crate::jobs::running_export(app).map(|job| std::sync::Arc::clone(&job.progress));
+    let active = running.is_some();
+    let label = if queue_active {
         tl!("Exporting")
-    } else if active_job.is_some() {
+    } else if active {
         tl!("Cancel")
     } else {
         tl!("Export")
     };
-    let go_enabled = !queue_active;
-    let resp = ui.interact(go, egui::Id::unique("export-go"), if go_enabled { Sense::click() } else { Sense::hover() });
-    let fill_color = if !go_enabled {
-        t.field_bg
-    } else if active_job.is_some() {
-        t.danger
-    } else if resp.hovered() {
-        t.accent_hover
-    } else {
-        t.accent
-    };
-    ui.painter().rect_filled(go, 15.0, fill_color);
-    ui.painter().text(go.center(), Align2::CENTER_CENTER, button_label, Tokens::semibold(13.0), if go_enabled { Color32::WHITE } else { t.text_faint });
-    reg.add("export.button", go, button_label);
-    reg.flush(app);
-
-    if resp.clicked() && go_enabled {
-        if let Some(job) = active_job {
-            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let send = std::cell::Cell::new(false);
+    let go = std::cell::Cell::new(false);
+    let app = std::cell::RefCell::new(app);
+    // Send to Queue and Export stay at the column's foot, under whatever the details take, as production's.
+    Stack::new()
+        .fill()
+        .footer(|ui, _| {
+            // Production's page buttons: 30 px round-ended, Send to Queue outlined and Export the solid accent, 122 and 104
+            // px wide.
+            let place = |overrides: &mut craft::ui::runtime::env::Overrides| {
+                overrides.values.set(craft::ui::buttons::ControlPlace::PageCommit);
+            };
+            craft::ui::runtime::env::with_env(ui, place, |ui| {
+                Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+                    send.set(clicked(
+                        &Button::new(tl!("Send to Queue"))
+                            .variant(craft::ui::buttons::PILL_OUTLINE)
+                            .least_width(LeastWidth::Points(122))
+                            .enabled(!busy)
+                            .automation_key("export.sendToQueue")
+                            .show(ui),
+                    ));
+                    go.set(clicked(
+                        &Button::new(label)
+                            .variant(if active { Variant::DANGER } else { craft::ui::buttons::PILL_ACCEPT })
+                            .least_width(LeastWidth::Points(104))
+                            .enabled(!queue_active)
+                            .automation_key("export.button")
+                            .show(ui),
+                    ));
+                });
+            });
+        })
+        .show(ui, |ui, _| {
+            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, busy);
+        });
+    let app = app.into_inner();
+    if go.get() {
+        if let Some(progress) = running {
+            // Cancel of an export that has finished meanwhile does nothing; it never starts another one.
+            if !progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
+                progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         } else {
-            let r = app.session.execute("file.exportMedia", export_params(app));
-            match r {
+            match app.session.execute("file.exportMedia", export_params(app)) {
                 Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
                 Err(e) => app.ui.status = e.to_string(),
             }
         }
     }
-    if qresp.clicked() && !busy {
+    if send.get() {
         let mut p = export_params(app);
         if app.ui.export.preset != CUSTOM {
-            // the queue shows which preset an item came from
             p["preset"] = json!(app.ui.export.preset);
         }
         match app.session.execute("export.queue.add", p) {
@@ -336,6 +217,147 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             Err(e) => app.ui.status = e.to_string(),
         }
     }
+}
+
+/// The preview column's picture, transport, range, scaling, summary and estimate.
+fn preview_details(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    q: &filmcraft_engine::project::Sequence,
+    texture: Option<egui::TextureId>,
+    video: bool,
+    busy: bool,
+) {
+    use craft::behavior::ColumnWidth;
+    use craft::theme::variant::Tone;
+    use craft::ui::contract::Pad;
+    use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::display::{Picture, PictureSize, Shade, Text};
+    use craft::ui::layout_components::Stack;
+    use craft::ui::layout_components::{Grid, Row};
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::pickers::Select;
+    use craft::ui::style::SurfaceKind;
+    use craft::ui::text::NumberField;
+
+    let rate = q.settings.frame_rate;
+    let resolved = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, q.settings.sample_rate);
+    let scaling = app.ui.export.settings.scaling;
+    let source_size = vec2(q.settings.width as f32, q.settings.height as f32);
+    let width = u16::try_from(resolved.width).unwrap_or(u16::MAX).max(1);
+    let height = u16::try_from(resolved.height).unwrap_or(u16::MAX).max(1);
+    let picture = Picture::painter(tl!("Preview"), ThumbAspect::new(width, height), move |paint, pic| {
+        paint.data_shapes([egui::Shape::rect_filled(pic, SQUARE, VIDEO_BLACK)]);
+        if let Some(tex) = texture {
+            let inner = match scaling {
+                Scaling::StretchToFill => pic,
+                Scaling::ScaleToFit => crate::panels::monitor::fit(pic, source_size.x, source_size.y),
+                Scaling::ScaleToFill => {
+                    let scale = (pic.width() / source_size.x).max(pic.height() / source_size.y);
+                    Rect::from_center_size(pic.center(), source_size * scale)
+                }
+            };
+            paint.clipped(pic, |paint| paint.picture(tex, inner, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), SQUARE));
+        }
+    })
+    .extent(PictureSize::Fill)
+    .automation_key("export.preview");
+    // An audio-only export names itself in the middle of the black picture.
+    let picture = if video { picture } else { picture.placeholder(tl!("Audio only")) };
+    picture.show(ui);
+    preview_transport(app, ui);
+
+    let ex = &mut app.ui.export;
+    let entries: Vec<_> = RANGES
+        .iter()
+        .enumerate()
+        .map(|(i, (key, label))| Entry::new(i, crate::i18n::t(label)).key(format!("option.{i}")).enabled(*key != "workArea" || q.work_area.is_some()))
+        .collect();
+    let current = RANGES.iter().position(|(key, _)| *key == ex.range).unwrap_or(0);
+    // The range's length follows its select on the same row, as production's.
+    Row::new().wrap(true).show(ui, |ui, _| {
+        Text::new(tl!("Range")).show(ui);
+        if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!busy).automation_key("export.range").show(ui).value().copied() {
+            ex.range = RANGES[i].0.into();
+        }
+        if ex.range == "custom" {
+            let (mut start, mut end) = (Some(ex.custom_start), Some(ex.custom_end));
+            NumberField::new(tl!("Start"), Bind::bound(&mut start))
+                .range(0.0..=86_400.0)
+                .unit("s")
+                .fixed_decimals(2)
+                .enabled(!busy)
+                .automation_key("export.range.start")
+                .show(ui);
+            NumberField::new(tl!("End"), Bind::bound(&mut end))
+                .range(0.0..=86_400.0)
+                .unit("s")
+                .fixed_decimals(2)
+                .enabled(!busy)
+                .automation_key("export.range.end")
+                .show(ui);
+            // An emptied field keeps the last time.
+            ex.custom_start = start.unwrap_or(ex.custom_start);
+            ex.custom_end = end.unwrap_or(ex.custom_end);
+        }
+        let (start, end) = range_ticks(ex, q);
+        let span = filmcraft_time::TimeRange::from_bounds(start, end);
+        let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
+        let seconds = format!("{:.3}", span.duration.seconds());
+        let duration = if frames == 1 {
+            tlf!("1 frame ({seconds} s)", seconds = seconds)
+        } else {
+            tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds)
+        };
+        Text::new(duration).shade(Shade::Muted).automation_key("export.range.duration").show(ui);
+    });
+    let (start, end) = range_ticks(ex, q);
+    if ex.range == "inOut" && filmcraft_engine::export_tools::single_frame_in_out(q, filmcraft_time::TimeRange::from_bounds(start, end)) {
+        Text::new(tl!("Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence."))
+            .tone(Tone::Bad)
+            .automation_key("export.range.warning")
+            .show(ui);
+    }
+    if video {
+        let options =
+            [(Scaling::ScaleToFit, tl!("Scale To Fit")), (Scaling::ScaleToFill, tl!("Scale To Fill")), (Scaling::StretchToFill, tl!("Stretch To Fill"))];
+        let entries: Vec<_> = options.iter().enumerate().map(|(i, (_, label))| Entry::new(i, *label).key(format!("option.{i}"))).collect();
+        let current = options.iter().position(|(value, _)| *value == ex.settings.scaling).unwrap_or(0);
+        // Captioned as Range is, before a select of its own width, as production's.
+        Row::new().show(ui, |ui, _| {
+            Text::new(tl!("Scaling")).show(ui);
+            if let Some(i) =
+                Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!busy).automation_key("export.scaling").show(ui).value().copied()
+            {
+                ex.settings.scaling = options[i].0;
+            }
+        });
+    }
+    let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, q.settings.sample_rate, end - start);
+    let source =
+        tlf!("Sequence, {w}x{h}, {fps} fps, {rate} Hz", w = q.settings.width, h = q.settings.height, fps = rate.label(), rate = q.settings.sample_rate);
+    let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());
+    // A dark well with its title inside, as production's summary was (the field fill, no outline).
+    Stack::new().label(tl!("Summary")).surface(SurfaceKind::Well).pad(Pad::Regular).fill_width().automation_key("export.summary").show(ui, |ui, _| {
+        Text::new(tl!("Summary")).show(ui);
+        const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
+        // A label stands level with its value's first line, as production's summary did; its lines stood a control row
+        // apart, the label an item's gap from its value.
+        Grid::new(COLUMNS).cells(craft::ui::layout::CellAlign::Top).gap(craft::ui::contract::Gap::Item).fill_width().show(ui, |ui, _| {
+            for (label, value, key) in [
+                (tl!("Output"), output_path(ex), "output"),
+                ("", sum.format.clone(), "format"),
+                ("", sum.video.clone(), "video"),
+                ("", sum.audio.clone(), "audio"),
+                (tl!("Source"), source.clone(), "source"),
+                (tl!("Range"), range.clone(), "range"),
+            ] {
+                Text::new(label).shade(Shade::Muted).show(ui);
+                Text::new(value).automation_key(format!("export.summary.{key}")).show(ui);
+            }
+        });
+    });
+    Text::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).shade(Shade::Muted).automation_key("export.estimate").show(ui);
 }
 
 /// The export range in sequence ticks (for the summary).
@@ -361,7 +383,7 @@ mod preview_tests {
     fn app() -> FilmcraftApp {
         let mut s = filmcraft_engine::Session::default();
         s.execute("file.openDemoProject", json!({})).unwrap();
-        let mut app = FilmcraftApp::new(s);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
         app.ui.mode = Mode::Export;
         app.ui.export.range = "custom".into();
         app.ui.export.custom_start = 2.0;
@@ -527,7 +549,7 @@ mod preview_tests {
             app.texture_for(&ctx, "export-preview", key, &crate::frames::Rgba { w: 1, h: 1, px: vec![255, 0, 0, 255] });
             assert_eq!(app.texture_key("export-preview"), Some(key));
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                preview_column(&mut app, ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 900.0)), seq);
+                preview_column(&mut app, ui, seq);
             });
             out.textures_delta.clear();
             assert_eq!(app.texture_key("export-preview").is_none(), playing, "paused inspection is preserved");
@@ -554,7 +576,7 @@ mod preview_tests {
             let (first, last) = preview_bounds(&app).unwrap();
             assert!(first >= 0 && last >= first);
         }
-        let mut empty = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut empty = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         assert!(preview_command(&mut empty, "export.preview.toggle", &json!({})).is_err());
     }
 }

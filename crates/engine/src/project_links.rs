@@ -1,6 +1,7 @@
 //! Saved-project links. The document model and worker lifecycle are provider-neutral; only the
 //! EffectCraft adapter knows `.ecproj` or CLI arguments. No executable comes from a project file.
 use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -227,6 +228,8 @@ pub struct Runtime {
     pub status: BTreeMap<ItemId, Status>,
     worker: Option<(Slot, Arc<Progress>)>,
     last_scan: Option<web_time::Instant>,
+    /// Last descriptor inspected, including baked/offline entries; never persisted.
+    scan_after: Option<ItemId>,
     paused: bool,
 }
 
@@ -492,7 +495,15 @@ pub fn poll(s: &mut Session) {
     }
     s.project_links.last_scan = Some(web_time::Instant::now());
     let mut tasks = Vec::new();
-    for (id, link) in s.project.project_links.iter().take(MAX_LINKS) {
+    // Native imports may contain more links than the direct-import limit. Inspect a bounded
+    // batch, advancing past skipped entries too, then wrap by ID so every descriptor gets a turn.
+    // An ID cursor stays meaningful when earlier entries are removed between polls.
+    let links = &s.project.project_links;
+    let after = s.project_links.scan_after;
+    let first = links.range((after.map_or(Unbounded, Excluded), Unbounded));
+    let wrap = after.into_iter().flat_map(|id| links.range(..=id));
+    for (id, link) in first.chain(wrap).take(MAX_LINKS) {
+        s.project_links.scan_after = Some(*id);
         if link.baked || s.project.item(*id).and_then(|i| i.as_media()).is_none_or(|m| m.offline) {
             continue;
         }
@@ -772,6 +783,56 @@ mod tests {
     }
 
     #[test]
+    fn polling_reaches_links_after_skipped_prefix_and_wraps_after_items_are_removed() {
+        let (mut s, mock, path) = setup();
+        let seed = item(&mut s, &path);
+        // Import starts a worker immediately; finish it before assembling the imported fixture.
+        finish(&mut s);
+        s.project_links.status.clear();
+        let kind = s.project.item(seed).unwrap().kind.clone();
+        let template = s.project.project_links[&seed].clone();
+        let mut skipped = Vec::new();
+        let mut active = Vec::new();
+        // Native project imports can assemble more descriptors than the direct-import cap.
+        // Inactive early IDs must neither starve later links nor make a scan unbounded.
+        let project = Arc::make_mut(&mut s.project);
+        for index in 0..MAX_LINKS * 2 + 3 {
+            let id = if index == 0 { seed } else { project.add_item("Linked", Label::Iris, kind.clone(), None) };
+            let mut link = template.clone();
+            if index < MAX_LINKS {
+                link.baked = index % 2 == 0;
+                project.item_mut(id).unwrap().as_media_mut().unwrap().offline = index % 2 != 0;
+                skipped.push(id);
+            } else {
+                active.push(id);
+            }
+            project.project_links.insert(id, link);
+        }
+        for _ in 0..3 {
+            let before = s.project_links.status.len();
+            s.project_links.last_scan = None;
+            finish(&mut s);
+            assert!(s.project_links.status.len() - before <= MAX_LINKS, "one scan stays bounded");
+        }
+        assert!(active.iter().all(|id| s.project_links.status.get(id).is_some_and(|status| status.state == "ready")), "later IDs are refreshed");
+        assert!(skipped.iter().all(|id| !s.project_links.status.contains_key(id)), "baked/offline links stay untouched");
+        let last = *active.last().unwrap();
+        let previous = s.project.project_links[&last].revision.clone();
+        // Remove the prefix while the scan cursor may still point into it, then save a source edit.
+        for id in skipped {
+            Arc::make_mut(&mut s.project).project_links.remove(&id);
+        }
+        mock.revision.fetch_add(1, Ordering::Relaxed);
+        for _ in 0..2 {
+            s.project_links.last_scan = None;
+            finish(&mut s);
+        }
+        assert_ne!(s.project.project_links[&last].revision, previous, "the cursor wraps through the remaining links");
+        let sequence = sequence_using(&mut s, last);
+        validate_export(&s, &s.project, sequence).unwrap();
+    }
+
+    #[test]
     fn stored_link_paths_are_checked_before_poll_and_export_call_the_adapter() {
         let (mut s, mock, path) = setup();
         let id = item(&mut s, &path);
@@ -918,7 +979,7 @@ mod tests {
             filmcraft_export::ExportSettings { path: output.to_string_lossy().into_owned(), format: filmcraft_export::Format::ProRes, ..Default::default() };
         let project = s.project.clone();
         let caller = std::thread::current().id();
-        let job = crate::export_tools::spawn_export(&mut s, project, seq, settings, "Preflight regression".into(), false).unwrap();
+        let job = crate::export_tools::spawn_export(&mut s, project, seq, settings, "Preflight regression".into(), crate::JobKind::Export, false).unwrap();
         let start = web_time::Instant::now();
         loop {
             let result = s.jobs.iter().find(|j| j.id == job).unwrap().result.lock().unwrap().clone();

@@ -1,0 +1,8 @@
+asset:        effectcraft-composition.svg
+title:        EffectCraft composition icon
+author:       ArtCraft Team and the EffectCraft contributors
+source:       https://github.com/storytold/effectcraft/blob/eb5108786b90bf994a6abe4e6c0b2614c6aeaa29/crates/ui-egui/src/icons.rs#L473
+license:      MIT
+license-file: LICENSE-MIT
+added:        2026-12-08 by @cshapiro
+notes:        Existing FilmCraft contribution's three-rectangle port of EffectCraft Icon::Comp, converted to SVG for the shared icon registry. No Adobe artwork. Upstream is dual-licensed MIT OR Apache-2.0; used under MIT. Upstream copyright notice retained in NOTICE.
