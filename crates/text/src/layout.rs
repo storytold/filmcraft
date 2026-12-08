@@ -222,6 +222,8 @@ pub struct Line {
     pub glyphs: Range<usize>,
     /// Caret stops `(byte offset, x)` for every character boundary in the line, by byte offset.
     pub carets: Vec<(usize, f32)>,
+    /// Byte ranges and direction of the visual runs, in visual order.
+    pub runs: Vec<(Range<usize>, bool)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -265,7 +267,7 @@ impl Layout {
     pub fn hit(&self, x: f32, y: f32) -> usize {
         let d = |l: &Line| {
             if self.vertical {
-                let dx = if x < l.x - l.ascent * 0.5 { l.x - l.ascent * 0.5 - x } else { (x - l.x - l.width - l.ascent * 0.5).max(0.0) };
+                let dx = if x < l.x { l.x - x } else { (x - l.x - l.width).max(0.0) };
                 line_dist(l, y) + dx
             } else {
                 line_dist(l, y)
@@ -274,7 +276,11 @@ impl Layout {
         let Some(l) = self.lines.iter().min_by(|a, b| d(a).total_cmp(&d(b))) else {
             return 0;
         };
-        l.carets.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(l.range.start, |c| c.0)
+        if self.vertical {
+            if y < l.baseline + (l.descent - l.ascent) / 2.0 { l.range.start } else { l.range.end }
+        } else {
+            l.carets.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(l.range.start, |c| c.0)
+        }
     }
     /// Selection highlight rectangles `[x0, y0, x1, y1]` for the byte range `a..b`.
     pub fn selection_rects(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
@@ -388,6 +394,7 @@ fn shape_item(text: &str, chars: &[(usize, char, char)], rtl: bool, face: FaceId
 
 struct ParaLine {
     range: Range<usize>,
+    runs: Vec<(Range<usize>, bool)>,
     glyphs: Vec<Glyph>,
     carets: Vec<(usize, f32)>,
     content: f32,
@@ -440,6 +447,7 @@ fn paragraph(text: &str, base: usize, sty: &Styles, para: &ParagraphStyle) -> Ve
         let pm = fonts::face(primary.face).metrics(sty.list[0].size);
         return vec![ParaLine {
             range: base..base,
+            runs: Vec::new(),
             glyphs: vec![],
             carets: vec![(base, 0.0)],
             content: 0.0,
@@ -582,14 +590,16 @@ impl Para<'_> {
 
     /// Place the glyphs of the visual runs of line `r`; returns them, each cluster's extent and the
     /// final pen position.
-    fn place_glyphs(&self, r: &Range<usize>, ce: usize, space_extra: f32) -> (Vec<Glyph>, Extents, f32) {
+    fn place_glyphs(&self, r: &Range<usize>, ce: usize, space_extra: f32) -> (Vec<Glyph>, Extents, f32, Vec<(Range<usize>, bool)>) {
         let (items, sty, text) = (&self.items, self.sty, self.text);
         let (levels, runs) = self.bidi.visual_runs(&self.bidi.paragraphs[0], r.clone());
         let mut pen = 0.0f32;
         let mut glyphs = Vec::new();
         let mut extents: Extents = HashMap::new();
+        let mut visual = Vec::new();
         for run in runs {
             let rtl = levels[run.start].is_rtl();
+            visual.push((self.base + run.start..self.base + run.end, rtl));
             // items are consecutive and ascending, so those meeting the run are a contiguous stretch
             let first = items.partition_point(|it| it.range.end <= run.start);
             let last = first + items[first..].partition_point(|it| it.range.start < run.end);
@@ -629,7 +639,7 @@ impl Para<'_> {
                 }
             }
         }
-        (glyphs, extents, pen)
+        (glyphs, extents, pen, visual)
     }
 
     /// Caret stops for each char boundary in line `r`, interpolated within multi-char clusters.
@@ -721,7 +731,7 @@ impl Para<'_> {
         let (ce, tw) = self.trailing_ws(&r);
         let content = self.range_w(r.start..ce);
         let space_extra = self.space_extra(li, nlines, &r, ce, content);
-        let (glyphs, extents, pen) = self.place_glyphs(&r, ce, space_extra);
+        let (glyphs, extents, pen, runs) = self.place_glyphs(&r, ce, space_extra);
         let mut cluster_starts: Vec<usize> = extents.keys().copied().collect();
         cluster_starts.sort_unstable();
         let mut carets = self.caret_stops(&r, &extents, &cluster_starts);
@@ -736,6 +746,7 @@ impl Para<'_> {
         let base_rtl = self.bidi.paragraphs[0].level.is_rtl();
         ParaLine {
             range: self.base + r.start..self.base + r.end,
+            runs,
             glyphs,
             carets,
             content: content_w,
@@ -838,6 +849,7 @@ pub fn layout_rich_uncached(text: &str, style: &TextStyle, runs: &[StyleRun], pa
         }
         lay.lines.push(Line {
             range: pl.range,
+            runs: pl.runs,
             baseline,
             x,
             width: pl.content,
@@ -944,7 +956,11 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
                     lay.underline_runs.push(0);
                 }
             }
+            // the cell's own bidi run (right to left for an Arabic or Hebrew letter); an empty cell is one
+            // empty left-to-right run
+            let runs = if pl.runs.is_empty() { vec![(pl.range.clone(), false)] } else { pl.runs };
             lay.lines.push(Line {
+                runs,
                 range: pl.range,
                 baseline,
                 x: shift + pl.left_trim,

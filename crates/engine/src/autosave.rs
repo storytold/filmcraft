@@ -10,7 +10,7 @@
 //! and at least every *N* seconds while edits keep coming). Each running app holds an OS lock on
 //! `<session>/lock`; when the process dies (crash, `kill -9`, power cut) the lock is released, so on
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
-//! recovery candidate ("Recover unsaved changes from <time>?").
+//! recovery candidate ("Recover unsaved changes from `<time>`?").
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
@@ -85,6 +85,8 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
     /// Lead-in for Lined Script mark and row cues in the Source monitor.
     pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
@@ -105,10 +107,18 @@ pub struct PlaybackPrefs {
     pub hardware_decoding: String,
 }
 
+impl PlaybackPrefs {
+    /// Bound even manually constructed preferences before using the wait.
+    pub fn start_wait(&self) -> f64 {
+        if self.start_wait_seconds.is_finite() { self.start_wait_seconds.clamp(0.1, 2.0) } else { 0.5 }
+    }
+}
+
 impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            start_wait_seconds: 0.5,
             lined_script_preroll_seconds: 0.5,
             postroll_seconds: 2.0,
             step_many_frames: 5,
@@ -185,6 +195,13 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
+    /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the
+    /// control port they connect on, the folders they open from and save to, and what
+    /// `filmcraft-cli mcp` does while the app is closed. Only the person changes them: `prefs.set`
+    /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
+    /// way in).
+    pub integrations: Integrations,
 }
 
 impl Default for Preferences {
@@ -212,7 +229,37 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            integrations: Default::default(),
         }
+    }
+}
+
+/// Settings ▸ AI Integrations: the framework's agent settings, saved flat in the `integrations`
+/// section (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and
+/// FilmCraft's own consent, `connectAgents`, as PhotoCraft saves them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Integrations {
+    #[serde(flatten)]
+    pub agents: craft::control::agents::AgentSettings,
+    /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
+    /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
+    /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
+    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
+    /// the ArtCraft Launcher's switch decides instead.
+    pub connect_agents: bool,
+}
+
+impl std::ops::Deref for Integrations {
+    type Target = craft::control::agents::AgentSettings;
+    fn deref(&self) -> &Self::Target {
+        &self.agents
+    }
+}
+
+impl std::ops::DerefMut for Integrations {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.agents
     }
 }
 
@@ -268,6 +315,9 @@ pub struct MediaPrefs {
     pub growing_refresh_seconds: u32,
     pub hardware_decoding: bool,
     pub prores_hardware_encoding: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
+    pub find_media: String,
 }
 
 impl Default for MediaPrefs {
@@ -292,6 +342,7 @@ impl Default for MediaPrefs {
             growing_refresh_seconds: 60,
             hardware_decoding: true,
             prores_hardware_encoding: true,
+            find_media: "relativeFirst".into(),
         }
     }
 }
@@ -404,6 +455,7 @@ impl Preferences {
         self.auto_save.clamp();
         self.audio.clamp();
         let secs = |v: f64| if v.is_finite() { v.clamp(0.0, 60.0) } else { 0.0 };
+        self.playback.start_wait_seconds = self.playback.start_wait();
         self.playback.preroll_seconds = secs(self.playback.preroll_seconds);
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);

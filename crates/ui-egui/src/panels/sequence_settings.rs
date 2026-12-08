@@ -1,42 +1,17 @@
-//! Sequence ▸ Sequence Settings…, laid out as Premiere Pro's dialog: General, Color Management and
-//! VR Properties tabs, Cancel / OK.
-//!
-//! File ▸ New ▸ Sequence… opens the same dialog as New Sequence ([`open_new`]): the General tab
-//! starting from the default settings, and a Tracks tab with the number of video and audio
-//! tracks (`tracks.video`, `tracks.audio`); OK runs `file.newSequence`.
-//!
-//! What it changes (one `sequence.settings` command, one undo step): Timebase, Frame Size (with
-//! "Scale motion effects proportionally when changing frame size", on by default), drop-frame or
-//! non-drop-frame timecode for the NTSC rates (or the Feet + Frames 16mm / 35mm and Frames display formats), audio Channel Format and Sample Rate, Maximum Render
-//! Quality, and the Color Management tab (working colour space, wide gamut, auto tone map).
-//!
-//! Premiere settings FilmCraft has no equivalent for yet are shown greyed out with their current
-//! value and a "not supported yet" hint, rather than editable and silently ignored: Editing Mode,
-//! Pixel Aspect Ratio (rendered, and set by New Sequence From Clip, but not editable here yet), Fields, Number of Channels, audio Display Format, the Video Previews format, codec and size,
-//! Maximum Bit Depth, and the VR Properties tab. Composite in Linear Color is shown on and greyed:
-//! FilmCraft always composites in linear light.
-//!
-//! Automation ids (`sequenceSettings.` + …): `tab.general`, `tab.color`, `tab.vr`; General:
-//! `name`, `editingMode`, `timebase` (+ `timebase.option.<num>/<den>` while open), `width`, `height`,
-//! `aspect`, `scaleMotion`, `par`, `fields`, `videoDisplay` (+ `videoDisplay.option.<df|ndf|tc|feet16|feet35|frames>`),
-//! `channelFormat` (+ `channelFormat.option.<Stereo|Mono|5.1|Adaptive>`), `channels`, `sampleRate`
-//! (+ `sampleRate.option.<hz>`), `audioDisplay`, `previewFormat`, `previewCodec`, `previewWidth`,
-//! `previewHeight`, `maxBitDepth`, `maxRenderQuality`, `linearColor`; Color Management:
-//! `workingSpace` (+ `workingSpace.option.<id>`), `wideGamut`, `autoToneMap`; VR Properties:
-//! `vr.projection`, `vr.layout`, `vr.horizontal`, `vr.vertical`; `ok`, `cancel`.
+//! Hosted forms for sequence settings and new sequences.
 
-use filmcraft_color::WorkingSpace;
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab};
+use filmcraft_color::{HlgSdr, WorkingSpace};
 use filmcraft_project::{AudioChannels, SequenceSettings};
 use filmcraft_time::{FrameRate, TimeDisplay};
 use serde_json::{Map, Value, json};
 
-use crate::FilmcraftApp;
-use crate::i18n::t;
-use crate::state::SequenceSettingsDraft;
+use super::command_forms::{self, Accepted, FormOwner};
+use crate::{FilmcraftApp, i18n::t};
 
 const NOT_YET: &str = "Not supported in FilmCraft yet";
 const LINEAR: &str = "FilmCraft always composites in linear light";
-
 /// The Timebase list (frames per second as num/den), Premiere's common rates.
 const TIMEBASES: [(i64, i64); 15] = [
     (10, 1),
@@ -67,106 +42,73 @@ fn mix_name(c: AudioChannels) -> &'static str {
     }
 }
 
-/// Fill the draft from the active sequence and open the dialog on the General tab.
-pub fn open(app: &mut FilmcraftApp) {
-    let Some(q) = app.session.active_sequence() else { return };
-    let st = &q.settings;
-    let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|i| i.name.clone()).unwrap_or_default();
-    app.ui.sequence_settings = SequenceSettingsDraft {
-        tab: "general".into(),
-        name,
-        new_sequence: false,
-        bin: None,
-        video_tracks: 3,
-        audio_tracks: 3,
-        fps_num: st.frame_rate.num,
-        fps_den: st.frame_rate.den,
-        width: st.width,
-        height: st.height,
-        scale_motion: true,
-        drop_frame: st.drop_frame && st.frame_rate.supports_drop_frame(),
-        display: st.display,
-        mix: mix_name(st.audio_master).into(),
-        sample_rate: st.sample_rate,
-        max_render_quality: st.max_render_quality,
-        working_space: st.color.working.id().into(),
-        wide_gamut: st.color.wide_gamut,
-        auto_tone_map: st.color.auto_tone_map,
-    };
-    app.dialog = Some(crate::Dialog::SequenceSettings);
+#[derive(Clone)]
+struct SettingsValues {
+    name: String,
+    bin: Option<u64>,
+    video_tracks: u32,
+    audio_tracks: u32,
+    fps_num: i64,
+    fps_den: i64,
+    width: u32,
+    height: u32,
+    scale_motion: bool,
+    drop_frame: bool,
+    preserve_drop_frame: bool,
+    display: TimeDisplay,
+    mix: String,
+    sample_rate: u32,
+    max_render_quality: bool,
+    working_space: String,
+    wide_gamut: bool,
+    auto_tone_map: bool,
+    hlg_sdr: String,
 }
 
-/// File ▸ New ▸ Sequence…: the dialog as New Sequence, from the default settings, named like
-/// `file.newSequence` would name it, with three video and three audio tracks.
-pub fn open_new(app: &mut FilmcraftApp, bin: Option<Option<u64>>) {
-    let st = SequenceSettings::default();
-    let n = app.session.project.sequences().count() + 1;
-    app.ui.sequence_settings = SequenceSettingsDraft {
-        tab: "general".into(),
-        new_sequence: true,
-        bin: bin.unwrap_or_else(|| crate::panels::project::shown_bin(app)),
-        video_tracks: 3,
-        audio_tracks: 3,
-        fps_num: st.frame_rate.num,
-        fps_den: st.frame_rate.den,
-        width: st.width,
-        height: st.height,
-        scale_motion: true,
-        drop_frame: st.drop_frame && st.frame_rate.supports_drop_frame(),
-        display: st.display,
-        mix: mix_name(st.audio_master).into(),
-        sample_rate: st.sample_rate,
-        max_render_quality: st.max_render_quality,
-        working_space: st.color.working.id().into(),
-        wide_gamut: st.color.wide_gamut,
-        auto_tone_map: st.color.auto_tone_map,
-        name: format!("Sequence {n:02}"),
-    };
-    app.dialog = Some(crate::Dialog::SequenceSettings);
-}
-
-/// The `file.newSequence` parameters for a New Sequence draft. Settings `file.newSequence` doesn't
-/// take (drop-frame timecode, Maximum Render Quality) are the second map, for `sequence.settings`
-/// on the new sequence; empty when they are the defaults.
-fn new_sequence_params(d: &SequenceSettingsDraft) -> (Map<String, Value>, Map<String, Value>) {
-    let mut p = Map::new();
-    let name = d.name.trim();
-    if !name.is_empty() {
-        p.insert("name".into(), json!(name));
-    }
-    p.insert("width".into(), json!(d.width));
-    p.insert("height".into(), json!(d.height));
-    p.insert("fps".into(), json!(rate(d).as_f64()));
-    p.insert("sampleRate".into(), json!(d.sample_rate));
-    p.insert("mix".into(), json!(d.mix));
-    if let Some(bin) = d.bin {
-        p.insert("bin".into(), json!(bin));
-    }
-    p.insert("video".into(), json!(d.video_tracks.min(256)));
-    p.insert("audio".into(), json!(d.audio_tracks.min(256)));
-    // what's left: only the settings `file.newSequence` has no parameter for
-    let after = SequenceSettings { frame_rate: rate(d), width: d.width, height: d.height, sample_rate: d.sample_rate, ..Default::default() };
-    let mut rest = changes(d, &after, name);
-    rest.retain(|k, _| matches!(k.as_str(), "dropFrame" | "videoDisplay" | "maxRenderQuality"));
-    (p, rest)
-}
-
-/// The Tracks tab of New Sequence: how many video and audio tracks the sequence starts with.
-fn tracks(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, elems: &mut Elems) {
-    for (id, label, n) in [("video", "Video:", &mut d.video_tracks), ("audio", "Audio:", &mut d.audio_tracks)] {
-        ui.horizontal(|ui| {
-            ui.label(t(label));
-            let r = ui.add(crate::widgets::number_drag(n).range(0..=256));
-            elems.push((format!("sequenceSettings.tracks.{id}"), r.rect, n.to_string()));
-            ui.label(tl!("tracks"));
-        });
+impl SettingsValues {
+    fn from_fields(f: &DialogFields, cur: &SequenceSettings, bin: Option<u64>) -> Self {
+        let rate = parse_rate(f.text("timebase").unwrap_or(""), cur.frame_rate);
+        let video = f.text("videoDisplay").unwrap_or("tc");
+        let display = match video {
+            "feet16" => TimeDisplay::Feet16,
+            "feet35" => TimeDisplay::Feet35,
+            "frames" => TimeDisplay::Frames,
+            _ => TimeDisplay::Timecode,
+        };
+        Self {
+            name: f.text("name").unwrap_or("").into(),
+            bin,
+            video_tracks: f.int("tracks.video").unwrap_or(3).max(0) as u32,
+            audio_tracks: f.int("tracks.audio").unwrap_or(3).max(0) as u32,
+            fps_num: rate.num,
+            fps_den: rate.den,
+            width: f.int("width").unwrap_or(i64::from(cur.width)).max(0) as u32,
+            height: f.int("height").unwrap_or(i64::from(cur.height)).max(0) as u32,
+            scale_motion: f.bool("scaleMotion").unwrap_or(true),
+            drop_frame: match video {
+                "df" => true,
+                "ndf" | "tc" => false,
+                _ => cur.drop_frame,
+            },
+            preserve_drop_frame: !matches!(video, "df" | "ndf" | "tc"),
+            display,
+            mix: f.text("channelFormat").unwrap_or(mix_name(cur.audio_master)).into(),
+            sample_rate: f.text("sampleRate").and_then(|v| v.parse().ok()).unwrap_or(cur.sample_rate),
+            max_render_quality: f.bool("maxRenderQuality").unwrap_or(cur.max_render_quality),
+            working_space: f.text("workingSpace").unwrap_or(cur.color.working.id()).into(),
+            wide_gamut: f.bool("wideGamut").unwrap_or(cur.color.wide_gamut),
+            auto_tone_map: f.bool("autoToneMap").unwrap_or(cur.color.auto_tone_map),
+            hlg_sdr: f.text("hlgSdr").unwrap_or(cur.color.hlg_sdr.id()).into(),
+        }
     }
 }
 
-fn rate(d: &SequenceSettingsDraft) -> FrameRate {
+fn parse_rate(value: &str, fallback: FrameRate) -> FrameRate {
+    value.split_once('/').and_then(|(n, d)| Some(FrameRate { num: n.parse().ok()?, den: d.parse().ok()? }.sane())).unwrap_or(fallback)
+}
+fn rate(d: &SettingsValues) -> FrameRate {
     FrameRate { num: d.fps_num, den: d.fps_den }.sane()
 }
-
 /// "16:9" for a frame size, or "1.90:1" when the reduced ratio has no small integer form.
 fn aspect(w: u32, h: u32) -> String {
     let g = gcd(w, h).max(1);
@@ -179,24 +121,20 @@ fn aspect(w: u32, h: u32) -> String {
         String::new()
     }
 }
-
 /// The width a `w` x `h` frame with `par` pixels shows at, in square pixels (rounded).
 fn display_width(w: u32, h: u32, par: (u32, u32)) -> u32 {
     let dw = filmcraft_project::conformed_size((w, h), par, (1, 1)).0.round();
     if dw >= f64::from(u32::MAX) { u32::MAX } else { dw.max(0.0) as u32 }
 }
-
 fn gcd(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
     a
 }
-
 fn timebase_label(r: FrameRate) -> String {
     tlf!("{rate} frames/second", rate = r.label())
 }
-
 /// The Video Display Format choices for a timebase: drop-frame / non-drop-frame timecode for the
 /// NTSC rates, plain timecode otherwise (`(id, label)`).
 fn timecode_formats(r: FrameRate) -> Vec<(&'static str, String)> {
@@ -206,7 +144,6 @@ fn timecode_formats(r: FrameRate) -> Vec<(&'static str, String)> {
         vec![("tc", tlf!("{rate} fps Timecode", rate = r.label()))]
     }
 }
-
 fn par_label(par: (u32, u32)) -> String {
     if par.0 == par.1 {
         tl!("Square Pixels (1.0)").into()
@@ -219,7 +156,7 @@ fn par_label(par: (u32, u32)) -> String {
 
 /// The parameters for `sequence.settings` that differ from `cur` (and the sequence's name
 /// `cur_name`); empty when nothing changed. A blank name keeps the current one.
-fn changes(d: &SequenceSettingsDraft, cur: &SequenceSettings, cur_name: &str) -> Map<String, Value> {
+fn changes(d: &SettingsValues, cur: &SequenceSettings, cur_name: &str) -> Map<String, Value> {
     let mut p = Map::new();
     let name = d.name.trim();
     if !name.is_empty() && name != cur_name {
@@ -235,7 +172,7 @@ fn changes(d: &SequenceSettingsDraft, cur: &SequenceSettings, cur_name: &str) ->
         p.insert("scaleMotion".into(), json!(d.scale_motion));
     }
     let df = d.drop_frame && r.supports_drop_frame();
-    if df != (cur.drop_frame && cur.frame_rate.supports_drop_frame()) {
+    if !d.preserve_drop_frame && df != (cur.drop_frame && cur.frame_rate.supports_drop_frame()) {
         p.insert("dropFrame".into(), json!(df));
     }
     if d.display != cur.display {
@@ -259,343 +196,279 @@ fn changes(d: &SequenceSettingsDraft, cur: &SequenceSettings, cur_name: &str) ->
     if d.auto_tone_map != cur.color.auto_tone_map {
         p.insert("autoToneMap".into(), json!(d.auto_tone_map));
     }
+    if d.hlg_sdr != cur.color.hlg_sdr.id() {
+        p.insert("hlgSdr".into(), json!(d.hlg_sdr));
+    }
     p
 }
-
-type Elems = Vec<(String, egui::Rect, String)>;
-
-/// One labelled row: the label right-aligned in a `label_w` column, then the control.
-fn row<R>(ui: &mut egui::Ui, label_w: f32, label: &str, enabled: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        let h = ui.spacing().interact_size.y;
-        ui.allocate_ui_with_layout(egui::vec2(label_w, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_enabled(enabled, egui::Label::new(t(label)));
-        });
-        add(ui)
-    })
-    .inner
+fn new_sequence_params(d: &SettingsValues) -> (Map<String, Value>, Map<String, Value>) {
+    let mut p = Map::new();
+    let name = d.name.trim();
+    if !name.is_empty() {
+        p.insert("name".into(), json!(name));
+    }
+    p.insert("width".into(), json!(d.width));
+    p.insert("height".into(), json!(d.height));
+    p.insert("fps".into(), json!(rate(d).as_f64()));
+    p.insert("sampleRate".into(), json!(d.sample_rate));
+    p.insert("mix".into(), json!(d.mix));
+    if let Some(bin) = d.bin {
+        p.insert("bin".into(), json!(bin));
+    }
+    p.insert("video".into(), json!(d.video_tracks.min(256)));
+    p.insert("audio".into(), json!(d.audio_tracks.min(256)));
+    let after = SequenceSettings { frame_rate: rate(d), width: d.width, height: d.height, sample_rate: d.sample_rate, ..Default::default() };
+    let mut rest = changes(d, &after, name);
+    rest.retain(|k, _| matches!(k.as_str(), "dropFrame" | "videoDisplay" | "maxRenderQuality"));
+    (p, rest)
 }
 
-/// A greyed-out list showing `value`, with the "not supported yet" hint (or `hint`).
-fn fixed_combo(ui: &mut egui::Ui, elems: &mut Elems, id: &str, label: &str, value: &str, width: f32, hint: &str) {
-    let r = ui
-        .add_enabled_ui(false, |ui| {
-            crate::legacy_dropdown::Dropdown::from_id_salt(("seq-settings-fixed", id)).selected_text(t(value)).width(width).show_ui(ui, |_| {}).response
-        })
-        .inner
-        .on_disabled_hover_text(t(hint));
-    let r = crate::widgets::accessible_name(r, t(label));
-    elems.push((format!("sequenceSettings.{id}"), r.rect, value.to_string()));
+struct Owner {
+    cur: SequenceSettings,
+    name: String,
+    bin: Option<u64>,
+    new_sequence: bool,
+    /// The drop-frame choice the edits made, apart from the display: a new timebase or a picked
+    /// timecode format sets it, and a film display chosen after keeps it. `None` while untouched.
+    drop_frame: Option<bool>,
+    /// The sequence the form edits (`sequence.settings` edits the active one): none for a new sequence.
+    sequence: Option<u64>,
 }
-
-/// A greyed-out read-only value (a number field in Premiere), with the hint.
-fn fixed_value(ui: &mut egui::Ui, elems: &mut Elems, id: &str, value: &str) {
-    let r = ui.add_enabled(false, egui::Button::new(value).min_size(egui::vec2(64.0, 0.0))).on_disabled_hover_text(t(NOT_YET));
-    elems.push((format!("sequenceSettings.{id}"), r.rect, value.to_string()));
-}
-
-fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(t(title)).strong());
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-}
-
-fn general(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, cur: &SequenceSettings, audio_samples: bool, elems: &mut Elems) {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_w = ["Preview File Format:", "Pixel Aspect Ratio:", "Number of Channels:"]
-        .iter()
-        .map(|l| ui.painter().layout_no_wrap(t(l).to_string(), font.clone(), egui::Color32::WHITE).size().x)
-        .fold(0.0, f32::max);
-    let list_w = 260.0;
-    row(ui, label_w, "Sequence Name:", true, |ui| {
-        let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(list_w)), "Sequence Name");
-        elems.push(("sequenceSettings.name".into(), r.rect, d.name.clone()));
-    });
-    row(ui, label_w, "Editing Mode:", false, |ui| fixed_combo(ui, elems, "editingMode", "Editing Mode:", "Custom", list_w, NOT_YET));
-    row(ui, label_w, "Timebase:", true, |ui| {
-        let r = rate(d);
-        let mut choices: Vec<(i64, i64)> = TIMEBASES.to_vec();
-        if !choices.contains(&(r.num, r.den)) {
-            choices.insert(0, (r.num, r.den));
-        }
-        let shown = timebase_label(r);
-        // no row limit of our own: the list grows to egui's popup limit (`Spacing::default_area_size`,
-        // 400 px), so every rate up to 119.88 shows without scrolling (the default 200 px stopped
-        // before 29.97)
-        let resp = crate::legacy_dropdown::Dropdown::from_id_salt("seq-settings-timebase").selected_text(&shown).width(list_w).height(f32::INFINITY).show_ui(
-            ui,
-            |ui| {
-                for (num, den) in choices {
-                    let label = timebase_label(FrameRate { num, den });
-                    let o = ui.selectable_label((d.fps_num, d.fps_den) == (num, den), &label);
-                    // a new timebase starts on its usual timecode (drop-frame for the NTSC rates);
-                    // picking the current one again keeps the Display Format chosen for it
-                    if o.clicked() && (d.fps_num, d.fps_den) != (num, den) {
-                        d.fps_num = num;
-                        d.fps_den = den;
-                        d.drop_frame = FrameRate { num, den }.supports_drop_frame();
-                    }
-                    elems.push((format!("sequenceSettings.timebase.option.{num}/{den}"), o.rect, label));
-                }
-            },
-        );
-        let resp = crate::widgets::accessible_name(resp.response, t("Timebase:"));
-        elems.push(("sequenceSettings.timebase".into(), resp.rect, shown));
-    });
-    section(ui, "Video", |ui| {
-        row(ui, label_w, "Frame Size:", true, |ui| {
-            let w = ui.add(crate::widgets::number_drag(&mut d.width).range(1..=filmcraft_project::MAX_FRAME_SIDE).speed(1.0));
-            elems.push(("sequenceSettings.width".into(), w.rect, d.width.to_string()));
-            ui.label(tl!("horizontal"));
-            let h = ui.add(crate::widgets::number_drag(&mut d.height).range(1..=filmcraft_project::MAX_FRAME_SIDE).speed(1.0));
-            elems.push(("sequenceSettings.height".into(), h.rect, d.height.to_string()));
-            ui.label(tl!("vertical"));
-            // the display aspect: 1440 x 1080 with 4:3 pixels is 16:9
-            let a = aspect(display_width(d.width, d.height, cur.par), d.height);
-            let ar = ui.label(&a);
-            elems.push(("sequenceSettings.aspect".into(), ar.rect, a));
-        });
-        let r = ui.checkbox(&mut d.scale_motion, tl!("Scale motion effects proportionally when changing frame size"));
-        elems.push(("sequenceSettings.scaleMotion".into(), r.rect, d.scale_motion.to_string()));
-        row(ui, label_w, "Pixel Aspect Ratio:", false, |ui| fixed_combo(ui, elems, "par", "Pixel Aspect Ratio:", &par_label(cur.par), list_w, NOT_YET));
-        row(ui, label_w, "Fields:", false, |ui| fixed_combo(ui, elems, "fields", "Fields:", "No Fields (Progressive Scan)", list_w, NOT_YET));
-        row(ui, label_w, "Display Format:", true, |ui| {
-            let r = rate(d);
-            let formats = timecode_formats(r);
-            let film = d.display != TimeDisplay::Timecode;
-            let chosen = if r.supports_drop_frame() { if d.drop_frame { "df" } else { "ndf" } } else { "tc" };
-            let shown =
-                if film { t(d.display.label()).to_string() } else { formats.iter().find(|(id, _)| *id == chosen).map(|(_, l)| l.clone()).unwrap_or_default() };
-            let resp = crate::legacy_dropdown::Dropdown::from_id_salt("seq-settings-video-display").selected_text(&shown).width(list_w).show_ui(ui, |ui| {
-                for (id, label) in &formats {
-                    let o = ui.selectable_label(!film && *id == chosen, label);
-                    if o.clicked() {
-                        d.drop_frame = *id == "df";
-                        d.display = TimeDisplay::Timecode;
-                    }
-                    elems.push((format!("sequenceSettings.videoDisplay.option.{id}"), o.rect, label.clone()));
-                }
-                for display in [TimeDisplay::Feet16, TimeDisplay::Feet35, TimeDisplay::Frames] {
-                    let label = t(display.label()).to_string();
-                    let o = ui.selectable_label(d.display == display, &label);
-                    if o.clicked() {
-                        d.display = display;
-                    }
-                    elems.push((format!("sequenceSettings.videoDisplay.option.{}", display.id()), o.rect, label));
-                }
-            });
-            let resp = crate::widgets::accessible_name(resp.response, t("Display Format:"));
-            elems.push(("sequenceSettings.videoDisplay".into(), resp.rect, shown));
-        });
-    });
-    section(ui, "Audio", |ui| {
-        row(ui, label_w, "Channel Format:", true, |ui| {
-            let shown = d.mix.clone();
-            let resp = crate::legacy_dropdown::Dropdown::from_id_salt("seq-settings-mix").selected_text(t(&shown)).width(120.0).show_ui(ui, |ui| {
-                for m in MIXES {
-                    let o = ui.selectable_value(&mut d.mix, m.to_string(), t(m));
-                    elems.push((format!("sequenceSettings.channelFormat.option.{m}"), o.rect, m.to_string()));
-                }
-            });
-            let resp = crate::widgets::accessible_name(resp.response, t("Channel Format:"));
-            elems.push(("sequenceSettings.channelFormat".into(), resp.rect, shown));
-            ui.add_enabled(false, egui::Label::new(tl!("Number of Channels:")));
-            let n = match d.mix.as_str() {
-                "Mono" => "1",
-                "5.1" => "6",
-                "Adaptive" => "—",
-                _ => "2",
-            };
-            fixed_combo(ui, elems, "channels", "Number of Channels:", n, 60.0, NOT_YET);
-        });
-        row(ui, label_w, "Sample Rate:", true, |ui| {
-            let mut rates = SAMPLE_RATES.to_vec();
-            if !rates.contains(&d.sample_rate) {
-                rates.insert(0, d.sample_rate);
+impl FormOwner for Owner {
+    fn edited(&mut self, _app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
+        if keys.iter().any(|k| k == "timebase") {
+            let r = parse_rate(form.fields().text("timebase").unwrap_or(""), self.cur.frame_rate);
+            self.drop_frame = Some(r.supports_drop_frame());
+            if matches!(form.fields().text("videoDisplay"), Some("df" | "ndf" | "tc")) {
+                form.set_field("videoDisplay", if r.supports_drop_frame() { "df" } else { "tc" }.to_string().into());
             }
-            let shown = format!("{} Hz", d.sample_rate);
-            let resp = crate::legacy_dropdown::Dropdown::from_id_salt("seq-settings-sample-rate").selected_text(&shown).width(list_w).show_ui(ui, |ui| {
-                for hz in rates {
-                    let label = format!("{hz} Hz");
-                    let o = ui.selectable_value(&mut d.sample_rate, hz, &label);
-                    elems.push((format!("sequenceSettings.sampleRate.option.{hz}"), o.rect, label));
-                }
-            });
-            let resp = crate::widgets::accessible_name(resp.response, t("Sample Rate:"));
-            elems.push(("sequenceSettings.sampleRate".into(), resp.rect, shown));
-        });
-        let shown = if audio_samples { "Audio Samples" } else { "Milliseconds" };
-        row(ui, label_w, "Display Format:", false, |ui| fixed_combo(ui, elems, "audioDisplay", "Display Format:", shown, list_w, NOT_YET));
-    });
-    section(ui, "Video Previews", |ui| {
-        row(ui, label_w, "Preview File Format:", false, |ui| {
-            fixed_combo(ui, elems, "previewFormat", "Preview File Format:", "QuickTime", list_w, NOT_YET);
-            ui.add_enabled(false, egui::Button::new(tl!("Configure…"))).on_disabled_hover_text(t(NOT_YET));
-        });
-        row(ui, label_w, "Codec:", false, |ui| fixed_combo(ui, elems, "previewCodec", "Codec:", &cur.preview_codec, list_w, NOT_YET));
-        row(ui, label_w, "Width:", false, |ui| fixed_value(ui, elems, "previewWidth", &d.width.to_string()));
-        row(ui, label_w, "Height:", false, |ui| {
-            fixed_value(ui, elems, "previewHeight", &d.height.to_string());
-            ui.add_enabled(false, egui::Button::new(tl!("Reset"))).on_disabled_hover_text(t(NOT_YET));
-        });
-        ui.horizontal(|ui| {
-            let mut bit_depth = cur.max_bit_depth;
-            let r = ui.add_enabled(false, egui::Checkbox::new(&mut bit_depth, tl!("Maximum Bit Depth"))).on_disabled_hover_text(t(NOT_YET));
-            elems.push(("sequenceSettings.maxBitDepth".into(), r.rect, bit_depth.to_string()));
-            let r = ui.checkbox(&mut d.max_render_quality, tl!("Maximum Render Quality"));
-            elems.push(("sequenceSettings.maxRenderQuality".into(), r.rect, d.max_render_quality.to_string()));
-        });
-        let mut linear = true;
-        let r = ui.add_enabled(false, egui::Checkbox::new(&mut linear, tl!("Composite in Linear Color"))).on_disabled_hover_text(t(LINEAR));
-        elems.push(("sequenceSettings.linearColor".into(), r.rect, "true".into()));
-    });
-}
-
-fn color(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, elems: &mut Elems) {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_w = ui.painter().layout_no_wrap(tl!("Working Color Space:").to_string(), font, egui::Color32::WHITE).size().x;
-    row(ui, label_w, "Working Color Space:", true, |ui| {
-        let shown = WorkingSpace::parse(&d.working_space).map_or(d.working_space.clone(), |w| t(w.label()).to_string());
-        let resp = crate::legacy_dropdown::Dropdown::from_id_salt("seq-settings-working-space").selected_text(&shown).width(220.0).show_ui(ui, |ui| {
-            for w in WorkingSpace::ALL {
-                let o = ui.selectable_value(&mut d.working_space, w.id().to_string(), t(w.label()));
-                elems.push((format!("sequenceSettings.workingSpace.option.{}", w.id()), o.rect, w.label().to_string()));
-            }
-        });
-        let resp = crate::widgets::accessible_name(resp.response, t("Working Color Space:"));
-        elems.push(("sequenceSettings.workingSpace".into(), resp.rect, shown));
-    });
-    ui.add_space(4.0);
-    let r = ui.checkbox(&mut d.wide_gamut, tl!("Wide gamut color (composite in BT.2020)"));
-    elems.push(("sequenceSettings.wideGamut".into(), r.rect, d.wide_gamut.to_string()));
-    let r = ui.checkbox(&mut d.auto_tone_map, tl!("Auto Tone Map Media (HDR and log into SDR)"));
-    elems.push(("sequenceSettings.autoToneMap".into(), r.rect, d.auto_tone_map.to_string()));
-}
-
-fn vr(ui: &mut egui::Ui, elems: &mut Elems) {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_w = ui.painter().layout_no_wrap(tl!("Captured View:").to_string(), font, egui::Color32::WHITE).size().x;
-    row(ui, label_w, "Projection:", false, |ui| fixed_combo(ui, elems, "vr.projection", "Projection:", "None", 200.0, NOT_YET));
-    row(ui, label_w, "Layout:", false, |ui| fixed_combo(ui, elems, "vr.layout", "Layout:", "Monoscopic", 200.0, NOT_YET));
-    row(ui, label_w, "Captured View:", false, |ui| {
-        fixed_value(ui, elems, "vr.horizontal", "0°");
-        ui.add_enabled(false, egui::Label::new(tl!("Horizontal")));
-        fixed_value(ui, elems, "vr.vertical", "0°");
-        ui.add_enabled(false, egui::Label::new(tl!("Vertical")));
-    });
-}
-
-/// Draw the dialog. Returns whether it stays open.
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
-    let new_sequence = app.ui.sequence_settings.new_sequence;
-    // New Sequence compares against the defaults it started from; Sequence Settings against the
-    // active sequence
-    let (cur, cur_name) = if new_sequence {
-        (SequenceSettings::default(), String::new())
-    } else {
-        let Some(q) = app.session.active_sequence() else { return false };
-        let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|i| i.name.clone()).unwrap_or_default();
-        (q.settings.clone(), name)
-    };
-    let audio_samples = app.session.project.settings.audio_display_samples;
-    let accent = app.tokens.accent;
-    let mut d = app.ui.sequence_settings.clone();
-    crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("sequence-settings-before-drag"), &mut d);
-    let mut keep = true;
-    let mut apply = false;
-    let mut elems: Elems = Vec::new();
-    let max_h = ctx.content_rect().height() * 0.8;
-    let title = if new_sequence { tl!("New Sequence") } else { tl!("Sequence Settings") };
-    let tabs: &[(&str, &str)] = if new_sequence {
-        &[("general", "General"), ("tracks", "Tracks")]
-    } else {
-        &[("general", "General"), ("color", "Color Management"), ("vr", "VR Properties")]
-    };
-    egui::Window::new(title)
-        .id(egui::Id::unique("Sequence Settings"))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(620.0)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(crate::widgets::dialog_center(ctx))
-        .show(ctx, |ui| {
-            ui.set_width(620.0);
-            ui.horizontal(|ui| {
-                for &(id, label) in tabs {
-                    let r = ui.selectable_label(d.tab == id, t(label));
-                    if r.clicked() {
-                        d.tab = id.to_string();
-                    }
-                    elems.push((format!("sequenceSettings.tab.{id}"), r.rect, label.to_string()));
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match d.tab.as_str() {
-                "color" if !new_sequence => color(ui, &mut d, &mut elems),
-                "tracks" if new_sequence => tracks(ui, &mut d, &mut elems),
-                "vr" if !new_sequence => vr(ui, &mut elems),
-                _ => general(ui, &mut d, &cur, audio_samples, &mut elems),
-            });
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(accent));
-                elems.push(("sequenceSettings.ok".into(), o.rect, "OK".into()));
-                if o.clicked() {
-                    apply = true;
-                }
-                let c = ui.button(tl!("Cancel"));
-                elems.push(("sequenceSettings.cancel".into(), c.rect, "Cancel".into()));
-                if c.clicked() {
-                    keep = false;
-                }
-            });
-        });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    if crate::widgets::escape_closes(ctx) {
-        keep = false;
-    }
-    if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.egui_wants_keyboard_input() {
-        apply = true;
-    }
-    if apply && new_sequence {
-        let (p, rest) = new_sequence_params(&d);
-        let r = app
-            .session
-            .execute("file.newSequence", Value::Object(p))
-            .and_then(|_| if rest.is_empty() { Ok(Value::Null) } else { app.session.execute("sequence.settings", Value::Object(rest)) });
-        if let Err(e) = r {
-            app.ui.status = e.to_string();
-            keep = true;
-        } else {
-            keep = false;
         }
-        app.ui.sequence_settings = d;
-        return keep;
+        if keys.iter().any(|k| k == "videoDisplay") {
+            match form.fields().text("videoDisplay") {
+                Some("df") => self.drop_frame = Some(true),
+                Some("ndf") => self.drop_frame = Some(false),
+                _ => {}
+            }
+        }
     }
-    if apply {
-        let p = changes(&d, &cur, &cur_name);
-        // nothing changed: OK closes the dialog and adds no undo step
-        if !p.is_empty()
-            && let Err(e) = app.session.execute("sequence.settings", Value::Object(p))
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        // The form compares its fields with the sequence it opened for; another one made active meanwhile would take
+        // the difference.
+        if !self.new_sequence && app.session.state.active_sequence.map(|s| s.0) != self.sequence {
+            return Accepted::Refused(tlf!(
+                "These are the settings of “{name}”, which is no longer the active sequence. Cancel and open Sequence Settings again.",
+                name = self.name
+            ));
+        }
+        let fields = &result.fields;
+        let mut d = SettingsValues::from_fields(fields, &self.cur, self.bin);
+        // a film display keeps the drop-frame choice the edits made before it
+        if d.preserve_drop_frame
+            && let Some(drop_frame) = self.drop_frame
         {
-            app.ui.status = e.to_string();
-            keep = true;
+            d.drop_frame = drop_frame;
+            d.preserve_drop_frame = false;
+        }
+        let result = if self.new_sequence {
+            let (p, rest) = new_sequence_params(&d);
+            // the settings `file.newSequence` has no parameter for go on the new sequence in the
+            // same undo step: one Undo takes the whole New Sequence back
+            app.session.edit_group("New Sequence", |session| {
+                session
+                    .execute("file.newSequence", Value::Object(p))
+                    .and_then(|_| if rest.is_empty() { Ok(Value::Null) } else { session.execute("sequence.settings", Value::Object(rest)) })
+            })
         } else {
-            keep = false;
+            let p = changes(&d, &self.cur, &self.name);
+            if p.is_empty() { Ok(Value::Null) } else { app.session.execute("sequence.settings", Value::Object(p)) }
+        };
+        match result {
+            Ok(_) => Accepted::Close,
+            Err(e) => Accepted::Refused(e.to_string()),
         }
     }
-    app.ui.sequence_settings = d;
-    keep
+}
+
+fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings, name: String, bin: Option<u64>, new_sequence: bool) {
+    let mut rates = TIMEBASES.to_vec();
+    if !rates.contains(&(cur.frame_rate.num, cur.frame_rate.den)) {
+        rates.insert(0, (cur.frame_rate.num, cur.frame_rate.den));
+    }
+    let mut samples = SAMPLE_RATES.to_vec();
+    if !samples.contains(&cur.sample_rate) {
+        samples.insert(0, cur.sample_rate);
+    }
+    let mut fields = DialogFields::new();
+    fields.set("name", name.clone());
+    fields.set("timebase", format!("{}/{}", cur.frame_rate.num, cur.frame_rate.den));
+    fields.set(
+        "videoDisplay",
+        if cur.display == TimeDisplay::Timecode {
+            if cur.frame_rate.supports_drop_frame() { if cur.drop_frame { "df" } else { "ndf" } } else { "tc" }
+        } else {
+            cur.display.id()
+        },
+    );
+    let audio_samples = app.session.project.settings.audio_display_samples;
+    let build_cur = cur.clone();
+    let form = HostedParamDialog::command(ctx, "sequenceSettings", fields, move |fields| {
+        let r = parse_rate(fields.text("timebase").unwrap_or(""), build_cur.frame_rate);
+        let mut formats: Vec<_> = timecode_formats(r).into_iter().map(|(id, label)| (id.to_string(), label.into())).collect();
+        formats
+            .extend([TimeDisplay::Feet16, TimeDisplay::Feet35, TimeDisplay::Frames].into_iter().map(|d| (d.id().to_string(), t(d.label()).to_string().into())));
+        let fixed = |key, label, value: String| Param::read_only_text(key, label, value).disabled().tooltip(t(NOT_YET).to_string());
+        let width = fields.int("width").unwrap_or(i64::from(build_cur.width)).max(0) as u32;
+        let height = fields.int("height").unwrap_or(i64::from(build_cur.height)).max(0) as u32;
+        let channels = match fields.text("channelFormat").unwrap_or(mix_name(build_cur.audio_master)) {
+            "Mono" => "1",
+            "5.1" => "6",
+            "Adaptive" => "—",
+            _ => "2",
+        };
+        let general = vec![
+            Param::new("name", tl!("Sequence Name"), ParamKind::text("")),
+            fixed("editingMode", tl!("Editing Mode"), tl!("Custom").into()),
+            Param::new(
+                "timebase",
+                tl!("Timebase"),
+                ParamKind::choice(rates.iter().map(|&(num, den)| (format!("{num}/{den}"), timebase_label(FrameRate { num, den }).into())).collect(), None),
+            )
+            // Production lists every rate in the open Timebase list (q841).
+            .lists_every_option(),
+            // Production framed each group's rows in a box with its title.
+            Param::framed(tl!("Video")),
+            // Production's frame size: "[1920] horizontal [1080] vertical 16:9", the words after the bare numbers.
+            Param::new("width", tl!("Frame Size"), ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.width))),
+            Param::content_line("width.label", tl!("horizontal")).beside_previous(),
+            Param::new("height", "", ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.height)))
+                .beside_previous(),
+            Param::content_line("height.label", tl!("vertical")).beside_previous(),
+            Param::content_line("aspect", aspect(display_width(width, height, build_cur.par), height)).beside_previous(),
+            Param::new("scaleMotion", tl!("Scale motion effects proportionally when changing frame size"), ParamKind::bool(true)),
+            fixed("par", tl!("Pixel Aspect Ratio"), par_label(build_cur.par)),
+            fixed("fields", tl!("Fields"), tl!("No Fields (Progressive Scan)").into()),
+            Param::new("videoDisplay", tl!("Display Format"), ParamKind::choice(formats, None)),
+            Param::framed(tl!("Audio")),
+            Param::new(
+                "channelFormat",
+                tl!("Channel Format"),
+                ParamKind::choice(MIXES.iter().map(|m| (m.to_string(), t(m).to_string().into())).collect(), Some(mix_name(build_cur.audio_master).into())),
+            ),
+            fixed("channels", tl!("Number of Channels"), channels.into()).beside_previous(),
+            Param::new(
+                "sampleRate",
+                tl!("Sample Rate"),
+                ParamKind::choice(samples.iter().map(|hz| (hz.to_string(), format!("{hz} Hz").into())).collect(), Some(build_cur.sample_rate.to_string())),
+            ),
+            fixed("audioDisplay", tl!("Display Format"), if audio_samples { tl!("Audio Samples") } else { tl!("Milliseconds") }.into()),
+            Param::framed(tl!("Video Previews")),
+            // Configure… and Reset sit after their rows' values, disabled with the rows: FilmCraft has no
+            // preview codec options to configure nor a preview size apart from the frame size to reset.
+            fixed("previewFormat", tl!("Preview File Format"), "QuickTime".into()).action("configurePreview", tl!("Configure…")),
+            fixed("previewCodec", tl!("Codec"), build_cur.preview_codec.clone()),
+            fixed("previewWidth", tl!("Width"), width.to_string()),
+            fixed("previewHeight", tl!("Height"), height.to_string()).action("resetPreviewSize", tl!("Reset")),
+            Param::new("maxBitDepth", tl!("Maximum Bit Depth"), ParamKind::bool(build_cur.max_bit_depth)).disabled().tooltip(t(NOT_YET).to_string()),
+            // Production set the two preview checks on one row.
+            Param::new("maxRenderQuality", tl!("Maximum Render Quality"), ParamKind::bool(build_cur.max_render_quality)).beside_previous(),
+            Param::new("linearColor", tl!("Composite in Linear Color"), ParamKind::bool(true)).disabled().tooltip(t(LINEAR).to_string()),
+            Param::section_end("previewsEnd"),
+        ];
+        let mut tabs = vec![ParamTab::new(tl!("General"), general).key("general")];
+        if new_sequence {
+            tabs.push(
+                ParamTab::new(
+                    tl!("Tracks"),
+                    vec![
+                        Param::new("tracks.video", tl!("Video"), ParamKind::int(Some(0), Some(256), 3)).unit_label(tl!("tracks")),
+                        Param::new("tracks.audio", tl!("Audio"), ParamKind::int(Some(0), Some(256), 3)).unit_label(tl!("tracks")),
+                    ],
+                )
+                .key("tracks"),
+            );
+        } else {
+            tabs.push(
+                ParamTab::new(
+                    tl!("Color Management"),
+                    vec![
+                        Param::new(
+                            "workingSpace",
+                            tl!("Working Color Space"),
+                            ParamKind::choice(
+                                WorkingSpace::ALL.into_iter().map(|w| (w.id().to_string(), t(w.label()).to_string().into())).collect(),
+                                Some(build_cur.color.working.id().into()),
+                            ),
+                        ),
+                        Param::new("wideGamut", tl!("Wide gamut color (composite in BT.2020)"), ParamKind::bool(build_cur.color.wide_gamut)),
+                        Param::new("autoToneMap", tl!("Auto Tone Map Media (HDR and log into SDR)"), ParamKind::bool(build_cur.color.auto_tone_map)),
+                        Param::new(
+                            "hlgSdr",
+                            tl!("HLG to SDR"),
+                            ParamKind::choice(
+                                HlgSdr::ALL.into_iter().map(|h| (h.id().to_string(), t(h.label()).to_string().into())).collect(),
+                                Some(build_cur.color.hlg_sdr.id().into()),
+                            ),
+                        ),
+                    ],
+                )
+                .key("color"),
+            );
+            tabs.push(
+                ParamTab::new(
+                    tl!("VR Properties"),
+                    vec![
+                        fixed("vr.projection", tl!("Projection"), tl!("None").into()),
+                        fixed("vr.layout", tl!("Layout"), tl!("Monoscopic").into()),
+                        // Production's one row: "Captured View: [0°] Horizontal [0°] Vertical".
+                        fixed("vr.horizontal", tl!("Captured View"), "0°".into()),
+                        Param::content_line("vr.horizontal.label", tl!("Horizontal")).disabled().beside_previous(),
+                        fixed("vr.vertical", "", "0°".into()).beside_previous(),
+                        Param::content_line("vr.vertical.label", tl!("Vertical")).disabled().beside_previous(),
+                    ],
+                )
+                .key("vr")
+                .read_only(None),
+            );
+        }
+        ParamDialog::command("sequenceSettings", if new_sequence { tl!("New Sequence") } else { tl!("Sequence Settings") }, Vec::<Param>::new())
+            .tabs(tabs)
+            .values(Bind::bound(fields))
+    });
+    // The menu route answers for the opener; a refused open leaves nothing to show.
+    let sequence = if new_sequence { None } else { app.session.state.active_sequence.map(|s| s.0) };
+    let _ = command_forms::open(app, ctx, form, Box::new(Owner { cur, name, bin, new_sequence, sequence, drop_frame: None }));
+}
+
+/// Open settings for the active sequence.
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(sequence) = app.session.active_sequence() else { return };
+    let cur = sequence.settings.clone();
+    let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|i| i.name.clone()).unwrap_or_default();
+    make_form(app, ctx, cur, name, None, false)
+}
+/// Open the new sequence form in the selected bin.
+pub fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context, bin: Option<Option<u64>>) {
+    let name = format!("Sequence {:02}", app.session.project.sequences().count() + 1);
+    let bin = bin.unwrap_or_else(|| crate::panels::project::shown_bin(app));
+    make_form(app, ctx, SequenceSettings::default(), name, bin, true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drop-frame rate offers drop-frame and non-drop-frame timecode, drop-frame first; any
+    /// other rate offers its one timecode.
+    #[test]
+    fn display_formats_follow_the_timebase() {
+        let _english = crate::i18n::English::hold();
+        let film = timecode_formats(FrameRate::FPS_23_976);
+        assert_eq!(film.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["tc"]);
+        assert!(film[0].1.contains("23.976"), "{film:?}");
+        let ntsc = timecode_formats(FrameRate::FPS_29_97);
+        assert_eq!(ntsc.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["df", "ndf"]);
+        assert!(ntsc[0].1.contains("29.97") && ntsc[0].1.contains("Drop-Frame") && !ntsc[0].1.contains("Non"), "{ntsc:?}");
+    }
 
     #[test]
     fn aspect_labels() {
@@ -604,77 +477,61 @@ mod tests {
         assert_eq!(aspect(1080, 1920), "9:16");
         assert_eq!(aspect(1440, 1080), "4:3");
         assert_eq!(aspect(4096, 2160), "1.90:1");
-        // non-square pixels: the display aspect
         assert_eq!(aspect(display_width(1440, 1080, (4, 3)), 1080), "16:9");
         assert_eq!(aspect(display_width(1280, 1080, (3, 2)), 1080), "16:9");
         assert_eq!(display_width(u32::MAX, 1, (8, 1)), u32::MAX);
         assert_eq!(display_width(1440, 1080, (0, 0)), 1440);
     }
-
-    #[test]
-    fn display_formats_follow_the_timebase() {
-        assert_eq!(timecode_formats(FrameRate::FPS_23_976), vec![("tc", "23.976 fps Timecode".to_string())]);
-        let ntsc = timecode_formats(FrameRate::FPS_29_97);
-        assert_eq!(ntsc.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec!["df", "ndf"]);
-        assert_eq!(ntsc[0].1, "29.97 fps Drop-Frame Timecode");
-    }
-
     #[test]
     fn new_sequence_sends_its_settings_to_the_command() {
-        let d = SequenceSettingsDraft {
-            new_sequence: true,
-            name: " Shorts ".into(),
-            width: 1080,
-            height: 1920,
-            video_tracks: 2,
-            audio_tracks: 4,
-            ..Default::default()
-        };
-        let (p, rest) = new_sequence_params(&d);
+        let cur = SequenceSettings::default();
+        let mut f = DialogFields::new();
+        f.set("name", " Shorts ");
+        f.set("width", 1080_i64);
+        f.set("height", 1920_i64);
+        f.set("tracks.video", 2_i64);
+        f.set("tracks.audio", 4_i64);
+        let (p, rest) = new_sequence_params(&SettingsValues::from_fields(&f, &cur, Some(7)));
         assert_eq!(
             Value::Object(p),
-            json!({"name":"Shorts","width":1080,"height":1920,"fps":24_000.0/1001.0,"sampleRate":48_000,"mix":"Stereo","video":2,"audio":4})
+            json!({"name":"Shorts","width":1080,"height":1920,"fps":24_000.0/1001.0,"sampleRate":48_000,"mix":"Stereo","video":2,"audio":4,"bin":7})
         );
-        assert!(rest.is_empty(), "everything else is the default: {rest:?}");
-        // a sequence made while the Project panel shows a bin lands in it
-        let (p, _) = new_sequence_params(&SequenceSettingsDraft { new_sequence: true, bin: Some(7), ..Default::default() });
-        assert_eq!(p.get("bin"), Some(&json!(7)));
-        // what file.newSequence has no parameter for follows on the new sequence; a blank name
-        // lets the command name it
-        let d = SequenceSettingsDraft {
-            new_sequence: true,
-            name: " ".into(),
-            fps_num: 30_000,
-            fps_den: 1001,
-            drop_frame: true,
-            max_render_quality: true,
-            ..Default::default()
-        };
-        let (p, rest) = new_sequence_params(&d);
+        assert!(rest.is_empty());
+        f.set("name", " ");
+        f.set("timebase", "30000/1001");
+        f.set("videoDisplay", "df");
+        f.set("maxRenderQuality", true);
+        let (p, rest) = new_sequence_params(&SettingsValues::from_fields(&f, &cur, None));
         assert!(p.get("name").is_none());
         assert_eq!(Value::Object(rest), json!({"dropFrame":true,"maxRenderQuality":true}));
     }
-
     #[test]
     fn only_changed_settings_are_sent() {
         let cur = SequenceSettings::default();
-        let mut d = SequenceSettingsDraft::default();
-        assert!(changes(&d, &cur, "").is_empty(), "the defaults match: nothing to send");
-        d.width = 1280;
-        d.height = 720;
-        d.max_render_quality = true;
-        let p = changes(&d, &cur, "");
+        let mut f = DialogFields::new();
+        assert!(changes(&SettingsValues::from_fields(&f, &cur, None), &cur, "").is_empty());
+        f.set("name", " ");
+        f.set("width", 1280_i64);
+        f.set("height", 720_i64);
+        f.set("maxRenderQuality", true);
+        let p = changes(&SettingsValues::from_fields(&f, &cur, None), &cur, "Sequence");
         assert_eq!(Value::Object(p), json!({"width":1280,"height":720,"scaleMotion":true,"maxRenderQuality":true}));
-        // drop-frame only travels for a rate that has it
-        let mut d = SequenceSettingsDraft { drop_frame: true, ..Default::default() };
-        assert!(changes(&d, &cur, "").is_empty());
-        (d.fps_num, d.fps_den) = (30_000, 1001);
-        assert_eq!(Value::Object(changes(&d, &cur, "")), json!({"fps":30_000.0/1001.0,"dropFrame":true}));
-        // the name travels when it changed; blank or unchanged it doesn't
-        let d = SequenceSettingsDraft { name: "  Rough Cut  ".into(), ..Default::default() };
+        let mut f = DialogFields::new();
+        f.set("videoDisplay", "df");
+        assert!(changes(&SettingsValues::from_fields(&f, &cur, None), &cur, "").is_empty());
+        f.set("timebase", "30000/1001");
+        assert_eq!(Value::Object(changes(&SettingsValues::from_fields(&f, &cur, None), &cur, "")), json!({"fps":30_000.0/1001.0,"dropFrame":true}));
+        let drop_cur = SequenceSettings { frame_rate: FrameRate::FPS_29_97, drop_frame: true, ..cur.clone() };
+        f.set("timebase", "25/1");
+        f.set("videoDisplay", "frames");
+        let film = changes(&SettingsValues::from_fields(&f, &drop_cur, None), &drop_cur, "");
+        assert!(!film.contains_key("dropFrame"), "film displays preserve the existing drop-frame choice");
+        let mut f = DialogFields::new();
+        f.set("name", "  Rough Cut  ");
+        let d = SettingsValues::from_fields(&f, &cur, None);
         assert_eq!(Value::Object(changes(&d, &cur, "Sequence 01")), json!({"name":"Rough Cut"}));
         assert!(changes(&d, &cur, "Rough Cut").is_empty());
-        let d = SequenceSettingsDraft { name: "   ".into(), ..Default::default() };
-        assert!(changes(&d, &cur, "Sequence 01").is_empty());
+        f.set("name", "   ");
+        assert!(changes(&SettingsValues::from_fields(&f, &cur, None), &cur, "Sequence 01").is_empty());
     }
 }
