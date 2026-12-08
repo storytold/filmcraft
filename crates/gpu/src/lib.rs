@@ -1,6 +1,6 @@
 //! The wgpu compositor.
 //!
-//! Executes a [`FramePlan`](filmcraft_render::plan::FramePlan) on the GPU: every layer's source is
+//! Executes a [`FramePlan`] on the GPU: every layer's source is
 //! uploaded as textures (Y/Cb/Cr planes stay YUV — conversion to linear RGB happens per pixel in
 //! the shader), drawn as a transformed quad with premultiplied "over" blending into a Rgba16Float
 //! accumulator, then resolved over black into a gamma-encoded `Rgba8Unorm` texture that the UI
@@ -93,8 +93,10 @@ pub struct GpuCompositor {
     /// The effect stage (None on devices without compute shaders or storage textures: layers
     /// with effects are then rendered on the CPU here).
     fx: Option<fx::FxStage>,
-    transition: transition::PushStage,
+    transition: transition::TransitionStage,
     transition_inputs: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
+    /// A transition with a non-Normal blend is drawn here before blending over the canvas.
+    transition_result: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>,
     pub gpu_transitions: u64,
     pub cpu_transitions: u64,
     /// Adjustment layers ([`PlanStep::Adjust`]) run by the effect stage, and frames with one that
@@ -541,8 +543,9 @@ impl GpuCompositor {
             clock: 0,
             dummy,
             fx,
-            transition: transition::PushStage::new(device),
+            transition: transition::TransitionStage::new(device),
             transition_inputs: [None, None],
+            transition_result: None,
             gpu_transitions: 0,
             cpu_transitions: 0,
             gpu_adjustments: 0,
@@ -1106,7 +1109,7 @@ impl GpuCompositor {
             let plan = FramePlan::Composite { width, height, steps: steps.to_vec() };
             c.render_plan(&FramePlan::Image(filmcraft_render::plan::execute_cpu(&plan)), None, true, resolve)
         };
-        if steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if effect.effect != "push")) {
+        if steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if !filmcraft_render::plan::gpu_transition(&effect.effect))) {
             self.cpu_transitions += 1;
             return cpu(self);
         }
@@ -1133,7 +1136,7 @@ impl GpuCompositor {
                     let p = children.as_mut().and_then(Iterator::next);
                     self.render_plan(&FramePlan::Layers { width, height, layers: layers.clone() }, p, false, false);
                 }
-                PlanStep::Transition { inputs, effect, progress, .. } => {
+                PlanStep::Transition { inputs, effect, progress, scale, blend } => {
                     let mut views = [self.dummy.clone(), self.dummy.clone()];
                     for (index, layers) in inputs.iter().enumerate() {
                         let p = children.as_mut().and_then(Iterator::next);
@@ -1143,7 +1146,16 @@ impl GpuCompositor {
                         std::mem::swap(&mut self.accum, &mut self.transition_inputs[index]);
                         views[index] = view;
                     }
-                    self.transition.draw((&self.device, &self.queue), &canvas, [&views[0], &views[1]], dims, effect, *progress);
+                    let result = if *blend == Blend::Normal {
+                        None
+                    } else {
+                        Some(Self::target(&self.device, &mut self.transition_result, dims.0, dims.1, ACCUM_FORMAT, wgpu::TextureUsages::empty()))
+                    };
+                    let target = result.as_ref().map_or((&canvas, wgpu::LoadOp::Load), |view| (view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+                    self.transition.draw((&self.device, &self.queue), target, [&views[0], &views[1]], dims, effect, (*progress, *scale));
+                    if let Some(result) = result {
+                        self.blend_transition_result(&canvas, &result, dims, *blend);
+                    }
                     transitions += 1;
                 }
                 PlanStep::Adjust { ops } => {
@@ -1165,6 +1177,45 @@ impl GpuCompositor {
             f.end_frame();
         }
         out
+    }
+
+    /// Blend the already-rendered, linear premultiplied transition as one full-frame layer.
+    fn blend_transition_result(&mut self, canvas: &wgpu::TextureView, result: &wgpu::TextureView, (w, h): (u32, u32), blend: Blend) {
+        let rgba = SrcInfo {
+            kind: 1,
+            code_scale: 1.0,
+            code_levels: 1.0,
+            alpha: 0.0,
+            chroma: (w, h),
+            size: (w, h),
+            color: filmcraft_color::ColorInfo::SRGB_FULL,
+            input: None,
+        };
+        let buf = self.uniform_buffer(&Self::uniforms(&rgba, &filmcraft_geom::Affine::IDENTITY, 1.0, blend, (w, h)));
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(result) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+        ];
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition-blend") });
+        let backdrop = blend.reads_destination().then(|| Self::target(&self.device, &mut self.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST));
+        let (layout, pipeline) = if let (Some(view), Some((src, ..)), Some((dst, ..))) = (&backdrop, &self.accum, &self.backdrop) {
+            enc.copy_texture_to_texture(src.as_image_copy(), dst.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+            entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view) });
+            (&self.blend_bgl, &self.blend_pipeline)
+        } else {
+            (&self.layer_bgl, &self.layer_pipeline)
+        };
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("transition-blend"), layout, entries: &entries });
+        {
+            let mut pass = accum_pass(&mut enc, canvas, wgpu::LoadOp::Load);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
     }
 
     /// What this device runs, for planning its frames ([`filmcraft_render::plan::plan_frame`]):

@@ -608,6 +608,9 @@ pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
     if format != Format::Av1 {
         return None;
     }
+    if s.signal.is_hdr() {
+        return Some(Err(ExportError::Unsupported("HDR AV1 export requires a hardware encoder".into())));
+    }
     let (Ok(fps_num), Ok(fps_den)) = (u32::try_from(rate.num), u32::try_from(rate.den)) else {
         return Some(Err(ExportError::Encode("invalid frame rate for AV1 encoder".into())));
     };

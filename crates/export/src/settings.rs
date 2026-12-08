@@ -738,7 +738,7 @@ impl ExportSettings {
                 }
                 Format::Av1 => {
                     let hardware = crate::hardware_available(Format::Av1);
-                    let profile = if hardware && crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
+                    let profile = if crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
                     let encoder = if hardware { "hardware encoder" } else { "software encoder" };
                     v += &format!(", {profile} ({encoder}), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {

@@ -1439,6 +1439,10 @@ fn av1_is_an_mp4_format_with_builtin_encoder() {
     assert!(!summary.video.contains("hardware encoder"));
     let e = ExportSettings { bitrate_mode: BitrateMode::Vbr2Pass, ..a.clone() }.validate().unwrap_err();
     assert!(e.to_string().contains("two-pass"), "{e}");
+    // CRF is the software encoder's; CQP needs a hardware encoder probe
+    assert!(ExportSettings { bitrate_mode: BitrateMode::Crf, ..a.clone() }.validate().is_ok());
+    let e = ExportSettings { bitrate_mode: BitrateMode::Cqp, ..a.clone() }.validate().unwrap_err();
+    assert!(e.to_string().contains("does not support CQP"), "{e}");
     assert!(Format::Av1.has_builtin_encoder());
     assert!(available(Format::Av1), "AV1 has a built-in software encoder");
     let (p, seq, m) = matte([0.0, 0.0, 1.0, 1.0], 160, 96, None);
