@@ -74,3 +74,7 @@ web-sys = { version = "0.3", features = [
     "Window",
     "WritableStream",
 ] }
+
+[features]
+default = ["wingman"]
+wingman = []

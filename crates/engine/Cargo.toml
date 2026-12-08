@@ -10,7 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = []
+wingman = []
+default = [ "wingman"]
 # Speech-to-text with Whisper (candle, CPU). Off by default and in wasm builds.
 whisper = ["filmcraft-speech/whisper"]
 # Speech-model downloads over HTTPS.

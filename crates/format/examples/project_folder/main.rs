@@ -1,4 +1,5 @@
 //! Developer-only project-folder conversion. See docs/project-files.md.
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod converter;
 
 use converter::{
@@ -69,3 +70,4 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+}} // wingman:host

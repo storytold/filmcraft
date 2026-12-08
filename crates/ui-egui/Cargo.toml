@@ -102,3 +102,7 @@ toml = "1"
 # Agents in the open window (`automation-agents`): the agent link (control server, token, connection file), the
 # launcher's switch and the Agents page of Settings (desktop only; the web build has no control server).
 craft = { workspace = true, features = ["update", "dialogs", "automation-agents"] }
+
+[features]
+default = ["wingman"]
+wingman = []
