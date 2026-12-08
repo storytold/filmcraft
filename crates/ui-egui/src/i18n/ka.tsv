@@ -44,6 +44,7 @@
 	Candle	დუბლის ხაზი
 	Candle Color	დუბლის ხაზის ფერი
 	Candle color	დუბლის ხაზის ფერი
+	Cue Source this many seconds before a script mark or candle row.	წყარო სცენარის ნიშანზე ან დუბლის ხაზის სტრიქონზე ამდენი წამით ადრე დადგება.
 	Cannot read script as UTF-8 text: {error}	სცენარი UTF-8 ტექსტად ვერ წაიკითხება: {error}
 	Cannot read script: {error}	სცენარი ვერ წაიკითხება: {error}
 	Caption font	სუბტიტრის შრიფტი
@@ -158,6 +159,7 @@
 	HLG to SDR	HLG-დან SDR-ში
 	HLG to SDR conversion:	HLG-დან SDR-ში გარდაქმნა:
 	Halftone Wipe	ნახევარტონური წმენდა
+	Hide page numbers in the right margin	მარჯვენა ველში გვერდის ნომრების დამალვა
 	Hardware encoders support neither two-pass encoding nor constant quality mode	აპარატულ კოდერებს არც ორგავლიანი კოდირება აქვს და არც მუდმივი ხარისხის რეჟიმი
 	Hear this voice	ამ ხმის მოსმენა
 	Help script unavailable	დახმარების სცენარი მიუწვდომელია
@@ -258,6 +260,7 @@
 	Play the take and click candle rows to time script marks.	დაუკარით დუბლი და სცენარის ნიშნების დროის დასაყენებლად დაწკაპეთ დუბლის ხაზის სტრიქონებზე.
 	Playing in time	დაკვრა ჩამორჩენის გარეშე
 	Pre-roll	ჩაწერამდე
+	Pre-Roll Playback	წინა მარაგი დაკვრისას
 	Presets can't be renamed here.	პრესეტების სახელის შეცვლა აქ შეუძლებელია.
 	Preview File Format	გადახედვის ფაილის ფორმატი
 	Previous match	წინა დამთხვევა
@@ -326,6 +329,7 @@
 	Show Audio Waveforms	აუდიოს ტალღის ფორმების ჩვენება
 	Show Help script	დახმარების სცენარის ჩვენება
 	Show line numbers	სტრიქონების ნომრების ჩვენება
+	Show page controls	გვერდის მართვის ელემენტების ჩვენება
 	Show row colors	სტრიქონების ფერების ჩვენება
 	Show: Search fields	ჩვენება: ველების ძიება
 	Signal scale	სიგნალის შკალა
@@ -425,6 +429,7 @@
 	{name} on/off	{name}: ჩართვა/გამორთვა
 	{name} · {mode} · {secs} s	{name} · {mode} · {secs} წმ
 	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	სცენართან დაკავშირებული გადასამოწმებელი კლიპი: {n}. ხელახლა დასაკავშირებლად მონიშნეთ თითოეული დარჩენილი წყარო.
+	{seconds} s	{seconds} წმ
 	{n} bins	ბინი: {n}
 	{voice} (download)	{voice} (ჩამოსატვირთი)
 	{v}/s	{v}/წმ
