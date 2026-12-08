@@ -166,10 +166,8 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
     let mut action = None;
     // The open project's row: the red Close box at its end, as on the open demo's card.
     if let Some(row) = open.and_then(|open| out.shown.iter().find(|row| row.key == open)) {
-        let inset = env.tokens.space.pad.chip;
-        let side = (row.rect.height() - 2.0 * inset).min(env.tokens.size.control.sm);
         let name = rows.iter().find(|r| r.path == row.key).map_or("", |r| r.name.as_str());
-        if super::close_box(ui, row.rect, row.id, (inset, side), name, "home.recent.close") {
+        if super::close_box(ui, (row.rect, row.rect), row.id, (row.rect.height(), 0.0), name, "home.recent.close") {
             action = Some(RecentAction::Close);
         }
     }

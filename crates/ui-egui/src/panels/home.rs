@@ -91,25 +91,31 @@ fn close(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The red Close box over the open project's card or row, its corner `inset` in from `area`'s top end corner and
-/// `side` across. It shows while the pointer is over `area`, or the card (`item`) or the box itself has keyboard focus,
-/// so Tab reaches it from the card. Returns whether it was pressed.
-pub(super) fn close_box(ui: &mut egui::Ui, area: egui::Rect, item: egui::Id, (inset, side): (f32, f32), name: &str, key: &str) -> bool {
+/// The red Close box in the top end corner of `anchor` (the open project's thumbnail, or its row), `side` across,
+/// flush with its edges and rounded as its corner is (`corner`). It shows while the pointer is over `area` (the card or
+/// row), or the card (`item`) or the box itself has keyboard focus, so Tab reaches it from the card. At rest it is a
+/// see-through dark tab with a grey cross, quiet on any picture; under the pointer (or with focus) the bad tone's solid
+/// red with a dark cross. Its start bottom corner is rounded, so it reads as a tab tucked into the corner. Returns
+/// whether it was pressed.
+pub(super) fn close_box(
+    ui: &mut egui::Ui,
+    (area, anchor): (egui::Rect, egui::Rect),
+    item: egui::Id,
+    (side, corner): (f32, f32),
+    name: &str,
+    key: &str,
+) -> bool {
     let id = egui::Id::unique(("filmcraft.home.close", key));
     let ctx = ui.ctx().clone();
     let had_focus = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     if !(ui.rect_contains_pointer(area) || ctx.memory(|m| m.has_focus(item)) || had_focus) {
         return false;
     }
-    let at = egui::Rect::from_min_size(egui::pos2(area.right() - inset - side, area.top() + inset), egui::Vec2::splat(side));
-    // The box: the bad tone's soft fill edged in its ink, so it reads on any picture; the cross in the same ink.
-    let env = Env::of(ui);
-    let sx = craft::ui::style::StyleCx::of_env(&ctx, &env);
-    let tokens = sx.tokens;
-    let fill = sx.color(Tone::Bad.soft_fill(tokens)).egui();
-    let edge = egui::Stroke::new(tokens.stroke.thin, sx.color(Tone::Bad.ink(tokens)).egui());
-    ui.painter().rect(at, UiTokens::corner(tokens.shape.radius.sm), fill, edge, egui::StrokeKind::Inside);
+    let at = egui::Rect::from_min_size(egui::pos2(anchor.right() - side, anchor.top()), egui::Vec2::splat(side));
+    // The button gives the box its role, name, focus, key and automation id, drawn fully transparent: the face is
+    // painted below, and the see-through tab must not show the button's own glyph or hover fill.
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(id));
+    child.set_opacity(0.0);
     let button = IconButton::new(IconId::new("close"))
         .label(tlf!("Close {name}", name))
         .tooltip(tl!("Close").to_string())
@@ -120,6 +126,31 @@ pub(super) fn close_box(ui: &mut egui::Ui, area: egui::Rect, item: egui::Id, (in
     // Read before taking the context's data lock: `has_focus` reads the context too.
     let focused = button.response.has_focus();
     ctx.data_mut(|d| d.insert_temp(id, focused));
+    let env = Env::of(ui);
+    let sx = craft::ui::style::StyleCx::of_env(&ctx, &env);
+    let tokens = sx.tokens;
+    let color = |rgba| sx.color(rgba).egui();
+    // The theme's two text inks, the darker and the lighter, so the tab reads the same in either appearance.
+    let (normal, inverse) = (color(tokens.color.text.normal), color(tokens.color.text.on_inverse));
+    let luma = |c: egui::Color32| u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b());
+    let (dark, light) = if luma(normal) < luma(inverse) { (normal, inverse) } else { (inverse, normal) };
+    let hot = button.response.hovered() || focused;
+    let (fill, ink) = if hot {
+        (color(tokens.color.status.bad.solid), dark)
+    } else {
+        // A dark wash a little over half strength, and the light ink greyed a third of the way to the dark.
+        (dark.gamma_multiply(0.55), light.lerp_to_gamma(dark, 0.3))
+    };
+    let rounding = egui::CornerRadius { ne: corner.round() as u8, sw: UiTokens::corner(tokens.shape.radius.control).sw, ..egui::CornerRadius::ZERO };
+    let painter = ui.painter();
+    painter.rect_filled(at, rounding, fill);
+    let arm = at.shrink(side * 0.32);
+    let stroke = egui::Stroke::new(tokens.stroke.thick, ink);
+    painter.line_segment([arm.left_top(), arm.right_bottom()], stroke);
+    painter.line_segment([arm.right_top(), arm.left_bottom()], stroke);
+    if focused {
+        painter.rect_stroke(at, rounding, egui::Stroke::new(tokens.stroke.focus, color(tokens.color.line.focus)), egui::StrokeKind::Inside);
+    }
     craft::ui::contract::clicked(&button)
 }
 
@@ -214,12 +245,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     })
                                 }
                             });
-                            // The open demo's card: the red Close box in its picture's top end corner, inside the card's
-                            // padding.
+                            // The open demo's card: the red Close box in its thumbnail's top end corner, which stands the
+                            // card's roomy padding in from the card's.
                             if demo_open && let Some(row) = result.response.shown.iter().find(|row| row.key == DEMO) {
                                 let tokens = &Env::of(ui).tokens;
-                                let inset = tokens.space.pad.roomy + tokens.space.pad.control;
-                                if close_box(ui, row.rect, row.id, (inset, tokens.size.control.sm), tl!("Demo project"), "home.close") {
+                                let pad = tokens.space.pad.roomy;
+                                let thumb = egui::Rect::from_min_max(row.rect.min + egui::vec2(pad, pad), row.rect.max - egui::vec2(pad, pad));
+                                if close_box(ui, (row.rect, thumb), row.id, (tokens.size.control.md, 0.0), tl!("Demo project"), "home.close") {
                                     close_action = true;
                                 }
                             }
