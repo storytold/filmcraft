@@ -8,13 +8,15 @@
 //!
 //! A session is created from the parameter sets or configuration box of the sample entry
 //! (`avcC` / `hvcC` / `vpcC` / `av1C`) with hardware decoding required, so streams the hardware
-//! cannot take are declined up front. Samples
+//! cannot take are declined up front; a VP9 session is made at the first sample instead, whose key
+//! frame header is authoritative (see [`VtDecoder::new`]). Samples
 //! are fed as `CMSampleBuffer`s with asynchronous decompression (a couple in flight); the output
 //! callback (on a VideoToolbox thread) copies each decoded
 //! `CVPixelBuffer` (NV12 / P010-style biplanar) into planar [`PixelData::Yuv8`] /
-//! [`PixelData::Yuv16`]. VideoToolbox emits pictures in decoding order, so a reorder buffer of the
-//! stream's own depth (`max_num_reorder_frames` / `sps_max_num_reorder_pics`) puts them in
-//! presentation order, as the software decoders do.
+//! [`PixelData::Yuv16`]. VideoToolbox emits pictures in decoding order, so a reorder buffer puts
+//! them in presentation order, as the software decoders do: the stream's own depth for H.264 /
+//! HEVC (`max_num_reorder_frames` / `sps_max_num_reorder_pics`), none for VP9 / AV1 (their shown
+//! pictures come out in presentation order).
 
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -59,13 +61,6 @@ fn validate_reorder_depth(reorder: usize) -> std::result::Result<(), String> {
         return Err("VideoToolbox reorder depth is too large".into());
     }
     Ok(())
-}
-
-/// The reorder depth for a frame-coded (VP9 / AV1) run: zero. Both codecs output their shown
-/// pictures in presentation order (VP9 has no B-frames; AV1's order hints are applied by the
-/// decoder), so the buffer only checks that nothing still in flight comes first.
-fn frame_reorder_depth() -> usize {
-    0
 }
 
 /// How decoded buffers are laid out and what each output picture carries.
@@ -642,13 +637,12 @@ impl VtDecoder {
     }
 
     /// Reorder depth for the stream: H.264 / HEVC from the SPS; VP9 / AV1 need no extra
-    /// reordering (shown pictures come out in presentation order), only the in-flight check.
+    /// reordering (both output their shown pictures in presentation order: VP9 has no B-frames,
+    /// AV1's order hints are applied by the decoder), only the in-flight check.
     fn reorder_depth(&self) -> usize {
         match &self.info {
             StreamInfo::Nal(info) => info.reorder,
-            // A presentation-ordered VP9 / AV1 run needs no extra delay; otherwise the conservative
-            // depth holds pictures until the container's reordering is drained.
-            StreamInfo::Frame(_) => frame_reorder_depth(),
+            StreamInfo::Frame(_) => 0,
         }
     }
 
@@ -673,6 +667,7 @@ impl VtDecoder {
 impl VideoDecoder for VtDecoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         self.fed += 1;
+        let first = self.first;
         if self.fail_after.is_some_and(|n| self.fed > n) {
             return Err(CodecError::Decode("VideoToolbox session failed (test hook)".into()));
         }
@@ -707,6 +702,12 @@ impl VideoDecoder for VtDecoder {
             } else {
                 None
             };
+            // A VP9 session is made from the key frame's header. An inter frame first (a run that
+            // does not start at a key frame) would make it from the entry's provisional values,
+            // so it is an error instead: the hybrid decoder continues in software.
+            if first && relaid.is_none() && matches!(&self.info, StreamInfo::Frame(info) if info.codec == FrameCodec::Vp9) {
+                return Err(CodecError::Decode("a VP9 decoding run must start at a key frame".into()));
+            }
             if let Some(l) = relaid {
                 self.layout = l;
             }
@@ -765,10 +766,5 @@ mod tests {
     fn reorder_depth_matches_supported_stream_limits() {
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH).is_ok());
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH + 1).is_err());
-    }
-
-    #[test]
-    fn a_frame_run_needs_no_reorder_delay() {
-        assert_eq!(frame_reorder_depth(), 0, "VP9 and AV1 output shown pictures in presentation order");
     }
 }

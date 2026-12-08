@@ -1,9 +1,10 @@
 //! VideoToolbox decoding against our software decoders (macOS): every picture of H.264 High,
-//! HEVC Main and HEVC Main 10 fixtures with B-frames must be identical (bit-exact planes, colour,
-//! pixel aspect, pts and presentation order), also after `reset` + reseek and a mid-stream
-//! `flush`; a forced mid-stream failure must continue in software with the software decoder's
-//! exact output; damaged samples and parameter sets must give errors or fall back, never crash or
-//! hang. Skips without ffmpeg (fixture generator) or without a hardware decoder.
+//! HEVC Main and HEVC Main 10 fixtures with B-frames, and of the VP9 and AV1 fixtures, must be
+//! identical (bit-exact planes, colour, pixel aspect, pts and presentation order), also after
+//! `reset` + reseek and a mid-stream `flush`; a forced mid-stream failure must continue in
+//! software with the software decoder's exact output; damaged samples and parameter sets must
+//! give errors or fall back, never crash or hang. Skips without ffmpeg (fixture generator) or
+//! without a hardware decoder.
 #![cfg(target_os = "macos")]
 
 use crate::common;
@@ -74,10 +75,10 @@ fn bit_exact_with_the_software_decoders() {
     }
 }
 
-/// A presentation-ordered VP9 / AV1 seek returns its keyframe without waiting for eight later
-/// samples: the container's increasing sample timestamps set a zero reorder depth.
+/// A VP9 / AV1 seek returns its keyframe without waiting for later samples: both codecs output
+/// their shown pictures in presentation order, so the reorder buffer adds no depth of its own.
 #[test]
-fn a_keyframe_seek_does_not_wait_for_eight_later_samples() {
+fn a_keyframe_seek_returns_its_picture_without_later_samples() {
     let ff = filmcraft_testkit::require_ffmpeg!();
     for name in ["av1_main.mp4", "vp9_profile0.mp4"] {
         let Some(path) = named(&ff, name) else { continue };

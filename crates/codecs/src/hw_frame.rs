@@ -264,8 +264,8 @@ impl FrameStreamInfo {
 
     /// Whether `sample` declares parameters the hardware session was not set up for: an AV1
     /// sequence header whose picture format (profile, size, colour configuration) differs from
-    /// `av1C`'s, a VP9 key frame of another size, bit depth or chroma format. The decoder then
-    /// hands the stream to our software decoder.
+    /// `av1C`'s, a VP9 key frame of another size, bit depth, chroma format or colour. The decoder
+    /// then hands the stream to our software decoder.
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
         match self.codec {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
