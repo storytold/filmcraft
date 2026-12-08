@@ -434,15 +434,17 @@ impl PlanCache {
 }
 
 /// How many of the frames last asked for on screen the cache keeps outside its budget: the Program
-/// and Source monitors, and the Trim Monitor's two pictures.
-const ON_SCREEN_KEPT: usize = 4;
+/// and Source monitors, the Program Monitor's comparison reference, the Reference monitor, and the
+/// Trim Monitor's two pictures.
+const ON_SCREEN_KEPT: usize = 6;
 
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
     bytes: usize,
     budget: usize,
     clock: u64,
-    /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0), newest first.
+    /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0, and
+    /// [`FrameServer::request_shown`]), newest first.
     /// They are never evicted and don't count against the budget: a frame larger than the budget,
     /// or two monitors' frames that don't fit it together, would otherwise be evicted before they
     /// are shown, asked for again and rendered again on every refresh.
@@ -456,6 +458,12 @@ impl Cache {
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
+        self.evict();
+    }
+
+    /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
+    /// and not counted.
+    fn evict(&mut self) {
         let kept: usize = self.on_screen.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
         if self.bytes > self.budget + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
@@ -471,14 +479,18 @@ impl Cache {
         }
     }
 
-    /// Note `k` as on screen now; the oldest of the kept frames goes back under the budget.
+    /// Note `k` as on screen now; the oldest of the kept frames goes back under the budget, and
+    /// is evicted now if the budget can't hold it.
     fn show(&mut self, k: FrameKey) {
         if self.on_screen.front() == Some(&k) {
             return;
         }
         self.on_screen.retain(|x| *x != k);
         self.on_screen.push_front(k);
-        self.on_screen.truncate(ON_SCREEN_KEPT);
+        if self.on_screen.len() > ON_SCREEN_KEPT {
+            self.on_screen.truncate(ON_SCREEN_KEPT);
+            self.evict();
+        }
     }
 }
 
@@ -500,6 +512,8 @@ struct FrameRequest<'a> {
     catch_up: Option<Tick>,
     /// The picture it is for ([`FrameServer::request_in_view`]); 0 for everything else.
     view: u32,
+    /// Shown on screen once it arrives, so the cache keeps it ([`Cache::on_screen`]).
+    shown: bool,
 }
 
 /// Frames queued ahead of the playhead while playing (and how far ahead a queued job may be
@@ -793,7 +807,14 @@ impl FrameServer {
     /// non-reference pictures, while nearby frames stay decoded (and cached) for scrubbing back.
     pub fn request(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
         let late = (prio == 0).then(|| Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, view: 0 });
+        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, view: 0, shown: prio == 0 });
+    }
+
+    /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
+    /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
+    /// like the frame on screen, and asking for it replaces nothing.
+    pub fn request_shown(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
+        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: None, view: 0, shown: true });
     }
 
     /// [`FrameServer::request`] at `prio` 0 for one of several pictures of the same target and
@@ -805,15 +826,15 @@ impl FrameServer {
     pub fn request_in_view(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
         let view = view.min(SHARED_VIEW - 1);
         let catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view });
+        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view, shown: true });
     }
 
     fn request_job(&self, request: FrameRequest<'_>) {
-        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view } = request;
+        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-            if prio == 0 && !prefetch {
+            if shown && !prefetch {
                 c.show(key);
             }
             c.map.contains_key(&key)
@@ -900,6 +921,7 @@ impl FrameServer {
                 prefetch: false,
                 catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
                 view: 0,
+                shown: true,
             });
         }
         // During preroll the clock has not started: only the frames that gate start, not a
@@ -928,6 +950,7 @@ impl FrameServer {
                     prefetch: true,
                     catch_up: late,
                     view: 0,
+                    shown: false,
                 });
             }
         }
@@ -1469,12 +1492,68 @@ mod tests {
         finish(thumbnail, budget * 2);
         assert!(fs.get(&thumbnail).is_none(), "an off-screen frame past the budget stayed cached");
 
-        // only the frames last asked for on screen are kept: four more, and the Program frame goes
-        for f in 0..4 {
+        // only the frames last asked for on screen are kept: enough more, and the Program frame goes
+        for f in 0..super::ON_SCREEN_KEPT as i64 {
             ask(key(4, f), 0);
         }
         finish(key(5, 0), budget);
         assert!(fs.get(&program).is_none(), "frames no longer on screen were kept outside the budget");
+    }
+
+    #[test]
+    fn the_comparison_reference_stays_cached_and_leaves_the_frame_on_screen_queued() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        // The Program Monitor in Comparison view asks for its reference at a lower priority than
+        // the current frame (#5670). With the frame cache at its smallest, a reference larger than
+        // the budget must still reach the screen, and asking for it must not drop the current frame.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let (current, reference) = (key(30), key(10));
+        fs.request(current, Tick::ZERO, 1.0, &s.project, 0);
+        fs.request_shown(reference, Tick::ZERO, 1.0, &s.project, 1);
+        assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == current), "asking for the reference dropped the current frame's job");
+        fs.shared.done.lock().unwrap().insert(reference, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
+        assert!(fs.get(&reference).is_some(), "the comparison reference was evicted before it was shown");
+    }
+
+    #[test]
+    fn a_frame_that_leaves_the_screen_goes_back_under_the_budget_at_once() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        // A frame larger than the budget is kept only while it is among the frames on screen. When
+        // cache hits alone push it out of them, nothing new is cached, and the cache must still
+        // shrink back to its budget then, not when the next frame finishes rendering.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let ask = |k| fs.request(k, Tick::ZERO, 1.0, &s.project, 0);
+        let finish = |k, bytes: usize| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] }));
+        let small = budget / 64;
+        // cached earlier, off screen
+        let earlier = key(0);
+        finish(earlier, small);
+        let huge = key(100);
+        ask(huge);
+        finish(huge, budget * 2);
+        for f in 1..super::ON_SCREEN_KEPT as i64 {
+            ask(key(f));
+            finish(key(f), small);
+        }
+        assert!(fs.get(&huge).is_some());
+        // a cache hit: nothing is inserted after it
+        ask(earlier);
+        assert!(fs.get(&huge).is_none(), "a frame no longer on screen stayed cached past the budget");
+        assert!(fs.cache_usage().0 <= budget, "the cache stayed over its budget");
     }
 
     #[test]

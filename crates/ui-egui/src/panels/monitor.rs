@@ -154,7 +154,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             t => t,
         };
         let rkey = FrameKey { target: rtarget, frame: rf, size: size_key, revision: rev, draft: false };
-        app.frames.request(rkey, rate.tick_of(rf), scale, &project, 1);
+        app.frames.request_shown(rkey, rate.tick_of(rf), scale, &project, 1);
         if mv.transparency_grid {
             cpu_texture_as(app, ctx, &format!("monitor-{prefix}-ref-grid"), rkey, &[], None, DisplayMode::Composite, true, crate::frames::Lookback::backward(6))
                 .0
