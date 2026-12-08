@@ -247,10 +247,9 @@ fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<us
         .iter()
         .position(|(label, ..)| *label == saved)
         .or_else(|| entries.iter().position(|(.., driver)| *driver == Some(saved)))
-        .or_else(|| {
-            let (_, id) = saved.strip_suffix(')')?.rsplit_once(" (")?;
-            entries.iter().position(|(.., driver)| *driver == Some(id))
-        })
+        // A "name (id)" label from [`unique_labels`] whose name is no longer shared. The name has to
+        // match too: Windows names are "Endpoint (Adapter)" with the adapter as the id.
+        .or_else(|| entries.iter().position(|(_, name, driver)| driver.is_some_and(|id| saved == format!("{name} ({id})"))))
         .or_else(|| entries.iter().position(|(_, name, _)| *name == saved))
         // CPAL 0.16 stored a card by its card name alone; CPAL 0.18 names its devices "Card, Device".
         .or_else(|| entries.iter().position(|(_, name, _)| name.split_once(", ").is_some_and(|(card, _)| card == saved)))
@@ -793,6 +792,8 @@ mod tests {
         assert_eq!(position_of(&cards, "HDA Intel PCH"), Some(0), "a CPAL 0.16 card name");
         let remaining = [("Card", "Card", Some("hw:1"))];
         assert_eq!(position_of(&remaining, "Card (hw:1)"), Some(0));
+        let adapter = [("Line In (Realtek Audio)", "Line In (Realtek Audio)", Some("Realtek Audio"))];
+        assert_eq!(position_of(&adapter, "Headphones (Realtek Audio)"), None, "another endpoint of the same adapter");
         assert_eq!(position_of(&entries, "missing"), None);
     }
 
