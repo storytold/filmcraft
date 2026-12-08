@@ -820,7 +820,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let (zoom_min, zoom_max) = zoom_range();
     let out = {
         let durations = state.settings.view != BinView::Freeform || prefs.freeform.show_durations;
-        let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List, durations };
+        let model = FilmBins::new(app, top, panel == Panel::Main && state.settings.view == BinView::List, durations);
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
         let (end_actions, other_actions) = footer_actions(app);

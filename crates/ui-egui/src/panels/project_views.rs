@@ -2,6 +2,10 @@
 //! item thumbnails as a [`ThumbSource`] ([`FilmThumbs`]), and the context menus of items, bins,
 //! Freeform cards and the empty view, as menu nodes.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use craft::behavior::{ColumnKey, IconId};
 use craft::browse::ui::bin::{BinEntry as ModelEntry, BinItem, BinModel, BinView};
 use craft::keymap::CommandRef;
@@ -14,7 +18,7 @@ use craft::ui::display::BadgeShape;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
 use filmcraft_engine::project_panel as pp;
-use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind};
+use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind, SearchBin};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -32,6 +36,21 @@ pub(crate) struct FilmBins<'a> {
     pub search_bins: bool,
     /// The cards say their clips' durations (the Freeform view's Show Durations; the other views always do).
     pub durations: bool,
+    /// Each search bin's matches, found once per pass: the view asks for a bin's children and its row's name
+    /// (which counts them) many times a frame, and every find matches every project item.
+    search_results: RefCell<HashMap<BinId, Rc<[ItemId]>>>,
+}
+
+impl<'a> FilmBins<'a> {
+    pub(crate) fn new(app: &'a FilmcraftApp, top: BinId, search_bins: bool, durations: bool) -> Self {
+        Self { app, top, search_bins, durations, search_results: RefCell::default() }
+    }
+
+    /// The items `search` matches, found on the first ask of this pass.
+    fn search_matches(&self, search: &SearchBin) -> Rc<[ItemId]> {
+        let mut results = self.search_results.borrow_mut();
+        Rc::clone(results.entry(search.id).or_insert_with(|| search.query.find(&self.app.session.project).into()))
+    }
 }
 
 impl BinModel<ProjectKey> for FilmBins<'_> {
@@ -43,7 +62,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
             Some(ProjectKey::Item(_)) => return,
         };
         if let Some(search) = project.search_bins.iter().find(|bin| bin.id == id) {
-            out.extend(search.query.find(project).into_iter().map(|item| ModelEntry::Item(ProjectKey::Item(item.0))));
+            out.extend(self.search_matches(search).iter().map(|item| ModelEntry::Item(ProjectKey::Item(item.0))));
             return;
         }
         let Some(bin) = project.root.find_bin(id) else { return };
@@ -64,7 +83,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     item.name.clone_from(&bin.name);
                     item.hue = Some(super::labels::FOLDER);
                 } else if let Some(bin) = project.search_bins.iter().find(|bin| bin.id.0 == *id) {
-                    item.name = format!("{} ({})", bin.name, bin.query.find(project).len());
+                    item.name = format!("{} ({})", bin.name, self.search_matches(bin).len());
                     item.icon = Some(IconId::new("search"));
                 }
             }
@@ -253,7 +272,7 @@ pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
         return ids;
     }
     let settings = crate::panels::project::settings_of(app, panel);
-    let model = FilmBins { app, top: shown, search_bins: false, durations: true };
+    let model = FilmBins::new(app, shown, false, true);
     let collator = craft::i18n::Collator::new(&crate::i18n::bcp47(lang()));
     let item = |entry: &ModelEntry<ProjectKey>| match entry {
         ModelEntry::Item(ProjectKey::Item(id)) => Some(ItemId(*id)),
@@ -623,5 +642,43 @@ mod clear_tests {
         assert_eq!(clear_params(&[], Some(7)), Some(json!({"items": [7]})));
         assert_eq!(clear_params(&[ItemId(3)], Some(7)), Some(json!({})));
         assert_eq!(clear_params(&[], None), None);
+    }
+}
+
+#[cfg(test)]
+mod search_bin_tests {
+    use super::*;
+    use filmcraft_project::{FindOp, FindQuery, SearchBin, SequenceSettings};
+
+    /// A search bin is queried once per pass however often the view asks for its row and its children, and lists
+    /// what the query finds.
+    #[test]
+    fn search_bin_matches_are_found_once_per_pass() {
+        let mut session = filmcraft_engine::Session::default();
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        let a = project.new_sequence("Beach A", SequenceSettings::default(), 1, 1, None);
+        project.new_sequence("Interview", SequenceSettings::default(), 1, 1, None);
+        let b = project.new_sequence("Beach B", SequenceSettings::default(), 1, 1, None);
+        let id = BinId(project.alloc_id());
+        let query = FindQuery::simple("Name", FindOp::Contains, "beach");
+        project.search_bins.push(SearchBin { id, name: "Beach".into(), query: query.clone() });
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let top = app.session.project.root.id;
+        let model = FilmBins::new(&app, top, true, true);
+        let key = ProjectKey::Bin(id.0);
+        let mut row = BinItem::default();
+        for _ in 0..3 {
+            model.item(&key, &mut row);
+            let mut children = Vec::new();
+            model.children(Some(&key), &mut children);
+            let items: Vec<ItemId> =
+                children.iter().filter_map(|c| if let ModelEntry::Item(ProjectKey::Item(i)) = c { Some(ItemId(*i)) } else { None }).collect();
+            assert_eq!(items, vec![a, b]);
+        }
+        assert_eq!(row.name, "Beach (2)");
+        let results = model.search_results.borrow();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results.get(&id).map(|r| r.len()), Some(2));
+        assert_eq!(query.find(&app.session.project), vec![a, b]);
     }
 }
