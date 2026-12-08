@@ -427,14 +427,20 @@ impl Lut {
     /// The `3DMESH` / `Mesh <mesh bits> 12` header states the output depth: without it a reader
     /// guesses the depth from the largest value, and a dark LUT (every output ≤ 1023 of 4095)
     /// would come back four times too bright.
+    ///
+    /// `Mesh a` names a grid of 2^a + 1 points, so a cube of any other size is resampled to the
+    /// next such grid, at most 129 points (`Mesh 7`; a 257-point mesh is past what `.3dl`
+    /// readers, ours included, accept).
     pub fn to_3dl(&self) -> Result<String, String> {
-        let cube = self.baked_cube(33)?;
+        let baked = self.baked_cube(33)?;
+        let mesh_bits = (baked.size.max(2) - 1).next_power_of_two().trailing_zeros().min(7);
+        let mesh_size = (1usize << mesh_bits) + 1;
+        let cube = if baked.size == mesh_size { baked } else { Lut3d::from_fn(mesh_size, |c| baked.apply(c)) };
         let n = cube.size;
         let mut s = String::from("# written by FilmCraft\n");
         if !self.title.is_empty() {
             let _ = writeln!(s, "# {}", self.title);
         }
-        let mesh_bits = (n - 1).next_power_of_two().trailing_zeros();
         let _ = writeln!(s, "3DMESH\nMesh {mesh_bits} 12");
         let mesh: Vec<String> = (0..n).map(|i| ((i as f64 * 1023.0 / (n - 1) as f64).round() as u32).to_string()).collect();
         let _ = writeln!(s, "{}", mesh.join(" "));
@@ -698,6 +704,24 @@ mod tests {
             let text = Lut::from_cube(Lut3d::identity(size)).to_3dl().unwrap();
             let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).take(2).collect();
             assert_eq!(lines, ["3DMESH", header], "size {size}");
+        }
+    }
+
+    #[test]
+    fn threedl_of_a_size_the_mesh_header_cannot_name_is_resampled_to_one_it_can() {
+        let warm = |c: [f32; 3]| [c[0].powf(0.8), c[1], c[2] * 0.9];
+        for size in [2, 9, 32, 48, 200] {
+            let src = Lut::from_cube(Lut3d::from_fn(size, warm));
+            let text = src.to_3dl().unwrap();
+            let header = text.lines().find(|l| l.starts_with("Mesh")).unwrap();
+            let bits: u32 = header.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let back = Lut::parse_3dl(&text).unwrap();
+            let n = back.cube.as_ref().unwrap().size;
+            assert_eq!(n, (1 << bits) + 1, "size {size}: the header names the grid that was written");
+            for c in [[0.1, 0.5, 0.9], [0.7, 0.2, 0.4]] {
+                let (a, b) = (src.apply(c), back.apply(c));
+                assert!((0..3).all(|k| (a[k] - b[k]).abs() < 0.02), "size {size}: {a:?} vs {b:?}");
+            }
         }
     }
 
