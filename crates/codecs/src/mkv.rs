@@ -101,8 +101,10 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         return contiguous_starts(packets, stamp_tolerance(t, rate));
     }
     if let Codec::Flac { .. } = t.codec {
-        // only the frame headers are read; a frame whose header does not read starts at its stamp, as
-        // does every frame of a track without a STREAMINFO at `rate`
+        // only the frame headers are read. A frame whose header does not read has no known length: like
+        // any frame it starts where the frame before it ends (FLAC frames follow one another), and the
+        // frame after it starts at its stamp. Every frame of a track without a STREAMINFO at `rate`
+        // starts at its stamp.
         let flac = craft_audio::TrackDecoder::new(&t.codec_params(), &[]).ok();
         let flac = flac.filter(|d| d.flac_stream_info().is_some_and(|s| i64::from(s.sample_rate) == rate));
         let frames = |i: usize| flac.as_ref()?.flac_packet_frames(&sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES)?);
