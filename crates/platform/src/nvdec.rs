@@ -1,10 +1,11 @@
 //! Hardware decoding through NVDEC (Linux, NVIDIA's proprietary driver).
 //!
 //! Unlike VA-API, NVDEC brings its own stream parser (`libnvcuvid`): [`cuvid::Session`] is fed
-//! Annex B access units and returns pictures in presentation order, read back from the GPU through
-//! the CUDA driver. Both libraries are loaded at run time; without them there is no NVDEC decoder,
-//! never a failure to start. H.264 8-bit and HEVC 8- / 10-bit, 4:2:0 progressive; everything else
-//! stays with VA-API or in software.
+//! Annex B access units for H.264 / HEVC and raw frame or OBU samples for VP9 / AV1, and returns
+//! pictures in presentation order, read back from the GPU through the CUDA driver. Both libraries
+//! are loaded at run time; without them there is no NVDEC decoder, never a failure to start.
+//! H.264 8-bit, HEVC 8- / 10-bit, VP9 profile 0 8-bit / profile 2 10-bit and AV1 Main 8- / 10-bit,
+//! all 4:2:0 progressive; everything else stays with VA-API or in software.
 //!
 //! The FFI is in [`ffi`] (declarations) and [`cuvid`] (calls); the rest of this module is safe code.
 
@@ -301,8 +302,57 @@ mod tests {
         StreamInfo::Frame(filmcraft_codecs::hw::FrameStreamInfo::for_tests(codec, profile, bits, subsampling, (1920, 1080)))
     }
 
+    /// An SVT-AV1 `av1C` sequence header (1280x720, 10-bit Main profile).
+    const AV1C: [u8; 14] = [0x0a, 0x0c, 0x02, 0x00, 0x00, 0x2d, 0x6a, 0x67, 0xfd, 0x9e, 0x01, 0x7c, 0x20, 0x20];
+
+    fn entry(format: &[u8; 4], codec: filmcraft_isobmff::CodecConfig, size: (u16, u16)) -> filmcraft_isobmff::SampleEntry {
+        filmcraft_isobmff::SampleEntry {
+            format: filmcraft_isobmff::FourCc::new(format),
+            data_reference_index: 1,
+            codec,
+            video: Some(filmcraft_isobmff::VideoParams { width: size.0, height: size.1, ..filmcraft_isobmff::VideoParams::default() }),
+            audio: None,
+            bitrate: None,
+        }
+    }
+
     #[test]
-    fn sample_entries_select_vp9_and_av1_nvdec_codecs() {
+    fn sample_entries_route_through_the_frame_model() {
+        let vpc = filmcraft_isobmff::VpcConfig {
+            profile: 0,
+            level: 0,
+            bit_depth: 8,
+            chroma_subsampling: 1,
+            full_range: false,
+            colour_primaries: 1,
+            transfer_characteristics: 1,
+            matrix_coefficients: 1,
+            codec_init: Vec::new(),
+        };
+        let vp9 = stream_info(&entry(b"vp09", filmcraft_isobmff::CodecConfig::Vp9(vpc), (1920, 1080))).expect("a VP9 sample entry is a frame stream");
+        assert!(matches!(&vp9, StreamInfo::Frame(_)));
+        assert_eq!(select_codec(&vp9).unwrap().0, ffi::cudaVideoCodec_VP9);
+
+        let av1c = filmcraft_isobmff::Av1Config {
+            seq_profile: 0,
+            seq_level_idx_0: 0,
+            seq_tier_0: false,
+            high_bitdepth: true,
+            twelve_bit: false,
+            monochrome: false,
+            chroma_subsampling_x: true,
+            chroma_subsampling_y: true,
+            chroma_sample_position: 0,
+            initial_presentation_delay_minus_one: None,
+            config_obus: AV1C.to_vec(),
+        };
+        let av1 = stream_info(&entry(b"av01", filmcraft_isobmff::CodecConfig::Av1(av1c), (1280, 720))).expect("an AV1 sample entry is a frame stream");
+        assert!(matches!(&av1, StreamInfo::Frame(_)));
+        assert_eq!(select_codec(&av1).unwrap().0, ffi::cudaVideoCodec_AV1);
+    }
+
+    #[test]
+    fn selects_nvdec_codecs_for_vp9_and_av1_frame_streams() {
         assert_eq!(select_codec(&frame(FrameCodec::Vp9, 0, 8, (1, 1))).unwrap().0, ffi::cudaVideoCodec_VP9);
         assert_eq!(select_codec(&frame(FrameCodec::Vp9, 2, 10, (1, 1))).unwrap().0, ffi::cudaVideoCodec_VP9);
         assert_eq!(select_codec(&frame(FrameCodec::Av1, 0, 8, (1, 1))).unwrap().0, ffi::cudaVideoCodec_AV1);

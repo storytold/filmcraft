@@ -202,4 +202,4 @@ SHA-256 (`crates/speech/src/models.rs`, `docs/transcripts.md`).
 
 | File | Author | Source | Licence |
 |---|---|---|---|
-| `crates/platform/src/nvdec/ffi.rs` (`cudaVideoCodec_VP9 = 10`, `cudaVideoCodec_AV1 = 11`) | FFmpeg / nv-codec-headers contributors | [dynlink_cuviddec.h](https://github.com/FFmpeg/nv-codec-headers/blob/master/include/ffnvcodec/dynlink_cuviddec.h) | MIT |
+| `crates/platform/src/nvdec/ffi.rs` (`cudaVideoCodec_VP9 = 10`, `cudaVideoCodec_AV1 = 11`) | NVIDIA Corporation (`dynlink_cuviddec.h`); FFmpeg / nv-codec-headers contributors (packaging) | `cudaVideoCodec_enum` in [dynlink_cuviddec.h lines 86-88](https://github.com/FFmpeg/nv-codec-headers/blob/0a6fba9a2820628b8103464f4c8753ee05838baa/include/ffnvcodec/dynlink_cuviddec.h#L86-L88), nv-codec-headers n13.1.15.0 (commit 0a6fba9a2820), NVDEC API 13.1 | MIT (Copyright (c) 2010-2026 NVIDIA Corporation; notice kept in the file header) |

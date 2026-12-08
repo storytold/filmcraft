@@ -470,11 +470,11 @@ impl Session {
         picture_bytes(state.coded, state.geometry.bits)
     }
 
-    pub fn feed(&mut self, annex_b: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
-        if annex_b.is_empty() || annex_b.len() > MAX_PACKET_BYTES {
+    pub fn feed(&mut self, access_unit: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
+        if access_unit.is_empty() || access_unit.len() > MAX_PACKET_BYTES {
             return Err("NVDEC access unit is empty or too large".into());
         }
-        let result = self.parse(annex_b, pts, CUVID_PKT_TIMESTAMP | CUVID_PKT_ENDOFPICTURE);
+        let result = self.parse(access_unit, pts, CUVID_PKT_TIMESTAMP | CUVID_PKT_ENDOFPICTURE);
         if let Err(error) = &result {
             self.state().error.get_or_insert_with(|| error.clone());
         }
