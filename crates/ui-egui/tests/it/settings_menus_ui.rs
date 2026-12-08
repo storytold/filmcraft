@@ -28,24 +28,48 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
     d.frames(2);
     assert!(d.has("timeline.settings.showThumbnails"), "still open after a second toggle");
     // a click outside closes it
-    d.ok("ui.click", json!({"id": "timeline.ruler", "fx": 0.9, "fy": 0.5}));
+    let elements = d.ok("ui.elements", json!({"prefix": "timeline.ruler"}));
+    let ruler = elements.as_array().unwrap().iter().find(|element| element["id"] == "timeline.ruler").expect("ruler is visible");
+    let rect = ruler["rect"].as_array().unwrap();
+    let x = rect[0].as_f64().unwrap() + 0.9 * rect[2].as_f64().unwrap();
+    let y = rect[1].as_f64().unwrap() + 0.5 * rect[3].as_f64().unwrap();
+    d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(3);
     assert!(!d.has("timeline.settings.showThumbnails"), "a click away closes it");
 }
 
+/// The track sizes the window's tokens give, as the Timeline menu reads them (`TrackSizes::of(&Env::of(ui).tokens)`):
+/// the theme the app's suite selection shows, resolved under its appearance and FilmCraft's `sizes.json`.
+fn track_sizes(d: &Driver) -> craft::timeline::ui::stack::TrackSizes {
+    let ctx = &d.harness.ctx;
+    let app = d.harness.state();
+    let system = craft::ui::runtime::env::system_appearance(ctx);
+    let root = filmcraft_ui_egui::appearance::app_root_env(app, &system);
+    let themes = craft::theme::builtins();
+    let theme = themes.iter().find(|theme| &theme.id == root.theme_id()).expect("the app shows a built-in theme");
+    // the headless window installs no app id, so no app's pins
+    let tokens = craft::ui::style::UiTokens::of_theme(theme, root.appearance(ctx), None, &root.sizes);
+    craft::timeline::ui::stack::TrackSizes::of(&tokens)
+}
+
+/// Expand All Tracks sets both kinds of track to a video track's default height, Minimize All Tracks to the least a
+/// track can be.
 #[test]
 fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
     let mut d = Driver::demo();
-    for (action, height) in [("Expand All Tracks", 64.0), ("Minimize All Tracks", 26.0)] {
+    d.frames(2);
+    let sizes = track_sizes(&d);
+    for (action, height) in [("Expand All Tracks", sizes.video), ("Minimize All Tracks", sizes.least)] {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
         d.harness.get_by_label(action).click();
         d.frames(3);
         let timeline = &d.harness.state().ui.timeline;
-        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action}");
+        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action} sets both kinds to its height");
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }
+    assert!(sizes.least < sizes.video, "the premise: Minimize is smaller than Expand");
 }
 
 #[test]

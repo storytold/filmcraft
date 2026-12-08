@@ -1,3 +1,4 @@
+@id	language.name	Čeština
 # Czech (cs) catalog. Columns separated by TAB: context <TAB> source <TAB> translation.
 #
 # Clean-room, AI-assisted translation from the meaning of English source keys using Czech desktop UI
@@ -570,6 +571,7 @@
 	Create a caption track or import a caption file.	Vytvořte stopu titulků nebo importujte soubor titulků.
 	Create new caption track	Vytvořit novou stopu titulků
 	Import captions file…	Importovat soubor titulků…
+	Import Captions…	Importovat soubor titulků…
 	New {format} track	Nová stopa {format}
 	Add caption at playhead	Přidat titulek na pozici přehrávací hlavy
 	Split caption at playhead	Rozdělit titulek na pozici přehrávací hlavy

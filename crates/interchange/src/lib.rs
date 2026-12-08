@@ -3,9 +3,9 @@
 //! - **CMX 3600 EDL** (`.edl`) with the common comment extensions (`* FROM CLIP NAME:`,
 //!   `* SOURCE FILE:`, `* LOC:`), `M2` speed lines, dissolves, wipes, key events, audio channels and
 //!   drop-frame timecode ([`edl`]);
-//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) ([`fcp7`]);
-//! - **FCPXML** 1.9–1.11 ([`fcpxml`]);
-//! - **OpenTimelineIO** JSON (`.otio`) ([`otio`]);
+//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) (`fcp7`);
+//! - **FCPXML** 1.9–1.11 (`fcpxml`);
+//! - **OpenTimelineIO** JSON (`.otio`) (`otio`);
 //! - **AAF** (`.aaf`, Edit Protocol, structured storage) ([`aaf`]);
 //! - **OMF Interchange 2.0** (`.omf`, Bento) for audio post ([`omf`]).
 //!
