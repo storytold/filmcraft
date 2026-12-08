@@ -280,10 +280,12 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let item = p.get("item").and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(cmd, "`item` is required"))?;
     let index = |key| p.get(key).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad(cmd, format!("`{key}` must be a word index")));
     let (from, to) = (index("from")?, index("to")?);
-    let words = &s.project.transcripts.get(&item).ok_or_else(|| bad(cmd, "source transcript is gone"))?.words;
+    // An item that is gone and a source that has no transcript (never had one, or it was cleared) are
+    // different refusals, so the message says which.
+    let view = crate::clip_ops::source_view(s, item).ok_or_else(|| bad(cmd, "source is gone"))?;
+    let words = &s.project.transcripts.get(&item).ok_or_else(|| bad(cmd, "source has no transcript"))?.words;
     let range = words.get(from..=to).filter(|w| !w.is_empty()).ok_or_else(|| bad(cmd, "search result is out of range"))?;
     let (start, end) = (range[0].start, range[range.len() - 1].end);
-    let view = crate::clip_ops::source_view(s, item).ok_or_else(|| bad(cmd, "source is gone"))?;
     if start < view.start || end > view.end || end < start {
         return Err(bad(cmd, "search result is outside the source"));
     }
@@ -433,6 +435,14 @@ mod tests {
             assert_eq!(s.state.source_item, Some(a));
             assert!(Arc::ptr_eq(&snapshot, &s.project));
         }
+        // A source with no transcript is refused for that reason, not as a source that is gone.
+        let bare = s.project.items.keys().copied().find(|i| !s.project.transcripts.contains_key(i) && crate::clip_ops::source_view(&s, *i).is_some());
+        let bare = bare.expect("the demo project has an untranscribed source");
+        let untranscribed = s.execute("transcript.openSearchResult", json!({"item":bare.0,"from":0,"to":0})).unwrap_err().to_string();
+        let gone = s.execute("transcript.openSearchResult", json!({"item":999999,"from":0,"to":0})).unwrap_err().to_string();
+        assert_ne!(untranscribed, gone);
+        assert!(untranscribed.contains("no transcript"), "{untranscribed}");
+        assert_eq!(s.state.source_item, Some(a));
     }
 
     #[test]
