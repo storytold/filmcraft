@@ -92,7 +92,7 @@ fn hardware_export_matches_the_software_export() {
     let before_soft = hw_encode_stats();
     let soft_report = export(&p, seq, &settings(soft_path.clone(), HardwareEncoding::Off), &m, &Progress::default()).unwrap();
     assert_eq!(hw_encode_stats(), before_soft, "Off: no hardware encoder attempt");
-    assert_eq!(soft_report.encoder.as_deref(), Some("software H.264"), "the software encoder wrote the file");
+    assert_eq!(soft_report.encoder.as_deref(), Some("software"), "the software encoder wrote the file");
     assert_eq!(soft_report.encoder_id, "software", "the stable identifier");
 
     let hw_path = tmp(&dir, "hw.mp4");
@@ -103,7 +103,7 @@ fn hardware_export_matches_the_software_export() {
         assert_eq!(after.declined - before.declined, 1, "Auto attempted hardware and reported the fallback");
         assert_eq!(after.frames, before.frames);
         assert_eq!(std::fs::read(&soft_path).unwrap(), std::fs::read(&hw_path).unwrap(), "fallback preserves software determinism");
-        assert_eq!(report.encoder.as_deref(), Some("software H.264"), "the software encoder wrote the file");
+        assert_eq!(report.encoder.as_deref(), Some("software"), "the software encoder wrote the file");
         eprintln!("no NVENC here: byte-identical software fallback verified");
         return;
     }
@@ -111,7 +111,7 @@ fn hardware_export_matches_the_software_export() {
     assert_eq!(after.frames - before.frames, 72, "every picture went through NVENC");
     // the result names the encoder that wrote the file, so a hardware-written file is not
     // mistaken for a software-written one (#4339)
-    assert_eq!(report.encoder.as_deref(), Some("NVENC H.264"));
+    assert_eq!(report.encoder.as_deref(), Some("NVENC"));
     assert_eq!(report.encoder_id, "nvenc", "the stable identifier");
     assert!(!report.warnings.iter().any(|w| w.contains("declined")), "nothing declined the hardware encoder");
 

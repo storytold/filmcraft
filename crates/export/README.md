@@ -57,30 +57,30 @@ The export result says which encoder wrote the stream, and why a hardware encode
 Three fields, all absent from the JSON when they are empty:
 
 ```json
-"encoder":    "NVENC H.264"      // readable text: "{name} {format}"
+"encoder":    "NVENC"            // the encoder that ran: "NVENC", "VideoToolbox", or "software"
 "encoder_id": "nvenc"            // stable identifier
-"declined":   "two-pass VBR"     // why the hardware encoder declined, when one did
+"warnings":   ["hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran"]
 ```
 
-`encoder` is for people and may be reworded; `encoder_id` is for programs, and its vocabulary is
+`encoder` is for people: it is `VideoEncoder::hardware`'s name, or `software` when the encoder
+reports none, and it may be reworded. `encoder_id` is for programs, and its vocabulary is
 fixed: `software`, `nvenc`, `videotoolbox`, `media_foundation`. `VideoEncoder::id` supplies it and
-defaults to `software`, as `VideoEncoder::name` does, so an encoder that overrides neither is a
-software encoder - and an encoder that overrides `name` must override `id` too, or its hardware
-export would report the identifier of a software one. The Media Foundation encoder lives on
+defaults to `software`, so an encoder that overrides `hardware` must override `id` too, or its
+hardware export would report the identifier of a software one. The Media Foundation encoder lives on
 [#2488](https://github.com/jahvari/filmcraft/pull/1)'s branch and answers `media_foundation` there.
 
 A hardware encoder that declines is not an error: the software encoder writes the export instead,
-and `declined` says why the hardware one did not take it. The reason belongs to the export that
-had it - it is cleared per export, and the first reason is the one reported, as with the first
-failure in the registry walk. `declined` is absent when nothing was declined, including when
+and the reason is a warning. The warnings belong to the export that produced them, and a later
+decline replaces an earlier one, so the reason a report carries belongs to the hardware attempt
+that was most recently refused. No warning is written when nothing was declined, including when
 Hardware encoding is **Off**, where nothing was asked.
 
 An image sequence writes stills, and so does every report that is not an export (masks, narration,
-previews, proxies, scene detection): they name no encoder and leave all three fields out. `Report`
+previews, proxies, scene detection): they name no encoder and leave the encoder fields out. `Report`
 is `Deserialize`, so a result written before these fields still reads.
 
 `encoder_name_tests` covers the whole path: a factory that declines one export only (the encoder
-registry is process-wide, so it declines by path) proves the report and the status line; two
-declines keep the first reason; an export with no decline after one reports none; a two-pass export
+registry is process-wide, so it declines by path) proves the report and the status line; a second
+decline replaces the first; an export with no decline after one reports none; a two-pass export
 reports the encoder of its final pass; and the JSON carries the fields only when they are set.
 
