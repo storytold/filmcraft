@@ -191,8 +191,15 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         app.fired.extend(pastes);
         links::drain_open_requests(app, ctx, output.opened, output.open_failures);
         let mut commands = CommandInput::new();
-        match menus::catalog(app) {
-            Ok(catalog) => commands = commands.catalog(catalog),
+        // The catalog is rebuilt only when its generation moves (shortcuts, language, source history): every input
+        // hook asks for it.
+        let generation = menus::catalog_generation(app);
+        let cached = app.catalog_cache.as_ref().filter(|(at, _)| *at == generation).map(|(_, catalog)| catalog.clone());
+        match cached.map_or_else(|| menus::catalog(app), Ok) {
+            Ok(catalog) => {
+                app.catalog_cache = Some((generation, catalog.clone()));
+                commands = commands.catalog(catalog);
+            }
             Err(error) => app.ui.status = error.to_string(),
         }
         let states = menus::command_states(app);

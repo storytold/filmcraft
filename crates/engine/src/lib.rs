@@ -858,7 +858,7 @@ impl Session {
     /// settings name the folders agents may use, so only the person changes them, in the dialog.
     /// A save that fails leaves the settings as they were, so the dialog's next OK still sees the
     /// change and tries again.
-    pub fn set_agent_settings(&mut self, agents: craft::control::agents::AgentSettings) -> std::io::Result<()> {
+    pub fn set_agent_settings(&mut self, agents: autosave::Integrations) -> std::io::Result<()> {
         let before = self.prefs.integrations.clone();
         let mut next = self.prefs.clone();
         next.integrations = agents;
@@ -1387,6 +1387,15 @@ impl Session {
 
     pub fn active_sequence(&self) -> Option<&Sequence> {
         self.state.active_sequence.and_then(|s| self.project.sequence(s))
+    }
+
+    /// The id for a new job: one past every job's id, so ids grow as jobs start.
+    pub fn next_job_id(&self) -> u64 {
+        match self.jobs.iter().map(|job| job.id).max() {
+            None => 1,
+            // a job may hold the last id (a stand-in a capture holds): the smallest id no job has, never a wrap to one in use
+            Some(last) => last.checked_add(1).unwrap_or_else(|| (1..=u64::MAX).find(|id| self.jobs.iter().all(|job| job.id != *id)).unwrap_or(0)),
+        }
     }
 
     pub fn playhead(&self) -> Tick {

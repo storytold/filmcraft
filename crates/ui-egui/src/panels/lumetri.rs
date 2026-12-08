@@ -349,7 +349,7 @@ fn lut_select(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, par
                 let clip = clip.0;
                 app.pick_ui(craft::host::PickRequest::open("LUT").filter("LUT", &["cube", "3dl"]), move |app, picked| {
                     let Some(path) = picked.first_path() else { return };
-                    if let Err(err) = app.session.execute(command, json!({"path": path, "clip": clip})) {
+                    if let Err(err) = app.session.execute(command, json!({"path": path.to_string_lossy(), "clip": clip})) {
                         app.ui.status = err.to_string();
                     }
                 });

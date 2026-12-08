@@ -34,11 +34,6 @@ use crate::FilmcraftApp;
 use crate::panels::tts::Pending;
 use crate::widgets::color_picker::ColorPanelSource;
 
-/// Job id reserved for a held voice-model download.
-pub const TTS_DOWNLOAD_JOB: u64 = u64::MAX - 1;
-/// Job id reserved for a held speech synthesis.
-pub const TTS_SYNTH_JOB: u64 = u64::MAX - 2;
-
 /// Held loudness readings in LUFS and dBTP.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Loudness {
@@ -113,6 +108,11 @@ pub struct CaptureHolds {
     pub render_bar: Option<Vec<BarSpan>>,
     /// The ids of the stand-in jobs `ui.debug.job` holds: only these does it replace or clear.
     pub debug_jobs: std::collections::BTreeSet<u64>,
+    /// The id `ttsHold` gave its stand-in voice download: a new job's id when it was held (as the synthesis's is), so a
+    /// real job started meanwhile never shares one.
+    pub tts_download_job: Option<u64>,
+    /// The id `ttsHold` gave its stand-in speech synthesis.
+    pub tts_synth_job: Option<u64>,
 }
 
 impl FilmcraftApp {
@@ -355,31 +355,32 @@ pub fn set_tts_hold(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     };
     // A stand-in takes the place of the panel's job: while a real download or synthesis runs (its
     // continuation creates the narration), a hold would cut the panel off from it.
-    let real_download = app.ui.tts.download_job.is_some_and(|job| job != TTS_DOWNLOAD_JOB);
-    let real_synth = app.ui.tts.pending.as_ref().is_some_and(|p| p.job != TTS_SYNTH_JOB);
+    let (held_download, held_synth) = (app.holds.tts_download_job, app.holds.tts_synth_job);
+    let real_download = app.ui.tts.download_job.is_some_and(|job| Some(job) != held_download);
+    let real_synth = app.ui.tts.pending.as_ref().is_some_and(|p| Some(p.job) != held_synth);
     if (download.is_some() && real_download) || (synth && real_synth) {
         return Err("`ttsHold`: a real text-to-speech job is running; hold after it ends".into());
     }
-    app.session.jobs.retain(|j| j.id != TTS_DOWNLOAD_JOB && j.id != TTS_SYNTH_JOB);
-    if app.ui.tts.download_job == Some(TTS_DOWNLOAD_JOB) {
+    app.session.jobs.retain(|j| Some(j.id) != held_download && Some(j.id) != held_synth);
+    if app.ui.tts.download_job.is_some_and(|job| Some(job) == held_download) {
         app.ui.tts.download_job = None;
     }
-    if app.ui.tts.pending.as_ref().is_some_and(|p| p.job == TTS_SYNTH_JOB) {
+    if app.ui.tts.pending.as_ref().is_some_and(|p| Some(p.job) == held_synth) {
         app.ui.tts.pending = None;
     }
+    app.holds.tts_download_job = None;
+    app.holds.tts_synth_job = None;
     if let Some(fraction) = download {
-        app.session.jobs.push(held_job(
-            TTS_DOWNLOAD_JOB,
-            tl!("Downloading natural voices"),
-            JobKind::Other,
-            1_000_000,
-            (fraction.clamp(0.0, 1.0) * 1_000_000.0) as u64,
-        ));
-        app.ui.tts.download_job = Some(TTS_DOWNLOAD_JOB);
+        let id = app.session.next_job_id();
+        app.holds.tts_download_job = Some(id);
+        app.session.jobs.push(held_job(id, tl!("Downloading natural voices"), JobKind::Other, 1_000_000, (fraction.clamp(0.0, 1.0) * 1_000_000.0) as u64));
+        app.ui.tts.download_job = Some(id);
     }
     if synth {
-        app.session.jobs.push(held_job(TTS_SYNTH_JOB, tl!("Synthesizing speech"), JobKind::Other, 100, 40));
-        app.ui.tts.pending = Some(Pending { cmd: "tts.preview".into(), params: Value::Null, play: false, job: TTS_SYNTH_JOB });
+        let id = app.session.next_job_id();
+        app.holds.tts_synth_job = Some(id);
+        app.session.jobs.push(held_job(id, tl!("Synthesizing speech"), JobKind::Other, 100, 40));
+        app.ui.tts.pending = Some(Pending { cmd: "tts.preview".into(), params: Value::Null, play: false, job: id });
     }
     Ok(())
 }
@@ -641,6 +642,23 @@ mod tests {
         }
     }
 
+    /// A held speech synthesis takes a new job's id: a real job started while it is held keeps its own, and lifting
+    /// the hold leaves that job alone.
+    #[test]
+    fn a_tts_hold_never_shares_an_id_with_a_real_job() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        set(&mut app, &json!({"ttsHold": {"synthesizing": true}})).unwrap();
+        let real = app.session.next_job_id();
+        app.session.jobs.push(Job::new(real, "Export".into(), JobKind::Other));
+        set(&mut app, &json!({"ttsHold": {"download": 0.5}})).unwrap();
+        set(&mut app, &json!({"ttsHold": null})).unwrap();
+        assert_eq!(app.session.jobs.iter().map(|job| job.id).collect::<Vec<_>>(), [real], "only the real job is left");
+        // a job holding the last id: the next is free, not a wrap past it
+        app.session.jobs.push(Job::new(u64::MAX, "Held".into(), JobKind::Other));
+        let next = app.session.next_job_id();
+        assert!(app.session.jobs.iter().all(|job| job.id != next), "{next}");
+    }
+
     /// A simulated note an output cannot hold is refused, not answered as a success that shows nothing.
     #[test]
     fn an_audio_note_the_output_cannot_hold_is_refused() {
@@ -658,7 +676,7 @@ mod tests {
             "voiceover" => app.holds.voiceover.is_some(),
             "sourceWaveform" => app.holds.source_waveform_pending,
             "renderBar" => app.holds.render_bar.is_some(),
-            "ttsHold" => app.ui.tts.download_job == Some(TTS_DOWNLOAD_JOB),
+            "ttsHold" => app.holds.tts_download_job.is_some_and(|id| app.ui.tts.download_job == Some(id)),
             "holdPerf" => app.holds.perf.is_some(),
             "speechAvailable" => app.holds.speech_available.is_some(),
             "projectName" => app.holds.title_override.is_some(),

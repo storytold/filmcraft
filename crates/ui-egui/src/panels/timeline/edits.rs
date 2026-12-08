@@ -356,7 +356,9 @@ fn master_volume(app: &mut FilmcraftApp, event: &EditEvent<f32>) {
     let now = app.session.playhead();
     match event {
         EditEvent::Update { value, .. } => exec(app, "mixer.touch", json!({"strip": "Mix", "lane": LANE_VOLUME, "value": value, "time": now.0})),
-        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0})),
+        EditEvent::Commit { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0})),
+        // Escape takes the touch back, samples recorded in a running pass included, as the Track Mixer's faders do
+        EditEvent::Cancel { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0, "cancel": true})),
         EditEvent::Set { after, .. } => exec(app, "mixer.setValue", json!({"strip": "Mix", "lane": LANE_VOLUME, "value": after})),
         _ => {}
     }

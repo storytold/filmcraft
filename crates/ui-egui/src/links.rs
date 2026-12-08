@@ -72,11 +72,12 @@ pub fn menu_hint(command: &str) -> Option<String> {
 
 /// Open `url` in the system browser (a new tab on the web). The request joins the frame's open
 /// requests (`FrameOutput::opened`), which [`drain_open_requests`] runs at the start of the next
-/// frame; a browser that can't be opened then shows the address until it is closed
+/// frame, which this asks for at once; a browser that can't be opened then shows the address until it is closed
 /// ([`show_failed`]), so the click is never silently lost. `_app` takes no part: the failure
 /// reaches it through the drain.
 pub fn open(_app: &mut crate::FilmcraftApp, ctx: &egui::Context, url: &str) {
     request_open(ctx, OpenRequest::url(url, true));
+    ctx.request_repaint();
 }
 
 /// Once per frame from `framework::before_input`, with the `opened` and `open_failures` of the
@@ -101,6 +102,10 @@ fn route_failures(app: &mut crate::FilmcraftApp, failures: Vec<(OpenRequest, Str
         match request {
             OpenRequest::Url { url, .. } => {
                 log::warn!("can't open {url} in the browser: {error}");
+                // the click said it opened the link before the browser was asked: that is withdrawn
+                if app.ui.status == tlf!("Opened {url}", url = url.as_str()) {
+                    app.ui.status.clear();
+                }
                 app.ui.failed_link = Some(FailedLink { url, error });
             }
             OpenRequest::File(path) => {

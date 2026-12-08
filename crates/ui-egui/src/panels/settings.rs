@@ -18,7 +18,7 @@ use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
-use craft::ui::choice::Swatch;
+use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
@@ -29,7 +29,8 @@ use craft::ui::patterns::preferences::{
     RowSpec, UnitChoice,
 };
 use craft::ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetError, PresetExport, PresetFileRequest, PresetFiles, PresetPicker,
+    PresetRow, PresetSource,
 };
 use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::runtime::open::{OpenRequest, request_open};
@@ -492,7 +493,17 @@ impl<'a> SettingsModel<'a> {
             let stem = key.cloned().unwrap_or_else(|| export_labels.preset.clone());
             Some(PresetExport::new(format!("{stem}.json"), Vec::new()))
         });
+        // The New prompt refuses a name the presets folder can't take: blank, taken (a built-in's included), or unsafe.
+        let taken = &presets;
+        let refuses = move |typed: &str| {
+            settings::label_preset_name_error(typed, taken.iter().map(|p| p.name.as_str())).map(|error| match error {
+                settings::LabelPresetNameError::Empty => PresetError::EmptyName,
+                settings::LabelPresetNameError::Taken => PresetError::NameTaken,
+                settings::LabelPresetNameError::Invalid => PresetError::InvalidName,
+            })
+        };
         let events = NamedPresetRow::new(UiLabel::from(name.to_string()), picker)
+            .check_name(NameCheck::of_host(&refuses))
             .built_in(|key: &String| settings::is_builtin_label_preset(key))
             .files(&files)
             .style(NamedPresetStyle::Icons)
@@ -536,19 +547,19 @@ impl<'a> SettingsModel<'a> {
         changed
     }
 
-    /// Save the dialog's labels as a new preset file in the presets folder and select it.
+    /// Save the dialog's labels as a new preset file in the presets folder under the name typed and select it; a name
+    /// the folder can't take (`Session::save_label_preset`) is refused with why.
     fn create_preset(&mut self, name: &str, labels: &settings::LabelPrefs) {
-        let Some(dir) = self.app.session.label_presets_dir() else {
+        if self.app.session.label_presets_dir().is_none() {
             self.draft.message = tl!("the presets folder is not available in this session").to_string();
             return;
-        };
-        let written =
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| settings::LabelPreset::export(&dir.join(format!("{name}.json")), labels));
+        }
+        let written = self.app.session.save_label_preset(name, labels);
         self.draft.label_presets = None;
         self.draft.message = match written {
-            Ok(_) => {
-                put(&mut self.draft.values, "labels.preset", json!(name));
-                tlf!("Saved preset “{name}”", name)
+            Ok(preset) => {
+                put(&mut self.draft.values, "labels.preset", json!(preset.name));
+                tlf!("Saved preset “{name}”", name = preset.name)
             }
             Err(e) => e,
         };
@@ -840,39 +851,72 @@ impl PreferencesDraft for SettingsModel<'_> {
 }
 
 impl SettingsModel<'_> {
-    /// Settings ▸ AI Integrations: the shared Agents page (`craft::automation::ui::agents`) over the
-    /// `integrations` section of the draft. OK saves them with [`apply_agent_settings`]; a change control
-    /// input made is marked, and OK puts it back ([`person_only_agent_settings`]).
+    /// Settings ▸ AI Integrations: without the suite's `AI-MCP` flag FilmCraft's own consent
+    /// (`integrations.connectAgents`), then the shared Agents page (`craft::automation::ui::agents`)
+    /// over the `integrations` section of the draft. OK saves them with [`apply_agent_settings`]; a
+    /// change control input made is marked, and OK puts it back ([`person_only_agent_settings`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn agents_page(&mut self, ui: &mut Ui) -> bool {
-        if !self.app.agents.mcp_flag() {
-            // FilmCraft had no agent consent of its own before the launcher's switch, so without the flag
-            // there is nothing to set here.
+        let mcp_flag = self.app.agents.mcp_flag();
+        let status = self.app.agents.status();
+        let mut changed = false;
+        if !self.app.agents.can_take_agents() {
+            // A Nightly launch runs no agent link: offering the switch would connect nothing.
             text_line(
                 ui,
                 tl!(
-                    "AI apps reach the open FilmCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with FilmCraft without a window."
+                    "This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window."
                 ),
             );
-            return false;
+        } else if !mcp_flag {
+            // Without the flag FilmCraft's own consent lets agents in (`integrations.connectAgents`, off by
+            // default, as PhotoCraft's); the shared page below then shows Allow Agent Control and Control
+            // Port. This checkbox, a line on what it does and where the link stands come first.
+            let key = "integrations.connectAgents";
+            let on = get(&self.draft.values, key).as_bool().unwrap_or(false);
+            if let Some(on) =
+                Checkbox::new(Bind::given(on)).label(tl!("Let AI agents use this window")).automation_key(format!("settings.{key}")).show(ui).value().copied()
+            {
+                put(&mut self.draft.values, key, json!(on));
+                changed = true;
+            }
+            text_line(
+                ui,
+                tl!(
+                    "AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself."
+                ),
+            );
+            let words = craft::ui::runtime::env::Env::of(ui).words::<craft::automation::ui::agents::AgentsWords>();
+            if status.launch_flags {
+                text_line(ui, words.managed.as_str());
+            } else if let Some(problem) = &status.problem {
+                text_line(ui, &words.problem(problem, "FilmCraft"));
+            } else if let Some(port) = status.port {
+                text_line(ui, &words.listening.fill(&[("port", &port.to_string())]));
+            }
         }
         let mut draft = craft::ui::patterns::preferences::SettingsDraft::default();
         if let Err(e) = draft.replace(&json!({ AGENTS: self.draft.values[AGENTS].clone() })) {
             text_line(ui, &e.to_string());
-            return false;
+            return changed;
         }
-        let status = self.app.agents.status();
-        let out = craft::automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(true).show(ui);
-        if !out.changed {
-            return false;
+        let out = craft::automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
+        if out.changed
+            && let Some(values) = draft.to::<Value>()
+        {
+            // The shared page knows only the framework's keys: FilmCraft's `connectAgents` stays as set.
+            let connect = self.draft.values[AGENTS].get("connectAgents").cloned();
+            self.draft.values[AGENTS] = values[AGENTS].clone();
+            if let (Some(connect), Some(section)) = (connect, self.draft.values[AGENTS].as_object_mut()) {
+                section.insert("connectAgents".into(), connect);
+            }
+            changed = true;
         }
-        let Some(values) = draft.to::<Value>() else { return false };
-        self.draft.values[AGENTS] = values[AGENTS].clone();
         // Typed, picked or reset by control input (`ui.click`, `ui.type`, `ui.key`): an agent's change.
-        if self.app.synthetic_pass {
+        if changed && self.app.synthetic_pass {
             self.draft.agents_by_control = true;
         }
-        true
+        changed
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1011,6 +1055,32 @@ mod tests {
 
     fn app() -> FilmcraftApp {
         FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default())
+    }
+
+    /// An agent can't let itself in: a request over the agent link or `--control` (both run through
+    /// `control::handle`) that sets Let AI agents use this window or the Control Port, by command or in
+    /// the open dialog, is refused, and nothing changes.
+    #[test]
+    fn an_agent_request_cannot_turn_its_own_consent_on() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let before = app.session.prefs.integrations.clone();
+        for params in [
+            json!({"command": "prefs.set", "params": {"values": {"integrations.connectAgents": true}}}),
+            json!({"command": "prefs.set", "params": {"key": "integrations.connectAgents", "value": true}}),
+            json!({"command": "prefs.set", "params": {"values": {"integrations": {"connectAgents": true, "controlPort": 9886}}}}),
+            json!({"command": "prefs.reset", "params": {"category": "integrations"}}),
+        ] {
+            let (req, _reply) = crate::control::ControlRequest::new("engine.execute", params.clone());
+            let craft::automation::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("{params}: no reply") };
+            assert_eq!(reply["ok"], json!(false), "{params}: {reply}");
+        }
+        open(&mut app, "integrations").unwrap();
+        assert!(patch(&mut app, &json!({"values": {"integrations.connectAgents": true}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"integrations.controlPort": 9886}})).is_err());
+        assert_eq!(get(&app.ui.settings.as_ref().unwrap().values, "integrations.connectAgents"), &json!(false));
+        assert_eq!(app.session.prefs.integrations, before, "consent and port unchanged");
+        assert!(!app.agents.allowed(&app.session.prefs.integrations));
     }
 
     /// Control input (an agent's `ui.click` / `ui.type`) can't change Settings › AI Integrations: the

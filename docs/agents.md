@@ -7,29 +7,91 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 
 ## 1. MCP server
 
-`filmcraft-cli mcp` serves MCP on stdio. It has these modes:
+`filmcraft-cli mcp` serves MCP on stdio. You don't run it yourself: your MCP client starts it as a
+command, so you register the command and its arguments with the client once. It has these modes:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Live | `filmcraft-cli mcp` (with the suite's `AI-MCP` flag) | the open FilmCraft window while ArtCraft Launcher › Settings › AI agents lets agents use FilmCraft; otherwise a session without a window |
-| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` (or plain `mcp` without the `AI-MCP` flag) | an in-process engine session, no window |
-| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; prints a deprecation line and goes away in the next release |
+| Live | `filmcraft-cli mcp` | the open FilmCraft window while agents are on in FilmCraft; while they are on and FilmCraft is closed, `--when-closed` opens it, works without a window or answers an error; while they are off, a session without a window |
+| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` | an in-process engine session, no window |
+| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; still works for now, prints a deprecation line |
 
 `--data-dir DIR` names the data folder (user presets; in live mode also where the app publishes its
 connection and keeps Settings). Any other option is rejected (exit 2): there are no folder-confinement
 flags such as `--automation-read-root` yet, so the server can read and write wherever the user can.
 
+### Setting up an MCP client
+
+**Get the CLI.** From the root of a FilmCraft checkout:
+
+```sh
+cargo install --path apps/filmcraft-cli --locked    # installs filmcraft-cli into ~/.cargo/bin
+```
+
+or use a release build's `filmcraft-cli` (`cargo build --release -p filmcraft-cli` puts it in
+`target/release/`). Without a checkout, use the CLI an installed release ships: see
+[From an installed release](#from-an-installed-release) for where it is (on macOS it is the separate
+`filmcraft-cli-<version>-macos-<arch>.zip` release asset, not part of the `.app`). Register it by its
+**absolute path**: an MCP client does not always start commands with your shell's `PATH`.
+
+**The open window.** The client starts plain `filmcraft-cli mcp`; its configuration holds no port
+and no token.
+
+1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents use this window* (off by
+   default; Allow Agent Control stays on), then select **OK** to save it. The open app then serves
+   its agent link (below) at once, without a restart, and the page says the port agents can connect
+   on. With the suite's `AI-MCP` flag the ArtCraft Launcher's switch lets agents in instead
+   (below). A Nightly FilmCraft can't take agents in its window; use `mcp --headless` with it. A
+   FilmCraft started with `--control` (or with `FILMCRAFT_CONTROL_PORT` set) serves only that channel
+   and publishes no connection file, so plain `mcp` can't find it: start FilmCraft without
+   `--control` and with `FILMCRAFT_CONTROL_PORT` unset, or use the bridge (below). Control Port picks the port;
+   0 is any free one, published for `mcp` to find.
+2. Register the command with your MCP client, for example:
+
+   ```json
+   { "mcpServers": { "filmcraft": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp"] } } }
+   ```
+
+3. Use FilmCraft as usual. Each tool call finds the window by itself through
+   `agent-connection.json`, so FilmCraft may start, quit or move to another port while the client
+   stays connected. What happens while FilmCraft is closed: `--when-closed` (below). A session that
+   went headless (FilmCraft closed and the closed-app choice set to work without a window, or agents
+   off) stays headless after the window opens: restart the MCP server in your client to reach the
+   window.
+
+`filmcraft --control 9886` with `mcp --bridge 127.0.0.1:9886` and the same `FILMCRAFT_CONTROL_TOKEN`
+on both sides ([control-protocol.md](control-protocol.md#desktop-control-channel)) still works for
+now; it is deprecated.
+
+**Without a window.** The client starts `filmcraft-cli mcp --headless` (or `--demo`, or
+`--project /abs/path/p.fcproj`): an engine session of its own, no FilmCraft window needed.
+
+```json
+{ "mcpServers": { "filmcraft-headless": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp", "--headless"] } } }
+```
+
+Headless `mcp` is **not confined to folders yet**: it reads and writes wherever your user account
+can, and `--automation-read-root` / `--automation-write-root` don't exist yet
+([#4289](https://github.com/storytold/filmcraft/pull/4289)). Run it only for agents you trust with
+those files.
+
 ### Agents in the open window
 
-Adding FilmCraft to an MCP client is the ArtCraft Launcher's job: its Settings › AI agents ›
-*Let AI agents use Craft apps* writes one `ArtCraft` entry for every installed Craft app into the MCP
-clients it supports. FilmCraft writes no client configuration itself.
-
-- While the switch names FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
-  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder
-  (`agent-token`), and publishes the port, its process id and the token file in
-  `agent-connection.json` beside it. When the switch turns off, the server stops and the file goes,
-  without a restart. `filmcraft --control` manages its own server for the whole run instead.
+- Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents use this window*
+  (`integrations.connectAgents`, off by default, also in a preferences file saved before it existed;
+  a saved Control Port alone doesn't turn it on). Allow Agent Control off keeps agents out either way. With the
+  suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead (its Settings › AI agents ›
+  *Let AI agents use Craft apps*, which also writes the MCP client entries); the page then also
+  shows the agent folders and the closed-app choice.
+  On macOS, leave the `AI-MCP` flag off and use FilmCraft's own setting for now: the launcher lists
+  no apps there today ([craft-launcher#1653](https://github.com/storytold/craft-launcher/issues/1653)),
+  so with the flag on the open window never takes agents. Turn the flag on once a launcher with the
+  fix ([craft-launcher#1697](https://github.com/storytold/craft-launcher/pull/1697)) is released.
+- While agents may use FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
+  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder (`agent-token`,
+  owner-only), and publishes the port, its process id and the token file in `agent-connection.json`
+  beside it. When agents are turned off, the server stops and the file goes, without a restart.
+  `filmcraft --control` manages its own server for the whole run instead.
 - `filmcraft-cli mcp` reads that file on every tool call, so the app may start, quit or change port
   while the MCP client stays connected. It signs in with the challenge handshake: the app first
   proves it holds the token, and the token never crosses the wire.
@@ -44,7 +106,7 @@ clients it supports. FilmCraft writes no client configuration itself.
 - Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
   `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
   puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't
-  widen its own folders.
+  turn itself on or widen its own folders.
 
 **Developing FilmCraft.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
 `filmcraft-headless` = demo). Both point at `target/release/filmcraft-cli`, so build it first:
@@ -60,10 +122,6 @@ To register the server by hand, or for another MCP client, use the absolute bina
 
 ```sh
 claude mcp add filmcraft-headless -- /abs/path/filmcraft/target/release/filmcraft-cli mcp --demo
-```
-
-```json
-{ "mcpServers": { "filmcraft": { "command": "/abs/path/filmcraft-cli", "args": ["mcp", "--bridge", "127.0.0.1:9886"] } } }
 ```
 
 ### Effect parameter replies
