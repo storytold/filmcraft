@@ -470,7 +470,7 @@ pub fn stabilizer_path(env: &dyn FxEnv, _now: f64, method: TrackMethod, detailed
     let Some(pool) = pool.filter(|p| p.current_thread_index().is_none()) else {
         let todo = Todo::of(&a, &key);
         drop(a);
-        let (runs, complete) = analyse(env, method, detailed, &todo, &filmcraft_media::cancel::cancelled, None);
+        let (runs, complete) = analyse_here(env, method, detailed, &todo);
         return keep(lock_analyses(), &key, None, runs, fps, complete);
     };
     let yielding = YIELDING.with(Cell::get);
@@ -991,9 +991,17 @@ fn analyse_on(pool: &rayon::ThreadPool, env: &dyn FxEnv, method: TrackMethod, de
     match done {
         Some(r) => r,
         // no thread could be made: analyse here (or nothing, after a panic)
-        None if !started.load(Ordering::Relaxed) => analyse(env, method, detailed, todo, &filmcraft_media::cancel::cancelled, None),
+        None if !started.load(Ordering::Relaxed) => analyse_here(env, method, detailed, todo),
         None => (Vec::new(), false),
     }
+}
+
+/// Run [`analyse`] on this thread, for a request that can't use the analysis pool (a nested
+/// sequence's clip read by an analysis, no pool, or no thread for [`analyse_on`]). A panic in it
+/// loses the analysis, not the frame that asked (nor, for a nested clip, the analysis reading it).
+fn analyse_here(env: &dyn FxEnv, method: TrackMethod, detailed: bool, todo: &Todo) -> (Vec<(usize, Progress)>, bool) {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyse(env, method, detailed, todo, &filmcraft_media::cancel::cancelled, None)))
+        .unwrap_or((Vec::new(), false))
 }
 
 /// Read the frames `todo` lists and work out their steps; true when every run was read to its

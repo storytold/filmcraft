@@ -1471,6 +1471,106 @@ fn an_analysis_can_read_frames_that_need_another_analysis() {
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(60)), Ok(true), "the outer analysis finishes");
 }
 
+/// A panic in the analysis of a clip inside a nested sequence loses that analysis, not the one
+/// reading the nested sequence's frames. The inner analysis runs on the outer one's thread (not
+/// through the analysis pool's guard), so it needs a guard of its own.
+#[test]
+fn a_panicking_nested_analysis_loses_only_itself() {
+    struct Inner(ClipEnv);
+    impl FxEnv for Inner {
+        fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+            self.0.frame(dt, upto)
+        }
+        fn source_frame(&self, _dt: f64, _scale: f32) -> Option<Image> {
+            panic!("decoder bug");
+        }
+        fn track(&self, i: usize) -> Option<Image> {
+            self.0.track(i)
+        }
+        fn layer_to_output(&self) -> Affine {
+            Affine::IDENTITY
+        }
+        fn clip_seconds(&self) -> f64 {
+            self.0.clip_seconds()
+        }
+        fn clip_offset(&self) -> f64 {
+            self.0.clip_offset()
+        }
+        fn frame_rate(&self) -> f64 {
+            self.0.frame_rate()
+        }
+        fn media_timecode(&self) -> String {
+            String::new()
+        }
+        fn file_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_size(&self) -> (u32, u32) {
+            self.0.sequence_size()
+        }
+        fn source_size(&self) -> (u32, u32) {
+            self.0.source_size()
+        }
+        fn clip_key(&self) -> u64 {
+            self.0.clip_key()
+        }
+    }
+    struct Nested(ClipEnv);
+    impl FxEnv for Nested {
+        fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+            self.0.frame(dt, upto)
+        }
+        fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+            // the clip inside the nested sequence, stabilised too, whose decoder panics
+            let inner = Inner(ClipEnv { key: 0xBAD_0E57_ED02, now: self.0.now + dt, ..self.0 });
+            let _ = stabilizer_path(&inner, 0.0, filmcraft_project::TrackMethod::Position, false);
+            self.0.source_frame(dt, scale)
+        }
+        fn track(&self, i: usize) -> Option<Image> {
+            self.0.track(i)
+        }
+        fn layer_to_output(&self) -> Affine {
+            Affine::IDENTITY
+        }
+        fn clip_seconds(&self) -> f64 {
+            self.0.clip_seconds()
+        }
+        fn clip_offset(&self) -> f64 {
+            self.0.clip_offset()
+        }
+        fn frame_rate(&self) -> f64 {
+            self.0.frame_rate()
+        }
+        fn media_timecode(&self) -> String {
+            String::new()
+        }
+        fn file_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_size(&self) -> (u32, u32) {
+            self.0.sequence_size()
+        }
+        fn source_size(&self) -> (u32, u32) {
+            self.0.source_size()
+        }
+        fn clip_key(&self) -> u64 {
+            self.0.clip_key()
+        }
+    }
+    let env = Nested(ClipEnv { w: 64, h: 48, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBAD_0E57_ED01, seq: (64, 48), pic: shaky });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(stabilizer_path(&env, 0.0, filmcraft_project::TrackMethod::Position, false).is_some());
+    });
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(60)), Ok(true), "the outer analysis finishes");
+}
+
 /// A panic in an analysis loses the analysis, not the frame that asked, and doesn't leave later
 /// requests waiting for it.
 #[test]
