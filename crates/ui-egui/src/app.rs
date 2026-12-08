@@ -225,8 +225,8 @@ impl FilmcraftApp {
             // (likewise Chinese without a Chinese face, Korean without a Hangul one)
             let japanese_missing = self.ui.language == i18n::Language::Ja && !i18n::install_japanese_font(ctx);
             if japanese_missing
-                || (self.ui.language == i18n::Language::ZhCn && !i18n::chinese_font_available())
-                || (self.ui.language == i18n::Language::Ko && !i18n::korean_font_available())
+                || (self.ui.language == i18n::Language::ZhCn && crate::cjk::available_in(Some(ctx)) == Some(false))
+                || (self.ui.language == i18n::Language::Ko && crate::cjk::korean_available_in(Some(ctx)) == Some(false))
             {
                 self.ui.language = i18n::Language::En;
             }

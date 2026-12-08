@@ -724,10 +724,13 @@ mod tests {
             eprintln!("SKIPPED: built without craft-fonts (set CRAFT_FONTS_DIR to run)");
             return;
         }
-        let stack = crate::ui_fonts().stack();
-        craft_ui::fonts::assert_covers(&stack, [craft_ui::fonts::Sample::new("ja", "japanese", JAPANESE)]);
         let ctx = installed();
         ctx.fonts_mut(|fonts| {
+            let defs = fonts.definitions();
+            for (family, stack) in &defs.families {
+                let first_japanese = stack.iter().find(|n| n.starts_with("BIZ") || n.starts_with("Shippori"));
+                assert!(first_japanese.is_some_and(|n| n.starts_with("BIZ UDPGothic")), "{family:?}: {stack:?}");
+            }
             for family in [FontFamily::Proportional, FontFamily::Monospace] {
                 let font = FontId::new(13.0, family);
                 for ch in JAPANESE.chars() {
@@ -746,20 +749,14 @@ mod tests {
     #[test]
     fn works_without_craft_fonts() {
         let ctx = installed();
-        let stack = crate::ui_fonts().stack();
         ctx.fonts_mut(|fonts| {
-            let defs = fonts.definitions().clone();
+            assert!(fonts.has_glyph(&FontId::new(13.0, FontFamily::Proportional), 'A'));
+            let defs = fonts.definitions();
             assert_eq!(defs.families[&FontFamily::Proportional].first().map(String::as_str), Some("inter"));
             assert_eq!(defs.families[&FontFamily::Monospace].first().map(String::as_str), Some("jbmono"));
-            assert!(fonts.has_glyph(&FontId::new(13.0, FontFamily::Proportional), 'A'));
-            if filmcraft_text::fonts::CRAFT_FONTS.is_empty() {
-                assert!(defs.families.values().flatten().all(|name| !name.starts_with("craft:")));
-            } else {
-                let flat = stack.flat_definitions();
-                for f in filmcraft_text::fonts::CRAFT_FONTS {
-                    let name = format!("{} {}", f.family, f.style);
-                    assert!(flat.font_data.contains_key(&name), "missing embedded face {name} in stack");
-                }
+            for f in filmcraft_text::fonts::CRAFT_FONTS {
+                let name = format!("{} {}", f.family, f.style);
+                assert!(defs.font_data.contains_key(&name), "missing embedded face {name} in installed definitions");
             }
         });
     }

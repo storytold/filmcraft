@@ -26,6 +26,7 @@ pub fn ui_fonts() -> UiFonts<'static> {
         .app_face("inter-semibold", FontData::from_static(filmcraft_text::fonts::INTER_SEMIBOLD), &[FontRef::named(SEMIBOLD)])
         .app_face("jbmono", FontData::from_static(filmcraft_text::fonts::JETBRAINS_MONO_REGULAR), &[FontRef::monospace()])
         .craft_faces(craft_embedded_faces())
+        .prefer("Jpan", "BIZ UDPGothic")
         .family(Family::monospace())
         .family(Family::named(SEMIBOLD).weight(600))
         .family(Family::named("medium").weight(500));
@@ -88,26 +89,18 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn hindi_renders_without_craft_fonts() {
-        let candidates = SystemCandidates;
-        let has_system_deva =
-            candidates.files("Deva", None).into_iter().any(|path| std::fs::read(&path).ok().is_some_and(|bytes| candidates.covers(&bytes, 'न').is_some()));
+        if embeds("Deva") {
+            eprintln!("SKIPPED: built with craft-fonts Devanagari face");
+            return;
+        }
+        let has_system_deva = SystemCandidates.files("Deva", None).into_iter().any(|path| filmcraft_text::fonts::file_covers_text(&path, "न"));
         if !has_system_deva {
             eprintln!("SKIPPED: no installed Devanagari system font");
             return;
         }
 
-        let fonts = UiFonts::new(&I18nScripts)
-            .app_face("inter", FontData::from_static(filmcraft_text::fonts::INTER_REGULAR), &[FontRef::proportional()])
-            .app_face("inter-medium", FontData::from_static(filmcraft_text::fonts::INTER_MEDIUM), &[FontRef::named("medium")])
-            .app_face("inter-semibold", FontData::from_static(filmcraft_text::fonts::INTER_SEMIBOLD), &[FontRef::named(SEMIBOLD)])
-            .app_face("jbmono", FontData::from_static(filmcraft_text::fonts::JETBRAINS_MONO_REGULAR), &[FontRef::monospace()])
-            .family(Family::monospace())
-            .family(Family::named(SEMIBOLD).weight(600))
-            .family(Family::named("medium").weight(500))
-            .on_demand(Arc::new(SystemCandidates));
-
         let ctx = egui::Context::default();
-        fonts.install(&ctx);
+        ui_fonts().install(&ctx);
         for _ in 0..4 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 for family in crate::theme::font_families() {

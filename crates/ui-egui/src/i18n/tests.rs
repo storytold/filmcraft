@@ -791,7 +791,6 @@ fn japanese_needs_an_installed_font() {
         for family in crate::theme::font_families() {
             let mut stack = fonts.definitions().families.get(&family).cloned().unwrap_or_default();
             stack.retain(|n| !crate::rtl::is_system_face(n));
-            stack.retain(|n| n != crate::cjk::KOREAN_FACE && n != "system-chinese");
             if craft {
                 assert!(filmcraft_text::fonts::craft_japanese().any(|f| stack.contains(&format!("{} {}", f.family, f.style))), "{family:?}: {stack:?}");
                 assert!(!stack.iter().any(|n| n == JAPANESE_FONT), "{family:?}: {stack:?}");

@@ -24,6 +24,66 @@ pub static INTER_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/Inter-Ita
 pub static JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 pub static NOTO_SERIF_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Regular.ttf");
 
+/// Whether any face in the font file at `path` (`.ttf`, `.otf`, or `.ttc`) covers every character
+/// of `text`, reading only the SFNT header, table directory, and `cmap` table.
+pub fn file_covers_text(path: &std::path::Path, text: &str) -> bool {
+    use skrifa::raw::{FontData as RawFontData, FontRead as _, tables::cmap::Cmap};
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    const MAX_TTC_FACES: usize = 64;
+    const MAX_TABLES: usize = 128;
+    const MAX_CMAP_BYTES: usize = 8 * 1024 * 1024;
+
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut head = [0u8; 12];
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    let offsets: Vec<u32> = if &head[0..4] == b"ttcf" {
+        let count = (u32::from_be_bytes([head[8], head[9], head[10], head[11]]) as usize).min(MAX_TTC_FACES);
+        let mut raw = vec![0u8; count * 4];
+        if file.read_exact(&mut raw).is_err() {
+            return false;
+        }
+        raw.as_chunks::<4>().0.iter().copied().map(u32::from_be_bytes).collect()
+    } else {
+        vec![0]
+    };
+
+    for offset in offsets {
+        if file.seek(SeekFrom::Start(u64::from(offset))).is_err() {
+            continue;
+        }
+        let mut sfnt = [0u8; 12];
+        if file.read_exact(&mut sfnt).is_err() {
+            continue;
+        }
+        let num_tables = (u16::from_be_bytes([sfnt[4], sfnt[5]]) as usize).min(MAX_TABLES);
+        let mut dir = vec![0u8; num_tables * 16];
+        if file.read_exact(&mut dir).is_err() {
+            continue;
+        }
+        let Some(rec) = dir.as_chunks::<16>().0.iter().find(|r| &r[0..4] == b"cmap") else { continue };
+        let cmap_offset = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]);
+        let cmap_len = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]) as usize;
+        if cmap_len == 0 || cmap_len > MAX_CMAP_BYTES {
+            continue;
+        }
+        if file.seek(SeekFrom::Start(u64::from(cmap_offset))).is_err() {
+            continue;
+        }
+        let mut cmap_bytes = vec![0u8; cmap_len];
+        if file.read_exact(&mut cmap_bytes).is_err() {
+            continue;
+        }
+        let Ok(cmap) = Cmap::read(RawFontData::new(&cmap_bytes)) else { continue };
+        if text.chars().all(|c| cmap.map_codepoint(c).is_some_and(|g| g.to_u32() != 0)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A font from the optional craft-fonts build input (empty unless built with `CRAFT_FONTS_DIR`; see
 /// `build.rs` and storytold/craft-fonts `docs/integration.md`).
 pub struct CraftFont {

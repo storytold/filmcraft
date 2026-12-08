@@ -478,14 +478,14 @@ pub fn install_japanese_font(ctx: &egui::Context) -> bool {
 /// fallback face when there is one (craft-fonts Hans/Hant faces, otherwise an installed system
 /// face, see `cjk.rs`), so nothing needs installing here. False on systems without either.
 pub fn chinese_font_available() -> bool {
-    crate::cjk::available()
+    crate::cjk::available_in(None) != Some(false)
 }
 
 /// Whether the interface can show Korean: `theme::install` adds an installed system Hangul face
-/// (Malgun Gothic, Apple SD Gothic Neo, Noto Sans CJK KR…, see `cjk.rs`) when there is one; none
-/// is bundled. False on systems (and the web) without one.
+/// via `SystemCandidates` when there is one; none is bundled. False on systems (and the web)
+/// without one.
 pub fn korean_font_available() -> bool {
-    crate::cjk::korean_available()
+    crate::cjk::korean_available_in(None) != Some(false)
 }
 
 #[cfg(test)]

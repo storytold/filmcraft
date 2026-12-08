@@ -1,9 +1,7 @@
 //! Chinese fallback fonts for document text in the interface, independent of UI language.
 //! Optional craft-fonts are preferred; native builds without them reuse one installed face.
 
-use std::sync::{Arc, OnceLock};
-
-use egui::FontData;
+use std::sync::OnceLock;
 
 const SAMPLE: &str = "中文轨道配乐音效简体汉语繁體漢語车";
 
@@ -14,80 +12,114 @@ pub(crate) fn craft_fonts() -> impl Iterator<Item = &'static filmcraft_text::fon
 // Hangul: neither the UI fonts nor the Chinese/Japanese fallbacks have it, so typed, pasted and
 // IME-composed Korean drew as missing-glyph boxes (artcraft#2093).
 const KOREAN_SAMPLE: &str = "한국어입력테스트";
-const KOREAN_PREFERRED: &[&str] = &["Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans K", "NanumGothic"];
 
-#[cfg(test)]
-pub(crate) const KOREAN_FACE: &str = "system-korean";
-
-fn korean_font() -> Option<Arc<FontData>> {
-    static FONT: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
-    FONT.get_or_init(|| find_system_font(KOREAN_SAMPLE, KOREAN_PREFERRED)).clone()
-}
-
-/// Whether `crate::ui_fonts` has a Hangul face to add (an installed system face; none is bundled).
-/// The Korean interface needs one.
-pub(crate) fn korean_available() -> bool {
-    korean_font().is_some()
+/// Whether `crate::ui_fonts` has a Hangul face to add (a craft-fonts face, or an installed system
+/// face that `SystemCandidates` can load). Returns `None` while font discovery is still pending.
+pub(crate) fn korean_available_in(ctx: Option<&egui::Context>) -> Option<bool> {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    let craft = filmcraft_text::fonts::CRAFT_FONTS.iter().any(|f| f.scripts.iter().any(|s| matches!(*s, "Kore" | "Hang")));
+    available_for(craft, "Hang", None, KOREAN_SAMPLE, &AVAILABLE, ctx)
 }
 
 /// Whether `crate::ui_fonts` has a Chinese face to add: craft-fonts Hans/Hant faces, or an
-/// installed system face that `SystemCandidates` can load. The Simplified Chinese interface needs one.
-pub(crate) fn available() -> bool {
-    craft_fonts().next().is_some() || system_han_available()
-}
-
-fn system_han_available() -> bool {
+/// installed system face that `SystemCandidates` can load. Returns `None` while discovery is pending.
+pub(crate) fn available_in(ctx: Option<&egui::Context>) -> Option<bool> {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            use craft_ui::fonts::{FontCandidates as _, I18nScripts, LanguageScripts as _, SystemCandidates};
-            let candidates = SystemCandidates;
-            if candidates.pending() {
-                let (tx, rx) = mpsc::channel();
-                candidates.wake_when_ready(craft_host::Wake::new(move || {
-                    let _ = tx.send(());
-                }));
-                let _ = rx.recv_timeout(Duration::from_secs(5));
-            }
-            candidates
-                .files("Hani", I18nScripts.han("zh-CN"))
-                .into_iter()
-                .any(|path| std::fs::read(&path).ok().is_some_and(|bytes| SAMPLE.chars().all(|c| candidates.covers(&bytes, c).is_some())))
-        }
-    })
+    available_for(craft_fonts().next().is_some(), "Hani", Some("zh-CN"), SAMPLE, &AVAILABLE, ctx)
 }
 
-/// A font collection's face index matters: Windows CJK UI fonts commonly live in TTC files.
-/// Keep the owned bytes behind an Arc so theme reinstalls do not reread or leak a font file.
-fn find_system_font(sample: &str, preferred: &[&str]) -> Option<Arc<FontData>> {
-    if cfg!(target_arch = "wasm32") {
-        return None;
+fn available_for(craft_any: bool, script: &str, locale: Option<&str>, sample: &str, cache: &OnceLock<bool>, ctx: Option<&egui::Context>) -> Option<bool> {
+    if craft_any {
+        return Some(true);
     }
-    filmcraft_text::fonts::scan_system();
-    let faces: Vec<_> = filmcraft_text::fonts::all_faces().into_iter().filter(|f| f.info.origin == "system" && !f.info.italic).collect();
-    let covers = |f: &filmcraft_text::fonts::Face| f.covers_text(sample);
-    let by_weight = |f: &&Arc<filmcraft_text::fonts::Face>| f.info.weight.abs_diff(400);
-    let found = preferred.iter().find_map(|name| faces.iter().filter(|f| f.info.family.eq_ignore_ascii_case(name) && covers(f)).min_by_key(by_weight));
-    let face = found.or_else(|| faces.iter().filter(|f| covers(f)).min_by_key(by_weight))?;
-    Some(Arc::new(FontData::from_blob(Arc::new(face.data()?), face.info.index)))
+    if let Some(&cached) = cache.get() {
+        return Some(cached);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (script, locale, sample, ctx);
+        let _ = cache.set(false);
+        Some(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use craft_ui::fonts::{FontCandidates as _, I18nScripts, LanguageScripts as _, SystemCandidates};
+
+        let candidates = SystemCandidates;
+        let pending = candidates.pending();
+        let han = locale.and_then(|l| I18nScripts.han(l));
+        let found = candidates.files(script, han).into_iter().any(|path| filmcraft_text::fonts::file_covers_text(&path, sample));
+        if found {
+            let _ = cache.set(true);
+            return Some(true);
+        }
+        if pending {
+            if let Some(ctx) = ctx {
+                let wake_ctx = ctx.clone();
+                candidates.wake_when_ready(craft_host::Wake::new(move || wake_ctx.request_repaint()));
+            }
+            return None;
+        }
+        let _ = cache.set(false);
+        Some(false)
+    }
 }
 
 #[cfg(test)]
 mod font_blob_tests {
-    use super::*;
+    use std::sync::Arc;
+
+    use egui::{Color32, FontData, FontId};
 
     /// `FontData::from_blob` retains the TTC face index when constructed from a shared blob.
     #[test]
     fn a_ttc_face_index_survives_font_data_construction() {
         let font = FontData::from_blob(Arc::new(vec![0u8; 4]), 7);
         assert_eq!(font.index, 7, "the face index must travel with the shared blob");
+    }
+
+    /// Thai file and clip names need a Thai face in every UI font family (#3374): craft-fonts' Noto
+    /// Sans Thai when built with it, else an installed one via `SystemCandidates`. Skipped on a
+    /// machine with neither.
+    #[test]
+    fn install_adds_a_thai_face_to_every_family() {
+        const THAI: &str = "ภาพถ่ายภาษาไทย";
+        let has_craft_thai = filmcraft_text::fonts::CRAFT_FONTS.iter().any(|f| f.scripts.contains(&"Thai"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let has_system_thai = {
+            use craft_ui::fonts::{FontCandidates as _, SystemCandidates};
+            SystemCandidates.files("Thai", None).into_iter().any(|path| filmcraft_text::fonts::file_covers_text(&path, THAI))
+        };
+        #[cfg(target_arch = "wasm32")]
+        let has_system_thai = false;
+        if !has_craft_thai && !has_system_thai {
+            eprintln!("skipped: no craft-fonts Thai face and no installed Thai font");
+            return;
+        }
+        let ctx = egui::Context::default();
+        crate::ui_fonts().install(&ctx);
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for family in crate::theme::font_families() {
+                    ui.label(egui::RichText::new(THAI).font(FontId::new(13.0, family)));
+                }
+            });
+            out.textures_delta.clear();
+        }
+        ctx.fonts_mut(|f| {
+            for family in crate::theme::font_families() {
+                let font = FontId::new(13.0, family);
+                let missing = f.layout_no_wrap("\u{fffd}".into(), font.clone(), Color32::WHITE);
+                let missing_uv = missing.rows[0].glyphs[0].uv_rect;
+                let galley = f.layout_no_wrap(THAI.into(), font.clone(), Color32::WHITE);
+                let glyphs: Vec<_> = galley.rows.iter().flat_map(|r| &r.glyphs).collect();
+                assert!(!glyphs.is_empty(), "expected laid out glyphs in {font:?}");
+                assert!(glyphs.iter().any(|g| !g.uv_rect.is_nothing() && g.uv_rect != missing_uv), "no rendered Thai glyphs in {font:?}");
+                for glyph in glyphs {
+                    assert_ne!(glyph.uv_rect, missing_uv, "missing {} in {font:?}", glyph.chr);
+                }
+            }
+        });
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
     }
 }
