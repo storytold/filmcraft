@@ -1267,6 +1267,18 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             navigate(app, panel, parent.map(|b| b.0));
             Ok(json!({"bin": shown_bin_of(app, panel).0}))
         }
+        // `tab` names a bin tab by its place in the Project panel's strip (0 is the first bin tab); without it, the
+        // focused bin panel's tab closes.
+        "closeBinTab" if params.get("tab").is_some() => {
+            let tab = params.get("tab").and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
+            match tab.and_then(|at| app.ui.project_panel.tabs.get(at).copied()) {
+                Some(n) => {
+                    close_tab(app, n);
+                    Ok(Value::Null)
+                }
+                None => Err("no such bin tab".into()),
+            }
+        }
         "closeBinTab" => match panel {
             Panel::Bin(n) if app.ui.project_panel.tabs.contains(&n) => {
                 close_tab(app, n);
