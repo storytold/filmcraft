@@ -569,6 +569,36 @@ fn focused_panel_outline_is_not_covered_by_child_backgrounds() {
     }
 }
 
+#[test]
+fn alternate_slider_position_keeps_the_focused_panel_outline_on_the_panel_frame() {
+    let mut d = Driver::demo();
+    d.app().session.state.timeline_ui.alternate_slider_position = true;
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(3);
+    d.snapshot("timeline-focused-panel-frame", None);
+    d.harness.check_accessibility();
+
+    let focus = d.harness.state().tokens.focus;
+    let bounds = d.harness.state().auto.find("panel.Timeline").expect("Timeline panel bounds").rect;
+    let outlines = d
+        .harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.stroke.color == focus && rect.stroke.width == 1.0 && rect.rect.width() > 100.0 && rect.rect.height() > 80.0 => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outlines.len(), 1, "the Timeline window gets one thin focus outline");
+    assert!(outlines[0].left() <= bounds[0], "the frame includes the Timeline body's left edge");
+    assert!(outlines[0].right() >= bounds[0] + bounds[2], "the frame includes the Timeline body's right edge");
+    assert!(outlines[0].top() < bounds[1], "the frame surrounds the Timeline window's tab and header, above the Timeline body");
+    assert_eq!(outlines[0].bottom(), bounds[1] + bounds[3], "the frame includes the Timeline body's bottom edge");
+}
+
 /// Select two different sources using the same Project-row and Timeline-clip clicks as an editor.
 fn inspector_selection_driver() -> (Driver, filmcraft_project::ItemId, filmcraft_project::ItemId, filmcraft_project::ClipId) {
     let mut d = Driver::demo();

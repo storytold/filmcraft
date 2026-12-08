@@ -59,6 +59,11 @@ fn a_drag_with_track_select_forward_moves_every_clip_after_the_pointer() {
 }
 
 impl Driver {
+    fn pointer_event(&mut self, event: egui::Event) {
+        self.harness.input_mut().events.push(event);
+        self.frames(1);
+    }
+
     fn add_caption(&mut self, seconds: f64, text: &str) -> u64 {
         self.exec("captions.add", json!({"seconds": seconds, "durationSeconds": 1.0, "text": text}))["caption"].as_u64().expect("caption id")
     }
@@ -156,6 +161,51 @@ fn clips_selected_with_track_select_forward_move_with_the_selection_tool() {
     d.frames(3);
     let after = d.spans();
     assert_moved_from(&before, &after, from);
+}
+
+#[test]
+fn releasing_a_clip_drag_above_the_timeline_creates_an_outer_video_track() {
+    let mut d = Driver::demo();
+    let q = d.harness.state().session.active_sequence().unwrap().clone();
+    let video_tracks_before = q.video_tracks.len();
+    let clip = q.video_tracks[0].items[0].id;
+    let rect = d.rect(&format!("timeline.clip.{}", clip.0));
+    let from = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": from.0, "y": 0.0}, "steps": 12}));
+    d.frames(3);
+
+    let after = d.harness.state().session.active_sequence().unwrap();
+    assert_eq!(after.video_tracks.len(), video_tracks_before + 1, "vertical overflow above the Timeline creates an outer video track");
+    assert_eq!(after.find_item(clip).unwrap().0, after.video_tracks.last().unwrap().id);
+}
+
+#[test]
+fn releasing_an_audio_clip_drag_below_the_timeline_creates_an_outer_audio_track() {
+    let mut d = Driver::demo();
+    let q = d.harness.state().session.active_sequence().unwrap().clone();
+    let audio_tracks_before = q.audio_tracks.len();
+    let clip = q.audio_tracks[0].items[0].id;
+    let rect = d.rect(&format!("timeline.clip.{}", clip.0));
+    let from = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] * 0.25);
+    let hit = d.ok("ui.timeline.hit", json!({"x": from.0, "y": from.1}));
+    assert_eq!(hit["clip"], json!(clip.0), "the drag starts on the intended audio clip: {hit}");
+    let timeline = d.rect("timeline.tracks");
+
+    let start = egui::pos2(from.0 as f32, from.1 as f32);
+    let end = egui::pos2(from.0 as f32, 979.0);
+    assert!(end.y >= (timeline[1] + timeline[3]) as f32, "drop point is below Timeline bounds: {end:?} vs {timeline:?}");
+    d.pointer_event(egui::Event::PointerMoved(start));
+    d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    for step in 1..=12 {
+        let fraction = step as f32 / 12.0;
+        d.pointer_event(egui::Event::PointerMoved(start + (end - start) * fraction));
+    }
+    d.pointer_event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+
+    let after = d.harness.state().session.active_sequence().unwrap();
+    assert_eq!(after.audio_tracks.len(), audio_tracks_before + 1, "vertical overflow below the Timeline creates an outer audio track");
+    assert!(after.audio_tracks.iter().any(|track| track.items.iter().any(|item| item.id == clip)), "the dragged clip remains on an audio track");
 }
 
 #[test]

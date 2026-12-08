@@ -292,6 +292,38 @@ fn media_cut_off_by_xml_layout_is_complete_when_revisited_at_the_same_media_dept
 }
 
 #[test]
+fn truncated_media_is_not_rebuilt_from_a_worse_xml_depth() {
+    let mut media = String::from(r#"<media id="W" name="Wrapper"><sequence><spine><ref-clip ref="m0" duration="1s"/></spine></sequence></media>"#);
+    for i in 0..64 {
+        let content = if i == 61 {
+            format!(r#"<asset-clip ref="audio" name="Preserved audio" duration="1s"/><ref-clip ref="m{}" duration="1s"/>"#, i + 1)
+        } else {
+            format!(r#"<ref-clip ref="m{}" duration="1s"/>"#, i + 1)
+        };
+        media.push_str(&format!(r#"<media id="m{i}" name="M{i}"><sequence><spine>{content}</spine></sequence></media>"#));
+    }
+    media.push_str(
+        r#"<media id="m64" name="M64"><sequence><spine/></sequence></media>
+        <asset id="audio" name="Audio" hasAudio="1" duration="2s" src="audio.wav"/>"#,
+    );
+    let nested = format!("{}<ref-clip ref=\"m0\" duration=\"1s\"/>{}", "<gap duration=\"1s\">".repeat(4), "</gap>".repeat(4));
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>{media}</resources><library><event>
+          <project name="Deep"><sequence><spine><ref-clip ref="W" duration="1s"/></spine></sequence></project>
+          <project name="Worse XML depth"><sequence><spine>{nested}</spine></sequence></project>
+        </event></library></fcpxml>"#
+    );
+
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("nested too deeply"), "{report}");
+    let deepest = imported.project.sequences().find(|item| item.name == "M61").and_then(|item| imported.project.sequence(item.id)).unwrap();
+    assert!(
+        deepest.audio_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Preserved audio"),
+        "the cached nested audio survives a shallower-media but deeper-XML revisit"
+    );
+}
+
+#[test]
 fn parent_rebuild_after_incomplete_import_does_not_restore_duplicate_audio() {
     let mut media = String::new();
     for i in 0..39 {

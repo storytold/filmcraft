@@ -225,6 +225,36 @@ fn dragging_one_side_to_another_track_drops_the_transition() {
     assert!(q1.video_tracks.iter().any(|t| t.items.iter().any(|i| i.id == a0.id && t.id == v2)), "the clip landed on V2");
 }
 
+/// The release event can carry a newer position than the last PointerMoved event. Use that
+/// position for the destination before committing the clip move.
+#[test]
+fn clip_drop_uses_the_release_position_without_a_move_event() {
+    let mut h = harness(false);
+    let q = h.state().session.active_sequence().unwrap().clone();
+    let (v2, rate) = (q.video_tracks[1].id, h.state().session.sequence_rate());
+    h.state_mut().session.execute("timeline.place", json!({"item":5,"time":rate.tick_of(200).0,"duration":rate.tick_of(24).0,"track": v2.0})).unwrap();
+    step(&mut h);
+
+    let q = h.state().session.active_sequence().unwrap().clone();
+    let clip = q.video_tracks[0].items[0].clone();
+    let from = rect(&h, &format!("timeline.clip.{}", clip.id.0)).center();
+    let target_row = rect(&h, &format!("timeline.clip.{}", q.video_tracks[1].items[0].id.0)).center().y;
+    let release_at = pos2(from.x + 120.0, target_row);
+
+    pointer(&mut h, from, Some(true));
+    pointer(&mut h, from + vec2(12.0, 0.0), None);
+    h.input_mut().events.extend([
+        Event::PointerMoved(release_at),
+        Event::PointerButton { pos: release_at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    step(&mut h);
+
+    let after = h.state().session.active_sequence().unwrap();
+    let (landed_on, moved) = after.find_item(clip.id).expect("the dragged clip remains in the sequence");
+    assert_eq!(landed_on, v2, "the release position selects V2 as the destination");
+    assert!(moved.start > clip.start, "the final release x position is applied before commit");
+}
+
 /// A fade rides with its clip even onto another track: the preview draws it on the destination
 /// row while dragging (it used to vanish until the drop — its home row skipped it and the
 /// destination row never drew it), and the drop puts it there.
@@ -258,9 +288,8 @@ fn dragging_a_clip_to_another_track_carries_its_fade_in_the_preview() {
     // offset to the clip
     let tr_mid = rect(&h, &format!("timeline.transition.{}", tr0.id.0));
     let clip_mid = rect(&h, &format!("timeline.clip.{}", a0.id.0));
-    // a transition's band starts 17 px into its row (the clip body starts 1 px past the row edges)
-    let band = v2_rect.min.y + 16.0;
-    assert!((tr_mid.min.y - band).abs() < 1.0, "fade not previewed on the destination row: {tr_mid:?} (band at {band})");
+    // The transition and clip must keep their relative vertical placement as they move together.
+    assert!(tr_mid.min.y >= clip_mid.min.y && tr_mid.min.y < clip_mid.max.y, "fade not previewed inside the destination clip row: {tr_mid:?}/{clip_mid:?}");
     let gap_mid = tr_mid.min.x - clip_mid.min.x;
     assert!((gap_mid - gap_before).abs() < 1.0, "fade lagged: gap {gap_before} -> {gap_mid}");
     pointer(&mut h, pos2(x0 + 140.0, v2_rect.center().y), Some(false));

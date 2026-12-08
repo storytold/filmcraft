@@ -359,6 +359,16 @@ fn close_project_rejects_view_only_unsaved_changes_unless_forced() {
 }
 
 #[test]
+fn close_project_keeps_view_epochs_monotonic_for_reopened_paths() {
+    let mut s = demo();
+    s.view_epoch = 19;
+    s.saved_view_epoch = 19;
+    s.execute("file.closeProject", json!({"force": true})).unwrap();
+    assert_eq!(s.view_epoch, 19, "closing a document must not reuse a prior view epoch");
+    assert_eq!(s.saved_view_epoch, 19, "the closed document's current epoch is marked saved");
+}
+
+#[test]
 fn make_and_edit_subclips() {
     let mut s = demo();
     let ocean = item_named(&s, "Ocean_Sunset.mp4");

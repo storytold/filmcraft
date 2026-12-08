@@ -228,6 +228,74 @@ fn dragging_with_the_slip_tool_shows_the_four_up_and_follows_the_pointer() {
 }
 
 #[test]
+fn slip_release_applies_a_final_pointer_move_in_the_release_frame() {
+    let mut expected = Driver::demo_snap_off();
+    let (expected_clip, expected_at) = expected.middle_clip();
+    expected.key(egui::Key::Y);
+    expected.press(expected_at);
+    expected.move_to(expected_at + egui::vec2(8.0, 0.0));
+    expected.frames(2);
+    let release_at = expected_at + egui::vec2(-40.0, 0.0);
+    expected.move_to(release_at);
+    expected.release(release_at);
+    let expected_source_in = expected.clip(expected_clip).source_in;
+
+    let mut actual = Driver::demo_snap_off();
+    let (actual_clip, actual_at) = actual.middle_clip();
+    let before = actual.clip(actual_clip);
+    actual.key(egui::Key::Y);
+    actual.press(actual_at);
+    actual.move_to(actual_at + egui::vec2(8.0, 0.0));
+    actual.frames(2);
+    assert!(matches!(actual.app().tl.drag, Some(Drag::Slip { preview: Some(_), .. })), "the slip is active before release");
+    // The final motion and release arrive together in one input pass.
+    let release_at = actual_at + egui::vec2(-40.0, 0.0);
+    actual.harness.input_mut().events.extend([
+        egui::Event::PointerMoved(release_at),
+        egui::Event::PointerButton { pos: release_at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+    ]);
+    actual.frames(3);
+
+    let actual_source_in = actual.clip(actual_clip).source_in;
+    assert_ne!(actual_source_in, before.source_in, "the final release location changes the slip");
+    assert_eq!(actual_source_in, expected_source_in, "the committed slip matches a move to that same location");
+}
+
+#[test]
+fn slide_release_applies_a_final_pointer_move_in_the_release_frame() {
+    let mut expected = Driver::demo_snap_off();
+    let (expected_clip, expected_at) = expected.middle_clip();
+    expected.key(egui::Key::U);
+    expected.press(expected_at);
+    expected.move_to(expected_at + egui::vec2(8.0, 0.0));
+    expected.frames(2);
+    let release_at = expected_at + egui::vec2(24.0, 0.0);
+    expected.move_to(release_at);
+    expected.release(release_at);
+    let expected_clip = expected.clip(expected_clip);
+
+    let mut actual = Driver::demo_snap_off();
+    let (actual_clip, actual_at) = actual.middle_clip();
+    let before = actual.clip(actual_clip);
+    actual.key(egui::Key::U);
+    actual.press(actual_at);
+    actual.move_to(actual_at + egui::vec2(8.0, 0.0));
+    actual.frames(2);
+    assert!(matches!(actual.app().tl.drag, Some(Drag::Slide { .. })), "the slide is active before release");
+    let release_at = actual_at + egui::vec2(24.0, 0.0);
+    actual.harness.input_mut().events.extend([
+        egui::Event::PointerMoved(release_at),
+        egui::Event::PointerButton { pos: release_at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+    ]);
+    actual.frames(3);
+
+    let actual_clip = actual.clip(actual_clip);
+    assert_ne!(actual_clip.start, before.start, "the final release location moves the clip");
+    assert_eq!(actual_clip.start, expected_clip.start, "the committed slide matches a move to that same location");
+    assert_eq!(actual_clip.source_in, before.source_in, "sliding keeps the same source media");
+}
+
+#[test]
 fn escape_drops_the_slip_and_its_monitor() {
     let mut d = Driver::demo_snap_off();
     let (clip, at) = d.middle_clip();
@@ -266,7 +334,8 @@ fn a_slip_far_past_the_media_stops_at_its_end_and_commits_that() {
     assert!(d.slip_elements().iter().any(|(id, l)| id == "slipMonitor.offset" && l.contains("limit")));
     d.release(at - egui::vec2(1000.0, 0.0));
     for c in p["clips"].as_array().unwrap() {
-        assert_eq!(d.clip(ClipId(c["clip"].as_u64().unwrap())).source_in.0, c["sourceIn"].as_i64().unwrap());
+        let id = ClipId(c["clip"].as_u64().unwrap());
+        assert_eq!(d.clip(id).source_in.0, c["sourceIn"].as_i64().unwrap());
     }
     let _ = clip;
 }

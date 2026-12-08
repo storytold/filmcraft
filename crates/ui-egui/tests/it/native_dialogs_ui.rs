@@ -306,6 +306,58 @@ fn quit_save_waits_for_a_save_dialog_answered_later() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn quit_confirms_view_only_project_changes() {
+    let mut d = Driver::new(true);
+    d.app().session.project_view_changed();
+    assert!(!d.app().session.is_dirty(), "the Timeline view change did not edit project content");
+    assert!(d.app().session.has_unsaved_changes());
+
+    let close = |d: &mut Driver| {
+        d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        d.frames(3);
+    };
+    close(&mut d);
+    assert!(d.app().ui.clip_dialog.is_some(), "Quit asks about the unsaved view change");
+    d.click("quit.cancel");
+    assert!(d.app().session.has_unsaved_changes(), "Cancel keeps the view-only change");
+    assert!(!d.app().quit_confirmed);
+
+    close(&mut d);
+    d.click("quit.dontSave");
+    assert!(d.app().quit_confirmed);
+    assert!(!d.app().session.has_unsaved_changes(), "discarding the view change closes its recovery state");
+}
+
+#[test]
+fn quitting_saves_timeline_slider_only_changes_and_reopens_them() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs-view-only-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("view-only.fcproj");
+    let _ = std::fs::remove_file(&path);
+    let mut d = Driver::new(true);
+    d.ok("engine.execute", json!({"command": "file.saveAs", "params": {"path": path}}));
+
+    d.ok("ui.set", json!({"timeline": {"pps": 137.0, "scroll": 4.25, "videoTrackHeight": 57.0}}));
+    d.frames(3);
+    assert!(!d.app().session.is_dirty(), "only the Timeline view changed");
+    assert!(d.app().session.has_unsaved_changes(), "the slider view still needs saving");
+
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    d.frames(3);
+    assert!(d.app().ui.clip_dialog.is_some(), "Quit asks to save the view-only slider change");
+    d.click("quit.save");
+    assert!(d.app().quit_confirmed, "Save on Quit completes the close");
+    assert!(path.is_file(), "the project was saved before closing");
+
+    let mut reopened = filmcraft_engine::Session::default();
+    reopened.execute("file.open", json!({"path": path})).unwrap();
+    let sequence = reopened.state.active_sequence.expect("the saved project has an active sequence");
+    let view = reopened.state.timeline_views.get(&sequence).expect("saved Timeline slider view");
+    assert_eq!((view.pps, view.scroll, view.video_track_h), (137.0, 4.25, 57.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// While Close Project ▸ Save's dialog is open the window is asked to close: once a file is picked
 /// the project is saved and the app quits (the newer Quit prompt is the one finished). And an
 /// answer that arrives after another project was opened saves nothing.

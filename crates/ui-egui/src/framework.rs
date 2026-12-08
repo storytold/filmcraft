@@ -14,7 +14,7 @@ use craft_host::target::Backend;
 use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
-use craft_theme::Mode;
+use craft_theme::{ColorToken, Mode, Rgba, ThemeDef};
 use craft_ui::InstallSpec;
 use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
@@ -81,10 +81,28 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
 pub fn before_input(ctx: &Context, app: &FilmcraftApp) {
     let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
     let root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor()));
+    let root = match theme_with_panel_border(app.tokens.panel_bg) {
+        Some(theme) => root.library_theme(Arc::new(theme)),
+        None => root,
+    };
     let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };
     embed::before_input(ctx, |_output| {
         FrameInput::new(root).commands(CommandInput::new().overrides(Arc::clone(&OVERRIDES))).host(Arc::clone(&HOST)).window_input(window_input)
     });
+}
+
+fn theme_with_panel_border(color: egui::Color32) -> Option<ThemeDef> {
+    let mut theme = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == craft_theme::SUITE_DEFAULT)?.clone();
+    let panel = Rgba([color.r(), color.g(), color.b(), color.a()]);
+    for mode in [&mut theme.pins.light, &mut theme.pins.dark] {
+        // The shared docking pattern derives its tab and frame surfaces from the runtime theme.
+        // Pin those surfaces to FilmCraft's panel color and use black dividers, matching the
+        // old DockStyle's unoutlined panel edges instead of the shared pattern's grey strokes.
+        mode.colors.insert(ColorToken::SurfacePanel, panel);
+        mode.colors.insert(ColorToken::SurfaceRaised, panel);
+        mode.colors.insert(ColorToken::LineBorder, Rgba([0, 0, 0, 255]));
+    }
+    Some(theme)
 }
 
 /// How many events of one frame's raw input came after its first pointer press: the runtime gives a pass at most one
@@ -204,6 +222,8 @@ pub fn before_ui(ctx: &Context, frame: &eframe::Frame) {
 /// Last in `logic`: the root window's close path. Quitting with unsaved changes asks to save them first, and the
 /// window stays open while the question shows.
 pub fn close_path(ctx: &Context, app: &mut FilmcraftApp) {
+    crate::panels::timeline::flush_pending_zoombar_view_change(app, ctx);
+    app.sync_timeline_view();
     embed::logic(ctx, || if crate::panels::clip_dialogs::intercept_quit(app) { CloseDecision::Hold } else { CloseDecision::Close });
 }
 
@@ -308,5 +328,26 @@ pub fn zoom_keys(ctx: &Context) {
     }
     if ctx.input_mut(|input| input.consume_shortcut(&ZOOM_OUT)) {
         egui::gui_zoom::zoom_out(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::theme_with_panel_border;
+    use craft_theme::{ColorToken, Rgba};
+
+    #[test]
+    fn runtime_dock_frame_border_blends_into_the_panel_surface_in_both_modes() {
+        let color = egui::Color32::from_rgb(29, 29, 29);
+        let panel = Rgba([29, 29, 29, 255]);
+        let border = Rgba([0, 0, 0, 255]);
+        let theme = theme_with_panel_border(color).expect("the suite's default runtime theme is embedded");
+
+        for mode in [&theme.pins.dark, &theme.pins.light] {
+            assert_eq!(mode.colors.get(&ColorToken::LineBorder), Some(&border));
+            for token in [ColorToken::SurfacePanel, ColorToken::SurfaceRaised] {
+                assert_eq!(mode.colors.get(&token), Some(&panel));
+            }
+        }
     }
 }

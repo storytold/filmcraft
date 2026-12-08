@@ -36,6 +36,49 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Timeline slider settings
+
+The optional `view.timeline_ui` object stores project-scoped Timeline slider choices. Older files
+use the defaults below. A malformed or non-object settings block falls back to all defaults without
+discarding sequence tabs or playheads. Finite numbers are clamped to the ranges listed here;
+non-finite numbers use their fallback. Colour values accept `#rgb` or `#rrggbb`, normalize to
+lowercase `#rrggbb`, and use the default when invalid. Control bindings are limited to fourteen
+entries of 64 characters.
+
+Smooth Animations defaults off. When off, Playhead Centering applies immediately instead of easing
+toward the playhead. Playhead Centering defaults on and acts when an edge zoom brings the playhead
+into view. The minimap defaults on, shows the whole Timeline, draws clip outlines, shows the
+position indicator, and places video over audio when they overlap. Audio and offline minimap clips
+also use distinct patterns, so clip types are not distinguished by colour alone. The Timeline and
+Track Sliders are visible by default; their alternate positions default off. Track-slider Snap and
+Decouple Edges default on. Custom flags default off, and empty shortcut bindings retain the built-in
+gestures.
+
+| Setting | Default | Range / behavior |
+|---|---:|---|
+| Smooth Animations | Off | When on, slider motion and playhead-centering gravity ease |
+| Invert Scrolling | Off | Reverses Timeline scrolling and zoom-bar middle-drag zoom |
+| Playhead Centering | On | Centers only when edge zoom brings the playhead into view |
+| Playhead Centering Range | 10 seconds each side | 0.1–3600 seconds; last Custom value defaults to 15 |
+| Control Track Sliders | Off | Allows vertical drag on the Timeline slider to resize both track sections |
+| Left / Right Control Track Sliders angle | 71.565° each | 30–89° |
+| Alternate Drag Speed | 1× | 0.1–50×; last Custom value defaults to 1× |
+| Maximum Zoom Level | 0.4 seconds | 0.05–3 seconds; invalid or non-positive values use 0.4 |
+| Last Custom Maximum Zoom Level | 0.4 seconds | 0.05–3 seconds |
+| Track Slider Alternate Drag Speed | 1× | 0.1–10×; last Custom value defaults to 1× |
+| Track Slider Smooth | Off | Eases the track sliders' double-click moves |
+| Track Slider Alternate Position | Off | Moves the side-slider column to the left of the track headers |
+| Snap to Tracks / Decouple Edges | On / On | Snap is disabled when edges are not decoupled |
+| Slider Minimap / Show Whole Timeline | On / On | The full map includes the sequence tail |
+| Fill Clips / Position Indicator | Off / On | Clip outlines by default; indicator is a separate overlay |
+| Prioritise Audio | Off | Video covers audio when they overlap |
+| Position Indicator Color | `#5895ec` | `#rgb` or `#rrggbb` |
+| Video / Audio / Offline indicator colors | `#64b5f6` / `#2e7d32` / `#d32f2f` | `#rgb` or `#rrggbb` |
+| Timeline / Track Slider Controls | Built-in gestures | Empty custom bindings retain built-ins; custom bindings are at most 64 characters |
+
+“Last Custom” values are remembered separately from the active preset and use the same bounds as
+their corresponding setting.
+
 ### Schema history
 
 | Version | Since | Shape |
@@ -161,6 +204,13 @@ Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a
   `<data dir>/Recovery/<started>-<pid>[-<n>]/snapshot.fcproj`, plus `session.json` (time, revision, project
   name and path). It is written about 1 s after the last edit, or after at most
   `recoveryIntervalSeconds` while edits keep coming. Saving the project deletes the snapshot.
+- Dirty-project recovery snapshots contain project content and the current Timeline view. If only
+  the view changes afterward, its compact latest state is stored in the journal metadata and
+  overlaid on that snapshot during recovery. A clean project's unsaved view is journaled separately
+  as compact view data tied to the saved project's fingerprint; it prompts for saving but is not
+  offered as unsaved content after an unexpected exit.
+  Older journals without the content-dirty field are treated as dirty for compatibility, while
+  clean view-only journals are removed during stale-session cleanup.
 - Each running FilmCraft holds an OS file lock on `<session>/lock`. When the process dies (crash,
   `kill -9`, power loss) the OS releases the lock.
 - At startup, every other session directory whose lock can be taken and that has a snapshot is a

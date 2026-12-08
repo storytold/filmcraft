@@ -336,6 +336,19 @@ fn golden_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/transitions/goldens.txt")
 }
 
+fn blessing_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+#[test]
+fn blessing_requires_an_explicit_truthy_value() {
+    assert!(!blessing_enabled(None));
+    assert!(!blessing_enabled(Some("0")));
+    assert!(!blessing_enabled(Some("false")));
+    assert!(blessing_enabled(Some("1")));
+    assert!(blessing_enabled(Some("true")));
+}
+
 #[test]
 fn golden_fingerprints() {
     let (a, b) = (frame_a(), frame_b());
@@ -347,7 +360,7 @@ fn golden_fingerprints() {
         }
     }
     let path = golden_path();
-    if std::env::var_os("FILMCRAFT_BLESS").is_some() {
+    if blessing_enabled(std::env::var("FILMCRAFT_BLESS").ok().as_deref()) {
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         return;
     }

@@ -80,6 +80,26 @@ fn a_middle_button_drag_on_a_clip_pans_and_leaves_the_clip_alone() {
     assert_eq!(d.start_of(clip), start, "the clip stays where it was");
 }
 
+#[test]
+fn a_pan_is_saved_when_playback_auto_scroll_matches_its_result() {
+    let mut d = Driver::demo();
+    let (_, _, r) = d.setup();
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    let before = d.app().session.view_epoch;
+    let from = r.center();
+    let to = from - egui::vec2(120.0, 0.0);
+
+    d.send(egui::Event::PointerMoved(from));
+    d.middle(from, true);
+    d.send(egui::Event::PointerMoved(to));
+    let target_scroll = d.app().ui.timeline.target_scroll;
+    assert!(target_scroll > 4.0, "the gesture moved the Timeline view");
+    d.app().tl.playback_auto_scroll = Some((sequence, target_scroll));
+    d.middle(to, false);
+
+    assert!(d.app().session.view_epoch > before, "the user's pan is recorded even if playback auto-scroll has the same target");
+}
+
 /// The middle button pans with any tool: with the Razor it scrolls and cuts nothing.
 #[test]
 fn a_middle_button_drag_pans_whatever_the_tool() {
@@ -110,4 +130,21 @@ fn a_middle_button_drag_moves_the_audio_tracks_over_the_audio_tracks() {
     let (v1, a1) = (d.app().ui.timeline.v_scroll, d.app().ui.timeline.a_scroll);
     assert!(a1 > a0 + 20.0, "dragging up over the audio tracks scrolls them: {a0} -> {a1}");
     assert_eq!(v1, v0, "the video tracks stay where they were");
+}
+
+/// Dragging past the audio pane's home position clamps before the view is saved, so the
+/// following layout pass does not record an out-of-range value as an unsaved view change.
+#[test]
+fn a_middle_pan_past_the_audio_home_position_does_not_dirty_the_view() {
+    let mut d = Driver::demo();
+    d.frames(4);
+    let before = d.app().session.view_epoch;
+    let tracks = d.rect("timeline.tracks");
+    let from = egui::pos2(tracks.center().x, tracks.min.y + tracks.height() * 0.75);
+    assert_eq!(d.app().ui.timeline.a_scroll, 0.0);
+
+    d.middle_drag(from, from + egui::vec2(0.0, 60.0));
+
+    assert_eq!(d.app().ui.timeline.a_scroll, 0.0, "the audio offset stays at its legal minimum");
+    assert_eq!(d.app().session.view_epoch, before, "a clamped pan does not create a saved-view change");
 }

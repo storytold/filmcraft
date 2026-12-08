@@ -42,6 +42,9 @@ impl Driver {
     }
 }
 
+#[path = "decision_dialog_layering_ui.rs"]
+mod decision_dialog_layering_ui;
+
 #[test]
 fn paste_attributes_dialog() {
     let mut d = Driver::demo();
@@ -202,19 +205,27 @@ fn close_project_prompt_and_nested_menus() {
 }
 
 #[test]
-fn close_project_prompt_remains_above_the_timeline_settings_menu() {
-    let mut d = Driver::new();
-    d.edit();
-    d.app().tl.track_slider_settings_pos = Some(egui::pos2(670.0, 280.0));
+fn closing_after_a_slider_only_change_prompts_and_saves_the_setting() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("slider-view.fcproj");
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "file.saveAs", "params": {"path": path.to_string_lossy()}}));
+
+    d.ok("ui.click", json!({"id": "timeline.zoomBar", "button": "right"}));
     d.frames(3);
-    assert!(d.has("timeline.trackSlider.settings.controls"));
+    d.click("timeline.zoomBar.settings.alternateSliderPosition");
+    let expected = d.app().session.state.timeline_ui.clone();
+    assert!(expected.alternate_slider_position, "the slider setting changed through its control");
+    assert!(!d.app().session.is_dirty(), "changing the slider setting does not dirty project content");
+    assert!(d.app().session.has_unsaved_changes(), "the project view still needs saving");
 
     assert_eq!(d.menu("file.closeProject")["dialog"], "closeProject");
-    d.frames(2);
-    assert!(d.has("closeProject.cancel"));
-    d.click("closeProject.cancel");
-    assert!(d.app().ui.clip_dialog.is_none(), "the dialog above the settings menu receives the click");
-    assert!(!d.app().session.project.items.is_empty(), "the project remains open after cancel");
+    d.click("closeProject.save");
+    assert!(d.app().ui.clip_dialog.is_none(), "saving completes the requested close");
+    assert!(d.app().session.project.items.is_empty(), "the project closed after Save");
+
+    d.exec("file.open", json!({"path": path.to_string_lossy()}));
+    assert_eq!(d.app().session.state.timeline_ui, expected, "the saved slider setting is restored after reopening");
 }
 
 #[test]
@@ -417,6 +428,39 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     assert!(d.app().ui.clip_dialog.is_none());
     d.request_close();
     assert!(!d.sent(&egui::ViewportCommand::CancelClose), "the confirmed quit goes through");
+}
+
+#[test]
+fn quit_syncs_a_timeline_wheel_change_before_checking_saved_view_state() {
+    let path = std::env::temp_dir().join(format!("fc-quit-pending-timeline-view-{}.fcproj", std::process::id()));
+    let mut d = Driver::demo();
+    d.exec("sequence.addTracks", json!({"video": 12, "audio": 12}));
+    d.exec("file.saveAs", json!({"path": path.to_string_lossy()}));
+    assert!(!d.app().session.has_unsaved_changes(), "the saved project starts clean");
+
+    let elements = d.ok("ui.elements", json!({"prefix": "timeline.tracks"}));
+    let rect = elements.as_array().unwrap().iter().find(|element| element["id"] == "timeline.tracks").unwrap()["rect"].as_array().unwrap();
+    let point = egui::pos2(
+        rect[0].as_f64().unwrap() as f32 + rect[2].as_f64().unwrap() as f32 * 0.5,
+        rect[1].as_f64().unwrap() as f32 + rect[3].as_f64().unwrap() as f32 * 0.8,
+    );
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(point));
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        delta: egui::vec2(0.0, -40.0),
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(1);
+    assert!(!d.app().session.has_unsaved_changes(), "the wheel change awaits the next Timeline view sync");
+
+    d.request_close();
+
+    assert!(d.app().session.has_unsaved_changes(), "the close path syncs the pending view before testing dirtiness");
+    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|dialog| dialog.command.as_str()), Some("app.quit"));
+    assert!(d.sent(&egui::ViewportCommand::CancelClose));
+    let _ = std::fs::remove_file(path);
 }
 
 /// #1943: the macOS menu bar's Quit (Cmd+Q) sends `app.quit` to the command inbox; with unsaved

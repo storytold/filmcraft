@@ -326,6 +326,9 @@ impl FilmcraftApp {
         self.logic_theme(ctx);
         let now = self.logic_clock(ctx);
         self.logic_control(ctx);
+        if self.tl.zoombar_cursor_lock.is_some() {
+            panels::timeline::zoombar_cursor_watchdog(&mut self.tl, ctx, &self.session.state.timeline_ui);
+        }
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_command_inbox(ctx);
@@ -368,7 +371,7 @@ impl FilmcraftApp {
         // observed as this pass's editor.
         self.ime_drawn_editor = None;
         // Only an actual pass counts toward screenshot settlement; hidden logic ticks do not draw.
-        self.timeline_still = if self.ui.timeline.animating() { 0 } else { self.timeline_still.saturating_add(1) };
+        self.begin_timeline_settle_pass();
         // This is a real UI pass: the one synthetic step offered to raw_input_hook has been fed to
         // egui now. A hidden logic tick never reaches this point and keeps it pending.
         self.synthetic_pending_step = None;
@@ -400,6 +403,10 @@ impl FilmcraftApp {
             self.ui_error = Some(crash::take_last().unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
         }
+        // A control or panel can start an animation during this pass, after the pre-draw settle
+        // count. Reset without incrementing so `ui.elements` below cannot treat moving rects as
+        // settled, while each idle rendered pass still counts only once.
+        self.finish_timeline_settle_pass();
         if !ctx.will_discard() {
             self.cancel_value_drag(&ctx);
         }
@@ -545,12 +552,37 @@ impl eframe::App for FilmcraftApp {
     }
 }
 
+impl FilmcraftApp {
+    fn begin_timeline_settle_pass(&mut self) {
+        self.timeline_still = if self.ui.timeline.animating() || self.tl.track_anim.is_some() { 0 } else { self.timeline_still.saturating_add(1) };
+    }
+
+    fn finish_timeline_settle_pass(&mut self) {
+        if self.ui.timeline.animating() || self.tl.track_anim.is_some() {
+            self.timeline_still = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod lifecycle_synthetic_tests {
     use egui::{Event, Modifiers, PointerButton, pos2};
     use filmcraft_engine::Session;
 
     use super::FilmcraftApp;
+
+    #[test]
+    fn idle_ui_pass_counts_once_toward_timeline_settlement() {
+        let mut app = FilmcraftApp::new(Session::default());
+
+        app.begin_timeline_settle_pass();
+        app.finish_timeline_settle_pass();
+        assert_eq!(app.timeline_still, 1, "the post-draw check must not count the same idle pass twice");
+
+        app.begin_timeline_settle_pass();
+        app.finish_timeline_settle_pass();
+        assert_eq!(app.timeline_still, 2, "two rendered idle passes settle the Timeline");
+    }
 
     #[test]
     fn opening_a_sequence_clears_the_previous_playhead_observation() {

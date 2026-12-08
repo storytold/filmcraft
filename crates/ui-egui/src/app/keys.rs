@@ -5,6 +5,9 @@ impl FilmcraftApp {
     /// to a focused text field.
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         panels::timeline::reconcile_controls_capture(self, ctx);
+        let modifiers = ctx.input(|i| i.modifiers);
+        let events = ctx.input(|i| i.events.clone());
+        let orphaned_v_release = self.sync_v_down(&events, modifiers);
         // Controls capture owns the whole input pass. Record its input and remove it before any
         // editor panel can interpret the same key or pointer gesture as an editing command.
         if panels::timeline::controls_listening(ctx) {
@@ -51,7 +54,7 @@ impl FilmcraftApp {
         // A focused dock divider or floating-window grip takes the arrow keys to nudge it, but no
         // other key: Space and the other shortcuts keep working (#1482).
         let divider_focused = crate::dock_ui::divider_focused(ctx);
-        let fire = ctx.input_mut(|i| self.match_shortcuts(i, text_focused, divider_focused, label_selected));
+        let fire = ctx.input_mut(|i| self.match_shortcuts(i, text_focused, divider_focused, label_selected, orphaned_v_release));
         self.fire_shortcuts(ctx, fire);
     }
 
@@ -61,22 +64,42 @@ impl FilmcraftApp {
     /// while that window's text field has focus.
     pub(crate) fn handle_forwarded_keys(&mut self, ctx: &egui::Context, events: Vec<egui::Event>) {
         panels::timeline::reconcile_controls_capture(self, ctx);
+        let modifiers = self.floating_window_modifiers(ctx);
+        let orphaned_v_release = self.sync_v_down(&events, modifiers);
         if events.is_empty() || panels::timeline::controls_listening(ctx) || self.dialog == Some(Dialog::Shortcuts) || self.modal_open(ctx) {
             return;
         }
         let mut input = egui::InputState::default();
-        input.modifiers = self.floating_window_modifiers(ctx);
+        input.modifiers = modifiers;
         input.events = events;
         if self.session.trim_play.dynamic.is_some() && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
-        let fire = self.match_shortcuts(&mut input, false, false, false);
+        let fire = self.match_shortcuts(&mut input, false, false, false, orphaned_v_release);
         // The app's own bindings keep priority in a floating viewport. If none matched, give
         // the remaining chord to Timeline Controls just as the main-window route does.
         if fire.is_empty() {
             panels::timeline::route_forwarded_slider_shortcut(self, ctx, &mut input.events, input.modifiers);
         }
         self.fire_shortcuts(ctx, fire);
+    }
+
+    /// Keep the V-key edge state current even when Controls, a modal, or a floating window
+    /// consumes this input pass before `match_shortcuts` runs.
+    fn sync_v_down(&mut self, events: &[egui::Event], modifiers: egui::Modifiers) -> bool {
+        let mut orphaned_v_release = false;
+        for event in events {
+            match event {
+                egui::Event::Key { key: egui::Key::V, pressed: false, modifiers, .. } => {
+                    orphaned_v_release |= !self.v_down && (modifiers.command || modifiers.ctrl || modifiers.mac_cmd);
+                    self.v_down = false;
+                }
+                egui::Event::Key { key: egui::Key::V, pressed: true, .. } => self.v_down = true,
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) if modifiers.command => self.v_down = true,
+                _ => {}
+            }
+        }
+        orphaned_v_release
     }
 
     /// The modifiers held in the focused native floating window. Copy, Cut and Paste events
@@ -87,13 +110,20 @@ impl FilmcraftApp {
             .floating
             .iter()
             .filter(|window| window.native.is_some())
-            .map(|window| craft_ui::docking::DockArea::<PanelKind>::window_viewport(dock_ui::area_id(), window.id))
+            .filter_map(|window| self.dock_windows.iter().find_map(|(panel, viewport)| window.contains(panel).then_some(*viewport)))
             .find_map(|viewport| ctx.input_for(viewport, |i| (i.viewport().focused == Some(true)).then_some(i.modifiers)))
             .unwrap_or_default()
     }
 
     /// The binding ids the key presses in `i` fire, consuming those presses.
-    fn match_shortcuts(&mut self, i: &mut egui::InputState, text_focused: bool, divider_focused: bool, label_selected: bool) -> Vec<String> {
+    fn match_shortcuts(
+        &mut self,
+        i: &mut egui::InputState,
+        text_focused: bool,
+        divider_focused: bool,
+        label_selected: bool,
+        orphaned_v_release: bool,
+    ) -> Vec<String> {
         // Panel shortcuts of the focused panel override application shortcuts on the same chord.
         // A chord fires only with exactly its modifiers held (`menus::chord_held`), except that a
         // punctuation or digit key may carry the Shift or Alt a layout needs to type it, so the
@@ -106,11 +136,13 @@ impl FilmcraftApp {
         // With no text on the system clipboard, egui-winit drops the Ctrl+V press but still
         // passes its release: put the press back, so Paste can paste files or an image (#611).
         let mut swallowed = None;
+        let mut recover_v_press = orphaned_v_release;
         for e in &i.events {
             match e {
                 egui::Event::Key { key: egui::Key::V, pressed, modifiers: m, .. } => {
-                    if !pressed && !self.v_down {
+                    if !pressed && recover_v_press {
                         swallowed = Some(*m);
+                        recover_v_press = false;
                     }
                     self.v_down = *pressed;
                 }
@@ -371,23 +403,22 @@ mod forwarded_key_tests {
 
     #[test]
     fn forwarded_custom_slider_chord_reaches_the_general_shortcut_matcher() {
-        use egui_kittest::Harness;
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.control_settings = "Ctrl + K".into();
-        let mut harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |_cc| super::FilmcraftApp::new(session));
-        for _ in 0..4 {
-            harness.step();
-        }
-        harness.state_mut().ui.focused = crate::dock::PanelKind::Timeline;
-        harness.state_mut().bindings = vec![(Modifiers::CTRL, Key::K, "file.openDemoProject".into(), None)];
-        let ctx = harness.ctx.clone();
+        let mut app = super::FilmcraftApp::new(session);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        app.bindings = vec![(Modifiers::CTRL, Key::K, "file.openDemoProject".into(), None)];
+        let ctx = egui::Context::default();
         let key = Event::Key { key: Key::K, physical_key: Some(Key::K), pressed: true, repeat: false, modifiers: Modifiers::CTRL };
 
-        let before_epoch = harness.state().session.document_epoch;
-        harness.state_mut().handle_forwarded_keys(&ctx, vec![key]);
+        let before_epoch = app.session.document_epoch;
+        app.handle_forwarded_keys(&ctx, vec![key]);
         assert_eq!(ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("tl-controls-zoom-trigger"))), None);
-        assert_eq!(harness.state().session.document_epoch, before_epoch + 1, "the app shortcut handles the overlapping forwarded chord");
+        assert!(
+            app.session.document_epoch == before_epoch + 1 || app.ui.clip_dialog.as_ref().is_some_and(|dialog| dialog.command == "file.openDemoProject"),
+            "the app shortcut handles the overlapping forwarded chord, opening the replacement prompt when the project is dirty"
+        );
     }
 
     #[test]
@@ -402,9 +433,52 @@ mod forwarded_key_tests {
         let modifiers = Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT;
         let key = Event::Key { key: Key::K, physical_key: Some(Key::K), pressed: true, repeat: false, modifiers };
 
-        app.handle_forwarded_keys(&ctx, vec![key]);
+        app.handle_forwarded_keys(&ctx, vec![key.clone()]);
 
         assert_eq!(ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("tl-controls-zoom-trigger"))), Some(3));
+    }
+
+    fn listening_context(app: &mut super::FilmcraftApp, ctx: &egui::Context) {
+        app.tl.zoombar_settings_pos = Some(egui::pos2(20.0, 20.0));
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("tl-controls-listening"), Some(0usize));
+            d.insert_temp(egui::Id::unique("tl-controls-listening-track"), false);
+            d.insert_temp(egui::Id::unique("tl-controls-listening-document-epoch"), app.session.document_epoch);
+        });
+    }
+
+    #[test]
+    fn v_press_is_recorded_before_controls_consume_main_window_input() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = super::FilmcraftApp::new(session);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        let ctx = egui::Context::default();
+        listening_context(&mut app, &ctx);
+        let input = egui::RawInput {
+            events: vec![Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: Modifiers::CTRL }],
+            ..Default::default()
+        };
+
+        let mut output = ctx.run_ui(input, |ui| app.handle_shortcuts(ui.ctx()));
+        output.textures_delta.clear();
+
+        assert!(app.v_down, "Controls return before the general shortcut matcher, but V state still updates");
+    }
+
+    #[test]
+    fn forwarded_v_press_is_recorded_before_controls_consume_it() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = super::FilmcraftApp::new(session);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        let ctx = egui::Context::default();
+        listening_context(&mut app, &ctx);
+        let key = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: Modifiers::CTRL };
+
+        app.handle_forwarded_keys(&ctx, vec![key.clone()]);
+
+        assert!(app.v_down, "the forwarded-key path returns while Controls listen, after syncing V state");
     }
 
     #[test]
@@ -446,7 +520,7 @@ mod forwarded_key_tests {
         let ctx = egui::Context::default();
         let key = Event::Key { key: Key::K, physical_key: Some(Key::K), pressed: true, repeat: false, modifiers: Modifiers::CTRL };
 
-        app.handle_forwarded_keys(&ctx, vec![key]);
+        app.handle_forwarded_keys(&ctx, vec![key.clone()]);
 
         assert_eq!(ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("tl-controls-zoom-trigger"))), None);
     }
@@ -529,7 +603,7 @@ mod key_repeat_tests {
         app.ui.focused = crate::dock::PanelKind::Timeline;
         let mut input = egui::InputState::default();
         input.events = events;
-        app.match_shortcuts(&mut input, false, false, false)
+        app.match_shortcuts(&mut input, false, false, false, false)
     }
 
     /// Holding Space sends one press and then OS key repeats: Play/Stop runs once, not once per
@@ -556,6 +630,42 @@ mod key_repeat_tests {
 }
 
 #[cfg(test)]
+mod slider_clipboard_reservation_tests {
+    use crate::{FilmcraftApp, dock::PanelKind};
+    use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
+
+    #[test]
+    fn a_custom_copy_binding_does_not_leave_space_to_trigger_playback_with_selected_text() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        session.state.timeline_ui.control_settings = "Ctrl + C".into();
+        let mut app = FilmcraftApp::new(session);
+        app.ui.focused = PanelKind::Timeline;
+        app.bindings = super::menus::bindings(&app);
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("timeline-zoom-slider-rect"), Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)));
+        });
+        let input = RawInput {
+            events: vec![
+                Event::ModifiersChanged(Modifiers::CTRL | Modifiers::COMMAND),
+                Event::PointerMoved(pos2(50.0, 50.0)),
+                Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Copy,
+            ],
+            ..Default::default()
+        };
+
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::panels::timeline::route_slider_shortcut(&app, ui.ctx());
+            let fired = ui.ctx().input_mut(|input| app.match_shortcuts(input, false, false, true, false));
+            assert!(!fired.iter().any(|id| id == "playback.toggle"), "the reserved Ctrl+C must not fall back to the earlier Space event");
+        });
+        output.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
 mod exact_modifier_tests {
     use crate::dock::PanelKind;
     use egui::{Event, Key, Modifiers};
@@ -574,7 +684,7 @@ mod exact_modifier_tests {
         let mut input = egui::InputState::default();
         input.modifiers = modifiers;
         input.events = vec![Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }];
-        app.match_shortcuts(&mut input, false, false, false)
+        app.match_shortcuts(&mut input, false, false, false, false)
     }
 
     /// The bug: on a Mac, Ctrl+Opt+Cmd+N ran File ▸ New ▸ Project (Cmd+Opt+N) and its "discard

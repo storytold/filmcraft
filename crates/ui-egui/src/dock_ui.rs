@@ -466,10 +466,22 @@ impl FilmcraftApp {
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
+        let forwarded_events = if ctx.text_edit_focused() {
+            Vec::new()
+        } else {
+            output
+                .windows
+                .iter()
+                .find_map(|(_, viewport)| ctx.input_for(*viewport, |input| (input.viewport().focused == Some(true)).then(|| input.events.clone())))
+                .unwrap_or_default()
+        };
         let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, pressed, .. } = panels;
         self.dock_specs = specs;
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
+        if !forwarded_events.is_empty() {
+            self.handle_forwarded_keys(&ctx, forwarded_events);
+        }
         self.register_dock_sources(&ctx, &output.sources);
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;
@@ -676,9 +688,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             ui.allocate_rect(rect, Sense::hover());
             return;
         }
-        // Every panel sits on FilmCraft's own panel background in each theme (`Tokens::panel_bg`,
-        // the dock background production gave its bodies), under the panel's content; the dock's
-        // frame, tabs and header around it stay the dock's.
+        // Fill the content bounds and its dock-provided body extent with the panel token. The
+        // content rect alone leaves a visible strip of the dock's lighter surface around panels.
         ui.painter().rect_filled(rect.union(cx.rect), 0.0, t.panel_bg);
         self.block_native(ui);
         self.bodies.push((*panel, rect, ui.layer_id()));
@@ -711,9 +722,9 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         self.app.auto.viewport = egui::ViewportId::ROOT;
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());
-        // Painted after the body so child backgrounds cannot hide the focus outline (#1075).
         if self.app.ui.focused == *panel {
-            ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
+            let frame = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y - t.tab_h), rect.max);
+            ui.painter().rect_stroke(frame, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
         }
     }
 

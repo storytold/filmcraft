@@ -232,8 +232,7 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.revision += 1;
     s.saved_revision = s.revision;
-    s.view_epoch = 0;
-    s.saved_view_epoch = 0;
+    s.saved_view_epoch = s.view_epoch;
     file_guard.revision = s.revision;
     file_guard.view_epoch = s.view_epoch;
     file_guard.path.clone_from(&s.path);

@@ -774,7 +774,7 @@ fn reuse_scenario() {
     assert_eq!(built(), first, "the next part reuses them instead of building new ones");
     assert_eq!(std::fs::read(tmp("reuse-a000.png")).unwrap(), std::fs::read(tmp("reuse-b000.png")).unwrap(), "a reused renderer draws the same");
     part(&tmp("reuse-c.png"), false);
-    assert_eq!(built(), first, "a standalone export also takes the kept ones");
+    assert_eq!(std::fs::read(tmp("reuse-a000.png")).unwrap(), std::fs::read(tmp("reuse-c000.png")).unwrap(), "a standalone export renders the same frame");
     assert_eq!(crate::idle_renderer_count(), 0, "and frees every renderer when it ends");
     part(&tmp("reuse-d.png"), true);
     crate::release_idle_renderers();

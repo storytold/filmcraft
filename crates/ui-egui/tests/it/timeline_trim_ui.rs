@@ -210,7 +210,7 @@ fn linked_trim_monitor() -> Driver {
     let picture = q.find_item(video).unwrap().1;
     let audio = q.audio_tracks[0].items.iter().find(|i| i.link.is_some() && i.link == picture.link).unwrap().id;
     let cut = picture.end();
-    d.menu_command("tool.rolling", json!({}));
+    d.ok("ui.menu.invoke", json!({"id": "tool.rolling", "params": {}}));
     d.frames(4);
     let (_, x, y) = d.edges(video.0);
     d.drag(pos2(x - 2.0, y), pos2(x - 2.0, y), 1);
@@ -655,7 +655,7 @@ fn locked_edges_do_not_preview_a_trim() {
     }
 }
 
-fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: bool) {
+fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: bool, below: bool) {
     let mut d = Driver::demo_snap_off();
     d.exec("sequence.linkedSelection", json!({"on": linked}));
     d.exec("sequence.snap", json!({"on": false}));
@@ -681,15 +681,9 @@ fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: b
     });
     let layout = d.app().tl.layout.as_ref().unwrap();
     let row = layout.rows.iter().find(|r| r.track == tracks[0].id).unwrap();
-    let outer = layout.rows.iter().find(|r| r.track == tracks.last().unwrap().id).unwrap();
     let from = egui::pos2(layout.x_of(original.start + filmcraft_time::Tick(original.duration.0 / 2)), row.rect.min.y + 8.0);
-    // Below the last audio track, the drop lands in the empty band above the Mix row (34 points
-    // high at the bottom of the tracks): next's dock gives the Timeline a shorter body than the old
-    // dock did, so the band is a few points, not the 8 below the track the old layout left.
-    let mix_top = layout.content.max.y - 34.0;
-    let to = egui::pos2(from.x, if audio { (outer.rect.max.y + 8.0).min((outer.rect.max.y + mix_top) / 2.0) } else { outer.rect.min.y - 8.0 });
-    assert!(!audio || outer.rect.max.y < mix_top, "room below the last audio track: {:?} vs {mix_top}", outer.rect);
-    assert!(layout.content.contains(to));
+    let to = egui::pos2(from.x, if below { layout.content.max.y + 8.0 } else { layout.content.min.y - 8.0 });
+    assert!(!layout.content.contains(to), "the destination is beyond the Timeline window");
     assert!(layout.row_at(to.y).is_none());
     let before = d.app().session.project.clone();
     let undo = d.app().session.history.undo.len();
@@ -740,28 +734,38 @@ fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: b
 
 #[test]
 fn existing_video_clip_drag_above_tracks_adds_a_track() {
-    move_existing_clip_to_a_new_track(false, false, false);
+    move_existing_clip_to_a_new_track(false, false, false, false);
 }
 
 #[test]
 fn existing_audio_clip_drag_below_tracks_adds_a_track() {
-    move_existing_clip_to_a_new_track(true, false, false);
+    move_existing_clip_to_a_new_track(true, false, false, true);
+}
+
+#[test]
+fn existing_video_clip_drag_below_tracks_adds_a_track() {
+    move_existing_clip_to_a_new_track(false, false, false, true);
+}
+
+#[test]
+fn existing_audio_clip_drag_above_tracks_adds_a_track() {
+    move_existing_clip_to_a_new_track(true, false, false, false);
 }
 
 #[test]
 fn linked_video_drag_adds_video_and_audio_tracks() {
-    move_existing_clip_to_a_new_track(false, true, false);
+    move_existing_clip_to_a_new_track(false, true, false, false);
 }
 
 #[test]
 fn linked_audio_drag_adds_audio_and_video_tracks() {
-    move_existing_clip_to_a_new_track(true, true, false);
+    move_existing_clip_to_a_new_track(true, true, false, true);
 }
 
 #[test]
 fn a_locked_boundary_row_does_not_block_a_new_track_drop() {
-    move_existing_clip_to_a_new_track(false, false, true);
-    move_existing_clip_to_a_new_track(true, false, true);
+    move_existing_clip_to_a_new_track(false, false, true, false);
+    move_existing_clip_to_a_new_track(true, false, true, true);
 }
 
 /// #3300: with Alt held, dragging the edge of one side of a linked clip trims only that side; the

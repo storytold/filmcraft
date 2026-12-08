@@ -826,48 +826,17 @@ fn export_shared(
 /// craft-libs fix without jumping hundreds of commits. Scan the document here so the
 /// already-landed interchange test, and a lossy import, see the warning.
 fn report_unusable_fcpxml_lanes(text: &str, report: &mut crate::Report) {
-    let mut search_from = 0;
-    while let Some(rel) = text[search_from..].find("lane=") {
-        let attr_at = search_from + rel;
-        search_from = attr_at + 5;
-        let before = &text[..attr_at];
-        let Some(lt) = before.rfind('<') else {
+    let Ok(document) = crate::xml::parse(text) else {
+        return;
+    };
+    for node in document.descendants().filter(|node| node.is_element()) {
+        let Some(lane) = node.attribute("lane") else {
             continue;
         };
-        if before[lt + 1..].contains('>') {
-            continue;
+        if lane.parse::<i32>().is_err() {
+            let tag = node.tag_name().name();
+            report.warn(format!("<{tag}> has lane \"{lane}\", which is not a lane a sequence can have; skipped"));
         }
-        // `plane="` / `foo-lane="` should not count as the `lane` attribute.
-        if attr_at > 0 {
-            let prev = text[..attr_at].chars().next_back();
-            if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':') {
-                continue;
-            }
-        }
-        let tag_body = &before[lt + 1..];
-        if tag_body.starts_with('!') || tag_body.starts_with('?') || tag_body.starts_with('/') {
-            continue;
-        }
-        let tag = tag_body.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or("");
-        if tag.is_empty() {
-            continue;
-        }
-        let after = &text[search_from..];
-        let Some(&q) = after.as_bytes().first() else {
-            continue;
-        };
-        if q != b'"' && q != b'\'' {
-            continue;
-        }
-        let Some(end) = after[1..].find(q as char) else {
-            continue;
-        };
-        let lane_attr = &after[1..1 + end];
-        search_from += 1 + end + 1;
-        if lane_attr.parse::<i32>().is_ok() {
-            continue;
-        }
-        report.warn(format!("<{tag}> has lane \"{lane_attr}\", which is not a lane a sequence can have; skipped"));
     }
 }
 
@@ -955,10 +924,11 @@ fn collect_fcpxml_video_conforms(spine: roxmltree::Node<'_, '_>, lane: i32, out:
 /// The pin still ignores the element, so `scale_to_frame` stays false and fill is not reported.
 /// #2300 landed the behaviour and tests on the legacy parser, but `import()` uses this wrapper.
 fn apply_fcpxml_adjust_conform(text: &str, imported: &mut crate::Imported, report: &mut crate::Report) {
-    let Some(doc) = parse_fcpxml_doc(text) else {
+    let Ok(doc) = crate::xml::parse(text) else {
         return;
     };
-    let sequences: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("sequence")).collect();
+    let sequences: Vec<_> =
+        doc.descendants().filter(|n| n.has_tag_name("sequence") && n.parent().is_some_and(|parent| parent.has_tag_name("project"))).collect();
     for (seq_id, seq_node) in imported.sequences.iter().copied().zip(sequences) {
         let Some(spine) = xml_elements(seq_node).find(|c| c.has_tag_name("spine")) else {
             continue;
@@ -1085,9 +1055,7 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
         import_shared(text, opts, report, craft_timeline::fcpxml::import_with_report_limit)?
     };
     report_unusable_fcpxml_lanes(text, report);
-    if !nested_media_refs {
-        apply_fcpxml_adjust_conform(text, &mut imported, report);
-    }
+    apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
 }
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
@@ -1116,7 +1084,7 @@ mod tests {
     fn unusable_fcpxml_lanes_are_reported() {
         let mut report = crate::Report::default();
         report_unusable_fcpxml_lanes(
-            r#"<asset-clip lane="1.5"/><ref-clip lane='99999999999'/><asset-clip lane="x"/><asset-clip lane="1"/><title plane="x"/>"#,
+            r#"<fcpxml><asset-clip lane="1.5"/><ref-clip lane='99999999999'/><asset-clip lane="x"/><asset-clip lane="1"/><title plane="x"/></fcpxml>"#,
             &mut report,
         );
         let msgs: Vec<_> = report.warnings().map(|w| w.message.as_str()).collect();
@@ -1133,7 +1101,7 @@ mod tests {
     #[test]
     fn lane_in_text_or_suffixed_attr_is_ignored() {
         let mut report = crate::Report::default();
-        report_unusable_fcpxml_lanes(r#"<title name="lane=x"/><!-- lane="x" --><clip foo-lane="x"/>"#, &mut report);
+        report_unusable_fcpxml_lanes(r#"<fcpxml><title name="lane=x"/><!-- lane="x" --><clip foo-lane="x"/></fcpxml>"#, &mut report);
         assert!(!report.has_warnings(), "{report}");
     }
 
@@ -1148,6 +1116,276 @@ mod tests {
         }
         oversized.push_str("</fcpxml>");
         assert!(fcpxml_has_nested_media_refs(&oversized).is_err());
+    }
+
+    #[test]
+    fn doctype_nested_fcpxml_import_keeps_compound_audio() {
+        let text = r#"<!DOCTYPE fcpxml><fcpxml version="1.10">
+            <resources>
+                <format id="f1" frameDuration="1/24s" width="1920" height="1080"/>
+                <asset id="a1" name="Sound" duration="2s" hasAudio="1"><media-rep src="file:///sound.wav"/></asset>
+                <media id="m1" name="Compound"><sequence format="f1"><spine>
+                    <asset-clip ref="a1" name="Sound" duration="2s"/>
+                </spine></sequence></media>
+            </resources>
+            <library><event name="Event"><project name="Parent"><sequence format="f1"><spine>
+                <ref-clip ref="m1" name="Compound" duration="2s"/>
+            </spine></sequence></project></event></library>
+        </fcpxml>"#;
+
+        let (imported, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("DOCTYPE nested FCPXML imports");
+        let parent = imported.project.sequence(imported.sequences[0]).expect("top-level project sequence");
+        let audio: Vec<_> = parent.audio_tracks.iter().flat_map(|track| &track.items).collect();
+        assert_eq!(audio.len(), 1, "the nested audio reference is retained on its parent sequence; {report}");
+    }
+
+    #[test]
+    fn nested_fcpxml_reports_connected_clips_with_unusable_lanes() {
+        let text = r#"<!DOCTYPE fcpxml><fcpxml version="1.10">
+            <resources>
+                <format id="f1" frameDuration="1/24s" width="1920" height="1080"/>
+                <asset id="a1" name="Picture" duration="1s" hasVideo="1"><media-rep src="file:///picture.mov"/></asset>
+                <media id="m1" name="Compound"><sequence format="f1"><spine>
+                    <asset-clip ref="a1" name="Picture" duration="1s"/>
+                </spine></sequence></media>
+            </resources>
+            <library><event name="Event"><project name="Parent"><sequence format="f1"><spine>
+                <ref-clip ref="m1" name="Compound" lane="not-a-number" duration="1s"/>
+            </spine></sequence></project></event></library>
+        </fcpxml>"#;
+
+        let (_, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("nested FCPXML imports");
+        assert!(
+            report.warnings().any(|warning| warning.message.contains(r#"<ref-clip> has lane "not-a-number""#)),
+            "unusable connected-clip lanes remain visible in the import report; {report}"
+        );
+    }
+
+    #[test]
+    fn compound_fcpxml_reference_keeps_fit_and_reports_unsupported_fill() {
+        let text = r#"<!DOCTYPE fcpxml><fcpxml version="1.10">
+            <resources>
+                <format id="f1" frameDuration="1/24s" width="1920" height="1080"/>
+                <asset id="a1" name="Picture" duration="1s" hasVideo="1"><media-rep src="file:///picture.mov"/></asset>
+                <media id="m1" name="Compound"><sequence format="f1"><spine>
+                    <asset-clip ref="a1" name="Picture" duration="1s"><adjust-conform type="none"/></asset-clip>
+                </spine></sequence></media>
+            </resources>
+            <library><event name="Event"><project name="Parent"><sequence format="f1"><spine>
+                <ref-clip ref="m1" name="Compound" duration="1s"><adjust-conform type="fit"/></ref-clip>
+                <ref-clip ref="m1" name="Filled compound" offset="1s" duration="1s"><adjust-conform type="fill"/></ref-clip>
+                <ref-clip ref="m1" name="Implicit fit" offset="2s" duration="1s"/>
+            </spine></sequence></project></event></library>
+        </fcpxml>"#;
+
+        let (imported, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("nested FCPXML imports");
+        let parent = imported.project.sequence(imported.sequences[0]).expect("top-level project sequence");
+        let compounds: Vec<_> = parent.video_tracks.iter().flat_map(|track| &track.items).collect();
+        assert_eq!(compounds.len(), 3, "all compound references remain on the parent sequence; {report}");
+        assert!(
+            compounds.iter().all(|compound| compound.scale_to_frame),
+            "implicit fit, explicit fit, and fallback-from-fill fit the compound to frame; {report}"
+        );
+        assert!(report.warnings().any(|warning| warning.message == FCPXML_FILL_CONFORM_WARN), "unsupported fill is reported; {report}");
+    }
+
+    #[test]
+    fn doctype_import_rebuilds_truncated_nested_media_without_duplicate_audio() {
+        let mut text = String::from("<!DOCTYPE fcpxml><fcpxml version=\"1.10\"><resources>");
+        text.push_str(
+            r#"<format id="f1" frameDuration="1/24s" width="1920" height="1080"/>
+            <asset id="v1" name="Picture" duration="2s" hasVideo="1"><media-rep src="file:///picture.mov"/></asset>
+            <asset id="a1" name="Sound" duration="2s" hasAudio="1"><media-rep src="file:///sound.wav"/></asset>"#,
+        );
+        for index in 0..crate::MAX_NESTING_DEPTH {
+            text.push_str(&format!(
+                "<media id=\"m{index}\" name=\"M{index}\"><sequence format=\"f1\"><spine><asset-clip ref=\"v1\" name=\"Picture\" duration=\"1s\"/>"
+            ));
+            if index + 1 < crate::MAX_NESTING_DEPTH {
+                let source = if index + 2 == crate::MAX_NESTING_DEPTH { " srcEnable=\"audio\"" } else { "" };
+                text.push_str(&format!("<ref-clip ref=\"m{}\" name=\"Nested\" duration=\"1s\"{source}/>", index + 1));
+            } else {
+                text.push_str(r#"<asset-clip ref="a1" name="Sound" duration="1s"/>"#);
+            }
+            text.push_str("</spine></sequence></media>");
+        }
+        text.push_str(
+            r#"<media id="wrapper" name="Wrapper"><sequence format="f1"><spine>
+            <asset-clip ref="v1" name="Picture" duration="1s"/>
+            <ref-clip ref="m0" name="Deep compound" duration="1s"><timeMap><timept time="0s" value="1s"/><timept time="1s" value="1s"/></timeMap></ref-clip>
+        </spine></sequence></media></resources>
+        <library><event name="Event"><project name="Parent"><sequence format="f1"><spine>
+            <ref-clip ref="wrapper" name="Wrapper" duration="1s"/>
+            <ref-clip ref="m0" name="Shallower retry" offset="1s" duration="1s"/>
+        </spine></sequence></project></event></library></fcpxml>"#,
+        );
+
+        let (imported, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("deep DOCTYPE FCPXML imports");
+        let parent = imported.project.sequence(imported.sequences[0]).expect("top-level project sequence");
+        let wrapper = parent.video_tracks.iter().flat_map(|track| &track.items).next().expect("wrapper clip").item;
+        let wrapper = imported.project.sequence(wrapper).expect("wrapper compound sequence");
+        let recovered_audio: Vec<_> = wrapper.audio_tracks.iter().flat_map(|track| &track.items).collect();
+        assert_eq!(recovered_audio.len(), 1, "rebuilding the truncated child replaces stale deferred audio; {report}");
+        assert_eq!(
+            recovered_audio[0].frame_hold,
+            Some(filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND)),
+            "deferred audio recovery preserves the imported frame hold; {report}"
+        );
+        let audio_only_parent = imported
+            .project
+            .sequences()
+            .find(|item| item.name == format!("M{}", crate::MAX_NESTING_DEPTH - 2))
+            .expect("the parent of the audio-only deferred reference");
+        let audio_only_parent = imported.project.sequence(audio_only_parent.id).expect("audio-only parent sequence");
+        let parent_video_items: Vec<_> = audio_only_parent.video_tracks.iter().flat_map(|track| &track.items).collect();
+        assert_eq!(parent_video_items.len(), 1, "the audio-only reference adds no video clip; {report}");
+        let audio_only_items: Vec<_> = audio_only_parent.audio_tracks.iter().flat_map(|track| &track.items).collect();
+        assert_eq!(audio_only_items.len(), 1, "rebuilding the parent must discard its stale audio-only deferral; {report}");
+    }
+
+    #[test]
+    fn recursive_fcpxml_media_is_rejected_before_its_cached_item_is_returned() {
+        let deepest = crate::MAX_NESTING_DEPTH - 1;
+        let mut text =
+            String::from("<!DOCTYPE fcpxml><fcpxml version=\"1.10\"><resources><format id=\"f1\" frameDuration=\"1/24s\" width=\"1920\" height=\"1080\"/>");
+        for index in 0..=crate::MAX_NESTING_DEPTH {
+            text.push_str(&format!("<media id=\"m{index}\" name=\"M{index}\"><sequence format=\"f1\"><spine>"));
+            if index < crate::MAX_NESTING_DEPTH {
+                text.push_str(&format!("<ref-clip ref=\"m{}\" name=\"Nested\" duration=\"1s\"/>", index + 1));
+            }
+            if index + 1 == crate::MAX_NESTING_DEPTH {
+                text.push_str(&format!(r#"<ref-clip ref="m{deepest}" name="Recursive edge" duration="1s"/>"#));
+            }
+            text.push_str("</spine></sequence></media>");
+        }
+        text.push_str(&format!(
+            r#"</resources><library><event name="Event"><project name="Parent"><sequence format="f1"><spine>
+                <ref-clip ref="m0" name="Deep first import" duration="1s"/>
+                <ref-clip ref="m{deepest}" name="Shallower retry" offset="1s" duration="1s"/>
+            </spine></sequence></project></event></library></fcpxml>"#,
+        ));
+
+        let (imported, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("the non-recursive portion imports");
+        let parent = imported.project.sequence(imported.sequences[0]).expect("top-level project sequence");
+        assert_eq!(parent.video_tracks.iter().map(|track| track.items.len()).sum::<usize>(), 2);
+        let recursive_item = imported.project.sequences().find(|item| item.name == format!("M{deepest}")).expect("cached truncated compound is rebuilt");
+        let recursive = imported.project.sequence(recursive_item.id).expect("recursive compound sequence");
+        assert!(
+            recursive.video_tracks.iter().flat_map(|track| &track.items).all(|clip| clip.item != recursive_item.id),
+            "the shallower retry must not turn its cached compound into a self-reference; {report}"
+        );
+        assert!(report.mentions("recursive FCPXML media resource"), "{report}");
+    }
+
+    #[test]
+    fn shallower_fcpxml_rebuild_does_not_close_a_cached_resource_cycle() {
+        let count = crate::MAX_NESTING_DEPTH + 1;
+        let mut text =
+            String::from("<!DOCTYPE fcpxml><fcpxml version=\"1.10\"><resources><format id=\"f1\" frameDuration=\"1/24s\" width=\"1920\" height=\"1080\"/>");
+        for index in 0..count {
+            let next = (index + 1) % count;
+            text.push_str(&format!(
+                "<media id=\"m{index}\" name=\"M{index}\"><sequence format=\"f1\"><spine><ref-clip ref=\"m{next}\" name=\"Next\" duration=\"1s\"/></spine></sequence></media>"
+            ));
+        }
+        text.push_str(&format!(
+            r#"</resources><library><event><project name="Parent"><sequence format="f1"><spine>
+                <ref-clip ref="m0" name="Deep first import" duration="1s"/>
+                <ref-clip ref="m{}" name="Shallower rebuild" offset="1s" duration="1s"/>
+            </spine></sequence></project></event></library></fcpxml>"#,
+            crate::MAX_NESTING_DEPTH - 1
+        ));
+
+        let (imported, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("the bounded portion imports");
+        let sequences: std::collections::HashSet<_> = imported.project.sequences().map(|item| item.id).collect();
+        let edges: std::collections::HashMap<_, Vec<_>> = imported
+            .project
+            .sequences()
+            .filter_map(|item| {
+                let sequence = imported.project.sequence(item.id)?;
+                let children = sequence
+                    .video_tracks
+                    .iter()
+                    .chain(&sequence.audio_tracks)
+                    .flat_map(|track| &track.items)
+                    .filter_map(|clip| sequences.contains(&clip.item).then_some(clip.item))
+                    .collect();
+                Some((item.id, children))
+            })
+            .collect();
+        fn reaches_start(
+            start: filmcraft_project::ItemId,
+            current: filmcraft_project::ItemId,
+            graph: &std::collections::HashMap<filmcraft_project::ItemId, Vec<filmcraft_project::ItemId>>,
+            seen: &mut std::collections::HashSet<filmcraft_project::ItemId>,
+        ) -> bool {
+            if !seen.insert(current) {
+                return false;
+            }
+            graph.get(&current).is_some_and(|next| next.iter().any(|child| *child == start || reaches_start(start, *child, graph, seen)))
+        }
+        assert!(
+            edges.keys().all(|start| !reaches_start(*start, *start, &edges, &mut std::collections::HashSet::new())),
+            "shallower cache retries leave every imported sequence graph acyclic; {report}"
+        );
+        assert!(report.mentions("reaches an active resource"), "the cached cycle edge is reported; {report}");
+    }
+
+    #[test]
+    fn truncated_child_rebuild_restores_video_refs_but_removes_completed_audio_only_refs() {
+        let depth = crate::MAX_NESTING_DEPTH;
+        let mut text = String::from(
+            "<!DOCTYPE fcpxml><fcpxml version=\"1.10\"><resources><format id=\"f1\" frameDuration=\"1/24s\" width=\"1920\" height=\"1080\"/><asset id=\"a1\" name=\"Sound\" duration=\"1s\" hasAudio=\"1\"><media-rep src=\"file:///sound.wav\"/></asset><asset id=\"v1\" name=\"Picture\" duration=\"1s\" hasVideo=\"1\"><media-rep src=\"file:///picture.mov\"/></asset>",
+        );
+        for index in 0..=depth {
+            let child = format!("v{}", index + 1);
+            let next = if index < depth {
+                format!("<ref-clip ref=\"{child}\" name=\"Video chain\" duration=\"1s\"/>")
+            } else {
+                String::from("<asset-clip ref=\"v1\" name=\"Picture\" duration=\"1s\"/>")
+            };
+            text.push_str(&format!(
+                "<media id=\"v{index}\" name=\"Video sequence {index}\"><sequence format=\"f1\"><spine><asset-clip ref=\"a1\" name=\"Sound\" duration=\"1s\"/>{next}</spine></sequence></media>"
+            ));
+            let audio_next =
+                if index < depth { format!("<ref-clip ref=\"a{}\" name=\"Audio-only chain\" duration=\"1s\"/>", index + 1) } else { String::new() };
+            text.push_str(&format!(
+                "<media id=\"a{index}\" name=\"Audio-only sequence {index}\"><sequence format=\"f1\"><spine><asset-clip ref=\"a1\" name=\"Sound\" duration=\"1s\"/>{audio_next}</spine></sequence></media>"
+            ));
+        }
+        text.push_str(
+            r#"</resources><library><event><project name="Parent"><sequence format="f1"><spine>
+                <ref-clip ref="v0" name="Video chain" duration="1s"/>
+                <ref-clip ref="a0" name="Audio-only chain" offset="1s" duration="1s"/>
+                <ref-clip ref="v62" name="Shallower video rebuild" offset="2s" duration="1s"/>
+                <ref-clip ref="a62" name="Shallower audio-only rebuild" offset="3s" duration="1s"/>
+            </spine></sequence></project></event></library></fcpxml>"#,
+        );
+
+        let (imported, report) = crate::import(text.as_bytes(), crate::Format::Fcpxml, None).expect("nested media imports");
+        let parent = imported.project.sequence(imported.sequences[0]).expect("parent sequence");
+        let video_rebuild = parent
+            .video_tracks
+            .iter()
+            .flat_map(|track| &track.items)
+            .find(|clip| clip.name == "Shallower video rebuild")
+            .expect("video resource is referenced at a shallower depth");
+        let audio_rebuild = parent
+            .audio_tracks
+            .iter()
+            .flat_map(|track| &track.items)
+            .find(|clip| clip.name == "Shallower audio-only rebuild")
+            .expect("audio-only resource is referenced at a shallower depth");
+        let video_child = imported.project.sequence(video_rebuild.item).expect("video resource sequence");
+        let audio_child = imported.project.sequence(audio_rebuild.item).expect("audio-only resource sequence");
+        assert!(
+            video_child.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Video chain"),
+            "the reimported child restores its picture reference; {report}"
+        );
+        assert!(
+            audio_child.video_tracks.iter().flat_map(|track| &track.items).all(|clip| clip.name != "Audio-only chain"),
+            "completed audio-only children lose provisional picture references; {report}"
+        );
     }
 
     #[test]
