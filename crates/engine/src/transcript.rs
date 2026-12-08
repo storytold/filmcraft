@@ -128,7 +128,11 @@ fn channel_p(p: &Value) -> Result<Channel> {
         None | Some(Value::Null) => Ok(Channel::Mix),
         Some(Value::String(v)) if v == "mix" => Ok(Channel::Mix),
         Some(v) => {
-            v.as_u64().map(|n| Channel::One(n as usize)).ok_or_else(|| bad("transcript.generate", "`channel` is a channel index (0 = the first) or \"mix\""))
+            // `try_from`: on a 32-bit target (wasm) a larger index must not wrap to a real channel.
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .map(Channel::One)
+                .ok_or_else(|| bad("transcript.generate", "`channel` is a channel index (0 = the first) or \"mix\""))
         }
     }
 }
@@ -226,8 +230,9 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
 /// the original can't be read (offline, missing, unreadable or still loading) that is an error:
 /// the pool would hand back its slate, whose silence would replace the transcript. A file whose
 /// picture alone fails to decode is still read. The mix reads
-/// the source the monitors play, as before.
-fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
+/// the source the monitors play, as before. `loading`: a read was deferred before this one
+/// (the caller has taken the flag).
+fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel, loading: bool) -> Result<Option<(Vec<f32>, Tick)>> {
     let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Ok(None) };
     let src = match channel {
         Channel::Mix => s.source(item),
@@ -236,7 +241,7 @@ fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> 
             let unreadable = || {
                 bad("transcript.generate", format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0))
             };
-            if m.offline || filmcraft_media::pending::is_set() {
+            if m.offline || loading {
                 return Err(unreadable());
             }
             match s.media.offline_status(item) {
@@ -414,11 +419,18 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let mut from_file = true;
         for &range in &ranges {
             // A deferral flagged before this read is not this read's; keep it for whoever set it.
-            let earlier = cache.is_some() && filmcraft_media::pending::take();
-            let read = item_audio(s, item, range, channel);
-            let deferred = cache.is_some() && filmcraft_media::pending::take();
+            let earlier = filmcraft_media::pending::take();
+            let read = item_audio(s, item, range, channel, earlier);
+            let deferred = filmcraft_media::pending::take();
             if earlier || deferred {
                 filmcraft_media::pending::mark();
+            }
+            // A read the host deferred while still fetching the file's bytes (the web build) got the
+            // pool's stand-in, not the file's audio. A channel, a range or a merge would splice it into
+            // the transcript or replace it, so refuse; the caller retries once the bytes are here. (A
+            // whole-file mix is kept as before, and not cached: `from_file` below.)
+            if deferred && (channel != Channel::Mix || !matches!(span, Span::Whole) || merge) {
+                return Err(bad("transcript.generate", format!("item {}: the media is still loading; transcribe it again once it has loaded", item.0)));
             }
             let Some((audio, offset)) = read? else {
                 skipped.push(item.0);

@@ -136,6 +136,9 @@ Apple-silicon laptop CPU).
   the existing ones by name (Speaker 1 to Speaker 1), which is only right when speaker labels
   agree between the runs: each run numbers its speakers on its own.
 - `inOut` skips reversed and frame-hold clips (as the sequence transcript does).
+- In the web build, a `channel`, `range`, `inOut` or `merge` run is refused while the file's bytes
+  are still loading, instead of transcribing the placeholder's silence into the transcript; run it
+  again once the file has loaded.
 - Word bounds are only moved across pauses. A start that the alignment places late inside
   continuous speech (no pause of 0.2 s between the two words) stays where it is, so the word
   before it can hold the beginning of the next one: the audio level gives no boundary to move it

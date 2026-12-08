@@ -304,6 +304,30 @@ fn a_transcript_of_a_deferred_read_is_not_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A channel, a range or a merge read while the host is still fetching the file is refused: the
+/// pool's stand-in would otherwise be spliced into the transcript or replace it. The transcript
+/// stays as it was and the deferral stays flagged for the caller that retries.
+#[test]
+fn a_deferred_read_refuses_a_channel_range_or_merge() {
+    let dir = tmp_dir("transcript-deferred-partial");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, _) = project(&dir.join("cache"), "whisper-base");
+    let item = import(&mut s, &file);
+    generate(&mut s, item, json!({}));
+    let before = s.project.transcripts.get(&item).cloned().unwrap();
+    let src = s.source(item).unwrap();
+    s.media.insert_keyed(item, String::new(), Arc::new(Deferred(src)));
+    for extra in [json!({"channel": 0}), json!({"range": {"start": 0, "end": Tick::from_seconds_f64(1.0).0}}), json!({"merge": true})] {
+        let mut p = json!({"items": [item.0]});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let r = s.execute("transcript.generate", p);
+        assert!(r.is_err(), "{extra} transcribed a deferred read: {r:?}");
+        assert!(filmcraft_media::pending::take(), "{extra}: the deferral is still flagged for the caller");
+        assert!(Arc::ptr_eq(&before, s.project.transcripts.get(&item).unwrap()), "{extra} changed the transcript");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recording that is silent throughout is the file's own audio, not a placeholder.
 #[test]
 fn a_silent_recording_is_cached() {
