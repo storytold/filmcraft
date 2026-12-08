@@ -16,12 +16,15 @@ fn roughness(x: &[f32], from: usize) -> f32 {
 #[test]
 fn matroska_audio_plays_without_holes() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    let cases: [(&str, u32, &[&str]); 5] = [
+    let cases: [(&str, u32, &[&str]); 7] = [
         ("tone_aac_48k.mkv", 48_000, &["-c:a", "aac", "-b:a", "160k"]),
         ("tone_aac_44k.mkv", 44_100, &["-c:a", "aac", "-b:a", "160k"]),
         ("tone_mp3_44k.mkv", 44_100, &["-c:a", "libmp3lame", "-b:a", "192k"]),
         ("tone_mp2_44k.mkv", 44_100, &["-c:a", "mp2", "-b:a", "192k"]),
         ("tone_ac3_44k.mkv", 44_100, &["-c:a", "ac3", "-b:a", "192k"]),
+        // Vorbis packets of 128 to 1024 samples (libvorbis's setup headers, short and long blocks)
+        ("tone_vorbis_48k.mkv", 48_000, &["-c:a", "libvorbis", "-b:a", "160k"]),
+        ("tone_vorbis_44k.mkv", 44_100, &["-c:a", "libvorbis", "-b:a", "160k"]),
     ];
     for (name, rate, codec) in cases {
         let input = format!("sine=frequency=440:sample_rate={rate}:duration=3");
