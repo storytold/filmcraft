@@ -428,15 +428,20 @@ impl Lut {
     /// guesses the depth from the largest value, and a dark LUT (every output ≤ 1023 of 4095)
     /// would come back four times too bright.
     ///
-    /// `Mesh a` names a grid of 2^a + 1 points, so a cube of any other size is resampled to the
-    /// next such grid, from 3 points (`Mesh 1`; readers ignore a `Mesh 0` header and guess the
-    /// output depth again) to 129 (`Mesh 7`; a 257-point mesh is past what `.3dl` readers, ours
-    /// included, accept).
+    /// `Mesh a` names a grid of 2^a + 1 points with `a` from 1 to 7 (readers ignore `Mesh 0` and
+    /// guess the output depth again; a 257-point mesh is past what `.3dl` readers, ours included,
+    /// accept). A cube of any other size is resampled to the next such grid, and to no fewer than
+    /// 33 points, so that the resampled table stays close to the original between its points.
     pub fn to_3dl(&self) -> Result<String, String> {
         let baked = self.baked_cube(33)?;
-        let mesh_bits = (baked.size.max(2) - 1).next_power_of_two().trailing_zeros().clamp(1, 7);
-        let mesh_size = (1usize << mesh_bits) + 1;
-        let cube = if baked.size == mesh_size { baked } else { Lut3d::from_fn(mesh_size, |c| baked.apply(c)) };
+        let representable = (3..=129).contains(&baked.size) && (baked.size - 1).is_power_of_two();
+        let cube = if representable {
+            baked
+        } else {
+            let bits = (baked.size.max(2) - 1).next_power_of_two().trailing_zeros().clamp(5, 7);
+            Lut3d::from_fn((1usize << bits) + 1, |c| baked.apply(c))
+        };
+        let mesh_bits = (cube.size - 1).trailing_zeros();
         let n = cube.size;
         let mut s = String::from("# written by FilmCraft\n");
         if !self.title.is_empty() {
@@ -711,7 +716,7 @@ mod tests {
     #[test]
     fn threedl_of_a_size_the_mesh_header_cannot_name_is_resampled_to_one_it_can() {
         let warm = |c: [f32; 3]| [c[0].powf(0.8), c[1], c[2] * 0.9];
-        for size in [2, 9, 32, 48, 200] {
+        for size in [2, 4, 9, 16, 32, 48, 200] {
             let src = Lut::from_cube(Lut3d::from_fn(size, warm));
             let text = src.to_3dl().unwrap();
             let header = text.lines().find(|l| l.starts_with("Mesh")).unwrap();
@@ -720,9 +725,11 @@ mod tests {
             let n = back.cube.as_ref().unwrap().size;
             assert_eq!(n, (1 << bits) + 1, "size {size}: the header names the grid that was written");
             assert!((1..=7).contains(&bits), "size {size}: {header}");
-            for c in [[0.1, 0.5, 0.9], [0.7, 0.2, 0.4]] {
+            // the written table renders what the original did, between grid points too
+            for k in 0..64 {
+                let c = [(k % 4) as f32 / 3.3, (k / 4 % 4) as f32 / 3.1, (k / 16) as f32 / 3.7];
                 let (a, b) = (src.apply(c), back.apply(c));
-                assert!((0..3).all(|k| (a[k] - b[k]).abs() < 0.02), "size {size}: {a:?} vs {b:?}");
+                assert!((0..3).all(|j| (a[j] - b[j]).abs() < 0.005), "size {size} at {c:?}: {a:?} vs {b:?}");
             }
         }
     }
