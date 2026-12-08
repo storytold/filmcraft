@@ -662,25 +662,33 @@ fn parse_number_core(rest: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
         let words: Vec<Token> = digits.chars().map(|c| Token::Word(english_digit_word(c).into())).collect();
         return Some((words, used));
     }
-    // A year is a bare, ungrouped 4-digit number standing alone.
-    if !grouped && digits.len() == 4 && (1100..=2099).contains(&value) && year_is_standalone(rest, used) {
-        return Some((year_words(value, lang), used));
-    }
-    // A decade such as "1990s" reads as a plural year: "nineteen nineties".
+    // A decade such as "1990s" or "1990's" reads as a plural year: "nineteen nineties". Checked
+    // before the bare year, which would otherwise take "1990" and leave the "'s".
     if !grouped
         && digits.len() == 4
         && (1100..=2099).contains(&value)
         && value.is_multiple_of(10)
-        && matches!(peek(rest, used), Some('s'))
-        && !peek(rest, used + 1).is_some_and(char::is_alphanumeric)
+        && let Some(suffix) = decade_suffix_len(rest, used)
     {
         let mut words = year_words(value, lang);
         if let Some(Token::Word(last)) = words.last_mut() {
             *last = pluralize_decade(last);
         }
-        return Some((words, used + 1));
+        return Some((words, used + suffix));
+    }
+    // A year is a bare, ungrouped 4-digit number standing alone.
+    if !grouped && digits.len() == 4 && (1100..=2099).contains(&value) && year_is_standalone(rest, used) {
+        return Some((year_words(value, lang), used));
     }
     Some((english_cardinal(value).into_iter().map(Token::Word).collect(), used))
+}
+
+/// Length of a decade's plural ending at byte `at` of `rest`: `s`, `'s` or `’s`, not followed by
+/// a letter or digit.
+fn decade_suffix_len(rest: &str, at: usize) -> Option<usize> {
+    let after = rest.get(at..)?;
+    let tail = after.strip_prefix(['\'', '’']).unwrap_or(after).strip_prefix('s')?;
+    (!tail.starts_with(char::is_alphanumeric)).then(|| after.len() - tail.len())
 }
 
 /// Plural of the last word of a round year: ninety → nineties, hundred → hundreds.
