@@ -1389,6 +1389,15 @@ impl Session {
         self.state.active_sequence.and_then(|s| self.project.sequence(s))
     }
 
+    /// The id for a new job: one past every job's id, so ids grow as jobs start.
+    pub fn next_job_id(&self) -> u64 {
+        match self.jobs.iter().map(|job| job.id).max() {
+            None => 1,
+            // a job may hold the last id (a stand-in a capture holds): the smallest id no job has, never a wrap to one in use
+            Some(last) => last.checked_add(1).unwrap_or_else(|| (1..=u64::MAX).find(|id| self.jobs.iter().all(|job| job.id != *id)).unwrap_or(0)),
+        }
+    }
+
     pub fn playhead(&self) -> Tick {
         self.state.active_sequence.and_then(|s| self.state.playheads.get(&s).copied()).unwrap_or_default()
     }
