@@ -257,6 +257,9 @@ fn percent() {
         assert_eq!(words("100 %", lang), "one hundred percent");
         assert_eq!(words("20.5 %", lang), "twenty point five percent");
         assert_eq!(words("20.5%", lang), words("twenty point five percent", lang));
+        // A hyphen between two percentages is a range, not a sign.
+        assert_eq!(words("20%-30%", lang), "twenty percent - thirty percent");
+        assert_eq!(words("5 %-10 %", lang), "five percent - ten percent");
     }
 }
 

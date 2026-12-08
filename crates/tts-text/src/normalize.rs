@@ -202,10 +202,11 @@ fn is_word_char(c: char) -> bool {
 }
 
 /// Whether a '-' right after `prev` and before a digit is a negative sign. Right after a
-/// letter or digit ("COVID-19", "F-16") the hyphen joins a name to a number; anywhere else
+/// letter or digit ("COVID-19", "F-16") the hyphen joins a name to a number, and right after a
+/// percentage ("20%-30%") it is a range, as between two amounts ("$10-$20"); anywhere else
 /// (after whitespace, brackets, '=', quotes, commas, colons) it is a minus.
 fn starts_negative_number(prev: char) -> bool {
-    !prev.is_alphanumeric()
+    !prev.is_alphanumeric() && prev != '%'
 }
 
 /// The char at byte offset `i` in `s`, if `i` is a char boundary inside `s`.
