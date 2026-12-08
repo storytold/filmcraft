@@ -8,7 +8,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 ```json
 {
   "format": "filmcraft.project",
-  "schema_version": 19,
+  "schema_version": 22,
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -38,6 +38,23 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Reuse work from another project
+
+Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
+Its bins and items appear in the current Project panel bin. Open an imported sequence from
+that panel to edit its existing tracks, effects, transitions, keyframes, and graphics.
+The current project's name, settings, notes, and open tabs stay in place. Each imported
+project is one undo step.
+
+FilmCraft reads media and proxy paths relative to the source project. It references the
+original files in place. Missing originals and proxies are listed under File ▸ Link Media….
+The source project file and its media are left untouched.
+
+Use `file.import {paths: ["source.fcproj"], bin?}` through automation or
+`filmcraft-cli --project destination.fcproj --save import source.fcproj` from the shell.
+The result lists new timeline IDs in `sequences`. Each native-project entry under
+`documents` includes `path`, `items`, `sequences`, and `missingMedia`.
+
 ### Schema history
 
 | Version | Since | Shape |
@@ -61,6 +78,26 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
 | 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
+| 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges. This build keeps a mask's colour range as read and writes it back unchanged, but does not apply it yet; no-op step |
+| 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
+| 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as stereo, with a warning in the import report; no-op step |
+
+### Releases
+
+Which released FilmCraft reads which schema. A release refuses a project written in a newer schema
+(see [Newer files](#newer-files)) and opens every older one.
+
+| Release | Writes | Reads |
+|---|---|---|
+| 0.21.0 | v19 | v1 to v19 |
+| the next release after 0.21.0 | v22 | v1 to v22 |
+
+**After 0.21.0, projects are saved in schema v22.** Projects saved by FilmCraft after 0.21.0 need
+that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
+by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
+open it." They do not open part of the file. Older projects open and upgrade as before. The first
+save over an older project keeps the original next to it as a backup (see below). The backup keeps
+the original's schema, so FilmCraft 0.21.0 can open it only when that schema is v19 or earlier.
 
 ### Migrations
 
@@ -146,6 +183,26 @@ an internal UTC edit time and revision number. Imported edit times start unknown
 The first changed save upgrades the folder to layout version 2, which retains its previous
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
+
+### Recover a sequence
+
+Run `project_folder history FOLDER` to list revision numbers and digests, newest first.
+Use `project_folder restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID`
+to add the old cut alongside the current one. The result prints the new project item ID
+and revision. The copy goes into the current cut's bin, or the root if the original
+was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
+one cut never changes the other. Existing media and nested sequences keep their IDs. If a
+required source is missing or changed, its attached data changed, or the project LUT
+library differs, use `rescue` to export the historical cut as a separate project. Sources
+saved again by the editor without changes still count as unchanged.
+
+`project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes
+a standard project with the selected cut, its transitive sources and a fresh root bin.
+It follows subclips, nested sequences, multicam angles and merged sources. File-backed
+media and proxy references are rebased to the destination. The root manifest, requested
+history chain, envelope and required item payloads must still be readable. Unrelated bins
+and items can be missing. This command leaves the damaged folder available for further
+recovery. Keep a separate backup for loss of the underlying volume.
 
 ## Saving is atomic
 
@@ -294,8 +351,9 @@ write (two fsynced files).
 | `file.listAutoSaves` | auto-save files of the current project, newest first |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
-UI automation ids: `recovery.recover`, `recovery.later`, `recovery.discard`, `recovery.item.<n>`;
-`revert.yes`, `revert.no` (File ▸ Revert asks first when invoked without params).
+Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params on a project with
+unsaved changes; on a clean project it reverts without a prompt.
 
 ## Settings
 
@@ -317,14 +375,14 @@ opens the dialog on a page.
 | Category | Takes effect |
 |---|---|
 | General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
-| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle it), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients, View ▸ Appearance ▸ a theme) selects that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
+| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
 | Auto Save | the auto-save ring and the crash-recovery journal |
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
@@ -368,6 +426,18 @@ have no identity, so relinking them skips the fingerprint check.
   `craft-docpath`); a relative path is taken from the document's folder. Other paths (another
   computer, a device) count as missing: the item shows the offline slate, the open says why, and
   the Link Media dialog lists it. A file imported or linked in this session is opened as given.
+- **Relative and saved locations.** A project file stores a media or proxy path relative to its
+  own folder when it can, so a project and the media beside it can move together (#3067). For
+  each path stored that way it also keeps the file's absolute path (`project.saved_media_paths`,
+  by media item). Opening tries both and uses the first that names a file, so a project file
+  copied away from its media, such as a template duplicated for each video, still finds it
+  (#5568). Settings ▸ Media ▸ Find media picks the order (`media.findMedia`:
+  `relativeFirst`, the default, or `savedLocationFirst`). It matters only when both paths name a
+  file, for example a template folder copied whole while the original is still in place:
+  relative first uses the copy's media. Both paths follow the rules above. The field is
+  optional and needs no schema step: a build that does not know it opens the file and only
+  loses the fallback. Files saved by v0.21.0 have relative paths only; a copy of one that has
+  lost its media needs Link Media once, and saving it again stores both.
 
 ### Link Media
 
@@ -416,7 +486,7 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
 `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
-Make Offline: `makeOffline.keep|delete|ok|cancel`. In the Project panel, offline items get a
+Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
 a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot
 be read, such as "no decoder for Apple Intermediate Codec video".
@@ -472,7 +542,7 @@ Create Proxies dialog ids: `proxies.preset.<id>`, `proxies.destination`, `proxie
 ### Ingest settings
 
 `project.ingestSettings {enabled, action: copy|transcode|createProxies|copyAndCreateProxies,
-destination?, preset?}` (Project Settings ▸ Ingest) acts on every `file.import`:
+destination?, preset?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
 
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;

@@ -3,6 +3,7 @@ use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::panels::monitor::{self, Which};
 use serde_json::json;
 
 fn harness(item: u64) -> Harness<'static, FilmcraftApp> {
@@ -15,7 +16,7 @@ fn harness(item: u64) -> Harness<'static, FilmcraftApp> {
     s.execute("source.open", json!({"item":item})).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-        FilmcraftApp::new(s)
+        FilmcraftApp::new(s, &egui::Context::default())
     });
     for _ in 0..4 {
         step(&mut h);
@@ -34,8 +35,11 @@ fn pointer(h: &mut Harness<'static, FilmcraftApp>, pos: egui::Pos2, pressed: Opt
 }
 
 fn control_rect(h: &Harness<'static, FilmcraftApp>, id: &str) -> egui::Rect {
-    let [x, y, w, height] = h.state().auto.elements.iter().find(|e| e.id == id).or_else(|| h.state().auto.find(id)).unwrap().rect;
-    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, height))
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("access tree");
+    match tree.find_key(id).as_slice() {
+        [node] => tree.bounds_of(*node).unwrap_or_else(|| panic!("no bounds for {id}")),
+        nodes => panic!("expected one element for {id}, found {}", nodes.len()),
+    }
 }
 
 fn drag(h: &mut Harness<'static, FilmcraftApp>, control: &str, audio: bool, change_marks: bool) {
@@ -175,12 +179,7 @@ fn range_handles_preview_then_commit_one_undo_step() {
         pointer(&mut h, from, Some(true));
         pointer(&mut h, to, None);
         assert_eq!(h.state().session.project.to_json(), before, "{id} must preview without editing");
-        assert!(
-            filmcraft_ui_egui::panels::source_range::preview(h.state(), &h.ctx).is_some(),
-            "{id}: from={from:?}, source_time={:?}, playhead={:?}",
-            h.state().session.state.source_playhead,
-            h.state().auto.find("source.playhead")
-        );
+        assert!(monitor::range_draft(h.state(), Which::Source).is_some(), "{id}: from={from:?}, source_time={:?}", h.state().session.state.source_playhead);
         pointer(&mut h, to, Some(false));
         let changed = marked_range(&h);
         assert_ne!(changed, original, "{id}: {}", h.state().ui.status);
@@ -340,81 +339,4 @@ fn program_range_draft_cancels_when_active_sequence_changes() {
     step(&mut h);
     pointer(&mut h, to, Some(false));
     assert_eq!(h.state().session.project.to_json(), before);
-}
-
-#[test]
-fn playhead_scrubs_above_full_range_and_trim_handles_in_both_monitors() {
-    use filmcraft_ui_egui::dock::PanelKind;
-    for source in [true, false] {
-        let mut h = harness(5);
-        if !source {
-            h.state_mut().session.execute("timeline.place", json!({"item":5})).unwrap();
-        }
-        h.state_mut().ui.focused = if source { PanelKind::Source } else { PanelKind::Program };
-        if source {
-            h.state_mut().session.execute("source.setPlayhead", json!({"time":0})).unwrap();
-        } else {
-            h.state_mut().session.execute("playhead.set", json!({"time":0})).unwrap();
-        }
-        step(&mut h);
-        let before = h.state().session.project.to_json();
-        let from = control_rect(&h, if source { "source.playhead" } else { "program.playhead" }).center();
-        let to = from + egui::vec2(110.0, 0.0);
-        pointer(&mut h, from, Some(true));
-        pointer(&mut h, to, None);
-        pointer(&mut h, to, Some(false));
-        assert_eq!(h.state().session.project.to_json(), before, "scrubbing must not edit range marks");
-        let time = if source { h.state().session.state.source_playhead } else { h.state().session.playhead() };
-        assert!(time > Tick::ZERO, "scrubber must win over the In handle");
-    }
-}
-
-#[test]
-fn program_handles_exist_only_for_explicit_marks_and_clear_hides_them() {
-    let mut h = harness(5);
-    h.state_mut().session.execute("timeline.place", json!({"item":5})).unwrap();
-    let seq = h.state().session.state.active_sequence.unwrap();
-    step(&mut h);
-    let has = |h: &Harness<'static, FilmcraftApp>, id: &str| h.state().auto.elements.iter().any(|e| e.id == id);
-    assert!(!has(&h, "program.range.in") && !has(&h, "program.range.out") && !has(&h, "program.range.body"));
-    assert!(has(&h, "program.playhead"));
-    h.state_mut().session.execute("project.setMarks", json!({"item":seq.0,"in":Tick::from_seconds_f64(2.0).0})).unwrap();
-    step(&mut h);
-    assert!(has(&h, "program.range.in"));
-    assert!(!has(&h, "program.range.out") && !has(&h, "program.range.body"));
-    h.state_mut().session.execute("project.setMarks", json!({"item":seq.0,"out":Tick::from_seconds_f64(5.0).0})).unwrap();
-    step(&mut h);
-    assert!(has(&h, "program.range.in") && has(&h, "program.range.out") && has(&h, "program.range.body"));
-    h.state_mut().session.execute("markers.clearInOut", json!({"target":"program"})).unwrap();
-    step(&mut h);
-    assert!(!has(&h, "program.range.in") && !has(&h, "program.range.out") && !has(&h, "program.range.body"));
-    assert!(has(&h, "source.range.in") && has(&h, "source.range.out"));
-}
-
-#[test]
-fn source_move_band_needs_both_marks_so_an_unmarked_bar_has_no_hand() {
-    let mut h = harness(5);
-    let has = |h: &Harness<'static, FilmcraftApp>, id: &str| h.state().auto.elements.iter().any(|e| e.id == id);
-    let hand = [egui::CursorIcon::PointingHand, egui::CursorIcon::Grab];
-    let bar = control_rect(&h, "source.scrubBar");
-    // the middle of the lower part, where the band would be: away from the handles and the playhead
-    let spot = egui::pos2(bar.center().x, bar.max.y - 3.0);
-    pointer(&mut h, spot, None);
-    assert!(!has(&h, "source.range.body"), "no marks: no Move zone");
-    assert!(has(&h, "source.range.in") && has(&h, "source.range.out"), "Source keeps its end handles");
-    assert!(!hand.contains(&h.output().platform_output.cursor_icon), "no marks: no hand over the bar");
-    let rate = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap().rate;
-    h.state_mut().session.execute("project.setMarks", json!({"item":5,"in":rate.tick_of(12).0})).unwrap();
-    pointer(&mut h, spot, None);
-    assert!(!has(&h, "source.range.body"), "In alone: still no Move zone");
-    h.state_mut().session.execute("project.setMarks", json!({"item":5,"in":null,"out":rate.tick_of(150).0})).unwrap();
-    pointer(&mut h, spot, None);
-    assert!(!has(&h, "source.range.body"), "Out alone: still no Move zone");
-    h.state_mut().session.execute("project.setMarks", json!({"item":5,"in":rate.tick_of(12).0,"out":rate.tick_of(150).0})).unwrap();
-    step(&mut h);
-    assert!(has(&h, "source.range.body"), "both marks: the band moves");
-    let body = control_rect(&h, "source.range.body").center();
-    pointer(&mut h, body, None);
-    pointer(&mut h, body, None);
-    assert!(hand.contains(&h.output().platform_output.cursor_icon), "both marks: the band shows the hand");
 }

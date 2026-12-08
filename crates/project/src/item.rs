@@ -5,6 +5,9 @@ use super::sequence::{Sequence, SplitMarks, checked_par};
 use super::track::{AudioChannels, Marker};
 use super::{BTreeMap, BinId, Deserialize, FrameRate, Generator, ItemId, MediaInfo, Serialize, TICKS_PER_SECOND, Tick, TimeRange};
 
+/// Project panel Freeform stack anchor, stored as a decimal item id in item metadata.
+pub const FREEFORM_STACK: &str = "Freeform Stack";
+
 /// Where an item's pixels/samples come from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MediaRef {
@@ -138,7 +141,7 @@ pub enum ItemKind {
         duration: Tick,
     },
     /// The source of graphic clips: a transparent canvas of the sequence frame size. The clip's
-    /// text and shape layers are effect instances on the track item (see [`graphic`]). Not shown
+    /// text and shape layers are effect instances on the track item (see [`crate::graphic`]). Not shown
     /// in the Project panel; unlimited duration.
     Graphic {
         width: u32,
@@ -165,6 +168,20 @@ pub struct ProjectItem {
     /// item's In/Out for one channel (J- and L-cuts).
     #[serde(default, skip_serializing_if = "SplitMarks::is_empty")]
     pub split: SplitMarks,
+}
+
+impl ItemKind {
+    /// Give every id this item owns a fresh one from `alloc` (a sequence's tracks, clips and the
+    /// rest, see [`Sequence::reassign_ids`]; a media item's markers). References to other project
+    /// items stay. Call it on a copy before the copy joins the project, so it shares no id with
+    /// its source.
+    pub fn reassign_ids(&mut self, alloc: &mut impl FnMut() -> u64) {
+        match self {
+            ItemKind::Media(m) => m.markers.iter_mut().for_each(|mk| mk.id = super::MarkerId(alloc())),
+            ItemKind::Sequence(seq) => std::sync::Arc::make_mut(seq).reassign_ids(alloc),
+            ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
+        }
+    }
 }
 
 impl ProjectItem {

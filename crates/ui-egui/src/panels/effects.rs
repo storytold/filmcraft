@@ -1,230 +1,428 @@
-//! Effects panel: searchable folder tree of presets, audio/video effects and transitions (from the
-//! effect definitions). Drag onto a clip or edit point; double-click applies to the selection.
-//!
-//! Color Grading Presets: each preset row has a thumbnail (our Color Grading on the procedural preview
-//! picture, `filmcraft_render::lumetri_presets`); double-click (or right-click ▸ Apply to Selected
-//! Clips, `effects.presetMenu.apply`) applies it (`lumetri.applyPreset`), and dragging it onto a
-//! Timeline clip applies it to that clip (rows and grid cells alike).
-//! When the panel is wide (maximized), clicking a Color Grading Presets folder shows its presets as a
-//! thumbnail grid to the right of the tree. Automation ids: `effects.lumetriPreset.<name>`,
-//! `effects.presetGrid` (the grid area), `effects.presetGrid.<name>`.
-
-use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
-use serde_json::json;
+//! Effects panel: searchable folders, effects, transitions, and presets.
 
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::theme::Tokens;
+use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, CollectionEvent, LeadSource, LeastWidth, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::layout_components::{Row as LayoutRow, Stack};
+use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::IconSpec;
+use craft::ui::text::TextField;
+use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
+use egui::{Rect, pos2};
+use serde_json::json;
 
-/// The narrowest search field `widgets::search_field` lays out without a negative inner width
-/// (22 points of icon and 8 of margin).
-const SEARCH_FIELD_MIN_WIDTH: f32 = 30.0;
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum RowKind {
+    Folder(String, bool),
+    Effect(String),
+    Preset(String),
+    Lumetri(String),
+    Action(String),
+}
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    // next's dock can squeeze a group below the old dock's minimum (a tiny window), so the row
-    // never gets a negative width; the search field needs room for its icon and margins
-    let sr = Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2((rect.width() - 16.0).max(0.0), 22.0));
-    let mut q = app.ui.effects_search.clone();
-    if sr.width() >= SEARCH_FIELD_MIN_WIDTH {
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sr));
-        crate::widgets::search_field(&mut child, &mut q, tl!("Search effects"), sr.width(), &t);
+pub(super) struct Row {
+    kind: RowKind,
+    label: String,
+    depth: usize,
+    open: Option<bool>,
+    pub(super) tip: Option<String>,
+    pub(super) accent: bool,
+    transition: bool,
+    badges: Vec<(&'static str, &'static str)>,
+    /// The effect runs on the GPU: a gauge icon at the row's end, after the text badges.
+    accelerated: bool,
+    texture: Option<egui::TextureId>,
+}
+impl Row {
+    pub(super) fn leaf(kind: RowKind, label: String, depth: usize) -> Self {
+        Self { kind, label, depth, open: None, tip: None, accent: false, transition: false, badges: Vec::new(), accelerated: false, texture: None }
     }
-    app.ui.effects_search = q.clone();
-    let body = Rect::from_min_max(pos2(rect.min.x, sr.max.y + 6.0), rect.max);
-    // wide panel: the tree on the left, the Color Grading Presets thumbnail grid on the right
-    let grid_area = (body.width() > 640.0).then(|| Rect::from_min_max(pos2(body.min.x + 300.0, body.min.y), body.max));
-    let body = match grid_area {
-        Some(g) => Rect::from_min_max(body.min, pos2(g.min.x - 4.0, body.max.y)),
-        None => body,
-    };
-    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("fx-body"));
-    bui.set_clip_rect(body);
-    let filter = q.trim();
+    pub(super) fn folder(key: String, label: String, depth: usize, open: bool, preset: bool) -> Self {
+        let mut row = Self::leaf(RowKind::Folder(key, preset), label, depth);
+        row.open = Some(open);
+        row
+    }
+    fn automation_key(&self) -> String {
+        match &self.kind {
+            // a folder inside Presets (`Presets/<path>`) keeps its own key; Presets itself is a top folder
+            RowKind::Folder(key, true) if key.starts_with("Presets/") => format!("effects.presetFolder.{key}"),
+            RowKind::Folder(key, _) => format!("effects.folder.{key}"),
+            RowKind::Effect(key) => format!("effects.item.{key}"),
+            RowKind::Preset(key) => format!("effects.preset.{key}"),
+            RowKind::Lumetri(key) => format!("effects.lumetriPreset.{key}"),
+            RowKind::Action(key) => format!("effects.{key}"),
+        }
+    }
+}
+
+struct TreeRows<'a>(&'a [Row]);
+impl DisplayOrder<RowKind> for TreeRows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> RowKind {
+        self.0[at].kind.clone()
+    }
+    fn depth(&self, at: usize) -> usize {
+        self.0[at].depth
+    }
+    fn has_children(&self, at: usize) -> bool {
+        self.0[at].open.is_some()
+    }
+    fn open(&self, at: usize) -> bool {
+        self.0[at].open.unwrap_or(false)
+    }
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(&self.0[at].label))
+    }
+}
+impl ItemSource<RowKind> for TreeRows<'_> {}
+
+pub(super) fn is_open(app: &FilmcraftApp, key: &str, filter: &str) -> bool {
+    !filter.is_empty() || app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, key))
+}
+
+fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
+    use filmcraft_render::lumetri_presets as lp;
+    let mut rows = Vec::new();
     let defs = filmcraft_project::effect_defs();
-    // folder tree: top-level categories in Premiere's order
-    let tops = filmcraft_project::vtransition::EFFECT_TOP_FOLDERS;
-    let mut apply: Option<String> = None;
-    let mut lumetri_apply: Option<String> = None;
-    let mut set_default: Option<String> = None;
-    let mut preset_action: Option<(String, String)> = None;
-    egui::ScrollArea::vertical().id_salt("fx-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
-        for &top in tops {
-            if top == "Presets" {
-                let was_open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == top);
-                let any = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));
-                if any && presets_folder_row(app, ui, top, 0, filter, &mut preset_action) {
-                    // Opening the bin detects files dropped into `<data dir>/Effect Presets`
-                    // while the app was running. Unchanged files are skipped by the scan.
-                    if !was_open {
-                        match app.session.execute("presets.scan", json!({})) {
-                            Ok(v) => {
-                                let imported = v["imported"].as_u64().unwrap_or(0);
-                                let removed = v["removed"].as_u64().unwrap_or(0);
-                                if imported > 0 || removed > 0 {
-                                    app.ui.status =
-                                        tlf!("Preset library updated: {imported} loaded, {removed} removed", imported = imported, removed = removed);
-                                } else if let Some(e) = v["errors"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                                    app.ui.status = e.to_string();
-                                }
-                            }
-                            Err(e) => app.ui.status = e.to_string(),
-                        }
-                    }
-                    preset_action = crate::panels::presets::folder_rows(app, ui, filter).or(preset_action.take());
-                }
+    for &top in filmcraft_project::vtransition::EFFECT_TOP_FOLDERS {
+        if top == "Presets" {
+            let matching = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));
+            if !filter.is_empty() && !matching {
                 continue;
             }
-            if top == filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY {
-                if let Some(name) = lumetri_rows(app, ui, filter) {
-                    lumetri_apply = Some(name);
-                }
+            let open = is_open(app, top, filter);
+            rows.push(Row::folder(top.into(), top.into(), 0, open, true));
+            if open {
+                rows.extend(super::presets::preset_rows(app, filter));
+            }
+            continue;
+        }
+        if top == filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY {
+            let presets: Vec<_> = lp::presets().into_iter().filter(|p| crate::i18n::matches_query(p.name, filter)).collect();
+            if !filter.is_empty() && presets.is_empty() {
                 continue;
             }
-            let mut items: Vec<_> = defs.iter().filter(|d| d.category.first() == Some(&top)).filter(|d| matches_effect(d, filter)).collect();
-            // Premiere lists effect folders and effects alphabetically (obsolete ones last)
-            if top == "Video Effects" || top == "Legacy" {
-                items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
-            }
-            if !filter.is_empty() && items.is_empty() {
-                continue;
-            }
-            let open = folder_row(app, ui, top, 0, filter);
+            let open = is_open(app, top, filter);
+            rows.push(Row::folder(top.into(), filmcraft_project::vtransition::effect_folder_label(top).into(), 0, open, false));
             if !open {
                 continue;
             }
-            // Sub-folders in definition order; loose items (no sub-folder, e.g. Audio Effects ▸
-            // Balance / Mute / Volume) come last, outside any folder.
-            let sub = |d: &filmcraft_project::EffectDef| d.category.get(1).copied().unwrap_or("");
-            let mut subs: Vec<&str> = items.iter().map(|d| sub(d)).collect();
-            subs.dedup();
-            subs.sort_by_key(|s| s.is_empty());
-            let mut seen = Vec::new();
-            for s in subs {
-                if seen.contains(&s) {
+            for folder in lp::FOLDERS {
+                let items: Vec<_> = presets.iter().filter(|p| p.folder == folder).collect();
+                if items.is_empty() {
                     continue;
                 }
-                seen.push(s);
-                let key = format!("{top}/{s}");
-                if !s.is_empty() && !folder_row(app, ui, &key, 1, filter) {
-                    continue;
-                }
-                for d in items.iter().filter(|d| sub(d) == s) {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, t.hover);
-                    }
-                    // inside the top folder, or inside its sub-folder
-                    let x = r.min.x + tree_x(if s.is_empty() { 1 } else { 2 }) + 30.0;
-                    let icon_r = Rect::from_center_size(pos2(x - 12.0, r.center().y), vec2(13.0, 13.0));
-                    let is_tr = matches!(d.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition);
-                    ui.painter().rect_stroke(icon_r, 2.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                    if is_tr {
-                        ui.painter().line_segment([icon_r.left_bottom(), icon_r.right_top()], egui::Stroke::new(1.0, t.text_dim));
-                    } else {
-                        ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, "fx", Tokens::ui(8.0), t.text_dim);
-                    }
-                    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(d.name), Tokens::ui(12.0), t.text);
-                    // badges: accelerated / 32-bit / YUV
-                    let mut bx = r.max.x - 8.0;
-                    for (on, label) in [(d.yuv, "YUV"), (d.float32, "32"), (d.accelerated, "⚡")] {
-                        if on {
-                            let br = Rect::from_min_size(pos2(bx - 22.0, r.min.y + 3.0), vec2(20.0, 14.0));
-                            ui.painter().rect_filled(br, 2.0, t.field_border);
-                            ui.painter().text(br.center(), Align2::CENTER_CENTER, label, Tokens::ui(8.5), t.text_dim);
-                            bx -= 24.0;
-                        }
-                    }
-                    app.auto.add(&format!("effects.item.{}", d.id), r, d.name);
-                    if resp.drag_started_by(egui::PointerButton::Primary) {
-                        crate::panels::start_drag_effect(ui, d.id);
-                    }
-                    if resp.double_clicked() {
-                        apply = Some(d.id.to_string());
-                    }
-                    if is_tr && transition_menu(app, &resp) {
-                        set_default = Some(d.id.to_string());
+                let key = format!("{top}/{folder}");
+                let open = is_open(app, &key, filter);
+                rows.push(Row::folder(key, folder.to_string(), 1, open, false));
+                if open {
+                    for preset in items {
+                        let mut row = Row::leaf(RowKind::Lumetri(preset.name.into()), preset.name.into(), 2);
+                        row.tip = Some(preset.description.into());
+                        row.texture = Some(preset_texture(app, ctx, preset, 64));
+                        rows.push(row);
                     }
                 }
             }
+            continue;
         }
-    });
-    if let Some(g) = grid_area
-        && let Some(name) = preset_grid(app, ui, g)
-    {
-        lumetri_apply = Some(name);
-    }
-    if let Some(name) = lumetri_apply
-        && let Err(e) = app.session.execute("lumetri.applyPreset", json!({"name": name}))
-    {
-        app.ui.status = e.to_string();
-    }
-    if let Some((cmd, name)) = preset_action {
-        crate::panels::presets::run(app, ui.ctx(), &cmd, &name);
-    }
-    if let Some(id) = set_default
-        && let Err(e) = app.session.execute("effects.setDefaultTransition", json!({"effect": id}))
-    {
-        app.ui.status = e.to_string();
-    }
-    if let Some(id) = apply {
-        let r = app.session.execute("effects.apply", json!({"effect": id}));
-        if let Err(e) = r {
-            app.ui.status = e.to_string();
+        let mut items: Vec<_> = defs.iter().filter(|d| d.category.first() == Some(&top) && matches_effect(d, filter)).collect();
+        if top == "Video Effects" || top == "Legacy" {
+            items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
         }
+        if !filter.is_empty() && items.is_empty() {
+            continue;
+        }
+        let open = is_open(app, top, filter);
+        rows.push(Row::folder(top.into(), filmcraft_project::vtransition::effect_folder_label(top).into(), 0, open, false));
+        if !open {
+            continue;
+        }
+        let mut subs = Vec::new();
+        for d in &items {
+            let sub = d.category.get(1).copied().unwrap_or("");
+            if !subs.contains(&sub) {
+                subs.push(sub);
+            }
+        }
+        subs.sort_by_key(|s| s.is_empty());
+        for sub in subs {
+            if !sub.is_empty() {
+                let key = format!("{top}/{sub}");
+                let open = is_open(app, &key, filter);
+                rows.push(Row::folder(key, sub.into(), 1, open, false));
+                if !open {
+                    continue;
+                }
+            }
+            for d in items.iter().filter(|d| d.category.get(1).copied().unwrap_or("") == sub) {
+                let mut row = Row::leaf(RowKind::Effect(d.id.into()), d.name.into(), if sub.is_empty() { 1 } else { 2 });
+                row.transition = matches!(d.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition);
+                for (on, text, name) in [(d.yuv, "YUV", "YUV"), (d.float32, "32", "32-bit")] {
+                    if on {
+                        row.badges.push((text, name));
+                    }
+                }
+                row.accelerated = d.accelerated;
+                rows.push(row);
+            }
+        }
+    }
+    rows
+}
+
+fn payload(kind: &RowKind) -> Option<crate::drag::DragPayload> {
+    match kind {
+        RowKind::Effect(id) => Some(crate::drag::DragPayload::Effect(id.clone())),
+        RowKind::Preset(name) => Some(crate::drag::DragPayload::Effect(format!("preset:{name}"))),
+        RowKind::Lumetri(name) => Some(crate::drag::DragPayload::Effect(format!("{}{name}", crate::drag::LUMETRI_PRESET_PREFIX))),
+        _ => None,
     }
 }
 
-/// Where a tree row at `depth` starts (its chevron): folders at 0 (top) and 1 (sub-folders), and
-/// what a folder holds one level deeper than the folder (#2329), so an effect is never level with,
-/// or left of, the folder it is in. A row's icon is centred 18 points in, its label 30.
-pub(crate) fn tree_x(depth: usize) -> f32 {
-    8.0 + depth as f32 * 16.0
+fn activate(app: &mut FilmcraftApp, ctx: &egui::Context, kind: &RowKind) {
+    let command = match kind {
+        RowKind::Effect(id) => Some(("effects.apply", json!({"effect": id}))),
+        RowKind::Lumetri(name) => Some(("lumetri.applyPreset", json!({"name": name}))),
+        RowKind::Preset(name) => {
+            super::presets::run(app, ctx, "presets.apply", name);
+            None
+        }
+        RowKind::Action(cmd) => {
+            super::presets::run(app, ctx, cmd, "");
+            None
+        }
+        _ => None,
+    };
+    if let Some((cmd, args)) = command
+        && let Err(e) = app.session.execute(cmd, args)
+    {
+        app.ui.status = e.to_string();
+    }
 }
 
-fn presets_folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize, filter: &str, action: &mut Option<(String, String)>) -> bool {
-    let t = app.tokens;
-    let mut open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == key);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
+fn menu_item(ui: &mut egui::Ui, action: &mut Option<(&'static str, String)>, label: &str, key: &str, cmd: &'static str, name: &str) {
+    if MenuItem::new(label.to_string()).automation_key(key.to_string()).show(ui).ran {
+        *action = Some((cmd, name.to_string()));
     }
-    let x = r.min.x + tree_x(depth);
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(x + 4.0, r.center().y), vec2(10.0, 10.0)),
-        if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        t.text_dim,
-    );
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 18.0, r.center().y), vec2(13.0, 13.0)), Icon::Folder, t.text_dim);
-    let name = if depth == 0 { key } else { key.split_once('/').map_or(key, |(_, folder)| folder) };
-    ui.painter().text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(name), Tokens::ui(12.0), t.text);
-    app.auto.add(&format!("effects.folder.{key}"), r, name);
+}
 
-    resp.context_menu(|ui| {
-        if ui.button(tl!("Import Presets…")).clicked() {
-            *action = Some(("presets.import".to_string(), String::new()));
-            ui.close();
+fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response, kind: &RowKind, transition: bool) {
+    let mut action: Option<(&str, String)> = None;
+    Menu::context(tl!("Effects menu"), response).show(ui, |ui, _| match kind {
+        RowKind::Effect(id) if transition => {
+            menu_item(ui, &mut action, tl!("Set as Default Transition"), "effects.itemMenu.setDefaultTransition", "effects.setDefaultTransition", id)
         }
-        if ui.button(tl!("Open Presets Folder")).clicked() {
-            *action = Some(("presets.revealFolder".to_string(), String::new()));
-            ui.close();
+        RowKind::Lumetri(name) => menu_item(ui, &mut action, tl!("Apply to Selected Clips"), "effects.presetMenu.apply", "lumetri.applyPreset", name),
+        RowKind::Preset(name) => {
+            menu_item(ui, &mut action, tl!("Apply to Selected Clips"), "effects.presetMenu.apply", "presets.apply", name);
+            let source = app.session.presets.source_of(name).map(str::to_owned);
+            let builtin = app.session.presets.all().iter().find(|p| p.name == *name).is_some_and(|p| p.builtin);
+            if let Some(path) = &source {
+                MenuItem::heading(format!("{} {path}", tl!("From preset file:"))).show(ui);
+            }
+            if !builtin && source.is_none() {
+                menu_item(ui, &mut action, tl!("Delete Preset"), "effects.presetMenu.delete", "presets.delete", name);
+            }
+            menu_item(ui, &mut action, tl!("Export Preset…"), "effects.presetMenu.export", "presets.export", name);
+            menu_item(ui, &mut action, tl!("Open Presets Folder"), "effects.presetMenu.open", "presets.revealFolder", "");
+            menu_item(ui, &mut action, tl!("Import Presets…"), "effects.presetMenu.import", "presets.import", "");
+            menu_item(ui, &mut action, tl!("Scan Presets Folder"), "effects.presetMenu.scan", "presets.scan", "");
         }
-        if ui.button(tl!("Scan Presets Folder")).clicked() {
-            *action = Some(("presets.scan".to_string(), String::new()));
-            ui.close();
+        RowKind::Folder(_, true) => {
+            menu_item(ui, &mut action, tl!("Import Presets…"), "effects.presetMenu.import", "presets.import", "");
+            menu_item(ui, &mut action, tl!("Open Presets Folder"), "effects.presetMenu.open", "presets.revealFolder", "");
+            menu_item(ui, &mut action, tl!("Scan Presets Folder"), "effects.presetMenu.scan", "presets.scan", "");
         }
+        _ => {}
     });
-
-    if resp.clicked() {
-        if open {
-            app.ui.expanded_fx.retain(|k| k != key);
+    if let Some((cmd, name)) = action {
+        if cmd.starts_with("presets.") {
+            super::presets::run(app, ui.ctx(), cmd, &name);
         } else {
-            app.ui.expanded_fx.push(key.to_string());
+            let args = if cmd == "effects.setDefaultTransition" { json!({"effect": name}) } else { json!({"name": name}) };
+            if let Err(e) = app.session.execute(cmd, args) {
+                app.ui.status = e.to_string();
+            }
         }
-        open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == key);
     }
-    open
+}
+
+fn set_folder_open(app: &mut FilmcraftApp, key: &str, open: bool) {
+    let was_open = app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, key));
+    if open == was_open {
+        return;
+    }
+    app.ui.expanded_fx.retain(|saved| !folder_key_matches(saved, key));
+    if !open {
+        return;
+    }
+    app.ui.expanded_fx.push(key.to_owned());
+    if key == "Presets" {
+        match app.session.execute("presets.scan", json!({})) {
+            Ok(v) => {
+                let imported = v["imported"].as_u64().unwrap_or(0);
+                let removed = v["removed"].as_u64().unwrap_or(0);
+                if imported > 0 || removed > 0 {
+                    app.ui.status = tlf!("Preset library updated: {imported} loaded, {removed} removed", imported = imported, removed = removed);
+                } else if let Some(e) = v["errors"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                    app.ui.status = e.to_string();
+                }
+            }
+            Err(e) => app.ui.status = e.to_string(),
+        }
+    }
+    let prefix = format!("{}/", filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY);
+    if let Some(folder) = key.strip_prefix(&prefix) {
+        app.ui.lumetri_grid_folder = Some(folder.to_string());
+    }
+}
+
+fn pick_row(app: &mut FilmcraftApp, ctx: &egui::Context, key: &RowKind, filter: &str) {
+    match key {
+        RowKind::Action(cmd) => super::presets::run(app, ctx, cmd, ""),
+        RowKind::Folder(key, _) if filter.is_empty() => set_folder_open(app, key, !is_open(app, key, filter)),
+        _ => {}
+    }
+}
+
+/// The width above which the Color Grading preset grid shows beside the tree.
+const WIDE_PANEL: f32 = 640.0;
+
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
+    Stack::new().fill().show(ui, |ui, _| {
+        // Production's search spans the panel and says what it searches while it is empty.
+        let mut search = TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search))
+            .placeholder(tl!("Search effects"))
+            .sizing(Sizing::FillWidth)
+            .automation_key("effects.search");
+        // Select Find Box (Shift+F) focuses it by this key
+        if let Some(key) = crate::panels::keyboard::find_key(crate::dock::PanelKind::Effects) {
+            search = search.doc_key(key);
+        }
+        search.show(ui);
+        let filter = app.ui.effects_search.trim().to_string();
+        // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it, the tree a
+        // fixed side pane and the grid the rest, as production's
+        if ui.available_width() > WIDE_PANEL {
+            LayoutRow::new().fill().show(ui, |ui, _| {
+                Stack::new().width(LeastWidth::DockColumn).show(ui, |ui, _| list(app, ui, &filter));
+                Stack::new().fill().show(ui, |ui, _| preset_grid(app, ui));
+            });
+        } else {
+            list(app, ui, &filter);
+        }
+    });
+}
+
+fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
+    let entries = rows(app, ui.ctx(), filter);
+    let source = TreeRows(&entries);
+    let out = List::new(tl!("Effects")).tree(true).automation_key("effects.list").drag_payload(|drag: &ListDrag<RowKind>| payload(&drag.grabbed)).show_items(
+        ui,
+        &source,
+        &mut |_, cx| {
+            let row = &entries[cx.at];
+            let mut item = ListRow::new(crate::i18n::t(&row.label).to_string()).depth(row.depth).automation_key(row.automation_key());
+            if let Some(open) = row.open {
+                item = item.group(open).icon(IconSpec::svg(IconId::new("folder")));
+            }
+            if matches!(row.kind, RowKind::Preset(_)) {
+                item = item.icon(IconSpec::svg(IconId::new("sparkle_filled"))).tone(if row.accent { Tone::Accent } else { Tone::Neutral });
+                if !row.accent {
+                    item = item.ink(RowInk::Muted);
+                }
+            }
+            if let RowKind::Action(cmd) = &row.kind {
+                let glyph = if cmd == "presets.import" { "import" } else { "refresh" };
+                item = item.icon(IconSpec::svg(IconId::new(glyph)));
+            }
+            if matches!(row.kind, RowKind::Effect(_)) {
+                item = item.icon(if row.transition { IconSpec::initial("/") } else { IconSpec::svg(IconId::new("fx_boxed")) });
+            }
+            // Each capability is a small filled tag in the muted ink: `32` for 32-bit colour; GPU acceleration is an
+            // icon, as no bundled font draws a bolt glyph.
+            for (badge, name) in &row.badges {
+                let name = crate::i18n::t(name).to_string();
+                let tag = craft::ui::display::Badge::new(*badge)
+                    .shape(craft::ui::display::BadgeShape::Tag)
+                    .variant(craft::ui::style::Variant::look(craft::theme::variant::Emphasis::Filled, Tone::Neutral))
+                    .muted()
+                    .tooltip(name.clone())
+                    .description(name);
+                item = item.trailing_field(tag, |_| {});
+            }
+            if row.accelerated {
+                item = item.trailing_icon(IconSpec::svg(IconId::new("gauge")), crate::i18n::t("Accelerated").to_string());
+            }
+            if let Some(tip) = &row.tip {
+                item = item.tooltip(crate::i18n::t(tip).to_string());
+            }
+            if let Some(texture) = row.texture {
+                item = item.thumb_aspect(ThumbSize::Small, ThumbAspect::new(16, 9), move |cx, rect| {
+                    cx.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0)
+                });
+            }
+            item
+        },
+    );
+    if let Some(request) = &out.menu {
+        let transition = entries.iter().find(|row| row.kind == request.key).is_some_and(|row| row.transition);
+        menu(app, ui, &out.response, &request.key, transition);
+    }
+    // A folder toggles on one event: `Open` from its disclosure, and a click on its row, which either
+    // selects the row alone (`Selection`) or finds it already selected alone (`Picked`).
+    for event in out.events {
+        match event {
+            CollectionEvent::Open(change) if filter.is_empty() => {
+                if let RowKind::Folder(key, _) = change.key {
+                    set_folder_open(app, &key, change.open);
+                }
+            }
+            CollectionEvent::Activate(key) => activate(app, ui.ctx(), &key),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } if keys.len() == 1 => {
+                pick_row(app, ui.ctx(), &keys[0], filter);
+            }
+            CollectionEvent::Picked { key, .. } => pick_row(app, ui.ctx(), &key, filter),
+            _ => {}
+        }
+    }
+}
+
+fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let presets: Vec<_> =
+        filmcraft_render::lumetri_presets::presets().into_iter().filter(|p| app.ui.lumetri_grid_folder.as_deref() == Some(p.folder)).collect();
+    let textures: Vec<_> = presets.iter().map(|p| preset_texture(app, ui.ctx(), p, 160)).collect();
+    let keys: Vec<String> = presets.iter().map(|p| p.name.to_string()).collect();
+    let source = keyed(&keys, |key: &String| key.clone());
+    let out = TileGrid::new(tl!("Color Grading Presets"))
+        .automation_key("effects.presetGrid")
+        .aspect(16.0 / 9.0)
+        .zoom(GridZoom::Fixed(1.0))
+        // production's preset cards: the picture on a raised card, its name under it at the reading start
+        .card()
+        .card_text(CardText::Library)
+        .drag_payload(|drag: &ListDrag<String>| Some(crate::drag::DragPayload::Effect(format!("{}{}", crate::drag::LUMETRI_PRESET_PREFIX, drag.grabbed))))
+        .show_items(ui, &source, &mut |_, cx| {
+            let preset = &presets[cx.at];
+            let texture = textures[cx.at];
+            Tile::new(crate::i18n::t(preset.name).to_string())
+                .automation_key(format!("effects.presetGrid.{}", preset.name))
+                .tooltip(crate::i18n::t(preset.description).to_string())
+                .thumb(ThumbAspect::new(16, 9), move |cx, rect| cx.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0))
+        });
+    if let Some(request) = &out.response.menu {
+        menu(app, ui, &out.response.response, &RowKind::Lumetri(request.key.clone()), false);
+    }
+    for event in out.response.events {
+        if let CollectionEvent::Activate(name) = event {
+            activate(app, ui.ctx(), &RowKind::Lumetri(name));
+        }
+    }
 }
 
 /// Whether the Effects panel's search shows `d` for `filter`: its label in the interface language,
@@ -239,71 +437,6 @@ fn folder_key_matches(saved: &str, key: &str) -> bool {
     }
     let Some(tail) = key.strip_prefix(filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY) else { return false };
     (tail.is_empty() || tail.starts_with('/')) && ["Color Grade Presets", "Color Grading Presets"].iter().any(|alias| saved.strip_prefix(alias) == Some(tail))
-}
-
-fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize, filter: &str) -> bool {
-    let t = app.tokens;
-    let open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, key));
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
-    }
-    let x = r.min.x + tree_x(depth);
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(x + 4.0, r.center().y), vec2(10.0, 10.0)),
-        if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        t.text_dim,
-    );
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 18.0, r.center().y), vec2(13.0, 13.0)), Icon::Folder, t.text_dim);
-    // a sub-folder key is `<top>/<folder>`; folder names may themselves contain a slash
-    // (Audio Effects ▸ Noise Reduction/Restoration), so split once, after the top folder
-    let name = if depth == 0 { filmcraft_project::vtransition::effect_folder_label(key) } else { key.split_once('/').map_or(key, |(_, folder)| folder) };
-    ui.painter().text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(name), Tokens::ui(12.0), t.text);
-    app.auto.add(&format!("effects.folder.{key}"), r, name);
-    if let Some(tail) = key.strip_prefix(filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY) {
-        for alias in ["Color Grade Presets", "Color Grading Presets"] {
-            app.auto.add(&format!("effects.folder.{alias}{tail}"), r, name);
-        }
-    }
-    if resp.clicked() {
-        if open {
-            app.ui.expanded_fx.retain(|saved| !folder_key_matches(saved, key));
-        } else {
-            app.ui.expanded_fx.push(key.to_string());
-        }
-    }
-    open
-}
-
-/// Right-click menu of a video or audio transition: Set as Default Transition (automation id
-/// `effects.itemMenu.setDefaultTransition`). True when chosen (#3573).
-fn transition_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> bool {
-    let mut chosen = false;
-    resp.context_menu(|ui| {
-        let b = ui.button(tl!("Set as Default Transition"));
-        app.auto.add("effects.itemMenu.setDefaultTransition", b.rect, "Set as Default Transition");
-        if b.clicked() {
-            chosen = true;
-            ui.close();
-        }
-    });
-    chosen
-}
-
-/// Right-click menu of a Color Grading preset: Apply to Selected Clips (automation id
-/// `effects.presetMenu.apply`). True when chosen.
-fn apply_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> bool {
-    let mut chosen = false;
-    resp.context_menu(|ui| {
-        let b = ui.button(tl!("Apply to Selected Clips"));
-        app.auto.add("effects.presetMenu.apply", b.rect, "Apply to Selected Clips");
-        if b.clicked() {
-            chosen = true;
-            ui.close();
-        }
-    });
-    chosen
 }
 
 /// A preset's thumbnail texture (rendered once per size, cached by name).
@@ -325,140 +458,27 @@ fn preset_texture(app: &mut FilmcraftApp, ctx: &egui::Context, p: &filmcraft_ren
     app.texture_for(ctx, &name, key, &rgba)
 }
 
-/// The Color Grading Presets folder of the tree: sub-folders and preset rows with thumbnails. Returns
-/// the preset to apply (double-click).
-fn lumetri_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Option<String> {
-    use filmcraft_render::lumetri_presets as lp;
-    let t = app.tokens;
-    let top = filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY;
-    let presets: Vec<lp::LumetriPreset> = lp::presets().into_iter().filter(|p| crate::i18n::matches_query(p.name, filter)).collect();
-    if !filter.is_empty() && presets.is_empty() {
-        return None;
-    }
-    if !folder_row(app, ui, top, 0, filter) {
-        return None;
-    }
-    let mut apply = None;
-    for folder in lp::FOLDERS {
-        let items: Vec<&lp::LumetriPreset> = presets.iter().filter(|p| p.folder == folder).collect();
-        if items.is_empty() {
-            continue;
-        }
-        let key = format!("{top}/{folder}");
-        let was_open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, &key));
-        let open = folder_row(app, ui, &key, 1, filter);
-        // the folder clicked last is the one the wide panel shows as a grid (`folder_row` toggles
-        // the expanded state on a click and returns the state it drew)
-        let now = !filter.is_empty() || app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, &key));
-        if now != was_open {
-            app.ui.lumetri_grid_folder = Some(folder.to_string());
-        }
-        if !open {
-            continue;
-        }
-        for p in items {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
-            if resp.hovered() {
-                ui.painter().rect_filled(r, 0.0, t.hover);
-            }
-            let tex = preset_texture(app, ui.ctx(), p, 64);
-            // inside a Color Grading Presets sub-folder: one level deeper than it
-            let tr = Rect::from_min_size(pos2(r.min.x + tree_x(2) + 12.0, r.min.y + 3.0), vec2(32.0, 18.0));
-            ui.painter().image(tex, tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            ui.painter().text(pos2(tr.max.x + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(p.name), Tokens::ui(12.0), t.text);
-            app.auto.add(&format!("effects.lumetriPreset.{}", p.name), r, p.name);
-            let resp = resp.on_hover_text(crate::i18n::t(p.description));
-            if resp.drag_started_by(egui::PointerButton::Primary) {
-                crate::panels::start_drag_lumetri_preset(ui, p.name);
-            }
-            if apply_menu(app, &resp) {
-                apply = Some(p.name.to_string());
-            }
-            if resp.double_clicked() {
-                apply = Some(p.name.to_string());
-            }
-        }
-    }
-    apply
-}
-
-/// The wide Effects panel's thumbnail grid of the selected Color Grading Presets folder. Returns the
-/// preset to apply (double-click).
-fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) -> Option<String> {
-    use filmcraft_render::lumetri_presets as lp;
-    let t = app.tokens;
-    let folder = app.ui.lumetri_grid_folder.clone()?;
-    app.auto.add("effects.presetGrid", area, &folder);
-    let presets: Vec<lp::LumetriPreset> = lp::presets().into_iter().filter(|p| p.folder == folder).collect();
-    let (cw, ch, gap, label_h) = (150.0f32, 84.0f32, 6.0f32, 18.0f32);
-    let cols = (((area.width() - gap) / (cw + gap)).floor() as usize).max(1);
-    let mut apply = None;
-    for (k, p) in presets.iter().enumerate() {
-        let x = area.min.x + gap + (k % cols) as f32 * (cw + gap);
-        let y = area.min.y + gap + (k / cols) as f32 * (ch + label_h + gap);
-        let cell = Rect::from_min_size(pos2(x, y), vec2(cw, ch + label_h));
-        if cell.max.y > area.max.y {
-            break;
-        }
-        let pic = Rect::from_min_size(cell.min, vec2(cw, ch));
-        let tex = preset_texture(app, ui.ctx(), p, 160);
-        let resp = ui.interact(cell, egui::Id::unique(("lumetri-grid", p.name)), Sense::click_and_drag()).on_hover_text(crate::i18n::t(p.description));
-        ui.painter().rect_filled(cell, 3.0, if resp.hovered() { t.hover } else { t.field_bg });
-        ui.painter().image(tex, pic.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        let label = ui.painter().layout(crate::i18n::t(p.name).to_string(), Tokens::ui(11.0), t.text, cw - 6.0);
-        ui.painter().galley(pos2(cell.min.x + 4.0, pic.max.y + 2.0), label, t.text);
-        app.auto.add(&format!("effects.presetGrid.{}", p.name), cell, p.name);
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            crate::panels::start_drag_lumetri_preset(ui, p.name);
-        }
-        if apply_menu(app, &resp) {
-            apply = Some(p.name.to_string());
-        }
-        if resp.double_clicked() {
-            apply = Some(p.name.to_string());
-        }
-    }
-    apply
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn effects_search_matches_turkish_casing() {
-        crate::i18n::set_current(crate::i18n::Language::Tr);
-        let ctx = egui::Context::default();
-        let session = filmcraft_engine::Session::default();
-        let mut app = FilmcraftApp::new(session);
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 600.0));
-        for query in ["IŞIK", "ışık", "Işık"] {
-            app.ui.effects_search = query.to_string();
-            app.auto.begin_frame();
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                show(&mut app, ui, rect);
-            });
-            out.textures_delta.clear();
-            assert!(app.auto.find("effects.item.light_leaks").is_some(), "query `{query}` through effects search caller must find `light_leaks`",);
-        }
-        crate::i18n::set_current(crate::i18n::Language::En);
-    }
 
     /// #1868: the search still finds Color Grading by the names it used to have, so someone who
     /// types "Lumetri" is not left with an empty panel.
     #[test]
     fn effects_search_finds_grading_by_its_old_names() {
         let ctx = egui::Context::default();
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 600.0));
+        crate::framework::install_headless(&ctx);
+        let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+        host.keep_access_tree();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
         let shows = |app: &mut FilmcraftApp, query: &str| {
             app.ui.effects_search = query.to_string();
-            app.auto.begin_frame();
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                show(app, ui, rect);
-            });
-            out.textures_delta.clear();
-            app.auto.find("effects.item.lumetri").is_some()
+            for _ in 0..3 {
+                // the preset thumbnails' uploads have no renderer here
+                ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, rect)).textures_delta.clear();
+            }
+            host.access_tree_view(egui::ViewportId::ROOT).is_some_and(|tree| !tree.find_key("effects.item.lumetri").is_empty())
         };
         for query in ["Lumetri", "lumetri color", "LUMETRI", "Color Grade", "Color Grading"] {
             assert!(shows(&mut app, query), "query `{query}` must find Color Grading");

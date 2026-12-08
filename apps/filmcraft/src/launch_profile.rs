@@ -1,30 +1,30 @@
 //! Nightly-v1 bootstrap powered by `craft-nightly`. Selected before logging, updates, fonts or
-//! saved state. Direct nightly launches self-isolate into `craft_nightly::canonical_profile_root`
+//! saved state. Direct nightly launches self-isolate into `craft::nightly::canonical_profile_root`
 //! while preserving user arguments; stable launches retain their original arguments and directory
 //! policy.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-pub use craft_nightly::{BuildFlavor, Launch, Profile, ProfileError, StartupOptions};
+pub use craft::nightly::{BuildFlavor, Launch, Profile, ProfileError, StartupOptions};
 
 pub fn current() -> &'static Profile {
-    craft_nightly::current().unwrap_or(&Profile::Stable)
+    craft::nightly::current().unwrap_or(&Profile::Stable)
 }
 
 pub fn prepare_launch(flavor: BuildFlavor, args: impl IntoIterator<Item = OsString>) -> Result<Launch, ProfileError> {
     let spec = crate::profile_root::app_profile_spec();
-    craft_nightly::prepare_launch(flavor, &spec, args, &StartupOptions::default())
+    craft::nightly::prepare_launch(flavor, &spec, args, &StartupOptions::default())
 }
 
 pub fn launch_arguments(root: &Path, user_args: &[OsString]) -> Vec<OsString> {
-    craft_nightly::launch_arguments(root, user_args)
+    craft::nightly::launch_arguments(root, user_args)
 }
 
 #[cfg(test)]
 pub fn parse_startup(flavor: BuildFlavor, args: impl IntoIterator<Item = OsString>) -> Result<Launch, ProfileError> {
     let spec = crate::profile_root::app_profile_spec();
-    craft_nightly::parse_startup(flavor, &spec, args, &StartupOptions::default())
+    craft::nightly::parse_startup(flavor, &spec, args, &StartupOptions::default())
 }
 
 #[cfg(test)]
@@ -32,9 +32,9 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use craft_nightly::{NIGHTLY_V1_CONTRACT, ProfileError, canonical_profile_root};
+    use craft::nightly::{NIGHTLY_V1_CONTRACT, ProfileError, canonical_profile_root};
 
-    use super::{BuildFlavor, Launch, Profile, current, launch_arguments, parse_startup};
+    use super::{BuildFlavor, Profile, current, launch_arguments, parse_startup};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -72,7 +72,9 @@ mod tests {
     fn stable_arguments_are_unchanged_and_nightly_flags_are_refused() {
         for argv in [args(&[]), args(&["--demo", "a.fcproj"]), args(&["--", "--launch-profile", "file.fcproj"])] {
             let launch = parse_startup(BuildFlavor::Stable, argv.clone()).unwrap();
-            assert_eq!(launch, Launch { profile: Profile::Stable, passthrough_args: argv, leading_flags: Vec::new() });
+            // field by field: the framework's Launch has private fields beside these
+            assert!(!launch.has_launcher_separator());
+            assert_eq!((launch.profile, launch.passthrough_args, launch.leading_flags), (Profile::Stable, argv, Vec::new()));
         }
         assert!(matches!(parse_startup(BuildFlavor::Stable, nightly()), Err(ProfileError::NightlyFlagsInStableBuild)));
     }
