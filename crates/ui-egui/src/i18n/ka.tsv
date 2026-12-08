@@ -1497,8 +1497,8 @@
 	Roll	გორება
 	Start Off Screen	დაწყება ეკრანის მიღმა
 	End Off Screen	დასრულება ეკრანის მიღმა
-	Preroll	წინასწარი გორება
-	Postroll	შემდგომი გორება
+	Preroll	მოცდა დაწყებამდე
+	Postroll	მოცდა დასრულების შემდეგ
 	Video Frame	ვიდეოკადრი
 	Pin To	მიმაგრება:
 	Pinned Edges	მიმაგრებული კიდეები
