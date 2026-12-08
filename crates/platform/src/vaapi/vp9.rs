@@ -9,7 +9,54 @@ use filmcraft_bitstream::BitReader;
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
 use super::Accel;
-use super::ffi::{self, VAPictureParameterBufferVP9, VASliceParameterBufferVP9, VASurfaceID};
+use super::ffi::{self, VAPictureParameterBufferVP9, VASegmentParameterVP9, VASliceParameterBufferVP9, VASurfaceID};
+use super::vp9_quant::{ac_q, dc_q};
+
+/// Segmentation features in bitstream order (VP9 spec 6.2.11, `SEG_LVL_*`).
+const SEG_LVL_ALT_Q: usize = 0;
+const SEG_LVL_ALT_LF: usize = 1;
+const SEG_LVL_REF_FRAME: usize = 2;
+const SEG_LVL_SKIP: usize = 3;
+
+/// Loop filter parameters (6.2.8). The reference and mode deltas persist between frames until
+/// `setup_past_independence` (7.2) resets them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoopFilter {
+    level: u8,
+    sharpness: u8,
+    ref_deltas: [i8; 4],
+    mode_deltas: [i8; 2],
+}
+
+impl Default for LoopFilter {
+    fn default() -> Self {
+        Self { level: 0, sharpness: 0, ref_deltas: [1, 0, -1, -1], mode_deltas: [0, 0] }
+    }
+}
+
+/// Segmentation feature data (6.2.11). It persists between frames until `setup_past_independence`
+/// (7.2) resets it, so an inter frame that does not update it keeps the last values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SegmentFeatures {
+    abs_delta: bool,
+    enabled: [[bool; 4]; 8],
+    data: [[i16; 4]; 8],
+}
+
+/// Header state that outlives one frame: loop filter deltas, segmentation features and the
+/// segmentation probabilities (kept when a frame does not update the segmentation map).
+struct HeaderState {
+    lf: LoopFilter,
+    seg: SegmentFeatures,
+    seg_tree_probs: [u8; 7],
+    seg_pred_probs: [u8; 3],
+}
+
+impl Default for HeaderState {
+    fn default() -> Self {
+        Self { lf: LoopFilter::default(), seg: SegmentFeatures::default(), seg_tree_probs: [255; 7], seg_pred_probs: [255; 3] }
+    }
+}
 
 /// Parsed fields of a VP9 uncompressed header (spec 6.2) that VA-API needs.
 #[derive(Default)]
@@ -18,6 +65,8 @@ struct FrameInfo {
     bit_depth: u32,
     width: u32,
     height: u32,
+    subsampling_x: bool,
+    subsampling_y: bool,
     show_existing_frame: bool,
     frame_to_show_map_idx: u8,
     frame_type: u8, // 0 = key frame, 1 = inter frame
@@ -33,20 +82,18 @@ struct FrameInfo {
     refresh_frame_context: bool,
     frame_parallel_decoding_mode: bool,
     frame_context_idx: u8,
-    seg_enabled: bool,
-    seg_update_map: bool,
-    seg_temporal_update: bool,
-    seg_tree_probs: [u8; 7],
-    seg_pred_probs: [u8; 3],
+    base_q_idx: u8,
+    /// Y DC, UV DC and UV AC quantizer deltas (6.2.9).
+    delta_q: [i8; 3],
+    seg: SegInfo,
+    lf: LoopFilter,
     tile_cols_log2: u8,
     tile_rows_log2: u8,
-    filter_level: u8,
-    sharpness_level: u8,
-    lossless: bool,
     uncompressed_header_bytes: usize,
     header_size_in_bytes: u16,
 }
 
+/// Per-frame segmentation parameters (6.2.11) plus the feature data they were read with.
 struct SegInfo {
     enabled: bool,
     update_map: bool,
@@ -54,11 +101,20 @@ struct SegInfo {
     tree_probs: [u8; 7],
     pred_probs: [u8; 3],
     lossless: bool,
+    features: SegmentFeatures,
 }
 
 impl Default for SegInfo {
     fn default() -> Self {
-        Self { enabled: false, update_map: false, temporal_update: false, tree_probs: [255; 7], pred_probs: [255; 3], lossless: false }
+        Self {
+            enabled: false,
+            update_map: false,
+            temporal_update: false,
+            tree_probs: [255; 7],
+            pred_probs: [255; 3],
+            lossless: false,
+            features: SegmentFeatures::default(),
+        }
     }
 }
 
@@ -79,6 +135,8 @@ pub struct Front<A: Accel> {
     refs: [VASurfaceID; 8],
     /// The last decoded frame's surface per slot (for show_existing_frame and DPB management).
     slot_surfaces: [Option<usize>; 8],
+    /// Loop filter deltas and segmentation features, which VP9 carries between frames.
+    header: HeaderState,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -91,7 +149,7 @@ fn unsupported(what: &str) -> CodecError {
 
 /// Parse the VP9 uncompressed header (spec 6.2) from the start of a frame.
 /// Returns the fields VA-API needs and the byte offset where the compressed data begins.
-fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<FrameInfo> {
+fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut HeaderState) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
     // frame marker (2 bits) must be 2, then profile (2 bits).
     let marker = r.read_bits(2).map_err(decode_err)?;
@@ -110,36 +168,12 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<Fr
         let header_size = r.position().div_ceil(8) as u16;
         return Ok(FrameInfo {
             profile,
-            bit_depth: 8, // show_existing frames don't carry bit depth; use session default
-            width: 0,
-            height: 0,
             show_existing_frame: true,
             frame_to_show_map_idx,
-            frame_type: 0,
             show_frame: true,
-            error_resilient_mode: false,
-            intra_only: false,
-            reset_frame_context: 0,
-            refresh_frame_flags: 0,
-            ref_frame_idx: [0; 3],
-            ref_frame_sign_bias: [0; 3],
-            allow_high_precision_mv: false,
-            mcomp_filter_type: 0,
-            refresh_frame_context: false,
-            frame_parallel_decoding_mode: false,
-            frame_context_idx: 0,
-            seg_enabled: false,
-            seg_update_map: false,
-            seg_temporal_update: false,
-            seg_tree_probs: [255; 7],
-            seg_pred_probs: [255; 3],
-            tile_cols_log2: 0,
-            tile_rows_log2: 0,
-            filter_level: 0,
-            sharpness_level: 0,
-            lossless: false,
             uncompressed_header_bytes: header_size as usize,
             header_size_in_bytes: header_size,
+            ..Default::default()
         });
     }
     let frame_type = r.read_bits(1).map_err(decode_err)? as u8;
@@ -147,60 +181,25 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<Fr
     let error_resilient_mode = r.read_flag().map_err(decode_err)?;
     let mut info = FrameInfo {
         profile,
-        bit_depth: 8,
-        width: 0,
-        height: 0,
-        show_existing_frame: false,
-        frame_to_show_map_idx: 0,
         frame_type,
         show_frame,
         error_resilient_mode,
-        intra_only: false,
-        reset_frame_context: 0,
+        // A key frame refreshes every slot; intra-only and inter frames read their own flags.
         refresh_frame_flags: 0xFF,
-        ref_frame_idx: [0; 3],
-        ref_frame_sign_bias: [0; 3],
-        allow_high_precision_mv: false,
-        mcomp_filter_type: 0,
-        refresh_frame_context: false,
         frame_parallel_decoding_mode: error_resilient_mode,
-        frame_context_idx: 0,
-        seg_enabled: false,
-        seg_update_map: false,
-        seg_temporal_update: false,
-        seg_tree_probs: [255; 7],
-        seg_pred_probs: [255; 3],
-        tile_cols_log2: 0,
-        tile_rows_log2: 0,
-        filter_level: 0,
-        sharpness_level: 0,
-        lossless: false,
-        uncompressed_header_bytes: 0,
-        header_size_in_bytes: 0,
+        ..Default::default()
     };
 
     if frame_type == 0 {
         info.intra_only = true;
         // Key frame: frame sync code, colour config, size.
         let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
-        // colour config (6.2.2)
-        info.bit_depth = if profile >= 2 { if r.read_flag().map_err(decode_err)? { 12 } else { 10 } } else { 8 };
-        let _color_space = r.read_bits(3).map_err(decode_err)?;
-        if profile == 1 || profile == 3 {
-            let _ = r.read_flag().map_err(decode_err)?; // color_range
-            let subsampling_x = r.read_flag().map_err(decode_err)?;
-            let subsampling_y = r.read_flag().map_err(decode_err)?;
-            if subsampling_x && subsampling_y {
-                let _ = r.read_flag().map_err(decode_err)?; // reserved
-            }
-        } else {
-            let _ = r.read_flag().map_err(decode_err)?; // color_range
-        }
+        (info.bit_depth, info.subsampling_x, info.subsampling_y) = read_color_config(&mut r, profile)?;
         // frame size (6.2.4)
         info.width = r.read_bits(16).map_err(decode_err)? + 1;
         info.height = r.read_bits(16).map_err(decode_err)? + 1;
-        let _render_size = r.read_flag().map_err(decode_err)?;
-        if _render_size {
+        let render_size = r.read_flag().map_err(decode_err)?;
+        if render_size {
             let _ = r.read_bits(16).map_err(decode_err)?;
             let _ = r.read_bits(16).map_err(decode_err)?;
         }
@@ -210,37 +209,30 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<Fr
         info.reset_frame_context = if error_resilient_mode { 0 } else { r.read_bits(2).map_err(decode_err)? as u8 };
         if info.intra_only {
             let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
-            info.bit_depth = if profile >= 2 { if r.read_flag().map_err(decode_err)? { 12 } else { 10 } } else { 8 };
-            let _color_space = r.read_bits(3).map_err(decode_err)?;
-            if profile == 1 || profile == 3 {
-                let _ = r.read_flag().map_err(decode_err)?; // color_range
-                let subsampling_x = r.read_flag().map_err(decode_err)?;
-                let subsampling_y = r.read_flag().map_err(decode_err)?;
-                if subsampling_x && subsampling_y {
-                    let _ = r.read_flag().map_err(decode_err)?; // reserved
-                }
-            } else {
-                let _ = r.read_flag().map_err(decode_err)?; // color_range
-            }
+            (info.bit_depth, info.subsampling_x, info.subsampling_y) = read_color_config(&mut r, profile)?;
             info.refresh_frame_flags = r.read_bits(8).map_err(decode_err)? as u8;
             info.width = r.read_bits(16).map_err(decode_err)? + 1;
             info.height = r.read_bits(16).map_err(decode_err)? + 1;
-            let _render_size = r.read_flag().map_err(decode_err)?;
-            if _render_size {
+            let render_size = r.read_flag().map_err(decode_err)?;
+            if render_size {
                 let _ = r.read_bits(16).map_err(decode_err)?;
                 let _ = r.read_bits(16).map_err(decode_err)?;
             }
         } else {
+            // Inter frames keep the colour config of the last intra frame; the VA-API path is
+            // 4:2:0 only, which is what the session was made for.
+            info.subsampling_x = true;
+            info.subsampling_y = true;
             info.refresh_frame_flags = r.read_bits(8).map_err(decode_err)? as u8;
             for i in 0..3 {
                 info.ref_frame_idx[i] = r.read_bits(3).map_err(decode_err)? as u8;
                 info.ref_frame_sign_bias[i] = r.read_flag().map_err(decode_err)? as u8;
             }
-            let (w, h) = read_frame_size_with_refs(&mut r, &info.ref_frame_idx, session_size)?;
+            let (w, h) = read_frame_size_with_refs(&mut r, session_size)?;
             info.width = w;
             info.height = h;
-            let _render_size = r.read_flag().map_err(decode_err)?;
-            if _render_size {
+            let render_size = r.read_flag().map_err(decode_err)?;
+            if render_size {
                 let _ = r.read_bits(16).map_err(decode_err)?;
                 let _ = r.read_bits(16).map_err(decode_err)?;
             }
@@ -261,17 +253,20 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<Fr
     }
     info.frame_context_idx = r.read_bits(2).map_err(decode_err)? as u8;
 
-    let (filter_level, sharpness_level) = read_loop_filter(&mut r)?;
-    info.filter_level = filter_level;
-    info.sharpness_level = sharpness_level;
+    // setup_past_independence (7.2): key frames, intra-only frames and error resilient frames
+    // start from fresh loop filter deltas and segmentation features.
+    if frame_type == 0 || info.intra_only || error_resilient_mode {
+        *header = HeaderState::default();
+    }
 
-    let seg = read_quantization_and_segmentation(&mut r)?;
-    info.seg_enabled = seg.enabled;
-    info.seg_update_map = seg.update_map;
-    info.seg_temporal_update = seg.temporal_update;
-    info.seg_tree_probs = seg.tree_probs;
-    info.seg_pred_probs = seg.pred_probs;
-    info.lossless = seg.lossless;
+    read_loop_filter(&mut r, &mut header.lf)?;
+    info.lf = header.lf;
+
+    let (base_q_idx, delta_q, lossless) = read_quantization(&mut r)?;
+    info.base_q_idx = base_q_idx;
+    info.delta_q = delta_q;
+    info.seg = read_segmentation(&mut r, header)?;
+    info.seg.lossless = lossless;
 
     let (tc, tr) = read_tile_info(&mut r, info.width, info.height)?;
     info.tile_cols_log2 = tc;
@@ -279,73 +274,111 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32)) -> Result<Fr
 
     info.header_size_in_bytes = r.read_bits(16).map_err(decode_err)? as u16;
     info.uncompressed_header_bytes = r.position().div_ceil(8);
+    // The compressed header follows the uncompressed one: both must fit in the sample.
+    let compressed_end = info.uncompressed_header_bytes.checked_add(usize::from(info.header_size_in_bytes));
+    if compressed_end.is_none_or(|end| end > data.len()) {
+        return Err(decode_err("VP9 compressed header is truncated"));
+    }
     Ok(info)
 }
 
-/// Loop filter parameters (6.2.8): returns (filter_level, sharpness_level).
-fn read_loop_filter(r: &mut BitReader) -> Result<(u8, u8)> {
-    let level = r.read_bits(6).map_err(decode_err)? as u8;
-    let sharpness_level = r.read_bits(3).map_err(decode_err)? as u8;
-    let delta_enabled = r.read_flag().map_err(decode_err)?;
-    if delta_enabled && r.read_flag().map_err(decode_err)? {
-        for _ in 0..4 {
-            if r.read_flag().map_err(decode_err)? {
-                let _ = read_signed(r, 6)?;
-            }
+/// Colour config (6.2.2): returns (bit depth, subsampling x, subsampling y).
+fn read_color_config(r: &mut BitReader, profile: u8) -> Result<(u32, bool, bool)> {
+    let bit_depth = if profile >= 2 { if r.read_flag().map_err(decode_err)? { 12 } else { 10 } } else { 8 };
+    let color_space = r.read_bits(3).map_err(decode_err)?;
+    // Profile 0 and 2 are 4:2:0; profiles 1 and 3 code the subsampling.
+    let (mut subsampling_x, mut subsampling_y) = (true, true);
+    if color_space == 7 {
+        // CS_RGB: color_range is 1, and profiles 1 and 3 carry explicit (zero) subsampling.
+        if profile == 1 || profile == 3 {
+            subsampling_x = false;
+            subsampling_y = false;
+            let _ = r.read_flag().map_err(decode_err)?; // reserved, must be 0
         }
-        for _ in 0..2 {
-            if r.read_flag().map_err(decode_err)? {
-                let _ = read_signed(r, 6)?;
-            }
+    } else {
+        let _ = r.read_flag().map_err(decode_err)?; // color_range
+        if profile == 1 || profile == 3 {
+            subsampling_x = r.read_flag().map_err(decode_err)?;
+            subsampling_y = r.read_flag().map_err(decode_err)?;
+            let _ = r.read_flag().map_err(decode_err)?; // reserved, must be 0
         }
     }
-    Ok((level, sharpness_level))
+    Ok((bit_depth, subsampling_x, subsampling_y))
 }
 
-/// Quantization params (6.2.9) and segmentation (6.2.11).
-fn read_quantization_and_segmentation(r: &mut BitReader) -> Result<SegInfo> {
-    // base_q_idx (8 bits), then 3 delta_q values (Y_DC, UV_DC, UV_AC)
-    let base_q_idx = r.read_bits(8).map_err(decode_err)?;
-    let mut any_delta = false;
-    for _ in 0..3 {
-        if r.read_flag().map_err(decode_err)? {
-            any_delta |= read_signed(r, 4)? != 0;
+/// Loop filter parameters (6.2.8), updating the deltas that persist between frames.
+fn read_loop_filter(r: &mut BitReader, lf: &mut LoopFilter) -> Result<()> {
+    lf.level = r.read_bits(6).map_err(decode_err)? as u8;
+    lf.sharpness = r.read_bits(3).map_err(decode_err)? as u8;
+    let delta_enabled = r.read_flag().map_err(decode_err)?;
+    if delta_enabled && r.read_flag().map_err(decode_err)? {
+        for delta in &mut lf.ref_deltas {
+            if r.read_flag().map_err(decode_err)? {
+                *delta = read_signed(r, 6)? as i8;
+            }
+        }
+        for delta in &mut lf.mode_deltas {
+            if r.read_flag().map_err(decode_err)? {
+                *delta = read_signed(r, 6)? as i8;
+            }
         }
     }
-    let mut seg = SegInfo { enabled: r.read_flag().map_err(decode_err)?, lossless: base_q_idx == 0 && !any_delta, ..Default::default() };
-    if seg.enabled {
-        seg.update_map = r.read_flag().map_err(decode_err)?;
-        if seg.update_map {
-            for p in &mut seg.tree_probs {
-                *p = read_prob(r)?;
-            }
-            seg.temporal_update = r.read_flag().map_err(decode_err)?;
-            if seg.temporal_update {
-                for p in &mut seg.pred_probs {
-                    *p = read_prob(r)?;
-                }
-            }
-        }
+    Ok(())
+}
+
+/// Quantization params (6.2.9): returns (base_q_idx, [y_dc, uv_dc, uv_ac] deltas, lossless).
+fn read_quantization(r: &mut BitReader) -> Result<(u8, [i8; 3], bool)> {
+    let base_q_idx = r.read_bits(8).map_err(decode_err)? as u8;
+    let mut delta_q = [0i8; 3];
+    for delta in &mut delta_q {
         if r.read_flag().map_err(decode_err)? {
-            let _abs_delta = r.read_flag().map_err(decode_err)?;
-            for _ in 0..8 {
-                for j in 0..4 {
-                    if r.read_flag().map_err(decode_err)? {
-                        if SEGMENTATION_FEATURE_BITS[j] > 0 {
-                            let _val = r.read_bits(SEGMENTATION_FEATURE_BITS[j]).map_err(decode_err)?;
-                        }
-                        if SEGMENTATION_FEATURE_SIGNED[j] {
-                            let _sign = r.read_flag().map_err(decode_err)?;
-                        }
+            *delta = read_signed(r, 4)? as i8;
+        }
+    }
+    let lossless = base_q_idx == 0 && delta_q == [0; 3];
+    Ok((base_q_idx, delta_q, lossless))
+}
+
+/// Segmentation params (6.2.11): the frame's probabilities and the persistent feature data.
+fn read_segmentation(r: &mut BitReader, header: &mut HeaderState) -> Result<SegInfo> {
+    let mut seg = SegInfo { enabled: r.read_flag().map_err(decode_err)?, ..Default::default() };
+    if !seg.enabled {
+        return Ok(seg);
+    }
+    seg.update_map = r.read_flag().map_err(decode_err)?;
+    if seg.update_map {
+        for p in &mut header.seg_tree_probs {
+            *p = read_prob(r)?;
+        }
+        seg.temporal_update = r.read_flag().map_err(decode_err)?;
+        for p in &mut header.seg_pred_probs {
+            *p = if seg.temporal_update { read_prob(r)? } else { 255 };
+        }
+    }
+    if r.read_flag().map_err(decode_err)? {
+        header.seg.abs_delta = r.read_flag().map_err(decode_err)?;
+        for segment in 0..8 {
+            for feature in 0..4 {
+                let enabled = r.read_flag().map_err(decode_err)?;
+                header.seg.enabled[segment][feature] = enabled;
+                if enabled {
+                    let bits = SEGMENTATION_FEATURE_BITS[feature];
+                    let mut value = if bits > 0 { r.read_bits(bits).map_err(decode_err)? as i32 } else { 0 };
+                    if SEGMENTATION_FEATURE_SIGNED[feature] && r.read_flag().map_err(decode_err)? {
+                        value = -value;
                     }
+                    header.seg.data[segment][feature] = value as i16;
                 }
             }
         }
     }
+    seg.tree_probs = header.seg_tree_probs;
+    seg.pred_probs = header.seg_pred_probs;
+    seg.features = header.seg;
     Ok(seg)
 }
 
-/// Tile info (6.2.15): returns (tile_cols_log2, tile_rows_log2).
+/// Tile info (6.2.13): returns (tile_cols_log2, tile_rows_log2).
 fn read_tile_info(r: &mut BitReader, width: u32, height: u32) -> Result<(u8, u8)> {
     let sb64_cols = width.max(1).div_ceil(64);
     let sb64_rows = height.max(1).div_ceil(64);
@@ -362,20 +395,20 @@ fn read_tile_info(r: &mut BitReader, width: u32, height: u32) -> Result<(u8, u8)
             break;
         }
     }
-    let mut tile_rows_log2 = 0u8;
-    // Rows are coded only when there is more than one superblock row, and the second bit only
-    // when there are more than two (each tile is at least one superblock tall).
-    if sb64_rows > 1 && r.read_flag().map_err(decode_err)? {
-        tile_rows_log2 = 1;
-        if sb64_rows > 2 && r.read_flag().map_err(decode_err)? {
-            tile_rows_log2 = 2;
-        }
+    // The row bits are always coded: one bit, and a second when the first is set (6.2.13).
+    let mut tile_rows_log2 = u8::from(r.read_flag().map_err(decode_err)?);
+    if tile_rows_log2 == 1 {
+        tile_rows_log2 += u8::from(r.read_flag().map_err(decode_err)?);
+    }
+    // Every tile row needs at least one superblock row.
+    if (1u32 << tile_rows_log2) > sb64_rows {
+        return Err(decode_err("more VP9 tile rows than superblock rows"));
     }
     Ok((tile_cols_log2, tile_rows_log2))
 }
 
 /// The largest tile-columns log2 for `sb64_cols` superblock columns: a tile is at least four
-/// superblocks wide, and there are at most 64 tiles (6.2.15).
+/// superblocks wide, and there are at most 64 tiles (6.2.14).
 fn max_log2_tile_cols(sb64_cols: u32) -> u8 {
     let mut max_log2 = 1u8;
     while (sb64_cols >> max_log2) >= 4 {
@@ -385,7 +418,10 @@ fn max_log2_tile_cols(sb64_cols: u32) -> u8 {
 }
 
 /// Frame size with refs (6.2.5): returns (width, height).
-fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3], session_size: (u32, u32)) -> Result<(u32, u32)> {
+///
+/// Every stored reference has the session's size (a size change is not taken), so a referenced
+/// size is the session's.
+fn read_frame_size_with_refs(r: &mut BitReader, session_size: (u32, u32)) -> Result<(u32, u32)> {
     let mut found = false;
     for _ in 0..3 {
         if r.read_flag().map_err(decode_err)? {
@@ -393,12 +429,12 @@ fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3], session_size: (
             break;
         }
     }
-    if !found {
+    if found {
+        Ok(session_size)
+    } else {
         let width = r.read_bits(16).map_err(decode_err)? + 1;
         let height = r.read_bits(16).map_err(decode_err)? + 1;
         Ok((width, height))
-    } else {
-        Ok(session_size)
     }
 }
 
@@ -415,11 +451,64 @@ fn read_signed(r: &mut BitReader, bits: u32) -> Result<i32> {
 const SEGMENTATION_FEATURE_BITS: [u32; 4] = [8, 6, 2, 0];
 const SEGMENTATION_FEATURE_SIGNED: [bool; 4] = [true, true, false, false];
 
+/// The quantizer index a segment decodes with (8.6.1, `get_qindex`).
+fn segment_qindex(info: &FrameInfo, segment: usize) -> i32 {
+    let features = &info.seg.features;
+    let active = |feature: usize| info.seg.enabled && features.enabled[segment][feature];
+    if !active(SEG_LVL_ALT_Q) {
+        return i32::from(info.base_q_idx);
+    }
+    let data = i32::from(features.data[segment][SEG_LVL_ALT_Q]);
+    let qindex = if features.abs_delta { data } else { i32::from(info.base_q_idx) + data };
+    qindex.clamp(0, 255)
+}
+
+/// Fill the VA-API segment parameters: quantizer scales, segment flags and loop filter levels
+/// (`VASegmentParameterVP9` in `va_dec_vp9.h`).
+fn segment_params(info: &FrameInfo, bit_depth: u32) -> [VASegmentParameterVP9; 8] {
+    let mut params = [VASegmentParameterVP9::default(); 8];
+    // Without segmentation only SegParam[0] carries values; the rest stay zero.
+    let count = if info.seg.enabled { 8 } else { 1 };
+    let features = &info.seg.features;
+    for (segment, param) in params.iter_mut().take(count).enumerate() {
+        let active = |feature: usize| info.seg.enabled && features.enabled[segment][feature];
+
+        // Dequantizer values for the segment's qindex, including the frame's deltas.
+        let qindex = segment_qindex(info, segment);
+        param.luma_dc_quant_scale = dc_q(qindex + i32::from(info.delta_q[0]), bit_depth);
+        param.luma_ac_quant_scale = ac_q(qindex, bit_depth);
+        param.chroma_dc_quant_scale = dc_q(qindex + i32::from(info.delta_q[1]), bit_depth);
+        param.chroma_ac_quant_scale = ac_q(qindex + i32::from(info.delta_q[2]), bit_depth);
+
+        // segment_flags: reference frame indicator (bits 0-2) and skip (bit 3).
+        if active(SEG_LVL_REF_FRAME) {
+            param.segment_flags |= 1;
+            param.segment_flags |= ((features.data[segment][SEG_LVL_REF_FRAME] as u16) & 0x3) << 1;
+        }
+        if active(SEG_LVL_SKIP) {
+            param.segment_flags |= 1 << 3;
+        }
+
+        // Loop filter level per segment, reference and mode: lfi->lvl[seg][ref][mode].
+        let mut level = i32::from(info.lf.level);
+        if active(SEG_LVL_ALT_LF) {
+            let data = i32::from(features.data[segment][SEG_LVL_ALT_LF]);
+            level = if features.abs_delta { data } else { level + data };
+        }
+        for (reference, levels) in param.filter_level.iter_mut().enumerate() {
+            for (mode, filter) in levels.iter_mut().enumerate() {
+                *filter = (level + i32::from(info.lf.ref_deltas[reference]) + i32::from(info.lf.mode_deltas[mode])).clamp(0, 63) as u8;
+            }
+        }
+    }
+    params
+}
+
 impl<A: Accel> Front<A> {
     /// A front end for samples whose first key frame's uncompressed header declares `profile`,
     /// `size` and `bits`, decoding into `accel`'s surfaces.
     pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, _parameter_sets: &[Vec<u8>]) -> Result<Self> {
-        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; 8], slot_surfaces: [None; 8] })
+        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; 8], slot_surfaces: [None; 8], header: HeaderState::default() })
     }
 
     pub fn accel(&self) -> &A {
@@ -436,11 +525,7 @@ impl<A: Accel> Front<A> {
     }
 
     fn decode_one(&mut self, sample: &[u8], pts: i64, frames: &mut Vec<DecodedFrame>) -> Result<()> {
-        let info = parse_uncompressed_header(sample, self.size).map_err(decode_err)?;
-
-        if info.seg_enabled {
-            return Err(unsupported("VP9 segmentation"));
-        }
+        let info = parse_uncompressed_header(sample, self.size, &mut self.header).map_err(decode_err)?;
 
         if info.profile != self.profile {
             return Err(unsupported("a profile change"));
@@ -473,14 +558,14 @@ impl<A: Accel> Front<A> {
             frame_height: u16::try_from(self.size.1).map_err(|_| decode_err("height too large"))?,
             reference_frames: [ffi::VA_INVALID_SURFACE; 8],
             pic_fields: pack_vp9_pic_fields(&info),
-            filter_level: info.filter_level,
-            sharpness_level: info.sharpness_level,
+            filter_level: info.lf.level,
+            sharpness_level: info.lf.sharpness,
             log2_tile_rows: info.tile_rows_log2,
             log2_tile_columns: info.tile_cols_log2,
             frame_header_length_in_bytes: u8::try_from(info.uncompressed_header_bytes).map_err(|_| decode_err("header too long"))?,
             first_partition_size: info.header_size_in_bytes,
-            mb_segment_tree_probs: info.seg_tree_probs,
-            segment_pred_probs: info.seg_pred_probs,
+            mb_segment_tree_probs: info.seg.tree_probs,
+            segment_pred_probs: info.seg.pred_probs,
             profile: info.profile,
             bit_depth: u8::try_from(self.bits).map_err(|_| decode_err("bit depth out of range"))?,
             va_reserved: [0; ffi::VA_PADDING_MEDIUM],
@@ -496,13 +581,11 @@ impl<A: Accel> Front<A> {
             }
         }
 
-        let mut seg_param = [ffi::VASegmentParameterVP9::default(); 8];
-        seg_param[0].filter_level = [[info.filter_level; 2]; 4];
         let slice = VASliceParameterBufferVP9 {
             slice_data_size: u32::try_from(sample.len()).map_err(|_| decode_err("slice too large"))?,
             slice_data_offset: 0,
             slice_data_flag: ffi::VA_SLICE_DATA_FLAG_ALL,
-            seg_param,
+            seg_param: segment_params(&info, self.bits),
             va_reserved: [0; ffi::VA_PADDING_LOW],
         };
 
@@ -532,6 +615,7 @@ impl<A: Accel> Front<A> {
     pub fn reset(&mut self) {
         self.refs = [ffi::VA_INVALID_SURFACE; 8];
         self.slot_surfaces = [None; 8];
+        self.header = HeaderState::default();
     }
 
     /// Find a surface index not currently used by any reference slot.
@@ -579,33 +663,35 @@ fn split_superframe(sample: &[u8]) -> Result<Vec<&[u8]>> {
     Ok(frames)
 }
 
-/// Pack VP9 picture parameters bit-fields into `pic_fields` (low bit first).
-/// Fields from spec 6.2: subsampling, frame type, show_frame, error resilient, intra only,
-/// high precision MV, interp filter, frame parallel decoding, reset frame context,
-/// refresh frame context, frame context idx, segmentation enable, temporal update, update map,
-/// ref indices and sign biases, lossless.
+/// Pack VP9 picture parameters into `pic_fields`, low bit first, in the order of
+/// `va_dec_vp9.h`'s `VADecPictureParameterBufferVP9` union: subsampling x/y, frame type,
+/// show frame, error resilient, intra only, high precision MV, interpolation filter, frame
+/// parallel decoding, reset/refresh frame context, context index, segmentation enable /
+/// temporal update / update map, the three reference indices and sign biases, lossless.
 fn pack_vp9_pic_fields(info: &FrameInfo) -> u32 {
     ffi::pack_bits(&[
-        (u32::from(info.frame_type == 0 || info.intra_only), 1),
+        (u32::from(info.subsampling_x), 1),
+        (u32::from(info.subsampling_y), 1),
         (u32::from(info.frame_type), 1),
         (u32::from(info.show_frame), 1),
         (u32::from(info.error_resilient_mode), 1),
+        (u32::from(info.intra_only), 1),
         (u32::from(info.allow_high_precision_mv), 1),
         (u32::from(info.mcomp_filter_type), 3),
         (u32::from(info.frame_parallel_decoding_mode), 1),
         (u32::from(info.reset_frame_context), 2),
         (u32::from(info.refresh_frame_context), 1),
         (u32::from(info.frame_context_idx), 2),
-        (u32::from(info.seg_enabled), 1),
-        (u32::from(info.seg_temporal_update), 1),
-        (u32::from(info.seg_update_map), 1),
+        (u32::from(info.seg.enabled), 1),
+        (u32::from(info.seg.temporal_update), 1),
+        (u32::from(info.seg.update_map), 1),
         (u32::from(info.ref_frame_idx[0]), 3),
         (u32::from(info.ref_frame_sign_bias[0]), 1),
         (u32::from(info.ref_frame_idx[1]), 3),
         (u32::from(info.ref_frame_sign_bias[1]), 1),
         (u32::from(info.ref_frame_idx[2]), 3),
         (u32::from(info.ref_frame_sign_bias[2]), 1),
-        (u32::from(info.lossless), 1), // lossless
+        (u32::from(info.seg.lossless), 1),
     ])
 }
 
@@ -613,6 +699,10 @@ fn pack_vp9_pic_fields(info: &FrameInfo) -> u32 {
 mod tests {
     use super::super::tests::Recorder;
     use super::*;
+
+    fn field(value: u32, at: u32, width: u32) -> u32 {
+        (value >> at) & ((1 << width) - 1)
+    }
 
     #[test]
     fn vp9_decoder_state_is_send() {
@@ -631,22 +721,23 @@ mod tests {
     }
 
     #[test]
-    fn tile_rows_read_the_second_bit_only_past_two_superblock_rows() {
+    fn tile_rows_are_always_coded() {
         // One superblock column: no tile-column bits come first.
-        let mut one_row = BitReader::new(&[0b1000_0000]);
-        assert_eq!(read_tile_info(&mut one_row, 64, 100).unwrap().1, 1, "two rows: one bit only");
-        let mut three_rows = BitReader::new(&[0b1100_0000]);
-        assert_eq!(read_tile_info(&mut three_rows, 64, 200).unwrap().1, 2, "more than two rows: both bits");
-        let mut one_bit = BitReader::new(&[0b1000_0000]);
-        assert_eq!(read_tile_info(&mut one_bit, 64, 200).unwrap().1, 1);
-        let mut one_sb = BitReader::new(&[]);
-        assert_eq!(read_tile_info(&mut one_sb, 64, 64).unwrap(), (0, 0), "one superblock: no bits at all");
+        let mut none = BitReader::new(&[0b0000_0000]);
+        assert_eq!(read_tile_info(&mut none, 64, 64).unwrap().1, 0);
+        // Even a one-superblock-row frame codes the first row bit (a zero here).
+        let mut one = BitReader::new(&[0b1000_0000]);
+        assert_eq!(read_tile_info(&mut one, 64, 128).unwrap().1, 1, "two rows: one bit only");
+        let mut two = BitReader::new(&[0b1100_0000]);
+        assert_eq!(read_tile_info(&mut two, 64, 256).unwrap().1, 2, "more than two rows: both bits");
+        // More tile rows than superblock rows cannot be decoded.
+        let mut too_many = BitReader::new(&[0b1100_0000]);
+        assert!(read_tile_info(&mut too_many, 64, 64).is_err());
     }
 
-    #[test]
-    fn vp9_keyframe_header_is_parsed() {
-        // A minimal VP9 key frame uncompressed header: profile 0, 8-bit, 320x184,
-        // show_existing_frame=0, key frame.
+    /// A minimal VP9 key frame sample: profile 0, 8-bit, 320x184, key frame, followed by the
+    /// 15 bytes of compressed header its header declares.
+    fn keyframe_sample() -> Vec<u8> {
         // Bit layout (MSB first):
         // byte 0: marker(2)=10b | profile_lo(1)=0 | profile_hi(1)=0 | show_existing(1)=0
         //         | frame_type(1)=0 | show_frame(1)=0 | error_resilient(1)=0 | pad(1)=0 → 0x80
@@ -656,8 +747,8 @@ mod tests {
         // bytes 7-8: height-1 = 183 → 0x00, 0xB7
         // byte 9: render size flag = 0 → 0x00
         // then loop filter, quantisation, segmentation, tile info (skipped, all zeros)
-        // then header_size_in_bytes (16 bits) pointing past this header
-        let data: &[u8] = &[
+        // then header_size_in_bytes (16 bits) = 15
+        let mut sample = vec![
             0x80, 0x49, 0x83, 0x42, 0x00,
             // width-1=319 starts at bit 36 (after color_space 3b + color_range 1b in byte 4)
             // byte 4: color_space(3)=000 | color_range(1)=0 | width-1 bits 0-3 = 0000 → 0x00
@@ -666,15 +757,39 @@ mod tests {
             // byte 7: height-1 bits 4-11 = 00001011 → 0x0B
             // byte 8: height-1 bits 12-15 = 0111 | render_size(1)=0 | pad → 0x70
             0x13, 0xF0, 0x0B, 0x70, // loop filter, quantisation, segmentation, tile info (all zeros, ~4 bytes)
-            0x00, 0x00, 0x00, 0x00, // header_size_in_bytes = 15 (bytes 0..14 above)
+            0x00, 0x00, 0x00, 0x00, // header_size_in_bytes = 15
             0x00, 0x0F,
         ];
-        let info = parse_uncompressed_header(data, (320, 184)).unwrap();
+        sample.extend_from_slice(&[0xAA; 15]);
+        sample
+    }
+
+    #[test]
+    fn vp9_keyframe_header_is_parsed() {
+        let data = keyframe_sample();
+        let info = parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).unwrap();
         assert_eq!(info.profile, 0);
         assert_eq!(info.width, 320);
         assert_eq!(info.height, 184);
         assert!(!info.show_existing_frame);
         assert_eq!(info.frame_type, 0); // key frame
+        assert!(info.subsampling_x && info.subsampling_y, "profile 0 is 4:2:0");
+        // The packed fields follow the libva layout for a parsed key frame.
+        let fields = pack_vp9_pic_fields(&info);
+        assert_eq!(field(fields, 0, 2), 0b11, "subsampling x and y");
+        assert_eq!(field(fields, 2, 1), 0, "frame_type: key frame");
+        assert_eq!(field(fields, 5, 1), 1, "intra_only");
+        assert_eq!(field(fields, 31, 1), 1, "lossless: base_q_idx 0 with no deltas");
+    }
+
+    #[test]
+    fn vp9_truncated_compressed_header_is_rejected() {
+        let mut data = keyframe_sample();
+        // header_size_in_bytes is the last 16 bits of the 15-byte uncompressed header:
+        // claim more than the sample holds.
+        data[13] = 0xFF;
+        data[14] = 0xFF;
+        assert!(parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).is_err());
     }
 
     #[test]
@@ -683,7 +798,7 @@ mod tests {
         // byte 0: marker(2)=10b | profile_lo(1)=0 | profile_hi(1)=0 | show_existing(1)=1
         //         | frame_to_show_map_idx(3)=011 → 0b10001011 = 0x8B
         let data: &[u8] = &[0x8B];
-        let info = parse_uncompressed_header(data, (0, 0)).unwrap();
+        let info = parse_uncompressed_header(data, (0, 0), &mut HeaderState::default()).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
     }
@@ -700,29 +815,79 @@ mod tests {
     }
 
     #[test]
-    fn vp9_pack_vp9_pic_fields_sets_key_frame_flag() {
+    fn vp9_pack_vp9_pic_fields_follows_the_libva_layout() {
         let info = FrameInfo {
-            profile: 0,
-            bit_depth: 8,
-            width: 320,
-            height: 184,
-            show_existing_frame: false,
-            frame_to_show_map_idx: 0,
-            frame_type: 0, // key frame
+            subsampling_x: true,
+            subsampling_y: false,
+            frame_type: 1,
             show_frame: true,
-            error_resilient_mode: false,
+            error_resilient_mode: true,
             intra_only: true,
-            ref_frame_idx: [0; 3],
-            tile_cols_log2: 0,
-            tile_rows_log2: 0,
-            filter_level: 0,
-            sharpness_level: 0,
-            header_size_in_bytes: 0,
+            allow_high_precision_mv: true,
+            mcomp_filter_type: 5,
+            frame_parallel_decoding_mode: true,
+            reset_frame_context: 2,
+            refresh_frame_context: true,
+            frame_context_idx: 3,
+            seg: SegInfo { enabled: true, update_map: true, temporal_update: true, lossless: true, ..Default::default() },
+            ref_frame_idx: [5, 6, 7],
+            ref_frame_sign_bias: [1, 0, 1],
             ..Default::default()
         };
         let fields = pack_vp9_pic_fields(&info);
-        // bit 0 = intra_only = 1
-        assert_eq!(fields & 1, 1, "intra_only flag should be set for key frame");
+        assert_eq!(field(fields, 0, 1), 1, "subsampling_x");
+        assert_eq!(field(fields, 1, 1), 0, "subsampling_y");
+        assert_eq!(field(fields, 2, 1), 1, "frame_type");
+        assert_eq!(field(fields, 3, 1), 1, "show_frame");
+        assert_eq!(field(fields, 4, 1), 1, "error_resilient_mode");
+        assert_eq!(field(fields, 5, 1), 1, "intra_only");
+        assert_eq!(field(fields, 6, 1), 1, "allow_high_precision_mv");
+        assert_eq!(field(fields, 7, 3), 5, "mcomp_filter_type");
+        assert_eq!(field(fields, 10, 1), 1, "frame_parallel_decoding_mode");
+        assert_eq!(field(fields, 11, 2), 2, "reset_frame_context");
+        assert_eq!(field(fields, 13, 1), 1, "refresh_frame_context");
+        assert_eq!(field(fields, 14, 2), 3, "frame_context_idx");
+        assert_eq!(field(fields, 16, 1), 1, "segmentation_enabled");
+        assert_eq!(field(fields, 17, 1), 1, "segmentation_temporal_update");
+        assert_eq!(field(fields, 18, 1), 1, "segmentation_update_map");
+        assert_eq!(field(fields, 19, 3), 5, "last_ref_frame");
+        assert_eq!(field(fields, 22, 1), 1, "last_ref_frame_sign_bias");
+        assert_eq!(field(fields, 23, 3), 6, "golden_ref_frame");
+        assert_eq!(field(fields, 26, 1), 0, "golden_ref_frame_sign_bias");
+        assert_eq!(field(fields, 27, 3), 7, "alt_ref_frame");
+        assert_eq!(field(fields, 30, 1), 1, "alt_ref_frame_sign_bias");
+        assert_eq!(field(fields, 31, 1), 1, "lossless_flag");
+    }
+
+    #[test]
+    fn vp9_segment_params_carry_the_quantizer_scales() {
+        let mut seg = SegInfo { enabled: true, ..Default::default() };
+        seg.features.enabled[2][SEG_LVL_ALT_Q] = true;
+        seg.features.data[2][SEG_LVL_ALT_Q] = 40;
+        let info = FrameInfo { base_q_idx: 100, delta_q: [4, -2, 3], seg, ..Default::default() };
+        let params = segment_params(&info, 8);
+        assert_eq!(params[2].luma_ac_quant_scale, ac_q(140, 8));
+        assert_eq!(params[2].luma_dc_quant_scale, dc_q(144, 8));
+        assert_eq!(params[2].chroma_dc_quant_scale, dc_q(138, 8));
+        assert_eq!(params[2].chroma_ac_quant_scale, ac_q(143, 8));
+        assert_eq!(params[0].luma_ac_quant_scale, ac_q(100, 8), "segment 0 keeps the base qindex");
+
+        // An absolute update replaces the base qindex instead of adjusting it.
+        let mut absolute = SegInfo { enabled: true, ..Default::default() };
+        absolute.features.abs_delta = true;
+        absolute.features.enabled[2][SEG_LVL_ALT_Q] = true;
+        absolute.features.data[2][SEG_LVL_ALT_Q] = 70;
+        let info = FrameInfo { base_q_idx: 100, delta_q: [0; 3], seg: absolute, ..Default::default() };
+        assert_eq!(segment_params(&info, 8)[2].luma_ac_quant_scale, ac_q(70, 8));
+    }
+
+    #[test]
+    fn vp9_segment_params_without_segmentation_fill_only_segment_zero() {
+        let info = FrameInfo { base_q_idx: 80, ..Default::default() };
+        let params = segment_params(&info, 10);
+        assert_eq!(params[0].luma_ac_quant_scale, ac_q(80, 10));
+        assert_eq!(params[1].luma_ac_quant_scale, 0);
+        assert_eq!(params[7].luma_dc_quant_scale, 0);
     }
 
     #[test]

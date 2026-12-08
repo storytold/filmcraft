@@ -17,6 +17,7 @@ pub mod hevc;
 #[allow(unsafe_code)]
 pub mod va;
 pub mod vp9;
+mod vp9_quant;
 
 #[cfg(test)]
 mod abi_tests;
