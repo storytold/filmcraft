@@ -63,6 +63,8 @@ impl ScriptUi {
             thumbnail_width: previous.thumbnail_width,
             show_row_colors: previous.show_row_colors,
             show_line_numbers: previous.show_line_numbers,
+            hide_page_numbers: previous.hide_page_numbers,
+            show_page_controls: previous.show_page_controls,
             search: previous.search,
             ..Self::default()
         };
