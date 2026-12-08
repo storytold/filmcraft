@@ -4537,7 +4537,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     })
 }
 
-fn in_out_range(s: &Session) -> Result<TimeRange> {
+/// The active sequence's In to Out (Out inclusive; the whole sequence when neither is set).
+pub(crate) fn in_out_range(s: &Session) -> Result<TimeRange> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);

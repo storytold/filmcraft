@@ -618,8 +618,8 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
     })
 }
 
-/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
-/// FilmCraft, the agent link serves the control channel for `filmcraft-cli mcp` and publishes
+/// Agents in the open window: while agents may use FilmCraft (Settings ▸ AI Integrations; with the
+/// suite's `AI-MCP` flag the ArtCraft Launcher's switch, Settings › AI agents), the agent link serves the control channel for `filmcraft-cli mcp` and publishes
 /// `agent-connection.json` in the data folder (`filmcraft_ui_egui::agents`). `--control` manages its
 /// own server for the whole run instead. A Nightly build is not the app the launcher's switch names,
 /// so it takes no agents this way.
