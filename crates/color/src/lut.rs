@@ -429,11 +429,12 @@ impl Lut {
     /// would come back four times too bright.
     ///
     /// `Mesh a` names a grid of 2^a + 1 points, so a cube of any other size is resampled to the
-    /// next such grid, at most 129 points (`Mesh 7`; a 257-point mesh is past what `.3dl`
-    /// readers, ours included, accept).
+    /// next such grid, from 3 points (`Mesh 1`; readers ignore a `Mesh 0` header and guess the
+    /// output depth again) to 129 (`Mesh 7`; a 257-point mesh is past what `.3dl` readers, ours
+    /// included, accept).
     pub fn to_3dl(&self) -> Result<String, String> {
         let baked = self.baked_cube(33)?;
-        let mesh_bits = (baked.size.max(2) - 1).next_power_of_two().trailing_zeros().min(7);
+        let mesh_bits = (baked.size.max(2) - 1).next_power_of_two().trailing_zeros().clamp(1, 7);
         let mesh_size = (1usize << mesh_bits) + 1;
         let cube = if baked.size == mesh_size { baked } else { Lut3d::from_fn(mesh_size, |c| baked.apply(c)) };
         let n = cube.size;
@@ -718,6 +719,7 @@ mod tests {
             let back = Lut::parse_3dl(&text).unwrap();
             let n = back.cube.as_ref().unwrap().size;
             assert_eq!(n, (1 << bits) + 1, "size {size}: the header names the grid that was written");
+            assert!((1..=7).contains(&bits), "size {size}: {header}");
             for c in [[0.1, 0.5, 0.9], [0.7, 0.2, 0.4]] {
                 let (a, b) = (src.apply(c), back.apply(c));
                 assert!((0..3).all(|k| (a[k] - b[k]).abs() < 0.02), "size {size}: {a:?} vs {b:?}");
