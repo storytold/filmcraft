@@ -136,6 +136,18 @@ fn file_type_filter() {
     assert_eq!(s.prefs.media_browser.columns, ["Name", "Size", "Frame Rate"]);
 }
 
+/// A file the new filter hides leaves the selection: Import does not bring in a file the listing no longer shows.
+#[test]
+fn a_file_type_change_drops_hidden_files_from_the_selection() {
+    let mut s = session();
+    s.execute("mediaBrowser.navigate", json!({"path": "/home/me/Movies"})).unwrap();
+    s.execute("mediaBrowser.select", json!({"paths": ["/home/me/Movies/b-roll.wav", "/home/me/Movies/clip.mov", "/home/me/Movies/Selects"]})).unwrap();
+    s.execute("mediaBrowser.settings", json!({"fileTypes": "audio"})).unwrap();
+    assert_eq!(s.browser.selection, ["/home/me/Movies/b-roll.wav", "/home/me/Movies/Selects"], "the movie is hidden; folders always show");
+    s.execute("mediaBrowser.settings", json!({"view": "list"})).unwrap();
+    assert_eq!(s.browser.selection.len(), 2, "other settings leave the selection alone");
+}
+
 #[test]
 fn column_widths_persist_clamped() {
     let mut s = session();

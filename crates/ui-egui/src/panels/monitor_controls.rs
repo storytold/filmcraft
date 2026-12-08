@@ -1,0 +1,245 @@
+//! The controls bar under a monitor's picture.
+
+use craft::behavior::IconId;
+use craft::theme::TypeRole;
+use craft::timeline::ui::TimecodeField;
+use craft::ui::bars::{Bar, BarGroup, BarKind};
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
+use craft::ui::text::FieldLook;
+use serde_json::json;
+
+use crate::FilmcraftApp;
+use crate::panels::monitor::Which;
+use crate::panels::monitor_time::StripCtx;
+use crate::panels::monitor_view::{self, ZOOMS};
+use crate::state::PlaybackRes;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ZoomPick {
+    Fit,
+    Level(usize),
+    Other,
+}
+
+fn dispatch(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, command: &str) {
+    if let Some(Err(error)) = monitor_view::route(app, ctx, &format!("view.{command}"), &json!({"monitor": monitor_view::prefix(which)})) {
+        app.ui.status = error;
+    }
+}
+
+/// A row of the settings menu: its automation key under the monitor's `settings`, its label, its check, and whether
+/// the menu stays open when it runs.
+struct SettingsItem<'a> {
+    key: &'a str,
+    label: &'a str,
+    checked: bool,
+    toggle: bool,
+}
+
+fn menu_command(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, item: SettingsItem<'_>, command: &str, params: serde_json::Value) {
+    let SettingsItem { key, label, checked, toggle } = item;
+    let prefix = monitor_view::prefix(which);
+    if MenuItem::new(label.to_string()).check(checked).keep_open(toggle).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran
+        && let Err(error) = crate::menus::invoke(app, ui.ctx(), command, params)
+    {
+        app.ui.status = error;
+    }
+}
+
+fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, label: &str, checked: bool, toggle: bool) {
+    let prefix = monitor_view::prefix(which);
+    if MenuItem::new(label.to_string()).check(checked).keep_open(toggle).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran {
+        dispatch(app, ui.ctx(), which, key);
+    }
+}
+
+fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
+    let prefix = monitor_view::prefix(which);
+    let view = monitor_view::view(app, which).clone();
+    let button = IconButton::new(IconId::new("wrench")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
+    Menu::new(tl!("Settings")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+        view_row(app, ui, which, "display.composite", tl!("Composite Video"), view.display_mode() == Some(crate::state::DisplayMode::Composite), false);
+        Menu::submenu_row(ui, tl!("RGBA Channels"), |ui, _| {
+            for (key, label, mode) in [
+                ("display.alpha", tl!("Alpha"), crate::state::DisplayMode::Alpha),
+                ("display.red", tl!("Red"), crate::state::DisplayMode::Red),
+                ("display.green", tl!("Green"), crate::state::DisplayMode::Green),
+                ("display.blue", tl!("Blue"), crate::state::DisplayMode::Blue),
+            ] {
+                view_row(app, ui, which, key, label, view.display_mode() == Some(mode), false);
+            }
+        });
+        if which == Which::Program {
+            view_row(app, ui, which, "display.multicam", tl!("Multi-Camera"), view.multicam, false);
+            view_row(app, ui, which, "display.comparison", tl!("Comparison View"), view.display_mode() == Some(crate::state::DisplayMode::Comparison), false);
+        } else {
+            view_row(
+                app,
+                ui,
+                which,
+                "display.audioWaveform",
+                tl!("Audio Waveform"),
+                view.display_mode() == Some(crate::state::DisplayMode::AudioWaveform),
+                false,
+            );
+            view_row(
+                app,
+                ui,
+                which,
+                "display.videoAndWaveform",
+                tl!("Video and Audio Waveform Split"),
+                view.display_mode() == Some(crate::state::DisplayMode::VideoAndWaveform),
+                false,
+            );
+        }
+        Divider::horizontal().show(ui);
+        for (label, group, current) in [(tl!("Playback Resolution"), "playbackRes", view.res), (tl!("Paused Resolution"), "pausedRes", view.paused_res)] {
+            // keyed as its rows are, so the control channel opens the submenu by its name
+            let head = format!("{}.settings.{group}", monitor_view::prefix(which));
+            Menu::submenu_row_keyed(ui, label, head, true, None, |ui, _| {
+                for (key, resolution) in monitor_view::RES_NAMES {
+                    view_row(app, ui, which, &format!("{group}.{key}"), crate::i18n::t(resolution.label()), current == resolution, false);
+                }
+            });
+        }
+        view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
+        Divider::horizontal().show(ui);
+        view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);
+        view_row(app, ui, which, "showGuides", tl!("Show Guides"), view.show_guides, true);
+        if !view.guides.is_empty() {
+            view_row(app, ui, which, "lockGuides", tl!("Lock Guides"), view.lock_guides, true);
+            view_row(app, ui, which, "clearGuides", tl!("Clear Guides"), false, false);
+        }
+        if which == Which::Program {
+            view_row(app, ui, which, "snapInProgramMonitor", tl!("Snap in Program Monitor"), view.snap, true);
+        }
+        view_row(app, ui, which, "transparencyGrid", tl!("Transparency Grid"), view.transparency_grid, true);
+        Divider::horizontal().show(ui);
+        view_row(app, ui, which, "safeMargins", tl!("Safe Margins"), view.safe_margins, true);
+        view_row(app, ui, which, "showTransportControls", tl!("Show Transport Controls"), view.show_transport, true);
+        Divider::horizontal().show(ui);
+        if which == Which::Program {
+            // production's row only set a flag; here it opens and closes the Video Scopes panel
+            let scopes = crate::dock::PanelKind::LumetriScopes;
+            let open = app.ui.dock.contains(&scopes);
+            let (command, params) =
+                if open { ("window.closePanel".to_string(), json!({"panel": scopes.id()})) } else { (crate::menus::panel_command_id(scopes), json!({})) };
+            let item = SettingsItem { key: "videoScopes", label: tl!("Video Scopes"), checked: open, toggle: true };
+            menu_command(app, ui, which, item, &command, params);
+        }
+        let looping = if which == Which::Source { app.source_playback.clock.looping } else { app.playback.looping };
+        let label = if which == Which::Source { tl!("Loop marked range") } else { tl!("Loop") };
+        let item = SettingsItem { key: "loop", label, checked: looping, toggle: true };
+        menu_command(app, ui, which, item, "playback.loop", json!({"monitor": prefix}));
+        if which == Which::Program {
+            Divider::horizontal().show(ui);
+            let multicam = app.session.state.multicam_view.clone();
+            let follows = app.session.state.multicam_audio_follows_video;
+            let recording = app.ui.multicam_record;
+            for (key, label, on, command) in [
+                ("multicam.audioFollowsVideo", tl!("Multi-Camera Audio Follows Video"), follows, "multicam.audioFollowsVideo"),
+                ("multicam.recordToggle", tl!("Multi-Camera Record"), recording, "multicam.recordToggle"),
+                ("multicam.selectionTopDown", tl!("Multi-Camera Selection Top Down"), multicam.top_down, "multicam.selectionTopDown"),
+                ("multicam.showPreviewMonitor", tl!("Show Multi-Camera Preview Monitor"), multicam.show_preview, "multicam.showPreviewMonitor"),
+                ("multicam.autoAdjustQuality", tl!("Auto-Adjust Multi-Camera Playback Quality"), multicam.auto_quality, "multicam.autoAdjustQuality"),
+                ("multicam.transmitView", tl!("Transmit Multi-Camera View"), multicam.transmit, "multicam.transmitView"),
+            ] {
+                menu_command(app, ui, which, SettingsItem { key, label, checked: on, toggle: true }, command, json!({"enabled": !on}));
+            }
+            Menu::submenu_row(ui, tl!("Multi-Camera Layout"), |ui, _| {
+                for (layout, label) in [("auto", tl!("Automatic")), ("2x2", "2 × 2"), ("3x3", "3 × 3"), ("4x4", "4 × 4")] {
+                    let key = format!("multicam.gridLayout.{layout}");
+                    let item = SettingsItem { key: &key, label, checked: multicam.layout_name() == layout, toggle: false };
+                    menu_command(app, ui, which, item, "multicam.gridLayout", json!({"layout": layout}));
+                }
+            });
+            let item = SettingsItem { key: "multicam.editCamerasDialog", label: tl!("Edit Cameras…"), checked: false, toggle: false };
+            menu_command(app, ui, which, item, "multicam.editCamerasDialog", json!({}));
+        }
+    });
+}
+
+fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag: bool) {
+    let prefix = monitor_view::prefix(which);
+    let rt = &app.ui.monitors[which as usize].view;
+    let zoom = rt.device_zoom() as f32;
+    let current =
+        if rt.is_fit() { ZoomPick::Fit } else { ZOOMS.iter().position(|(_, level)| (zoom - level).abs() < 0.0001).map_or(ZoomPick::Other, ZoomPick::Level) };
+    let mut zooms = Vec::new();
+    if current == ZoomPick::Other {
+        zooms.push(Entry::new(ZoomPick::Other, format!("{:.0}%", zoom * 100.0)));
+    }
+    zooms.push(Entry::new(ZoomPick::Fit, tl!("Fit")).key("fit"));
+    zooms.push(Entry::separator());
+    zooms.extend(ZOOMS.iter().enumerate().map(|(i, (key, _))| Entry::new(ZoomPick::Level(i), format!("{key}%")).key(*key)));
+    if let Some(pick) = Select::new(tl!("Select Zoom Level"), Bind::given(current), &zooms).automation_key(format!("{prefix}.zoom")).show(ui).value().copied() {
+        match pick {
+            ZoomPick::Fit => dispatch(app, ui.ctx(), which, "magnification.fit"),
+            ZoomPick::Level(i) => dispatch(app, ui.ctx(), which, &format!("magnification.{}", ZOOMS[i].0)),
+            ZoomPick::Other => {}
+        }
+    }
+    if source_drag {
+        super::source_drag::buttons(app, ui);
+    }
+    let resolution = monitor_view::view(app, which).res;
+    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, crate::i18n::t(r.label()).to_string())).collect();
+    if let Some(pick) = Select::new(tl!("Select Playback Resolution"), Bind::given(resolution), &entries)
+        .automation_key(format!("{prefix}.resolution"))
+        .show(ui)
+        .value()
+        .copied()
+        && let Some((key, _)) = monitor_view::RES_NAMES.iter().find(|(_, resolution)| *resolution == pick)
+    {
+        dispatch(app, ui.ctx(), which, &format!("playbackRes.{key}"));
+    }
+    settings(app, ui, which);
+}
+
+fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+    let prefix = monitor_view::prefix(which);
+    let minimum = if which == Which::Program { filmcraft_time::Tick::ZERO } else { strip.origin };
+    let field = TimecodeField::new(tl!("Current Time"), Bind::given(strip.time), strip.format)
+        .min(minimum)
+        .look(FieldLook::Inline)
+        .large()
+        .automation_key(format!("{prefix}.timecode"))
+        .show(ui);
+    if let Some(time) = field.edit.events.landed() {
+        // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
+        // seeks do
+        if which == Which::Source {
+            app.stop_source();
+        }
+        let command = if which == Which::Program { "playhead.set" } else { "source.setPlayhead" };
+        if let Err(error) = app.session.execute(command, json!({"time": time.0})) {
+            app.ui.status = error.to_string();
+        }
+    }
+    if let Some(error) = field.error {
+        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(&error);
+    }
+}
+
+/// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
+/// accent, as production wrote it.
+fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
+    let end = strip.mark_out.map(|out| out + strip.rate.frame_duration()).unwrap_or(strip.end);
+    let start = strip.mark_in.unwrap_or(strip.origin);
+    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
+}
+
+/// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
+/// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
+/// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
+pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
+        BarGroup::Start => timecode(app, ui, which, strip),
+        BarGroup::Middle => choices(app, ui, which, which == Which::Source),
+        _ => duration(ui, strip),
+    });
+}
