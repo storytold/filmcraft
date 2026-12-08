@@ -5,7 +5,10 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_ui_egui::i18n;
 use serde_json::json;
 
 driver!(Driver);
@@ -128,6 +131,23 @@ fn properties_show_the_audio_of_a_video_clip() {
     d.exec("timeline.select", json!({"clips": [pair.audio]}));
     d.rect("properties.volume.level.addKeyframe");
     assert!(d.find("properties.motion.scale.addKeyframe").is_none());
+}
+
+/// The Properties panel gives the audio Volume number field its contextual name.
+#[test]
+fn properties_volume_accessible_name_uses_the_audio_context() {
+    let (mut d, pair) = Driver::demo(&["Properties"]);
+    d.exec("timeline.select", json!({"clips": [pair.audio]}));
+
+    let ctx = d.harness.ctx.clone();
+    let previous = i18n::lang();
+    d.harness.state_mut().ui.language = "zh-tw".to_owned();
+    i18n::set_lang(&ctx, i18n::code_lang("zh-tw").expect("Traditional Chinese is offered"));
+    d.frames(3);
+
+    let volume = d.harness.query_by_role_and_label(Role::SpinButton, "音量").is_some();
+    i18n::set_lang(&ctx, previous);
+    assert!(volume, "the Volume number field has the contextual name");
 }
 
 #[test]

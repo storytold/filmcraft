@@ -53,9 +53,9 @@ fn catalogs_are_well_formed() {
     let problems = I18N.check_all();
     assert!(problems.is_empty(), "{problems:#?}");
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
-    let (_, unusable) = craft::i18n::I18n::new(&EMBEDDED, &offered);
+    let (_, unusable) = craft::i18n::I18n::new(EMBEDDED, &offered);
     assert!(unusable.is_empty(), "{unusable:#?}");
-    for (code, _) in LANGUAGES {
+    for &(code, _) in LANGUAGES {
         assert!(code_lang(code).is_some(), "{code} is offered and usable");
     }
 }
@@ -217,6 +217,74 @@ fn chinese_switches_and_persists_or_is_refused_without_a_font() {
     assert_eq!(app.session.prefs.general.interface_language, "zh-cn");
     assert_menu_checked(&app, "app.language.chinese");
     assert_restart_keeps(&app, "zh-cn");
+    switch(&mut app, &ctx, "app.language.english");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn traditional_chinese_menu_and_preferences_report_the_same_font_fallback() {
+    let _english = English::hold();
+    let ctx = without_cjk();
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    for from_menu in [true, false] {
+        switch(&mut app, &ctx, "app.language.spanish");
+        assert_eq!(app.ui.language, "es");
+        if from_menu {
+            let result = crate::menus::invoke(&mut app, &ctx, "app.language.traditionalChinese", serde_json::json!({}));
+            assert_eq!(result.unwrap_err(), "No Traditional Chinese font is available; using English.");
+        } else {
+            app.session.execute("prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "zh-tw"})).unwrap();
+            app.apply_prefs(&ctx);
+        }
+        assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+        assert_eq!(app.session.prefs.general.interface_language, "zh-tw");
+        assert_eq!(app.ui.status, "No Traditional Chinese font is available; using English.");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn traditional_chinese_startup_fallback_replaces_existing_fonts() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = egui::Context::default();
+    let previous_family = egui::FontFamily::Name("previous-interface".into());
+    let mut previous = egui::FontDefinitions::default();
+    let proportional = previous.families[&egui::FontFamily::Proportional].clone();
+    previous.families.insert(previous_family.clone(), proportional);
+    ctx.set_fonts(previous);
+    let families = |ctx: &egui::Context| {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| fonts.definitions().families.clone())
+    };
+    assert!(families(&ctx).contains_key(&previous_family));
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-tw".into();
+    let mut app = App::new(session, &ctx).with_font_source(source.clone());
+    assert_eq!(app.ui.language, "zh-tw");
+
+    app.logic_inner(&ctx);
+
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert_eq!(app.ui.status, "No Traditional Chinese font is available; using English.");
+    assert_eq!(families(&ctx), families(&installed(&source)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn traditional_chinese_switches_and_persists_when_the_fonts_can_draw_it() {
+    let _english = English::hold();
+    let source = crate::appearance::FontSource::default();
+    if !covers_traditional_chinese(&source.fonts(&I18nScripts, "zh-tw").stack()) {
+        return;
+    }
+    let ctx = installed(&source);
+    let mut app = App::new(english_session(), &ctx).with_font_source(source);
+    assert_eq!(switch(&mut app, &ctx, "app.language.traditionalChinese"), serde_json::json!("zh-tw"));
+    assert_eq!((app.ui.language.as_str(), lang()), ("zh-tw", code_lang("zh-tw").unwrap()));
+    assert_eq!(app.session.prefs.general.interface_language, "zh-tw");
+    assert_menu_checked(&app, "app.language.traditionalChinese");
+    assert_restart_keeps(&app, "zh-tw");
     switch(&mut app, &ctx, "app.language.english");
 }
 
@@ -602,10 +670,11 @@ fn system_language_preference_uses_the_host_languages() {
         "uk" => "uk-UA",
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
+        "zh-tw" => "zh_TW.UTF-8",
         "ko" => "ko-KR",
         other => panic!("no host tag for {other}"),
     };
-    for (code, _) in LANGUAGES {
+    for &(code, _) in LANGUAGES {
         let tag = host_tag(code);
         assert_eq!(lang_for_pref("system", &tags(&[tag])), code_lang(code).unwrap(), "{tag} picks {code}");
         assert_eq!(super::code(lang_for_pref("system", &tags(&[tag]))), code, "and saves as {code}");
@@ -615,8 +684,11 @@ fn system_language_preference_uses_the_host_languages() {
     for simplified in ["zh", "zh-SG", "zh-Hans", "zh-Hans-CN", "ZH-cn"] {
         assert_eq!(lang_for_pref("system", &tags(&[simplified])), code_lang("zh-cn").unwrap(), "{simplified} is Simplified Chinese");
     }
-    for traditional in ["zh-TW", "zh-HK", "zh-Hant", "zh-Hant-TW"] {
-        assert_eq!(lang_for_pref("system", &tags(&[traditional, "ja-JP"])), code_lang("ja").unwrap(), "{traditional}: Traditional Chinese has no catalog");
+    let traditional = code_lang("zh-tw");
+    assert_eq!(traditional.is_some(), !cfg!(target_arch = "wasm32"));
+    assert_eq!(lang_for_pref("zh-tw", &tags(&["es-ES"])), traditional.unwrap_or(Lang::EN));
+    for tag in ["zh-TW", "zh_TW.UTF-8", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW", "zh-Hant-CN"] {
+        assert_eq!(lang_for_pref("system", &tags(&[tag, "ja-JP"])), traditional.unwrap_or_else(|| code_lang("ja").unwrap()), "{tag}");
     }
     assert_eq!(lang_for_pref("system", &tags(&["nl-NL", "da-DK"])), Lang::EN, "none offered: English");
     assert_eq!(lang_for_pref("ja", &tags(&["es-ES"])), code_lang("ja").unwrap(), "an explicit language ignores the host's");
@@ -746,7 +818,9 @@ fn accesskit_tags_use_protocol_spelling() {
     assert_eq!(tag("en"), "en");
     assert_eq!(tag("pt-br"), "pt-BR");
     assert_eq!(tag("zh-cn"), "zh-CN");
-    for (code, _) in LANGUAGES {
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(tag("zh-tw"), "zh-TW");
+    for &(code, _) in LANGUAGES {
         let t = tag(code);
         assert!(!t.is_empty() && t.is_ascii() && t.eq_ignore_ascii_case(code), "{code}: {t:?}");
     }

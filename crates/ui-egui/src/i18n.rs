@@ -15,8 +15,9 @@
 //!   reorder them.
 //!
 //! The interface language is one process-wide value ([`lang`]), set only when it changes
-//! ([`set_lang`]), through [`apply_language`], which refuses a language the installed fonts cannot
-//! draw (`appearance::covers_language`).
+//! ([`set_lang`]), through [`apply_language`], which uses English when the available fonts cannot
+//! draw the requested language. Native builds offer Traditional Chinese (Taiwan), using the shared
+//! font stack's regional glyph preference.
 
 use std::sync::{Arc, LazyLock};
 
@@ -27,7 +28,7 @@ use craft::ui::fonts::I18nScripts;
 /// (Latin, Cyrillic, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
 /// and the name shown in its own language; Edit ▸ Language and Settings ▸ Interface Language both
 /// list this table.
-pub const LANGUAGES: [(&str, &str); 17] = [
+pub const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("id", "Bahasa Indonesia"),
     ("bs", "Bosanski"),
@@ -44,12 +45,14 @@ pub const LANGUAGES: [(&str, &str); 17] = [
     ("uk", "Українська"),
     ("ja", "日本語"),
     ("zh-cn", "简体中文"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("zh-tw", "繁體中文（台灣）"),
     ("ko", "한국어"),
 ];
 
 /// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
 /// embedded catalogs (no shared catalog yet).
-pub static EMBEDDED: [(&str, &str, &str); 16] = [
+pub static EMBEDDED: &Embedded = &[
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
@@ -66,14 +69,15 @@ pub static EMBEDDED: [(&str, &str, &str); 16] = [
     ("tr", "", include_str!("i18n/tr.tsv")),
     ("uk", "", include_str!("i18n/uk.tsv")),
     ("zh-cn", "", include_str!("i18n/zh-cn.tsv")),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("zh-tw", "", include_str!("i18n/zh-tw.tsv")),
 ];
 
 /// The app's translations, built on first use; a locale craft-i18n cannot use is logged and its
 /// strings show in English.
 pub static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
-    let embedded: &'static Embedded = &EMBEDDED;
-    let (i18n, problems) = I18n::new(embedded, &offered);
+    let (i18n, problems) = I18n::new(EMBEDDED, &offered);
     for problem in problems {
         log::warn!("translation catalogs: {problem}");
     }
@@ -230,14 +234,14 @@ pub fn lang_for_pref(value: &str, system: &[String]) -> Lang {
         if system.is_empty() {
             return I18N.system_lang();
         }
-        return system.iter().find_map(|tag| I18N.match_tag(tag).or_else(|| simplified_chinese(tag))).unwrap_or(Lang::EN);
+        return system.iter().find_map(|tag| match_tag(tag)).unwrap_or(Lang::EN);
     }
     code_lang(value).unwrap_or(Lang::EN)
 }
 
-/// The host's preferred locale tags, most preferred first: the host's own list
-/// (`HostHooks::system_languages`) when it gives one, else on Linux and the BSDs the POSIX locale
-/// variables (`LANGUAGE`, then `LC_ALL`, `LC_MESSAGES` and `LANG`); empty where neither tells.
+/// The host's preferred locale tags, most preferred first. Use the host's list when supplied,
+/// otherwise read POSIX locale variables (`LANGUAGE`, then `LC_ALL`, `LC_MESSAGES` and `LANG`) or
+/// the native language list. An empty list lets the framework read the browser's locale.
 fn host_tags(hooks: &crate::HostHooks) -> Vec<String> {
     if let Some(tags) = hooks.system_languages.as_ref() {
         return tags();
@@ -250,14 +254,18 @@ fn host_tags(hooks: &crate::HostHooks) -> Vec<String> {
         tags.retain(|tag| !tag.is_empty());
         tags
     }
-    #[cfg(not(all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+    #[cfg(all(not(target_arch = "wasm32"), any(not(unix), target_vendor = "apple", target_os = "android")))]
+    {
+        sys_locale::get_locales().collect()
+    }
+    #[cfg(target_arch = "wasm32")]
     {
         Vec::new()
     }
 }
 
 /// The language the `system` preference shows: the first of the host's preferred tags the interface
-/// has ([`lang_for_pref`], which also takes a Simplified Chinese tag of no catalog region), or the
+/// has ([`lang_for_pref`], which also matches Chinese tags by script), or the
 /// framework's reading of the system where the host gives no tags. Launch, a preference change and
 /// Edit ▸ Language ▸ Automatic all resolve `system` here.
 pub fn system_lang(hooks: &crate::HostHooks) -> Lang {
@@ -278,8 +286,21 @@ pub fn pref_lang(value: &str, hooks: &crate::HostHooks) -> Lang {
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
     let wanted = pref_lang(code, &app.hooks);
     let wanted_code = self::code(wanted);
-    app.font_source.fonts(&I18nScripts, wanted_code).install(ctx);
-    let shown = if crate::appearance::covers_language(ctx, wanted_code) {
+    let fonts = app.font_source.fonts(&I18nScripts, wanted_code);
+    let covered = if wanted_code == "zh-tw" {
+        let stack = fonts.stack();
+        let covered = covers_traditional_chinese(&stack);
+        if covered {
+            stack.install(ctx);
+        } else {
+            app.font_source.fonts(&I18nScripts, "en").install(ctx);
+        }
+        covered
+    } else {
+        fonts.install(ctx);
+        crate::appearance::covers_language(ctx, wanted_code)
+    };
+    let shown = if covered {
         wanted
     } else {
         app.ui.status = refusal(wanted_code).into();
@@ -291,23 +312,36 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     crate::graphics_notice::retranslate(app, ctx);
 }
 
+/// Chinese regional stacks share Han glyphs, so also probe glyphs used by the Taiwan interface.
+fn covers_traditional_chinese(fonts: &craft::ui::fonts::Stack) -> bool {
+    use craft::ui::fonts::{FontRef, Sample, missing_glyphs};
+    let sample = Sample::new("zh-tw", "Taiwan interface", "繁體中文臺灣檔案編輯設定軌道匯入匯出");
+    missing_glyphs(fonts, &FontRef::proportional(), [sample], true).is_empty()
+}
+
 /// The status line when the installed fonts cannot draw the language of `code`.
 fn refusal(code: &str) -> &'static str {
     match code {
         "ja" => tl!("no Japanese font is installed on this system; the interface stays in English"),
         "zh-cn" => tl!("no Chinese font is installed on this system; the interface stays in English"),
+        "zh-tw" => in_english(|| tl!("No Traditional Chinese font is available; using English.")),
         "ko" => tl!("no Korean font is installed on this system; the interface stays in English"),
         _ => tl!("the installed fonts cannot draw this language; the interface stays in English"),
     }
 }
 
-/// The Simplified Chinese catalog for a Chinese tag written in Simplified characters that names no
-/// region the catalog's code has (`zh`, `zh-SG`, `zh-Hans`): craft-i18n would look for `zh-hans`,
-/// and the saved code of the catalog is `zh-cn`. Traditional tags (`zh-TW`, `zh-Hant`) get none.
-fn simplified_chinese(tag: &str) -> Option<Lang> {
-    let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or_default();
-    let simplified = primary.eq_ignore_ascii_case("zh") && matches!(craft::i18n::han(tag), Some(craft::i18n::Han::Simplified));
-    if simplified { code_lang("zh-cn") } else { None }
+/// Match Chinese tags by their script, including Traditional Chinese regions outside Taiwan.
+fn match_tag(tag: &str) -> Option<Lang> {
+    use craft::i18n::Han;
+    let primary = tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("zh") {
+        return match craft::i18n::han(tag) {
+            Some(Han::Simplified) => code_lang("zh-cn"),
+            Some(Han::Traditional | Han::HongKong) => code_lang("zh-tw"),
+            _ => None,
+        };
+    }
+    I18N.match_tag(tag)
 }
 
 #[cfg(test)]
@@ -342,7 +376,7 @@ mod feature_name_tests {
                 assert!(I18N.get(lang, "", key).is_some_and(|text| !text.is_empty()), "{code}: missing {key}");
             }
         }
-        for (code, _, catalog) in &EMBEDDED {
+        for (code, _, catalog) in EMBEDDED {
             let rows = catalog.lines().filter(|line| !line.starts_with('#'));
             assert!(!rows.into_iter().any(|row| row.contains("Lumetri")), "{code}: old display mark");
         }

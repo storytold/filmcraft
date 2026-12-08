@@ -71,6 +71,10 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 [target.'cfg(windows)'.dependencies]
 cpu-time = "1"
 
+[target.'cfg(all(not(target_arch = "wasm32"), any(not(unix), target_vendor = "apple", target_os = "android")))'.dependencies]
+# Read the preferred tags before matching regional Chinese aliases.
+sys-locale = "0.3.2"
+
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
 filmcraft-speech = { workspace = true }

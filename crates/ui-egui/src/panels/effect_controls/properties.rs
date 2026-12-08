@@ -280,7 +280,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                     let level = Prop {
                                         effect: "volume",
                                         param: "level",
-                                        label: tl!("Level"),
+                                        label: crate::i18n::tr_ctx("audio.volume", "Level"),
                                         range: (-96.0, 15.0),
                                         step: 0.1,
                                         decimals: 1,

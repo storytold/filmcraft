@@ -59,6 +59,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.ukrainian", "Українська", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
+    #[cfg(not(target_arch = "wasm32"))]
+    uic!("app.language.traditionalChinese", "繁體中文（台灣）", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
@@ -213,13 +215,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 17] = [
+pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
     ("app.language.chinese", "zh-cn"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.language.traditionalChinese", "zh-tw"),
     ("app.language.german", "de"),
     ("app.language.russian", "ru"),
     ("app.language.french", "fr"),
@@ -544,7 +548,9 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
-    if !crate::appearance::covers_language(ctx, code) {
+    // The Taiwan face is selected with the new language, so coverage of the current fonts cannot
+    // decide whether it will work. Use the same installation and fallback as Settings.
+    if code != "zh-tw" && !crate::appearance::covers_language(ctx, code) {
         return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
     }
     // The preference is updated in memory before it is written, so a failed write (read-only
@@ -552,10 +558,17 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
+    ctx.request_repaint();
+    if code == "zh-tw" && app.ui.language != code {
+        let status = app.ui.status.clone();
+        return Err(match saved {
+            Ok(_) => status,
+            Err(e) => format!("{status} The language preference could not be saved: {e}"),
+        });
+    }
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
     }
-    ctx.request_repaint();
     Ok(json!(app.ui.language))
 }
 
