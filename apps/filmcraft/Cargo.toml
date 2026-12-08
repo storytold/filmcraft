@@ -37,7 +37,7 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "
 serde_json = { workspace = true }
 log = { workspace = true }
 rfd = { workspace = true }
-cpal = "0.16"
+cpal = "0.18"
 chrono = { workspace = true, features = ["clock"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

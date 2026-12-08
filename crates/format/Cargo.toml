@@ -24,4 +24,4 @@ tempfile = "3.27"
 filmcraft-time = { workspace = true }
 craft-docpath = { workspace = true }
 serde = { workspace = true }
-sha2 = "0.10"
+sha2 = "0.11"
