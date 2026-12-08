@@ -210,7 +210,9 @@ impl<'a> SequenceModel<'a> {
 
     /// The whole media under `it`, on the timeline, when it is shown at `start`.
     fn media_span(&self, it: &TrackItem, start: Tick) -> Option<TimeRange> {
-        let media = self.app.session.project.item(it.item)?.duration();
+        // `None` here means "no media limit": a trim stops at `source`, and a still (or a synthetic clip) has no
+        // length to stop at, so it can be dragged out as far as the user likes, as `media_duration` says.
+        let media = filmcraft_engine::media_duration(&self.app.session.project, &self.app.session.media, it.item)?;
         let speed = it.speed.abs();
         if !(speed.is_finite() && speed > 0.0) {
             return None;
