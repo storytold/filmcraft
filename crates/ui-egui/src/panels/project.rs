@@ -1532,4 +1532,55 @@ mod tests {
         descending.reverse();
         assert_eq!(visible_items(&app, Panel::Bin(n)), descending);
     }
+
+    /// Sorted by File Size, the List view orders items by their bytes, not by the text it shows (`1.5 MB` before
+    /// `12.0 KB` before `900 bytes` as text), and keyboard stepping walks that order (AutoCraft review on #5581).
+    #[test]
+    fn file_size_sorts_by_bytes_and_keyboard_steps_follow() {
+        let mut session = filmcraft_engine::Session::default();
+        let mut project = (*session.project).clone();
+        let mut add = |name: &str, bytes: u64| {
+            let info = filmcraft_media::MediaInfo {
+                name: format!("{name}.mov"),
+                kind: filmcraft_media::MediaKind::Movie,
+                duration: filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND),
+                video: None,
+                audio_streams: Vec::new(),
+                container: "mov".into(),
+                start_timecode: None,
+                file_size: Some(bytes),
+            };
+            let clip = filmcraft_project::MediaClip {
+                media: filmcraft_project::MediaRef::File { path: format!("{name}.mov") },
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
+        };
+        // names in the opposite order, so neither the shown text nor the name gives the bytes' order
+        let mb = add("a", 1_572_864);
+        let kb = add("b", 12 * 1024);
+        let bytes = add("c", 900);
+        session.project = std::sync::Arc::new(project);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": false})).unwrap();
+        let texts: Vec<String> =
+            [bytes, kb, mb].iter().map(|id| pp::cell(&app.session.project, app.session.project.item(*id).unwrap(), "File Size").0).collect();
+        assert_eq!(texts, ["900 bytes", "12.0 KB", "1.5 MB"], "the premise: the shown sizes");
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, kb, mb]);
+        app.session.execute("project.select", json!({"items": [bytes.0]})).unwrap();
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [kb]);
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [mb]);
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": true})).unwrap();
+        assert_eq!(visible_items(&app, Panel::Main), [mb, kb, bytes]);
+    }
 }
