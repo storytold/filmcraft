@@ -317,6 +317,32 @@ fn duplicate_lands_in_the_bin_of_its_source() {
 }
 
 #[test]
+fn a_selection_left_from_a_closed_sequence_copy_never_clears_a_clip_from_the_original() {
+    // both copy the active sequence into a new item and leave the copy open
+    let duplicate = |s: &mut Session| {
+        s.execute("project.select", json!({"items": [s.state.active_sequence.unwrap().0]})).unwrap();
+        let copy = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap();
+        s.execute("sequence.open", json!({"item": copy})).unwrap();
+        ItemId(copy)
+    };
+    let simplify = |s: &mut Session| ItemId(s.execute("sequence.simplify", json!({})).unwrap()["sequence"].as_u64().unwrap());
+    for (name, make_copy) in [("Duplicate", &duplicate as &dyn Fn(&mut Session) -> ItemId), ("Simplify Sequence", &simplify)] {
+        let mut s = demo();
+        let original = s.state.active_sequence.unwrap();
+        let copy = make_copy(&mut s);
+        assert_eq!(s.state.active_sequence, Some(copy), "{name}: the copy is open");
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        s.state.selection = vec![clip];
+        s.execute("sequence.close", json!({"item": copy.0})).unwrap();
+        assert_eq!(s.state.active_sequence, Some(original), "{name}: closing the copy goes back to the original");
+
+        let before = s.project.sequence(original).unwrap().clone();
+        let _ = s.execute("edit.clear", json!({}));
+        assert_eq!(s.project.sequence(original), Some(&before), "{name}: Clear acted on the original through a clip of the copy");
+    }
+}
+
+#[test]
 fn consolidate_keeps_counting_leaders_with_distinct_source_rates() {
     let mut s = Session::default();
     s.execute("file.newProject", json!({"name": "Leader rates"})).unwrap();
@@ -591,6 +617,31 @@ fn frame_hold_options_add_frame_hold_and_hold_segment() {
     s.execute("playhead.set", json!({"seconds": 999.0})).unwrap();
     s.state.selection.clear();
     assert!(s.execute("clip.insertFrameHoldSegment", json!({})).is_err(), "no clip under the playhead");
+}
+
+/// With Ripple Sequence Markers on, Insert Frame Hold Segment moves the markers at and after the
+/// playhead by the segment's length, like every other insert; a marker before it stays.
+#[test]
+fn insert_frame_hold_segment_ripples_sequence_markers() {
+    let mut s = demo();
+    s.state.ripple_sequence_markers = true;
+    let rate = s.sequence_rate();
+    let c = v1(&s)[0].clone();
+    let t = c.start + rate.tick_of(12);
+    let marks = [("before", t - rate.tick_of(1)), ("at", t), ("later", t + rate.tick_of(5))];
+    for (name, at) in marks {
+        s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    select(&mut s, &[c.id.0]);
+    let r = s.execute("clip.insertFrameHoldSegment", json!({})).unwrap();
+    let len = clip(&s, r["clip"].as_u64().unwrap()).duration;
+    let q = s.active_sequence().unwrap();
+    for (name, was) in marks {
+        let now = q.markers.iter().find(|m| m.name == name).map(|m| m.start);
+        let want = if was < t { was } else { was + len };
+        assert_eq!(now, Some(want), "marker {name} keeps its place on the material");
+    }
 }
 
 #[test]

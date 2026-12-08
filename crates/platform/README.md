@@ -63,7 +63,7 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   - After a `flush` (which drains the MFT) the MFT only restarts at an IDR picture; the GOP cache
     always seeks after a flush, and a caller that continues from the middle of a GOP gets an error
     that `HybridDecoder` answers by replaying the run in software.
-- **Windows and 64-bit Linux: NVIDIA NVENC H.264 and H.265 (HEVC) encoding** (`nvenc/`), 8-bit SDR 4:2:0 for Export. The driver's
+- **Windows and 64-bit Linux: NVIDIA NVENC H.264 encoding, and H.265 (HEVC) on Windows** (`nvenc/`), 8-bit SDR 4:2:0 for Export. The driver's
   `nvEncodeAPI64.dll` (Windows) or `libnvidia-encode.so.1` (Linux), API 12.1, is loaded at run time,
   so machines without NVIDIA still start. Windows uses a Direct3D 11 device; Linux retains a primary
   CUDA context through the runtime-loaded `libcuda.so.1`, released after the encoder is destroyed.
@@ -78,8 +78,18 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   It declines two-pass VBR, HDR, MXF, interlaced output, sizes outside NVENC's limits and systems
   without an NVIDIA GPU or driver, and the software encoder runs instead. A failure during an export
   ends it with an error, since a hardware stream cannot be finished in software. The same session,
-  ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux,
-  NVENC)](#hardware-h265-hevc-encoding-windows-and-64-bit-linux-nvenc).
+  ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux, NVENC)](#hardware-h265-hevc-encoding-windows-and-64-bit-linux-nvenc).
+- **Windows: AMD AMF H.264 and H.265 (HEVC Main / Main 10) encoding** (`amf/`, #880) for Export
+  (AV1 export is deferred to a follow-up PR).
+  `amfrt64.dll`, installed with AMD's driver, is loaded from System32 at run time (no SDK is linked
+  or bundled), so machines without an AMD GPU start as before. Pictures go in as host NV12 (8-bit) or
+  P010 (10-bit) surfaces from the CPU's 4:2:0 conversion. HEVC streams carry their colour
+  description (BT.709, or BT.2020 with PQ / HLG) and, for PQ, the HDR10 static metadata the `mdcv` /
+  `clli` boxes carry. H.264 is used
+  with Export ▸ Hardware encoding on (Auto); H.265 needs no opt-in. The factory declines what
+  NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
+  signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
+  `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
 - **Linux: NVDEC, H.264 (`avcC`) and HEVC (`hvcC`)** on NVIDIA's proprietary driver (`nvdec/`): H.264
   8-bit and HEVC 8- / 10-bit, 4:2:0 progressive. `libnvcuvid.so.1` and `libcuda.so.1` are loaded at
   run time; without them (or without a device) nothing is registered. NVIDIA's own parser takes the
@@ -216,13 +226,9 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   `"format": "hevc"`. `register()` hands `nvenc::hevc_available` to
   `filmcraft_export::register_format_probe`: one small HEVC session (a 640×360 encoder, the answer
   kept; about half a second in a fresh process, nearly all of it opening the Direct3D 11 device and
-  the NVENC session, which every NVENC export pays too). On Windows `register()` also asks it on a
-  thread of its own (`nvenc::warm_hevc_probe`), so the first draw of the format list does not wait
-  for it; a caller that asks while it runs waits for the same answer. **Linux does not warm it**:
-  the probe opens a hardware session, and a short-lived CLI can exit while the probe is still inside
-  the driver, whose exit handler then waits on a join the probe cannot reach - measured by
-  @tydude001, `filmcraft-cli --test cli` hung in 21 of 45 runs with the thread started and in 0 of 45
-  without it. The
+  the NVENC session, which every NVENC export pays too). `register()` also asks it on a thread of its
+  own (`nvenc::warm_hevc_probe`), so the first draw of the format list does not wait for it; a
+  caller that asks while it runs waits for the same answer. The
   Hardware encoding toggle governs H.264 only: with H.265 selected NVENC is used whether it is Auto
   or Off, because nothing else can encode it.
 - **What it writes:** HEVC Main, 8-bit 4:2:0, SDR BT.709 limited range (Main 10 HDR: see below) (the VUI says so, with the
