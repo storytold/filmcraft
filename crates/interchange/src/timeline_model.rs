@@ -197,6 +197,10 @@ fn from_channels(channels: shared::AudioChannels) -> film::AudioChannels {
         shared::AudioChannels::Stereo => film::AudioChannels::Stereo,
         shared::AudioChannels::Surround51 => film::AudioChannels::Surround51,
         shared::AudioChannels::Adaptive => film::AudioChannels::Adaptive,
+        // FilmCraft has no 7.1 track layout yet, although craft-fcproj-format's schema 22 already allows one in a
+        // project file. Before the shared model learned it, a 7.1 layout was unknown and the track kept the default,
+        // Stereo; keep that, and say so in the import report ([`report_surround71`]).
+        shared::AudioChannels::Surround71 => film::AudioChannels::Stereo,
     }
 }
 
@@ -559,6 +563,26 @@ fn to_project(project: &film::Project, root: film::ItemId) -> Result<shared::Pro
     }
     Ok(out)
 }
+/// Warns about the 7.1 audio tracks of `project`: FilmCraft has no 7.1 track, so each becomes a stereo track, the
+/// layout an unknown one got before.
+fn report_surround71(project: &shared::Project, report: &mut crate::Report) {
+    let tracks = project
+        .items
+        .values()
+        .filter_map(|item| match &item.kind {
+            shared::ItemKind::Sequence(seq) => Some(seq.audio_tracks.iter().filter(|t| t.channels == shared::AudioChannels::Surround71).count()),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add);
+    if tracks > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FilmCraft has no 7.1 audio track: a 7.1 track was imported as a stereo track.",
+            u32::try_from(tracks).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::Error> {
     let mut builder = crate::common::Builder::new(&project.name);
     let mut out = film::Project::new(&project.name);
@@ -749,6 +773,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    report_surround71(&imported.project, report);
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
     }
@@ -791,6 +816,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
 
@@ -1092,6 +1118,35 @@ pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &cra
 mod tests {
     use super::*;
 
+    /// A 7.1 track becomes a stereo one: the import warns once per track,
+    /// and says nothing about the other layouts.
+    #[test]
+    fn surround71_tracks_are_reported() {
+        let mut project = shared::Project::new("p");
+        let mut seq = shared::Sequence::new(shared::SequenceSettings::default());
+        for (n, channels) in [shared::AudioChannels::Surround71, shared::AudioChannels::Surround51, shared::AudioChannels::Surround71].into_iter().enumerate() {
+            let mut track = shared::Track::new(shared::TrackId(n as u64 + 1), shared::TrackKind::Audio, format!("A{}", n + 1));
+            track.channels = channels;
+            seq.audio_tracks.push(track);
+        }
+        project.add_item("s", shared::Label::Iris, shared::ItemKind::Sequence(Box::new(seq)), None);
+        let mut report = crate::Report::default();
+        report_surround71(&project, &mut report);
+        let warnings: Vec<_> = report.warnings().map(|w| (w.message.contains("7.1"), w.count)).collect();
+        assert_eq!(warnings, [(true, 2)], "{report}");
+        let converted = from_project(&project).unwrap();
+        let tracks: Vec<_> = converted.items.values().filter_map(|i| i.as_sequence()).flat_map(|q| q.audio_tracks.iter().map(|t| t.channels)).collect();
+        assert_eq!(tracks, [film::AudioChannels::Stereo, film::AudioChannels::Surround51, film::AudioChannels::Stereo]);
+
+        let mut stereo = shared::Project::new("p");
+        let mut seq = shared::Sequence::new(shared::SequenceSettings::default());
+        seq.audio_tracks.push(shared::Track::new(shared::TrackId(1), shared::TrackKind::Audio, "A1".into()));
+        stereo.add_item("s", shared::Label::Iris, shared::ItemKind::Sequence(Box::new(seq)), None);
+        let mut quiet = crate::Report::default();
+        report_surround71(&stereo, &mut quiet);
+        assert!(quiet.is_empty(), "{quiet}");
+    }
+
     #[test]
     fn unusable_fcpxml_lanes_are_reported() {
         let mut report = crate::Report::default();
@@ -1204,6 +1259,19 @@ mod tests {
             assert_eq!(converted.custom_color, expected);
             assert_eq!(converted.name, "marker");
         }
+    }
+    #[test]
+    fn an_otio_seven_one_audio_track_imports_as_an_unknown_layout_did() {
+        let track = |channels: &str| {
+            let meta = if channels.is_empty() { String::new() } else { format!(r#","metadata":{{"filmcraft":{{"channels":"{channels}"}}}}"#) };
+            let doc = format!(
+                r#"{{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{{"OTIO_SCHEMA":"Stack.1","children":[{{"OTIO_SCHEMA":"Track.1","kind":"Audio","children":[]{meta}}}]}}}}"#
+            );
+            let imported = import_otio(&doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+            imported.project.sequence(imported.sequences[0]).unwrap().audio_tracks[0].channels
+        };
+        assert_eq!(track("Surround71"), track(""), "a 7.1 track keeps the layout an unnamed one gets");
+        assert_eq!(track("Surround51"), film::AudioChannels::Surround51);
     }
     #[test]
     fn shared_reader_matches_legacy_plain_clip_timing() {

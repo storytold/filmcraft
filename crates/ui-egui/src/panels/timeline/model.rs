@@ -1,0 +1,535 @@
+//! The sequence the Timeline panel shows: [`SequenceModel`] implements the framework's
+//! `TimelineModel` over the active sequence, the live gesture preview and the saved view values.
+
+use std::collections::HashMap;
+
+use craft::timeline as ct;
+use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
+use craft::timeline::{ClipEdit, ClipInfo, TimeFormat, TimeRange, TimeView, TrackInfo, TrackKind as CKind};
+use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
+
+use super::lines::{LineData, clip_line, track_line};
+use super::preview::shift_track;
+use crate::FilmcraftApp;
+use crate::panels::labels;
+use crate::panels::voiceover::{self, TrackActionData};
+
+use crate::panels::labels::marker_color;
+
+/// The track action of an audio track's header that opens its keyframes menu.
+pub(super) const KEYFRAMES: ct::ActionId = ct::ActionId::new("keyframes");
+
+/// The name the header of `track` shows: `V<n>` for a video track, `A<n>` for an audio track,
+/// counted from 1; `None` for a track the sequence has not.
+pub(crate) fn track_label(seq: &Sequence, track: TrackId) -> Option<String> {
+    if let Some(i) = seq.video_tracks.iter().position(|t| t.id == track) {
+        return Some(format!("V{}", i + 1));
+    }
+    seq.audio_tracks.iter().position(|t| t.id == track).map(|i| format!("A{}", i + 1))
+}
+
+/// How far a transition end or a cut is probed to find the range it may move in.
+const FAR: Tick = Tick(TICKS_PER_SECOND * 360_000);
+
+/// One row of the panes, in the order the model lists them.
+struct Row {
+    id: ct::TrackId,
+    kind: CKind,
+    name: String,
+    detail: Option<String>,
+    voiceover: Option<TrackActionData>,
+}
+
+/// What a pass builds once and the model lends: strings, actions and lines have to outlive the
+/// `TrackInfo`/`ValueLineInfo` slices that borrow them.
+pub(super) struct Storage {
+    selection: Vec<ct::ClipId>,
+    markers: Vec<ct::Marker>,
+    rows: Vec<Row>,
+    keyframes_label: String,
+    clip_lines: HashMap<u64, LineData>,
+    track_lines: HashMap<u64, LineData>,
+    edit_times: Vec<Tick>,
+    /// The text a clip shows where it is not its name: the name hidden by Show Video/Audio Names, a retimed clip's speed.
+    names: HashMap<u64, String>,
+    targeted: Vec<TrackId>,
+    video_dest: Option<TrackId>,
+    audio_dest: Option<TrackId>,
+}
+
+fn byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+impl Storage {
+    /// Gathers the per-pass data of `seq` from `app`.
+    pub(super) fn new(app: &FilmcraftApp, seq: &Sequence) -> Self {
+        let state = &app.session.state;
+        let selection = state.selection.iter().chain(&state.caption_selection).map(|c| ct::ClipId(c.0)).collect();
+        let prefs = &app.session.prefs.labels;
+        let markers = seq
+            .markers
+            .iter()
+            .map(|m| {
+                let c = labels::rgba(prefs, m.color, m.custom_color);
+                ct::Marker {
+                    id: ct::MarkerId(m.id.0),
+                    start: m.start,
+                    duration: m.duration,
+                    name: m.name.clone(),
+                    comment: m.comment.clone(),
+                    color: marker_color(m.color),
+                    custom: Some([byte(c.r), byte(c.g), byte(c.b)]),
+                }
+            })
+            .collect();
+        let named = |tr: &Track, name: &str| (!tr.name.is_empty() && tr.name != name).then(|| tr.name.clone());
+        let mut rows = Vec::new();
+        for (i, tr) in seq.caption_tracks.iter().enumerate() {
+            rows.push(Row {
+                id: ct::TrackId(tr.id.0),
+                kind: CKind::Caption,
+                name: format!("C{}", i + 1),
+                detail: Some(format!("{} · {}", tr.name, tr.format.label())),
+                voiceover: None,
+            });
+        }
+        for (i, tr) in seq.video_tracks.iter().enumerate().rev() {
+            let name = format!("V{}", i + 1);
+            rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Video, detail: named(tr, &name), name, voiceover: None });
+        }
+        for (i, tr) in seq.audio_tracks.iter().enumerate() {
+            let name = format!("A{}", i + 1);
+            rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Audio, detail: named(tr, &name), name, voiceover: voiceover::track_action(app, tr.id) });
+        }
+        let lanes = &app.ui.timeline.track_lanes;
+        let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
+        let mut clip_lines = HashMap::new();
+        for tr in seq.audio_tracks.iter().filter(|t| !track_lines.contains_key(&t.id.0)) {
+            for it in &tr.items {
+                if let Some(line) = clip_line(app, it.id) {
+                    clip_lines.insert(it.id.0, line);
+                }
+            }
+        }
+        let tg = app.session.targeting();
+        let mut edit_times = Vec::new();
+        for tr in seq.all_tracks().filter(|t| tg.targeted.is_empty() || tg.targeted.contains(&t.id)) {
+            for it in &tr.items {
+                edit_times.extend([it.start, it.end()]);
+            }
+        }
+        edit_times.sort();
+        edit_times.dedup();
+        Storage {
+            selection,
+            markers,
+            rows,
+            keyframes_label: tl!("Show Keyframes").to_string(),
+            clip_lines,
+            track_lines,
+            edit_times,
+            names: clip_names(app, seq),
+            targeted: tg.targeted.clone(),
+            video_dest: tg.video_dest,
+            audio_dest: tg.audio_dest,
+        }
+    }
+}
+
+/// The text of the clips whose label is not their name: a multi-camera clip leads with its angle (`[MC2]`) and names
+/// that angle's camera, and a hidden name keeps the angle and the speed of a retimed clip, which nothing else on the
+/// clip shows.
+fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
+    let view = &app.ui.timeline;
+    let mut out = HashMap::new();
+    for tr in seq.video_tracks.iter().chain(&seq.audio_tracks) {
+        let names = if seq.video_tracks.iter().any(|v| v.id == tr.id) { view.show_video_names } else { view.show_audio_names };
+        for it in &tr.items {
+            let mut label = if names { it.name.clone() } else { String::new() };
+            if let Some(m) = it.multicam.filter(|m| m.enabled) {
+                let camera = app.session.project.sequence(it.item).and_then(|nested| nested.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
+                label = if names { format!("[MC{}] {}", m.angle + 1, camera.unwrap_or(label)) } else { format!("[MC{}]", m.angle + 1) };
+            }
+            if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
+                let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
+                label = if label.is_empty() { speed } else { format!("{label} {speed}") };
+            }
+            if label != it.name {
+                out.insert(it.id.0, label);
+            }
+        }
+    }
+    out
+}
+
+/// The active sequence as the Timeline panel's model.
+pub(super) struct SequenceModel<'a> {
+    app: &'a FilmcraftApp,
+    seq: &'a Sequence,
+    storage: &'a Storage,
+    view: TimeView,
+    v_scroll: f32,
+    a_scroll: f32,
+    actions: Vec<Vec<ct::TrackAction<'a>>>,
+}
+
+impl<'a> SequenceModel<'a> {
+    /// The model of `seq` over `storage`, with its own copies of the view and the pane scrolls:
+    /// the host writes them back after the panel ran ([`SequenceModel::finish`]).
+    pub(super) fn new(app: &'a FilmcraftApp, seq: &'a Sequence, storage: &'a Storage) -> Self {
+        let tv = &app.ui.timeline;
+        let actions = storage
+            .rows
+            .iter()
+            .map(|row| {
+                let mut v = Vec::new();
+                if row.kind == CKind::Audio {
+                    v.extend(row.voiceover.as_ref().map(|d| d.action()));
+                    // Production's keyframe lane switch: a small solid diamond.
+                    v.push(ct::TrackAction::new(KEYFRAMES, "track_keyframes", &storage.keyframes_label).on(tv.track_lanes.contains_key(&row.id.0)));
+                }
+                v
+            })
+            .collect();
+        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions }
+    }
+
+    /// The view and the video and audio pane scrolls the panel left.
+    pub(super) fn finish(self) -> (TimeView, f32, f32) {
+        (self.view, self.v_scroll, self.a_scroll)
+    }
+
+    /// Where `it` is shown: its place under the running gesture, else its own.
+    fn shown(&self, it: &'a TrackItem) -> (&TrackItem, Tick, Tick, Option<TrackId>) {
+        let preview = &self.app.tl.preview;
+        let (start, dur, track) = preview.span(it.id).unwrap_or((it.start, it.duration, None));
+        (preview.item(it.id).unwrap_or(it), start, dur, track)
+    }
+
+    /// The whole media under `it`, on the timeline, when it is shown at `start`.
+    fn media_span(&self, it: &TrackItem, start: Tick) -> Option<TimeRange> {
+        let media = self.app.session.project.item(it.item)?.duration();
+        let speed = it.speed.abs();
+        if !(speed.is_finite() && speed > 0.0) {
+            return None;
+        }
+        let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
+        Some(TimeRange::new(start - scale(it.source_in), scale(media)))
+    }
+
+    /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
+    /// a drag copies, the clip itself stays at home.
+    fn clip_info(&self, it: &'a TrackItem, track: ct::TrackId, visible: TimeRange, copy: bool) -> Option<ClipInfo<'_>> {
+        let (shown, start, dur, _) = if copy || !self.app.tl.preview.copying() { self.shown(it) } else { (it, it.start, it.duration, None) };
+        let range = TimeRange::new(start, dur);
+        if !range.overlaps(&visible) {
+            return None;
+        }
+        Some(ClipInfo {
+            id: ct::ClipId(it.id.0),
+            track,
+            range,
+            name: self.storage.names.get(&it.id.0).map_or(shown.name.as_str(), String::as_str),
+            label: Some(marker_color(shown.label)),
+            enabled: shown.enabled,
+            source: self.media_span(shown, start),
+            copy,
+        })
+    }
+
+    fn transition_info(&self, tr: &Track, trn: &Transition, span: TimeRange) -> TransitionInfo {
+        let end_of = |id: Option<ClipId>| id.and_then(|c| tr.item(c));
+        let cut = end_of(trn.from).map(|c| c.end()).or_else(|| end_of(trn.to).map(|c| c.start)).unwrap_or(span.start);
+        let frame = self.seq.settings.frame_rate.frame_duration();
+        let drag = |edge| filmcraft_edit::transitions::drag_span(tr, trn, Some(edge), if matches!(edge, filmcraft_edit::Edge::In) { -FAR } else { FAR }, frame);
+        let reach = match (drag(filmcraft_edit::Edge::In), drag(filmcraft_edit::Edge::Out)) {
+            (Some((lo, _)), Some((hi, d))) => TimeRange::from_bounds(lo, hi + d),
+            _ => span,
+        };
+        let roll = match (trn.from, trn.to) {
+            (Some(a), Some(b)) => {
+                let probe = |d: Tick| filmcraft_engine::commands::roll_delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
+                TimeRange::from_bounds(cut + probe(-FAR), cut + probe(FAR))
+            }
+            _ => reach,
+        };
+        let kind = if tr.kind == filmcraft_project::TrackKind::Video { TransitionKind::Video } else { TransitionKind::Audio };
+        let ends = match (trn.from, trn.to) {
+            (None, Some(_)) => TransitionEnds::NoOutgoing,
+            (Some(_), None) => TransitionEnds::NoIncoming,
+            _ => TransitionEnds::Both,
+        };
+        TransitionInfo::new(trn.id.0, span, cut)
+            .selected(self.app.session.state.transition_selection.contains(&trn.id))
+            // The effect's display name, as the Effects panel lists it; an unknown effect shows its id.
+            .name(trn.effect.def().map_or_else(|| trn.effect.effect.clone(), |def| crate::i18n::t(def.name).to_owned()))
+            .kind(kind)
+            .reach(reach)
+            .roll(roll)
+            .ends(ends)
+    }
+}
+
+impl ct::TimelineModel for SequenceModel<'_> {
+    fn duration(&self) -> Tick {
+        self.seq.duration()
+    }
+
+    fn format(&self) -> TimeFormat {
+        TimeFormat::timecode(self.seq.settings.frame_rate).drop_frame(self.seq.settings.drop_frame).display(self.seq.settings.display)
+    }
+
+    fn playhead(&self) -> Tick {
+        self.app.shown_playhead()
+    }
+
+    fn playhead_scope(&self) -> u64 {
+        self.app.session.state.active_sequence.map_or(0, |id| id.0)
+    }
+
+    fn view(&mut self) -> &mut TimeView {
+        &mut self.view
+    }
+
+    fn tracks(&self) -> Vec<TrackInfo<'_>> {
+        let (tv, rows) = (&self.app.ui.timeline, &self.storage.rows);
+        let mut out = Vec::with_capacity(rows.len());
+        for (row, actions) in rows.iter().zip(&self.actions) {
+            let pid = TrackId(row.id.0);
+            let detail = row.detail.as_deref();
+            let info = match row.kind {
+                CKind::Caption => {
+                    let Some(tr) = self.seq.caption_tracks.iter().find(|t| t.id == pid) else { continue };
+                    TrackInfo {
+                        id: row.id,
+                        kind: row.kind,
+                        name: &row.name,
+                        height: None,
+                        depth: 0,
+                        label: None,
+                        locked: Some(tr.locked),
+                        targeted: None,
+                        sync_lock: None,
+                        enabled: Some(tr.enabled),
+                        muted: None,
+                        solo: None,
+                        source_patch: None,
+                        actions,
+                        detail,
+                    }
+                }
+                kind => {
+                    let Some(tr) = self.seq.track(pid) else { continue };
+                    let video = kind == CKind::Video;
+                    let dest = if video { self.storage.video_dest } else { self.storage.audio_dest };
+                    TrackInfo {
+                        id: row.id,
+                        kind,
+                        name: &row.name,
+                        height: Some(if video { tv.video_track_h } else { tv.audio_track_h }),
+                        depth: 0,
+                        label: tr.label.map(marker_color),
+                        locked: Some(tr.locked),
+                        targeted: Some(self.storage.targeted.contains(&pid)),
+                        sync_lock: Some(tr.sync_lock),
+                        enabled: video.then_some(tr.enabled),
+                        muted: (!video).then_some(tr.muted),
+                        solo: (!video).then_some(tr.solo),
+                        // Every track has its patch slot: an unpatched one stays a target a click patches.
+                        source_patch: Some(ct::SourcePatch::new(&row.name, dest == Some(pid))),
+                        actions,
+                        detail,
+                    }
+                }
+            };
+            out.push(info);
+        }
+        out
+    }
+
+    fn clips(&self, track: ct::TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>> {
+        let pid = TrackId(track.0);
+        let mut out = Vec::new();
+        if let Some(tr) = self.seq.track(pid) {
+            let preview = &self.app.tl.preview;
+            let copying = preview.copying();
+            for it in &tr.items {
+                if !copying && self.shown(it).3.is_some_and(|m| m != pid) {
+                    continue;
+                }
+                out.extend(self.clip_info(it, track, visible, false));
+            }
+            if copying {
+                // A copy keeps its clips at home and lists the ghost of each copy on the track it lands on.
+                for other in self.seq.all_tracks() {
+                    for it in other.items.iter().filter(|it| preview.span(it.id).is_some()) {
+                        if self.shown(it).3.unwrap_or(other.id) == pid {
+                            out.extend(self.clip_info(it, track, visible, true));
+                        }
+                    }
+                }
+            } else if preview.is_running() {
+                for other in self.seq.all_tracks().filter(|t| t.id != pid) {
+                    for it in &other.items {
+                        if self.shown(it).3 == Some(pid) {
+                            out.extend(self.clip_info(it, track, visible, false));
+                        }
+                    }
+                }
+                // The clips the gesture carries paint last, over the clips they pass.
+                out.sort_by_key(|info| preview.span(ClipId(info.id.0)).is_some());
+            }
+        } else if let Some(tr) = self.seq.caption_tracks.iter().find(|t| t.id == pid) {
+            for c in &tr.captions {
+                let range = TimeRange::new(c.start, c.duration);
+                if range.overlaps(&visible) {
+                    out.push(ClipInfo {
+                        id: ct::ClipId(c.id.0),
+                        track,
+                        range,
+                        name: c.text.lines().next().unwrap_or_default(),
+                        label: None,
+                        // A caption stays enabled when its track's output is off: production kept the caption's fill
+                        // and its editing and dimmed only its text, which the lane does from the track's output.
+                        enabled: true,
+                        source: None,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn selection(&self) -> &[ct::ClipId] {
+        &self.storage.selection
+    }
+
+    fn markers(&self) -> &[ct::Marker] {
+        &self.storage.markers
+    }
+
+    fn edit_points(&self) -> Vec<Tick> {
+        self.storage.edit_times.clone()
+    }
+
+    fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
+        (self.seq.mark_in, self.seq.mark_out.map(|o| o + self.seq.settings.frame_rate.frame_duration()))
+    }
+
+    fn work_area(&self) -> Option<TimeRange> {
+        self.seq.work_area
+    }
+
+    fn pane_scroll(&mut self, pane: ct::TrackPane) -> Option<&mut f32> {
+        match pane {
+            ct::TrackPane::Video => Some(&mut self.v_scroll),
+            ct::TrackPane::Audio => Some(&mut self.a_scroll),
+            _ => None,
+        }
+    }
+
+    fn master_volume(&self) -> Option<ct::MasterVolume> {
+        use filmcraft_project::mixer::{FADER_MAX_DB, FADER_MIN_DB, LANE_VOLUME, MASTER_STRIP};
+        let now = self.app.session.playhead();
+        let db = self
+            .app
+            .session
+            .previews
+            .live
+            .get(MASTER_STRIP, LANE_VOLUME)
+            .map(|o| o.value)
+            .unwrap_or_else(|| self.seq.master_strip().lane_value(LANE_VOLUME, now));
+        Some(ct::MasterVolume::new(db.max(FADER_MIN_DB) as f32, FADER_MIN_DB as f32..=FADER_MAX_DB as f32, 0.1))
+    }
+
+    fn edit_point_selection(&self) -> Vec<ct::EditPointInfo> {
+        use filmcraft_engine::trim::TrimKind as Engine;
+        self.app
+            .session
+            .state
+            .edit_points
+            .iter()
+            .map(|ep| {
+                let kind = match ep.kind {
+                    Engine::Trim => ct::TrimKind::Trim,
+                    Engine::Ripple => ct::TrimKind::Ripple,
+                    Engine::Roll => ct::TrimKind::Roll,
+                };
+                let edge = if ep.out { ct::ClipEdge::Out } else { ct::ClipEdge::In };
+                ct::EditPointInfo::new(ct::ClipId(ep.clip.0), edge, kind)
+            })
+            .collect()
+    }
+
+    fn selected_gap(&self) -> Option<(ct::TrackId, TimeRange)> {
+        self.app.session.state.gap_selection.map(|g| (ct::TrackId(g.track.0), g.range))
+    }
+
+    fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
+        self.storage.clip_lines.get(&clip.0).map(LineData::info)
+    }
+
+    fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {
+        self.storage.track_lines.get(&track.0).map(LineData::info)
+    }
+
+    fn transitions(&self, track: ct::TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
+        let pid = TrackId(track.0);
+        let preview = &self.app.tl.preview;
+        let (running, copying) = (preview.is_running(), preview.copying());
+        let mut out = Vec::new();
+        for tr in self.seq.all_tracks().filter(|t| t.id == pid || running) {
+            for trn in &tr.transitions {
+                // a plain move draws a carried transition where the drop leaves it; a copy keeps it at home and
+                // adds the ghost of its copy where the copy lands
+                let carried = preview.transition(trn.id).map(|(s, e, d)| (TimeRange::from_bounds(s, e), d));
+                let (span, dest) = carried.filter(|_| !copying).unwrap_or((trn.range(), tr.id));
+                if dest == pid && span.overlaps(&visible) {
+                    out.push(self.transition_info(tr, trn, span));
+                }
+                if copying
+                    && let Some((span, dest)) = carried
+                    && dest == pid
+                    && span.overlaps(&visible)
+                {
+                    out.push(self.transition_info(tr, trn, span).copy(true));
+                }
+            }
+        }
+        out
+    }
+
+    /// Show Through Edits: the clips that continue their left neighbour, which the lane marks at their start.
+    fn through_edits(&self, track: ct::TrackId, visible: TimeRange) -> Vec<ct::ClipId> {
+        if !self.app.session.state.show_through_edits {
+            return Vec::new();
+        }
+        let Some(tr) = self.seq.track(TrackId(track.0)) else { return Vec::new() };
+        filmcraft_edit::through::track_through_edits(tr)
+            .into_iter()
+            .filter(|te| te.time >= visible.start && te.time <= visible.end())
+            .map(|te| ct::ClipId(te.right.0))
+            .collect()
+    }
+
+    fn allows(&self, edit: &ClipEdit) -> bool {
+        let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
+        let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));
+        match edit {
+            ClipEdit::Move { clips, track_delta, .. } => {
+                let ids: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
+                let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
+                let dest_locked = |c: &ClipId| self.seq.find_item(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked);
+                !all.iter().any(|c| home_locked(*c)) && !ids.iter().any(dest_locked)
+            }
+            ClipEdit::Trim { clip, linked, .. } => {
+                let ids = if *linked { filmcraft_engine::commands::with_links(&self.app.session, &[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };
+                !ids.iter().any(|c| home_locked(*c))
+            }
+            _ => true,
+        }
+    }
+}
