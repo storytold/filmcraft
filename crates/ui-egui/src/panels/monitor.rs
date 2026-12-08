@@ -46,11 +46,9 @@ pub(crate) fn runtime_mut(app: &mut FilmcraftApp, which: Which) -> &mut crate::s
 #[derive(Clone, Copy)]
 struct FrameRequest {
     target: Target,
-    frame_size: (u32, u32),
     rate: filmcraft_time::FrameRate,
     time: Tick,
     duration: Tick,
-    pic: Rect,
     prefix: &'static str,
     compare: bool,
 }
@@ -62,14 +60,13 @@ struct PreparedPicture {
 
 /// Request the frame and update playback state before painting the picture.
 fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv: &crate::state::MonitorView, pc: &FrameRequest) -> PreparedPicture {
-    let FrameRequest { target, frame_size, rate, time, duration, pic, prefix, .. } = *pc;
-    let ppp = ctx.pixels_per_point();
+    let FrameRequest { target, rate, time, duration, prefix, .. } = *pc;
     let display = mv.display_mode().unwrap_or(DisplayMode::Composite);
     let playing = if which == Which::Program { app.playback.playing } else { app.source_playback.clock.playing };
     let res = mv.effective_res(playing);
-    // As in Premiere, frames render at that fraction of the frame size and the monitor scales
-    // them to fit. Capping at the on-screen size made Full, 1/2 and often 1/4 render the same
-    // frame on a small monitor, so the setting did nothing (#1420).
+    // Frames render at the resolution's fraction of the frame size, and the monitor scales them to
+    // fit. Capping at the on-screen size made Full, 1/2 and often 1/4 render the same frame on a
+    // small monitor, so the setting did nothing (#1420).
     let scale = quantize_scale(res.scale());
     let frame = rate.frame_at(time);
     let rev = match target {
@@ -700,7 +697,6 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
     if !show_picture {
         return;
     }
-    let display_w = (f64::from(frame_size.0) * monitor_view::pixel_aspect(app, which)) as f32;
     if compare {
         use craft::ui::contract::Gap;
         use craft::ui::layout_components::Row;
@@ -713,9 +709,7 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 if !craft::ui::runtime::measure::effect(ui.ctx(), "comparison frame request") {
                     return;
                 }
-                let (request_area, _) = body.rect.split_left_right_at_fraction(0.5);
-                let pic = fit(request_area, display_w, frame_size.1 as f32);
-                let request = FrameRequest { target, frame_size, rate, time, duration, pic, prefix, compare: true };
+                let request = FrameRequest { target, rate, time, duration, prefix, compare: true };
                 let current = shown_view(monitor_view::view(&app.borrow(), which), cinema);
                 let prepared = prepare_picture(&mut app.borrow_mut(), &ctx, which, &current, &request);
                 // Two equal cells the body's height, a tight gap apart, as production's: each picture fits its cell.
@@ -729,20 +723,7 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 });
             });
     } else {
-        let request_area = if mv.show_rulers && !cinema {
-            let env = craft::ui::runtime::env::Env::of(ui);
-            let style = craft::ui::style::StyleCx::of_env(&ctx, &env);
-            craft::ui::canvas::Rulers::content_rect(&style, video_area)
-        } else {
-            video_area
-        };
-        let pic = if let Some(zoom) = mv.zoom.filter(|_| !cinema) {
-            let scale = zoom / ui.pixels_per_point();
-            Rect::from_center_size(request_area.center(), vec2(display_w * scale, frame_size.1 as f32 * scale))
-        } else {
-            fit(request_area, display_w, frame_size.1 as f32)
-        };
-        let request = FrameRequest { target, frame_size, rate, time, duration, pic, prefix, compare: false };
+        let request = FrameRequest { target, rate, time, duration, prefix, compare: false };
         let prepared = prepare_picture(app, &ctx, which, &mv, &request);
         picture_canvas(app, ui, PicturePass { area: video_area, which, mv: &mv, frame: frame_size, texture: prepared.shown, reference: false, cinema, name });
     }
