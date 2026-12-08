@@ -159,9 +159,9 @@ struct Shared {
     plans: Mutex<PlanCache>,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
-    /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
+    /// Per-job timings, collected while profiling is on (benchmarks, `ui.jobRecords`).
     profiling: AtomicBool,
-    records: Mutex<Vec<JobRecord>>,
+    records: Mutex<Records>,
     /// Running estimate (s) of the per-frame work of playback jobs that is not fetching source
     /// frames: compositing, CPU effects. Frames cannot be ready sooner than this after they are
     /// started, and the workers can finish at most `workers / cost` of them per second.
@@ -250,6 +250,38 @@ impl FrameStats {
             "renderMs": {"mean": self.render_ms / n, "p50": pct(&|r| r.1, 0.5), "p95": pct(&|r| r.1, 0.95)},
             "jobMsMean": self.job_ms / n,
         })
+    }
+}
+
+/// The per-job records of the current profiling window.
+///
+/// A window is opened by `set_profiling(true)` and drained by `take_records`. The number matters:
+/// a job that started while an earlier window was open finishes after the drain and would
+/// otherwise append its timing to the new measurement, which it is not part of (vangel76 on
+/// #5380). Each job remembers the window it started in and only lands in that one.
+#[derive(Default)]
+struct Records {
+    /// Bumped when a window is opened; a job records the number it started under.
+    window: u64,
+    rows: Vec<JobRecord>,
+}
+
+impl Records {
+    /// Open a new window. What the previous one collected stays for `drain`: a caller that opens a
+    /// window and then drains gets the earlier records back and a clean buffer for the next read.
+    fn open(&mut self) {
+        self.window = self.window.wrapping_add(1);
+    }
+
+    /// The record of a finished job, if the window it started in is still the open one.
+    fn push(&mut self, window: u64, rec: JobRecord) {
+        if window == self.window {
+            self.rows.push(rec);
+        }
+    }
+
+    fn drain(&mut self) -> Vec<JobRecord> {
+        std::mem::take(&mut self.rows)
     }
 }
 
@@ -822,7 +854,7 @@ impl FrameServer {
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
-            records: Mutex::new(Vec::new()),
+            records: Mutex::new(Records::default()),
             render_cost: Mutex::new(0.0),
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
@@ -879,7 +911,16 @@ impl FrameServer {
     }
 
     /// Collect a [`JobRecord`] per finished job (benchmarks); `take_records` drains them.
+    ///
+    /// Turning it on opens a new window: a job still running records into the window it started
+    /// in, not this one, and the records the previous window collected are still there for
+    /// `take_records` to return.
     pub fn set_profiling(&self, on: bool) {
+        if on {
+            // bump and clear under the same lock a finishing job takes to add its record, so a job
+            // cannot slip in between the two
+            self.shared.records.lock().unwrap_or_else(PoisonError::into_inner).open();
+        }
         self.shared.profiling.store(on, Ordering::Relaxed);
     }
 
@@ -889,7 +930,7 @@ impl FrameServer {
     }
 
     pub fn take_records(&self) -> Vec<JobRecord> {
-        std::mem::take(&mut *self.shared.records.lock().unwrap_or_else(PoisonError::into_inner))
+        self.shared.records.lock().unwrap_or_else(PoisonError::into_inner).drain()
     }
 
     /// Cumulative job statistics (`perf.stats`).
@@ -1437,6 +1478,13 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     }
 
     let profiling = sh.profiling.load(Ordering::Relaxed);
+    // the window this job belongs to, read once: a job that outlives its window must not add its
+    // timing to the next one (vangel76 on #5380)
+    let window = if profiling {
+        sh.records.lock().unwrap_or_else(PoisonError::into_inner).window
+    } else {
+        0
+    };
     let (started, cpu0) = (Instant::now(), if profiling { thread_cpu_time().unwrap_or_default() } else { Duration::ZERO });
     SOURCE_TIME.with(|s| s.set((Duration::ZERO, Duration::ZERO)));
     SLOWEST_SOURCE.with(|s| s.set(None));
@@ -1518,7 +1566,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
             preview,
             cancelled,
         };
-        sh.records.lock().unwrap_or_else(PoisonError::into_inner).push(rec);
+        sh.records.lock().unwrap_or_else(PoisonError::into_inner).push(window, rec);
     }
     !loading
 }
@@ -2305,5 +2353,39 @@ mod tests {
             matches!(&all.plan, FramePlan::Composite { steps, .. } if steps.iter().any(|st| matches!(st, PlanStep::Adjust { .. }))),
             "an effect stage: the adjustment layer is a step of the plan"
         );
+    }
+
+    /// A job that started while an earlier window was open finishes after the drain: its timing
+    /// must not be counted in the new measurement (vangel76 on #5380).
+    #[test]
+    fn a_job_that_outlives_its_profiling_window_does_not_join_the_next_one() {
+        let rec = |frame: i64| super::JobRecord {
+            key: FrameKey { target: Target::Item(filmcraft_project::ItemId(1)), frame, size: 500, revision: 0, draft: false },
+            prio: 0,
+            queued: web_time::Instant::now(),
+            started: web_time::Instant::now(),
+            finished: web_time::Instant::now(),
+            cpu: std::time::Duration::ZERO,
+            source_wall: std::time::Duration::ZERO,
+            source_cpu: std::time::Duration::ZERO,
+            preview: false,
+            cancelled: false,
+        };
+        let mut rows = super::Records::default();
+        rows.open();
+        let first = rows.window;
+        // the next enable request opens the next window; a drain still returns the previous one
+        rows.open();
+        assert!(rows.drain().is_empty(), "nothing was collected in the first window");
+        // a job that started in the first window finishes now: it belongs there, and that window is
+        // closed, so it is not reported as part of the new one
+        rows.push(first, rec(1));
+        assert!(rows.drain().is_empty(), "a stale job does not appear in the new window");
+        // a job of the open window does
+        let current = rows.window;
+        rows.push(current, rec(2));
+        let got = rows.drain();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].key.frame, 2);
     }
 }

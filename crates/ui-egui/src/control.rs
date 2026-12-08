@@ -701,7 +701,8 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         "ui.jobRecords" => {
             // Turn the per-job timing collection on or off and return what it has collected so
             // far: each frame job as queue wait / source wait / render, in ms. `enable: true`
-            // starts a fresh window (the records drained here belong to the previous one).
+            // opens the next window, so the records drained here are the previous one's, and a job
+            // that started in it and is still running is not counted in the new measurement.
             if let Some(on) = p.get("enable").and_then(Value::as_bool) {
                 app.frames.set_profiling(on);
             }
