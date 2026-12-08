@@ -401,6 +401,10 @@ pub struct EditorState {
     pub source_history: Vec<ItemId>,
     /// Selected timeline items.
     pub selection: Vec<ClipId>,
+    /// The sequence marker a press on the Timeline picked (`markers.select`): Clear Selected Marker clears it, and with
+    /// none it clears the marker at the playhead. A scrub or Go to Next / Previous Marker drops it.
+    #[serde(default)]
+    pub selected_marker: Option<filmcraft_project::MarkerId>,
     /// Selected project panel items.
     pub project_selection: Vec<ItemId>,
     pub targeting: std::collections::BTreeMap<ItemId, Targeting>,
@@ -1343,9 +1347,15 @@ impl Session {
         if let Some(seq) = self.state.active_sequence.and_then(|s| p.sequence(s)) {
             self.state.selection.retain(|c| seq.find_item(*c).is_some());
             self.state.caption_selection.retain(|c| seq.find_caption(*c).is_some());
+            // An undo gives back the marker ids it took: a selected marker that is gone must not pick up a later
+            // marker that reuses its id.
+            if self.state.selected_marker.is_some_and(|id| !seq.markers.iter().any(|m| m.id == id)) {
+                self.state.selected_marker = None;
+            }
         } else {
             self.state.selection.clear();
             self.state.caption_selection.clear();
+            self.state.selected_marker = None;
         }
         self.state.project_selection.retain(|i| p.item(*i).is_some());
         self.drop_stale_gap();

@@ -67,9 +67,10 @@ pub fn request(app: &mut FilmcraftApp, edit: &TimelineEdit) {
         TimelineEdit::RulerMenu { anchor, pointer, .. } => (MenuTarget::Ruler, *anchor, *pointer),
         TimelineEdit::MarkerMenu { marker, anchor, pointer, .. } => {
             let marker = MarkerId(marker.0);
-            let Some(start) = app.session.active_sequence().and_then(|q| q.markers.iter().find(|m| m.id == marker)).map(|m| m.start) else { return };
-            // Clear Selected Marker looks for the marker under the playhead (#695).
-            app.session.set_playhead(start.max(Tick::ZERO));
+            // The right-clicked marker is selected and the playhead stays: the menu's Clear Selected Marker names it (#695).
+            if app.session.execute("markers.select", json!({"marker": marker.0})).is_err() {
+                return;
+            }
             (MenuTarget::Marker(marker), *anchor, *pointer)
         }
         TimelineEdit::TrackAction { track, action, anchor, .. } if *action == KEYFRAMES => (MenuTarget::Keyframes { track: TrackId(track.0) }, *anchor, None),
@@ -439,22 +440,23 @@ fn ruler_nodes(app: &FilmcraftApp) -> Vec<Node> {
 }
 
 /// The menu of a right-clicked Timeline marker (automation ids `timeline.markerMenu.<command>`);
-/// the marker is under the playhead, where Clear Selected Marker looks for it (#695).
+/// its Clear Selected Marker names the marker, wherever the playhead is (#695).
 fn marker_nodes(app: &FilmcraftApp, marker: MarkerId) -> Vec<Node> {
+    let id = marker.0;
     let marker = app.session.active_sequence().and_then(|q| q.markers.iter().find(|m| m.id == marker));
     let owned = match (marker, crate::panels::marker_properties::Owner::current(app, false)) {
         (Some(marker), Some(owner)) => crate::panels::marker_menu::owned_nodes(app, marker, owner, "timeline.markerMenu"),
         _ => Vec::new(),
     };
-    let clear = [("Clear Selected Marker", "markers.clearCurrent"), ("Clear Markers", "markers.clearAll")]
-        .into_iter()
-        .map(|(label, cmd)| {
-            Node::from(
-                Item::new(CommandRef::with_params(cmd, json!({"target": "program"})), I18N.t(lang(), label).to_string())
-                    .key(format!("timeline.markerMenu.{cmd}")),
-            )
-        })
-        .collect();
+    let clear = [
+        ("Clear Selected Marker", "markers.clearCurrent", json!({"target": "program", "marker": id})),
+        ("Clear Markers", "markers.clearAll", json!({"target": "program"})),
+    ]
+    .into_iter()
+    .map(|(label, cmd, params)| {
+        Node::from(Item::new(CommandRef::with_params(cmd, params), I18N.t(lang(), label).to_string()).key(format!("timeline.markerMenu.{cmd}")))
+    })
+    .collect();
     if owned.is_empty() { clear } else { separated(vec![owned, clear]) }
 }
 

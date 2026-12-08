@@ -285,6 +285,17 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
 pub(crate) fn reports_only(id: &str, p: &Value) -> bool {
     id == "sequence.settings" && (p.is_null() || p.as_object().is_some_and(|m| m.is_empty()))
 }
+/// The optional `marker` of `cmd`: a marker of the active sequence, or `None` when absent or null.
+fn marker_id_p(s: &Session, p: &Value, cmd: &str) -> Result<Option<MarkerId>> {
+    let Some(v) = p.get("marker").filter(|v| !v.is_null()) else { return Ok(None) };
+    let id = MarkerId(v.as_u64().ok_or_else(|| bad(cmd, "marker must be a marker id"))?);
+    let found = s.active_sequence().ok_or(EngineError::NoSequence)?.markers.iter().any(|m| m.id == id);
+    if !found {
+        return Err(bad(cmd, format!("no marker {} in the active sequence", id.0)));
+    }
+    Ok(Some(id))
+}
+
 /// A marker accepts either an unchanged preset label or an exact six-digit sRGB hex color.
 pub(crate) fn marker_color_p(p: &Value, cmd: &str) -> Result<Option<(Label, Option<filmcraft_project::HexColor>)>> {
     let v = match p.get("color") {
@@ -3242,6 +3253,8 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.active_sequence().ok_or(EngineError::NoSequence)?;
+            // the marker at the playhead is now the one Clear Selected Marker clears, also when there is no next one
+            s.state.selected_marker = None;
             if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().map(|m| m.start).find(|m| *m > t)) {
                 s.set_playhead(m);
             }
@@ -3253,22 +3266,46 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.active_sequence().ok_or(EngineError::NoSequence)?;
+            s.state.selected_marker = None;
             if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().map(|m| m.start).find(|m| *m < t)) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
         }),
-        cmd!("markers.clearCurrent", "Clear Selected Marker", ["Markers"], Some("Cmd+Alt+M"), r#"{"target":"program|source"}"#, always, |s, p| {
-            if let Some(v) = crate::source_monitor::route(s, "markers.clearCurrent", p)? {
-                return Ok(v);
-            }
-            let t = s.playhead();
-            s.edit_sequence("Clear Marker", |q, _, _| {
-                q.markers.retain(|m| m.start != t);
-                Ok(())
-            })?;
-            Ok(Value::Null)
+        cmd!("markers.select", "Select Marker", [], None, r#"{"marker":id|null} (a sequence marker; null selects none)"#, has_seq, |s, p| {
+            let marker = marker_id_p(s, p, "markers.select")?;
+            s.state.selected_marker = marker;
+            Ok(json!({"marker": marker.map(|m| m.0)}))
         }),
+        cmd!(
+            "markers.clearCurrent",
+            "Clear Selected Marker",
+            ["Markers"],
+            Some("Cmd+Alt+M"),
+            r#"{"target":"program|source","marker":id?} (the given marker, else the selected one, else the one at the playhead)"#,
+            always,
+            |s, p| {
+                if let Some(v) = crate::source_monitor::route(s, "markers.clearCurrent", p)? {
+                    return Ok(v);
+                }
+                let given = marker_id_p(s, p, "markers.clearCurrent")?;
+                // a selection whose marker is gone (deleted, undone, another sequence) falls back to the playhead's
+                let selected = s.state.selected_marker.filter(|id| s.active_sequence().is_some_and(|q| q.markers.iter().any(|m| m.id == *id)));
+                let chosen = given.or(selected);
+                let t = s.playhead();
+                s.edit_sequence("Clear Marker", |q, _, _| {
+                    match chosen {
+                        Some(id) => q.markers.retain(|m| m.id != id),
+                        None => q.markers.retain(|m| m.start != t),
+                    }
+                    Ok(())
+                })?;
+                if chosen.is_some() {
+                    s.state.selected_marker = None;
+                }
+                Ok(Value::Null)
+            }
+        ),
         cmd!(
             "markers.exportCsv",
             "Export Markers as CSV…",
