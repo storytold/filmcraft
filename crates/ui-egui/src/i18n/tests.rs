@@ -603,7 +603,7 @@ fn hindi_switches_and_persists_or_is_refused_without_a_font() {
         set_current(Language::En);
         return;
     }
-    assert_eq!(r.unwrap(), serde_json::json!("hi"));
+    assert_eq!(r.unwrap(), serde_json::json!({"language": "hi", "warning": "the interface stays in English until a Hindi catalog exists"}));
     assert_eq!((app.ui.language, current()), (Language::Hi, Language::Hi));
     assert_eq!(app.session.prefs.general.interface_language, "hi");
     assert_eq!(app.ui.status, "the interface stays in English until a Hindi catalog exists");
@@ -611,6 +611,26 @@ fn hindi_switches_and_persists_or_is_refused_without_a_font() {
     assert_eq!(Language::Hi.tr("Save As…"), "Save As…");
     assert_restart_keeps(&app, Language::Hi);
     crate::menus::invoke(&mut app, &ctx, "app.language.english", serde_json::json!({})).unwrap();
+    set_current(Language::En);
+}
+
+/// Applying preferences again while Hindi is already current leaves the status bar alone.
+#[test]
+fn reapplying_hindi_leaves_the_current_status() {
+    let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+    let ctx = egui::Context::default();
+    app.session.prefs.general.interface_language = "hi".into();
+    app.ui.language = Language::Hi;
+    set_current(Language::Hi);
+    app.ui.status = "Opened the project".into();
+    app.apply_prefs(&ctx);
+    if hindi_font_available() {
+        assert_eq!(app.ui.language, Language::Hi);
+        assert_eq!(app.ui.status, "Opened the project");
+    } else {
+        assert_eq!(app.ui.language, Language::En);
+        assert_eq!(app.ui.status, "no Hindi font is installed on this system; the interface stays in English");
+    }
     set_current(Language::En);
 }
 

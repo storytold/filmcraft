@@ -454,6 +454,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             app.ui.status = tl!("the interface stays in English until a Hindi catalog exists").into();
         }
         ctx.request_repaint();
+        if language == crate::i18n::Language::Hi {
+            return Ok(json!({
+                "language": app.ui.language,
+                "warning": "the interface stays in English until a Hindi catalog exists",
+            }));
+        }
         return Ok(json!(app.ui.language));
     }
     if id == "file.exportFrame" {

@@ -113,6 +113,7 @@ impl FilmcraftApp {
             self.set_theme(ctx, k);
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
+            let was = self.ui.language;
             let language = match i18n::Language::parse(&p.general.interface_language) {
                 Some(l) => l,
                 None if p.general.interface_language == "system" => {
@@ -136,11 +137,11 @@ impl FilmcraftApp {
                 self.ui.language = language;
             }
             i18n::set_current(self.ui.language);
-            // A failed write already reported itself, from the language command or from
-            // `prefs.set`. The next frame applies the in-memory language and must keep that
-            // warning ahead of this note.
+            // Opening a project clears `applied_prefs`, so this block runs again while Hindi is
+            // already current. The note belongs to the change, not to that second pass, and a
+            // failed write has already reported itself.
             let save_failed = self.ui.status.starts_with("The language changed but could not be saved:") || self.ui.status.starts_with("saving preferences:");
-            if self.ui.language == i18n::Language::Hi && !save_failed {
+            if self.ui.language == i18n::Language::Hi && was != i18n::Language::Hi && !save_failed {
                 self.ui.status = tl!("the interface stays in English until a Hindi catalog exists").into();
             }
             ctx.set_language(Some(self.ui.language.bcp47().to_owned()));
