@@ -80,3 +80,18 @@ fn dragging_an_item_to_the_right_edge_scrolls_the_timeline() {
     d.frames(2);
     assert!(d.app().ui.timeline.scroll > 0.0, "the Timeline scrolled toward later time");
 }
+
+#[test]
+fn dragging_an_item_over_the_headers_does_not_scroll_the_timeline() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.app().ui.timeline.scroll = 100.0;
+    d.app().ui.timeline.target_scroll = 100.0;
+    d.frames(2);
+    let before = d.app().ui.timeline.scroll;
+    let tracks = d.expect_rect("timeline.tracks");
+    let to = json!({"x": tracks[0] - 12.0, "y": tracks[1] + 12.0});
+    d.ok("ui.drag", json!({"from": {"id": format!("project.item.{movie}")}, "to": to, "steps": 16}));
+    d.frames(2);
+    assert_eq!(d.app().ui.timeline.scroll, before, "a header drop must not trigger edge scrolling");
+}

@@ -953,7 +953,7 @@ fn drop_preview_bands(
     (vlanes, alanes): (usize, usize),
     row: Option<&super::layout::Row>,
     new_track: Option<(TrackKind, Rect)>,
-) -> Vec<(Rect, String)> {
+) -> Vec<(Rect, String, Option<TrackId>)> {
     // first track index of each kind, `None` = a new track the drop adds
     let dests = match (row, new_track) {
         (Some(row), _) => match row.kind {
@@ -973,7 +973,8 @@ fn drop_preview_bands(
             };
             if let Some(band) = band {
                 let n = first.map_or(seq.tracks(kind).len(), |i| i.saturating_add(lane)).saturating_add(1);
-                bands.push((band, format!("timeline.dropPreview.{letter}{n}")));
+                let track = first.and_then(|i| i.checked_add(lane)).and_then(|i| seq.tracks(kind).get(i)).map(|track| track.id);
+                bands.push((band, format!("timeline.dropPreview.{letter}{n}"), track));
             }
         }
     }
@@ -1015,6 +1016,9 @@ fn over_tracks(app: &FilmcraftApp, layout: &Layout, p: egui::Pos2) -> egui::Pos2
 /// left or right edge, as it does while clips are dragged: later or earlier time can be reached
 /// when the sequence fills the view.
 fn drop_edge_scroll(app: &mut FilmcraftApp, ctx: &egui::Context, layout: &Layout, p: egui::Pos2) {
+    if p.x < layout.content.min.x {
+        return;
+    }
     let v = &mut app.ui.timeline;
     if p.x > layout.content.max.x - 20.0 {
         v.target_scroll += 6.0 / v.pps;
@@ -1035,11 +1039,12 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     // over the track headers a drop goes to the start of the visible time (0 when not scrolled):
     // with the sequence zoomed to fit, its start is the content's edge and hard to hit exactly
     if let Some(item) = crate::panels::dragged_project_item(ui)
-        && let Some(p) = drop_pointer(&ctx).map(|p| over_tracks(app, layout, p))
+        && let Some(raw_p) = drop_pointer(&ctx)
+        && let p = over_tracks(app, layout, raw_p)
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
-        drop_edge_scroll(app, &ctx, layout, p);
+        drop_edge_scroll(app, &ctx, layout, raw_p);
         let source = crate::panels::dragged_source(ui);
         let row = layout.row_at(p.y).cloned().filter(|r| {
             source.is_none_or(|s| match r.kind {
@@ -1063,7 +1068,8 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         // #1887: a preview on every track the drop fills, not only the one under the pointer
         let range = source.map_or(filmcraft_time::TimeRange::new(Tick::ZERO, dur), |s| s.range);
         let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
-        for (k, (band, id)) in drop_preview_bands(seq, layout, lanes, row.as_ref(), new_track).iter().enumerate() {
+        let bands = drop_preview_bands(seq, layout, lanes, row.as_ref(), new_track);
+        for (k, (band, id, _track)) in bands.iter().enumerate() {
             let r = Rect::from_min_max(pos2(layout.x_of(t), band.min.y + 1.0), pos2(layout.x_of(t + dur), band.max.y - 1.0));
             ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
             ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
@@ -1071,10 +1077,10 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             if k == 0 {
                 // always say what the drop does and how to get the other one: Insert pushes later
                 // clips along (to put a clip in front of others), Overwrite replaces what it covers
-                let covers = row
-                    .as_ref()
-                    .and_then(|row| seq.all_tracks().find(|tr| tr.id == row.track))
-                    .is_some_and(|tr| tr.items.iter().any(|c| c.start < t + dur && t < c.start + c.duration));
+                let covers = bands
+                    .iter()
+                    .filter_map(|(_, _, track)| *track)
+                    .any(|id| seq.all_tracks().find(|tr| tr.id == id).is_some_and(|tr| tr.items.iter().any(|c| c.start < t + dur && t < c.start + c.duration)));
                 let mac = cfg!(target_os = "macos");
                 let label = match (mods.command, covers) {
                     (true, _) => tl!("Insert: later clips move along"),
@@ -1084,7 +1090,9 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
                     (false, false) => tl!("Hold Ctrl to insert (later clips move along)"),
                 };
                 let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(12.0), Color32::WHITE);
-                let at = pos2(r.left() + 4.0, r.top() - 4.0 - galley.size().y);
+                let min_x = layout.content.min.x + 5.0;
+                let max_x = (layout.content.max.x - galley.size().x - 5.0).max(min_x);
+                let at = pos2((r.left() + 4.0).clamp(min_x, max_x), r.top() - 4.0 - galley.size().y);
                 let back = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 2.0));
                 let fill = if mods.command { Color32::from_rgb(40, 110, 200) } else { Color32::from_black_alpha(200) };
                 ui.painter().rect_filled(back, 3.0, fill);
@@ -1129,11 +1137,12 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     }
     // graphics templates from Essential Graphics ▸ Browse: placed on the video track under the pointer
     if let Some(template) = crate::panels::dragged_template(ui)
-        && let Some(p) = drop_pointer(&ctx).map(|p| over_tracks(app, layout, p))
+        && let Some(raw_p) = drop_pointer(&ctx)
+        && let p = over_tracks(app, layout, raw_p)
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
-        drop_edge_scroll(app, &ctx, layout, p);
+        drop_edge_scroll(app, &ctx, layout, raw_p);
         let t = snap(app, seq, layout, rate.snap_nearest(layout.tick_at(p.x).max(Tick::ZERO)), &[]);
         let row = layout.row_at(p.y).cloned().filter(|r| r.kind == TrackKind::Video);
         if let Some(row) = &row {

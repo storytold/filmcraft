@@ -30,6 +30,19 @@ impl Driver {
         self.harness.input_mut().events.push(e);
         self.frames(1);
     }
+    fn hover_project_drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.send(egui::Event::PointerMoved(from));
+        self.send(button(from, true));
+        for k in 1..=12 {
+            self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+        }
+        self.frames(2);
+    }
+    fn release_drag(&mut self, at: egui::Pos2) {
+        self.send(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        self.frames(4);
+    }
     /// The demo's Footage bin open in the Project panel's list view: an item in it carrying
     /// `video` / `audio`, and its row's centre.
     fn footage_item(&mut self, video: bool, audio: bool) -> Option<(ItemId, egui::Pos2)> {
@@ -97,6 +110,39 @@ fn a_clip_with_picture_and_sound_previews_its_video_and_audio_tracks() {
         let placed: BTreeSet<String> = d.tracks_holding(item).into_iter().map(|t| format!("timeline.dropPreview.{t}")).collect();
         assert_eq!(placed, shown, "the drop lands on the previewed tracks (hovering {hover})");
     }
+}
+
+#[test]
+fn overwrite_hint_checks_every_previewed_track() {
+    let mut d = Driver::demo();
+    let (item, from) = d.footage_item(true, true).expect("the demo has a movie");
+    d.harness
+        .state_mut()
+        .session
+        .execute("timeline.place", json!({"item": item.0, "track": "A1", "seconds": 0.0, "video": false, "audio": true}))
+        .expect("place audio clip");
+    d.frames(3);
+    let row = d.rect("timeline.track.V1.target");
+    let panel = d.rect("panel.Timeline");
+    let to = egui::pos2(panel.min.x + d.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+    d.hover_project_drag(from, to);
+    let hint = d.find_element("timeline.dropHint").expect("drop hint");
+    assert!(hint["label"].as_str().is_some_and(|label| label.starts_with("Overwrite")), "the audio lane is covered even though V1 is clear: {hint}");
+    d.release_drag(to);
+}
+
+#[test]
+fn drop_hint_stays_inside_the_timeline_at_the_right_edge() {
+    let mut d = Driver::demo();
+    let (_, from) = d.footage_item(true, true).expect("the demo has a movie");
+    let tracks = d.rect("timeline.tracks");
+    let panel = d.rect("panel.Timeline");
+    let track = d.rect("timeline.track.V1.target");
+    let to = egui::pos2(tracks.right() - 4.0, track.center().y);
+    d.hover_project_drag(from, to);
+    let hint = d.rect("timeline.dropHint");
+    assert!(hint.right() <= panel.right(), "hint {:?} must fit within timeline panel {:?}", hint, panel);
+    d.release_drag(to);
 }
 
 #[test]
