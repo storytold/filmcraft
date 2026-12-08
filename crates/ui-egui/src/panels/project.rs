@@ -1509,8 +1509,20 @@ mod tests {
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
         app.session.execute("project.sort", json!({"column": "Name", "descending": false})).unwrap();
-        let root = app.session.project.root.id.0;
-        let n = new_bin_panel(&mut app, Panel::Main, root);
+        // the demo's items sit in bins: both panels show the fullest one
+        let fullest = |bin: &filmcraft_project::Bin| bin.children.iter().filter(|e| matches!(e, filmcraft_project::BinEntry::Item(_))).count();
+        let bin = app
+            .session
+            .project
+            .root
+            .children
+            .iter()
+            .filter_map(|e| if let filmcraft_project::BinEntry::Bin(b) = e { Some(b) } else { None })
+            .max_by_key(|b| fullest(b))
+            .map(|b| b.id.0);
+        let bin = bin.unwrap_or(app.session.project.root.id.0);
+        navigate(&mut app, Panel::Main, Some(bin));
+        let n = new_bin_panel(&mut app, Panel::Main, bin);
         let panel = app.ui.project_panel.bins.get_mut(&n).unwrap();
         panel.state.settings.view = BinView::List;
         panel.state.settings.sort = Some(ColumnSort::new(NAME, true));
