@@ -15,10 +15,11 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::FILMCRAFT
 };
 
-/// Raises a deliberate fault for the crash-recovery tests.
-#[expect(clippy::panic, reason = "a deliberate fault for the crash-recovery tests")]
+/// Raises the deliberate fault of `ui.debug.injectPanic` (`panic_next_frame`), which checks that the UI pass's
+/// `catch_unwind` keeps the session: it unwinds with `what` as its payload, which the error window shows, without
+/// going through the panic hook (it is no crash to log). Nothing else calls it.
 pub(crate) fn injected_fault(what: &str) -> ! {
-    panic!("{what}")
+    std::panic::resume_unwind(Box::new(what.to_owned()))
 }
 
 /// A literal UI string in the language the interface is drawn in (`i18n::I18N`). Only literals: the
@@ -245,13 +246,10 @@ pub struct FilmcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
-    #[allow(dead_code)]
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
-    #[allow(dead_code)]
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
-    #[allow(dead_code)]
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
@@ -266,15 +264,15 @@ pub struct FilmcraftApp {
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.
-    #[allow(dead_code)]
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.
-    #[allow(dead_code)]
     pub(crate) graphics_tools: panels::graphics::GraphicsTools,
     /// The suite's theme store.
     pub(crate) theme: craft::theme_store::SuiteClient,
+    /// The command catalog last handed to the runtime and its `menus::catalog_generation`: rebuilt only when that moves.
+    pub(crate) catalog_cache: Option<(u64, craft::ui::runtime::commands::AppCatalog)>,
     /// The app-scope command states handed to the runtime; rewritten only when they differ, so the
     /// runtime sees one revision while nothing changes.
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,

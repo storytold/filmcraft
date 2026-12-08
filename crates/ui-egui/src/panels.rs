@@ -135,12 +135,6 @@ impl SteadyTexts {
         self.0.insert(key.to_owned(), (now, Box::new(value.clone())));
         value
     }
-
-    /// The text last shown under `key`, or `make`'s when that is [`SteadyTexts::EVERY`] old at `now`.
-    // Kept for readers not yet migrated: SteadyTexts::get (panels/export_mode/queue.rs, events.rs); remove when they migrate
-    pub fn get(&mut self, key: &str, now: f64, make: impl FnOnce() -> String) -> String {
-        self.sample(key, now, make)
-    }
 }
 
 #[cfg(test)]
@@ -170,11 +164,6 @@ mod steady_text_tests {
 /// ` · 2:05 left`: the time a job has left, as it follows a percentage.
 pub fn left_text(d: std::time::Duration) -> String {
     tlf!(" · {time} left", time = filmcraft_engine::export::format_eta(d))
-}
-
-/// [`left_text`] for a job or queue item whose JSON has `etaSeconds`, nothing while it is null.
-pub fn eta_suffix(job: &serde_json::Value) -> String {
-    job["etaSeconds"].as_f64().and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()).map(left_text).unwrap_or_default()
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui::Rect) {

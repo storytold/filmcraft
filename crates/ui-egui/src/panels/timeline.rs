@@ -3,8 +3,6 @@
 //! The panel itself is the framework's `Timeline`; this module maps the app's sequence, saved view
 //! values and settings onto it each pass and applies the edits it reports, as engine commands.
 
-use std::sync::{Arc, Mutex};
-
 use craft::behavior::columns::ColumnWidth;
 use craft::timeline::FollowMode;
 use craft::timeline::ui::LabelPalette;
@@ -46,9 +44,6 @@ pub type PeakKey = (ItemId, usize);
 pub struct TlState {
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
-    /// The old peak map; the writer removes it with its readers (`peaks` is now the `PeakCache`).
-    // Kept for its reader in panels/menu_dialogs.rs; remove when it migrates
-    pub peak_maps: Arc<Mutex<std::collections::HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     /// The Duplicate Frame Markers.
     pub duplicates: clips::DuplicateCache,
     /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them.
@@ -123,9 +118,6 @@ fn refit_after_first_clip(v: &mut crate::state::TimelineView, empty: bool) {
     }
 }
 
-/// The render bar under the ruler: the engine's render state of each stretch of `seq` (or the one a control hold
-/// set), green for a rendered preview, yellow for one that should play in real time and red for one that needs
-/// rendering. A stretch that plays natively draws nothing.
 /// The work area bar's tooltip: its start, end and duration in the sequence's time display, as production's said.
 fn work_area_tip(seq: &Sequence) -> String {
     let Some(area) = seq.work_area else { return tl!("Work Area Bar").into() };
@@ -134,6 +126,9 @@ fn work_area_tip(seq: &Sequence) -> String {
     [tlf!("Start: {tc}", tc = fmt(area.start)), tlf!("End: {tc}", tc = fmt(area.end())), tlf!("Duration: {tc}", tc = fmt(area.duration))].join("\n")
 }
 
+/// The render bar under the ruler: the engine's render state of each stretch of `seq` (or the one a control hold
+/// set), green for a rendered preview, yellow for one that should play in real time and red for one that needs
+/// rendering. A stretch that plays natively draws nothing.
 fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
     use filmcraft_engine::previews::BarState;
     let bar = app.holds.render_bar.clone().unwrap_or_else(|| app.session.previews.bar(&app.session.project, seq));
