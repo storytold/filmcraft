@@ -729,8 +729,15 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
         case OP_CROP: {
             // rectangle p0 = (x0, x1, y0, y1), feather per edge p1 = (left, right, top, bottom)
             let x0 = u.p0.x; let x1 = u.p0.y; let y0 = u.p0.z; let y1 = u.p0.w; let fe = u.p1;
-            let ax = min(crop_ramp(pc.x - x0, fe.x), crop_ramp(x1 - pc.x, fe.y));
-            let a = min(ax, min(crop_ramp(pc.y - y0, fe.z), crop_ramp(y1 - pc.y, fe.w)));
+            var a: f32;
+            if all(fe == vec4(fe.x)) {
+                // equal widths (Edge Feather, a crop on every side): the ramp rises with the
+                // distance, so the lowest of the four is the nearest edge's, one ramp per pixel
+                a = crop_ramp(min(min(pc.x - x0, x1 - pc.x), min(pc.y - y0, y1 - pc.y)), fe.x);
+            } else {
+                let ax = min(crop_ramp(pc.x - x0, fe.x), crop_ramp(x1 - pc.x, fe.y));
+                a = min(ax, min(crop_ramp(pc.y - y0, fe.z), crop_ramp(y1 - pc.y, fe.w)));
+            }
             let o = ld(p);
             return select(o, o * a, a < 1.0);
         }

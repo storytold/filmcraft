@@ -558,13 +558,16 @@ pub(crate) fn crop_feather(l: f32, t: f32, r: f32, b: f32, feather: f32) -> [f32
 /// half-pixel antialiased edge where it is 0. A pixel takes the lowest alpha of the four edges.
 pub(crate) fn crop_px(img: &mut Image, x0: f32, x1: f32, y0: f32, y1: f32, fe: [f32; 4]) {
     let ramp = |d: f32, fe: f32| if fe > 0.0 { (d / fe).clamp(0.0, 1.0) } else { (d + 0.5).clamp(0.0, 1.0) };
+    // equal widths (Edge Feather, a crop on every side): the ramp rises with the distance, so the
+    // lowest of the four is the nearest edge's, one ramp per pixel
+    let uniform = fe.iter().all(|&v| v == fe[0]);
     let wi = img.w;
     img.px.par_chunks_mut(wi * 4).enumerate().for_each(|(y, row)| {
         let py = y as f32 + 0.5;
-        let ay = ramp(py - y0, fe[2]).min(ramp(y1 - py, fe[3]));
+        let (dy, ay) = ((py - y0).min(y1 - py), ramp(py - y0, fe[2]).min(ramp(y1 - py, fe[3])));
         for x in 0..wi {
             let px = x as f32 + 0.5;
-            let a = ramp(px - x0, fe[0]).min(ramp(x1 - px, fe[1])).min(ay);
+            let a = if uniform { ramp((px - x0).min(x1 - px).min(dy), fe[0]) } else { ramp(px - x0, fe[0]).min(ramp(x1 - px, fe[1])).min(ay) };
             if a < 1.0 {
                 for v in &mut row[x * 4..x * 4 + 4] {
                     *v *= a;
