@@ -423,6 +423,10 @@ impl Lut {
     }
 
     /// Write a `.3dl` (10-bit input mesh, 12-bit output). Shapers are baked into the cube.
+    ///
+    /// The `3DMESH` / `Mesh <mesh bits> 12` header states the output depth: without it a reader
+    /// guesses the depth from the largest value, and a dark LUT (every output ≤ 1023 of 4095)
+    /// would come back four times too bright.
     pub fn to_3dl(&self) -> Result<String, String> {
         let cube = self.baked_cube(33)?;
         let n = cube.size;
@@ -430,6 +434,8 @@ impl Lut {
         if !self.title.is_empty() {
             let _ = writeln!(s, "# {}", self.title);
         }
+        let mesh_bits = (n - 1).next_power_of_two().trailing_zeros();
+        let _ = writeln!(s, "3DMESH\nMesh {mesh_bits} 12");
         let mesh: Vec<String> = (0..n).map(|i| ((i as f64 * 1023.0 / (n - 1) as f64).round() as u32).to_string()).collect();
         let _ = writeln!(s, "{}", mesh.join(" "));
         let q = |v: f32| (v.clamp(0.0, 1.0) * 4095.0).round() as u32;
@@ -650,7 +656,7 @@ mod tests {
         // a LUT that swaps red and blue, so orientation errors show
         let swap = Lut::from_cube(Lut3d::from_fn(17, |c| [c[2], c[1] * 0.5, c[0]]));
         let text = swap.to_3dl().unwrap();
-        assert!(text.lines().nth(1).unwrap().starts_with("0 64 128"));
+        assert!(text.lines().any(|l| l.starts_with("0 64 128")));
         let back = Lut::parse_3dl(&text).unwrap();
         for c in [[0.1, 0.2, 0.9], [0.8, 0.5, 0.3]] {
             let (a, b) = (swap.apply(c), back.apply(c));
@@ -672,6 +678,17 @@ mod tests {
         assert!(Lut::parse(&swap.to_cube(), None).is_ok());
         assert!(Lut::parse(&text, None).is_ok());
         assert_eq!(LutFormat::from_path("a/b/Look.CUBE"), Some(LutFormat::Cube));
+    }
+
+    #[test]
+    fn dark_3dl_round_trips_at_its_own_brightness() {
+        // every output at most a fifth of full scale: below 1023 of the written 12-bit range
+        let dark = Lut::from_cube(Lut3d::from_fn(17, |c| c.map(|v| v * 0.2)));
+        let back = Lut::parse_3dl(&dark.to_3dl().unwrap()).unwrap();
+        for c in [[1.0, 1.0, 1.0], [0.5, 0.25, 0.75]] {
+            let (a, b) = (dark.apply(c), back.apply(c));
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1.0 / 4095.0 + 1e-4), "{a:?} vs {b:?}");
+        }
     }
 
     #[test]
