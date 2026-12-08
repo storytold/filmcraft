@@ -378,7 +378,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.ui.tts = serde_json::from_value(cur).map_err(|e| format!("bad `tts`: {e}"))?;
     }
     if let Some(t) = s("tool") {
-        app.ui.tool = Tool::from_name(t).ok_or_else(|| format!("unknown tool `{t}`"))?;
+        let tool = Tool::from_name(t).ok_or_else(|| format!("unknown tool `{t}`"))?;
+        crate::panels::graphics::select_tool(app, ctx, tool);
     }
     if let Some(w) = s("workspace") {
         let name = crate::dock::find(&app.workspaces, w).ok_or_else(|| format!("unknown workspace `{w}`"))?;

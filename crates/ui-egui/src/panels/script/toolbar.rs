@@ -420,7 +420,7 @@ fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Script
         if let Some(entry) = picked.and_then(|at| matches.get(at))
             && super::finish_script_fields(app)
         {
-            select_source_match(&mut app.ui.script, entry);
+            select_source_match(app, entry);
             app.ui.script.find_source = None;
         }
     }
