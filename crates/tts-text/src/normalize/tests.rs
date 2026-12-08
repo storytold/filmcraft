@@ -185,12 +185,29 @@ fn negative_money_keeps_its_sign() {
         assert_eq!(words("a refund of -$1.05", lang), "a refund of minus one dollar and five cents");
         assert_eq!(words("(-$5)", lang), "( minus five dollars )");
         // A hyphen between two amounts is a range, not a sign.
-        assert_eq!(words("$10-$20", lang), "ten dollars - twenty dollars");
-        assert_eq!(words("€5-€8", lang), "five euros - eight euros");
-        assert_eq!(words("$10.50-$20", lang), "ten dollars and fifty cents - twenty dollars");
+        assert_eq!(words("$10-$20", lang), "ten dollars to twenty dollars");
+        assert_eq!(words("€5-€8", lang), "five euros to eight euros");
+        assert_eq!(words("$10.50-$20", lang), "ten dollars and fifty cents to twenty dollars");
         // A hyphen after a word or before a non-amount stays punctuation.
         assert_eq!(words("a-$5", lang), "a - five dollars");
         assert!(!words("-$x", lang).contains("minus"));
+    }
+}
+
+#[test]
+fn a_hyphen_between_two_amounts_reads_to_like_a_number_range() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        assert_eq!(words("costs $10-$20.", lang), "costs ten dollars to twenty dollars |");
+        assert_eq!(words("£5-£10", lang), "five pounds to ten pounds");
+        assert_eq!(words("$0.50-$1", lang), "fifty cents to one dollar");
+        assert_eq!(words("$5 million-$10 million", lang), "five million dollars to ten million dollars");
+        // Read like the plain range it is written as.
+        assert_eq!(words("$10-$20", lang).replace(" dollars", ""), words("10-20", lang));
+        // Not a range of two amounts: a chain, a spaced hyphen, or a scale word on the upper
+        // end only ("$5-$10 million" is five to ten million). These read as before.
+        for text in ["$1-$2-$3", "$1-$2-3", "a-$5-$10", "$10 - $20", "$5-$10 million", "$10-$x"] {
+            assert!(!words(text, lang).split(' ').any(|w| w == "to"), "{text:?} -> {:?}", words(text, lang));
+        }
     }
 }
 

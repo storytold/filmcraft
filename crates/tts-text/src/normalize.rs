@@ -84,6 +84,14 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                 Some((words, used)) => {
                     pos += used;
                     push_words(&mut out, &words);
+                    // "$10-$20" is a range, read like "10-20": "ten dollars to twenty dollars".
+                    // An amount that itself follows a hyphen is inside a chain, which is left alone.
+                    let after_hyphen = text.get(..pos - used).and_then(|before| before.chars().next_back()) == Some('-');
+                    if !after_hyphen && let Some((upper, upper_used)) = money_range_end(text.get(pos..).unwrap_or(""), has_scale_word(rest, lang), lang) {
+                        pos += upper_used;
+                        out.push(Token::Word("to".into()));
+                        push_words(&mut out, &upper);
+                    }
                 }
                 None => {
                     pos += c.len_utf8();
@@ -337,6 +345,32 @@ fn parse_money(rest: &str, lang: Lang) -> Option<(Vec<String>, usize)> {
         words.extend(cents);
     }
     Some((words, used + skip))
+}
+
+/// The upper end of a money range: `after` is what follows an amount, and the range is
+/// a hyphen with no space around it, then a second amount (`-$20` in `$10-$20`). Returns
+/// the second amount's words and the bytes consumed, hyphen included, or `None` for:
+/// - a chain (`$1-$2-$3`, `$1-$2-3`), which is not a range of two amounts;
+/// - `$5-$10 million`, where only the upper end has a scale word: that usually means
+///   five to ten million, and "five dollars to ten million dollars" would say otherwise.
+fn money_range_end(after: &str, lower_scaled: bool, lang: Lang) -> Option<(Vec<String>, usize)> {
+    let upper = after.strip_prefix('-')?;
+    if !matches!(peek(upper, 0), Some('$' | '€' | '£')) || (has_scale_word(upper, lang) && !lower_scaled) {
+        return None;
+    }
+    let (words, used) = parse_money(upper, lang)?;
+    let tail = upper.get(used..)?;
+    if tail.starts_with('-') && peek(tail, 1).is_some_and(|c| c.is_ascii_digit() || matches!(c, '$' | '€' | '£')) {
+        return None;
+    }
+    Some((words, used + 1))
+}
+
+/// Whether the amount at the start of `money` (symbol first) is followed by a scale word,
+/// as in `$5 million`.
+fn has_scale_word(money: &str, lang: Lang) -> bool {
+    let skip = peek(money, 0).map_or(0, char::len_utf8);
+    money.get(skip..).and_then(|amount| parse_amount(amount, lang).and_then(|(_, _, used, _, _)| amount.get(used..))).and_then(scale_word_after).is_some()
 }
 
 /// A scale word (`thousand`, `million`, `billion`, `trillion`, any case) after optional
