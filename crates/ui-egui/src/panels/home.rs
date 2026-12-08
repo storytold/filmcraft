@@ -1,5 +1,5 @@
-//! Home page, behind the header's house: starting a project, opening the demo or a recent project, and the community
-//! links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
+//! Home page, behind the header's house: starting a project, opening one from a file (Open Project…, as File ▸ Open
+//! Project… does), the demo or a recent project, and the community links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
 //! project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes back
 //! into it, and the red Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
 //! it as File ▸ Close Project does.
@@ -83,6 +83,33 @@ fn footer(ui: &mut egui::Ui, wordmark: &'static [u8], wide_id: egui::Id) -> Opti
 /// The card that starts the demo project.
 const DEMO: &str = "file.openDemoProject";
 
+/// The card that opens a project file through the Open dialog.
+const OPEN: &str = "file.open";
+
+/// After Open Project…, the editor shows the project the dialog opened. Kept from the card's click (holding the
+/// `document_epoch` then) until a project opens, or the dialog and any save prompt after it close with none opened.
+fn follow_open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique("filmcraft.home.openProject");
+    let Some(epoch) = ctx.data(|d| d.get_temp::<u64>(id)) else { return };
+    if app.session.document_epoch != epoch && app.project_open() {
+        app.ui.mode = crate::state::Mode::Edit;
+    } else if app.pending_pick() || app.save_prompt.is_some() {
+        return;
+    }
+    ctx.data_mut(|d| d.remove::<u64>(id));
+}
+
+/// Opens the Open dialog for the Open Project… card; [`follow_open`] shows the project it opens.
+fn open_project(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let epoch = app.session.document_epoch;
+    match crate::menus::invoke(app, ctx, OPEN, json!({})) {
+        Ok(_) => {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("filmcraft.home.openProject"), epoch));
+        }
+        Err(e) => app.status(e),
+    }
+}
+
 /// Closes the open project as File ▸ Close Project does: the same command, so unsaved changes ask first, and Home
 /// shows no project once it closes.
 fn close(app: &mut FilmcraftApp, ctx: &egui::Context) {
@@ -157,6 +184,7 @@ pub(super) fn close_box(
 /// Shows the Home page: the starting points, the recent projects and the community links.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    follow_open(app, &ctx);
     // The open project's card: the demo's, or its file's row in Recent Projects (the list holds the paths as
     // `Session::path` gives them).
     let open = app.project_open();
@@ -166,7 +194,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &*app.session.services);
     // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
     // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
-    let cards = [("file.newProject", tl!("New Project"), "new_file"), ("file.openDemoProject", tl!("Demo project"), "sequence")];
+    let cards = [("file.newProject", tl!("New Project"), "new_file"), (OPEN, tl!("Open Project…"), "folder"), (DEMO, tl!("Demo project"), "sequence")];
     let thumbnails = Thumbnails::<demo_poster::DemoPoster>::in_context(&ctx, "filmcraft.home.demoPoster", ThumbnailOptions::new());
     let poster = demo_poster::PosterSource;
     let mark = super::about::wordmark();
@@ -281,7 +309,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if close_action {
         close(app, &ctx);
     }
-    if let Some(cmd) = card_action {
+    if card_action == Some(OPEN) {
+        open_project(app, &ctx);
+    } else if let Some(cmd) = card_action {
         // The open demo's card goes back into it, as it stands; the other cards start their project.
         if !(cmd == DEMO && demo_open)
             && let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({}))

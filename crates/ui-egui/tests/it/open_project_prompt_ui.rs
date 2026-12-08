@@ -375,3 +375,35 @@ fn save_is_blocked_while_a_save_as_pick_is_pending() {
     assert_eq!(d.path(), None, "and the project closes");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn home_open_project_opens_a_file_and_shows_it_in_the_editor() {
+    let mut d = Driver::demo();
+    let (dir, current, other) = projects(&mut d, "homeOpen");
+    d.click("header.home");
+    // A cancelled dialog leaves Home and the open project as they were.
+    d.click("home.file.open");
+    assert_eq!(d.app().ui.mode, Mode::Home, "Home stays while the dialog is open");
+    d.answer(Picked::Cancelled);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
+    // With unsaved changes the picked project waits for the save prompt; Cancel keeps this one, on Home.
+    d.edit();
+    d.click("header.home");
+    d.click("home.file.open");
+    d.answer(Picked::Paths(vec![other.clone().into()]));
+    assert!(d.prompt(), "Save Project asks before the picked file opens");
+    d.confirm("cancel");
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
+    // Don't Save opens the picked file, and the editor shows it.
+    d.click("home.file.open");
+    d.answer(Picked::Paths(vec![other.clone().into()]));
+    d.confirm("dontSave");
+    assert_eq!((d.path(), d.app().ui.mode), (Some(other), Mode::Edit));
+    // With no project open, it opens one the same way.
+    d.exec("file.closeProject", json!({}));
+    assert!(!d.app().project_open());
+    d.click("home.file.open");
+    d.answer(Picked::Paths(vec![current.clone().into()]));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Edit));
+    let _ = std::fs::remove_dir_all(&dir);
+}
