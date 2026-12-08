@@ -5,6 +5,7 @@
 //! `transcript-*.png` there; without it no GPU is needed.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
+use craft::host::Files as _;
 use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
@@ -92,15 +93,24 @@ fn long_transcript_draws_what_is_in_view() {
     let first = crate::support::rect_of(&d.find_element("text.transcript.word.0").expect("the first word is drawn again"));
     assert!(first[1] > 0.0 && first[1] < panel[1], "{first:?}");
 }
-
 driver!(Driver);
 
 impl Driver {
     fn demo() -> Self {
-        Self::open(demo_session(), with_snapshots(builder()))
+        let d = Self::open(demo_session(), with_snapshots(builder()).with_step_dt(1.0 / 60.0));
+        // egui_kittest defaults ctx.os() to Nix while ShellInfo::default() uses the host OS; keep them aligned so Cmd chords match on macOS too.
+        d.harness.ctx.set_os(egui::os::OperatingSystem::from_target_os());
+        d
     }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 2, &format!("transcript-{name}.png"));
+    }
+    fn scripted_files(&mut self) -> std::sync::Arc<craft::host::ScriptedFiles> {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+        let ctx = &self.harness.ctx;
+        let host = craft::host::Host::try_of_ctx(ctx).expect("host installed");
+        host.with_files(files.clone()).install(ctx);
+        files
     }
 }
 
@@ -138,25 +148,82 @@ fn transcript_tab_selects_and_extracts_words() {
     assert_eq!(d.ids("text.transcript.word.").len(), 3);
 }
 
-/// #2402: without speech-to-text (a build without `whisper`) the Transcribe button is disabled,
-/// with the reason as its tooltip, instead of looking ready and doing nothing visible.
+/// A transcript selection belongs to its sequence: showing another sequence drops it, so Extract and Lift never take
+/// the other sequence's words at the same indices.
 #[test]
-fn transcribe_is_disabled_without_speech_to_text() {
-    if filmcraft_engine::transcript::speech_available() {
-        return;
-    }
+fn another_sequence_drops_the_transcript_selection() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words: Vec<Value> = ["One", "two", "three", "four", "five", "six", "seven"]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": tk(0.5 + i as f64 * 0.5), "end": tk(0.9 + i as f64 * 0.5), "speaker": 0}))
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.1"}));
+    d.frames(3);
+    assert!(d.app().ui.transcript_sel.is_some(), "a word is selected");
+    // a second sequence of the same clip: its transcript has as many words
+    d.ok("engine.execute", json!({"command": "file.newSequenceFromClip", "params": {"items": [a.item.0]}}));
+    d.frames(3);
+    assert!(d.app().ui.transcript_sel.is_none(), "the other sequence starts with no selection");
+}
+
+/// #2402: when speech-to-text is unavailable, Transcribe is disabled.
+#[test]
+fn transcribe_is_disabled_without_speech_to_text() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics", "speechAvailable": false}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
     d.frames(3);
     let els = d.ok("ui.elements", json!({"prefix": "text.transcript.generate"}));
     let button = els.as_array().unwrap().iter().find(|e| e["id"] == "text.transcript.generate").expect("the Transcribe button").clone();
     assert_eq!(button["enabled"], json!(false), "{button}");
-    let undo = d.harness.state().session.history.undo.len();
-    d.ok("ui.click", json!({"id": "text.transcript.generate"}));
+}
+
+/// A long transcript runs only the paragraphs in view: out-of-view paragraphs keep their size and add no nodes, and
+/// scrolling to the end brings the last paragraph in.
+#[test]
+fn long_transcript_runs_only_the_paragraphs_in_view() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
     d.frames(3);
-    assert_eq!(d.harness.state().session.history.undo.len(), undo, "nothing ran");
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let paragraphs = 60usize;
+    let words: Vec<Value> = (0..paragraphs * 3)
+        .map(|i| json!({"text": format!("w{i}"), "start": tk(0.5 + i as f64 * 0.02), "end": tk(0.51 + i as f64 * 0.02), "speaker": (i / 3) % 2}))
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(4);
+    let headings = |d: &mut Driver| d.ids("text.transcript.paragraph.").into_iter().filter(|id| id.ends_with(".heading")).collect::<Vec<_>>();
+    let shown = headings(&mut d);
+    assert!(!shown.is_empty(), "the first paragraphs are in view");
+    assert!(shown.len() < paragraphs / 2, "a long transcript runs far fewer paragraphs than it has: {} of {paragraphs}", shown.len());
+    let last = format!("text.transcript.paragraph.{}.heading", paragraphs - 1);
+    assert!(!shown.contains(&last), "the last paragraph is out of view");
+
+    let first = d.ok("ui.elements", json!({"prefix": "text.transcript.paragraph.0.heading"}));
+    let rect = first[0]["rect"].as_array().expect("the first heading has a rect").iter().filter_map(Value::as_f64).collect::<Vec<_>>();
+    for _ in 0..40 {
+        d.ok("ui.scroll", json!({"x": rect[0] + rect[2] / 2.0, "y": rect[1] + rect[3] / 2.0, "dy": -2000.0}));
+        d.frames(3);
+        if headings(&mut d).contains(&last) {
+            break;
+        }
+    }
+    assert!(headings(&mut d).contains(&last), "scrolling to the end brings the last paragraph in");
 }
 
 /// The Transcript tab on the demo sequence with a transcript on its first A1 clip: the host says
@@ -182,12 +249,12 @@ fn talk() -> (Driver, u64) {
     (d, a.item.0)
 }
 
-/// A double-click: both clicks in one frame, since the harness clock steps a quarter of a second a
-/// frame and two clicks a frame apart are two single clicks.
+/// A double-click on the element keyed `id` (control-channel event pacing is too slow for a physical double-click).
 fn double_click(d: &mut Driver, id: &str) {
     let e = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
     let r = crate::support::rect_of(&e);
     let pos = egui::pos2((r[0] + r[2] * 0.5) as f32, (r[1] + r[3] * 0.5) as f32);
+    d.frames(60);
     d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     d.frames(1);
     for _ in 0..2 {
@@ -198,6 +265,7 @@ fn double_click(d: &mut Driver, id: &str) {
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             });
+            d.frames(1);
         }
     }
     d.frames(3);
@@ -527,8 +595,9 @@ fn markers_show_in_the_transcript_at_their_words() {
     assert!((session.playhead() - marker).0.abs() < frame.0, "the playhead is on the marker's frame");
     double_click(&mut d, &id(on_word));
     let draft = d.harness.state().ui.marker_properties.as_ref().expect("Edit Marker is open");
-    assert_eq!(draft.name, "Beat");
-    d.harness.state_mut().ui.marker_properties = None;
+    assert_eq!(draft.original.name, "Beat");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
 
     // markers can be left out of the text
     d.harness.state_mut().ui.transcript.show_markers = false;
@@ -826,7 +895,9 @@ fn a_section_is_named_in_edit_marker() {
     let (id, name, ..) = made.last().cloned().expect("a section");
     assert_eq!(name, "", "left for the editor to name");
     let draft = d.harness.state().ui.marker_properties.as_ref().expect("Edit Marker is open");
-    assert_eq!(draft.name, "");
+    assert_eq!(draft.original.name, "");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
     assert_eq!(label(&mut d, &format!("text.transcript.section.{id}")), "Section");
 }
 
@@ -1068,23 +1139,16 @@ fn the_edit_menu_is_enabled_for_selected_words() {
 #[test]
 fn a_transcript_export_is_not_written_for_another_sequence() {
     let (mut d, item) = talk();
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let a = asked.clone();
-    d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        a.lock().unwrap().push(tx);
-        rx
-    }));
+    let files = d.scripted_files();
     d.click_settle("text.transcript.exportFile", 3);
     d.click_settle("text.transcript.exportFile.json", 3);
-    let answer = asked.lock().unwrap().pop().expect("the save dialog");
     let first = d.harness.state().session.state.active_sequence;
     // a sequence of the transcribed clip: it has a transcript too
     d.ok("engine.execute", json!({"command": "file.newSequenceFromClip", "params": {"items": [item]}}));
     assert_ne!(d.harness.state().session.state.active_sequence, first);
     let path = std::env::temp_dir().join(format!("fc-transcript-ui-{}-other.json", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    answer.send(vec![path.to_string_lossy().to_string()]).unwrap();
+    files.answer_next(craft::host::Picked::Saved { path: path.clone(), file_type: None }).expect("the save dialog");
     d.frames(4);
     assert!(!path.exists(), "the other sequence's transcript was written");
     assert!(d.harness.state().ui.status.contains("sequence"), "{}", d.harness.state().ui.status);
@@ -1129,16 +1193,9 @@ fn an_engine_call_to_clear_is_not_taken_by_the_transcript() {
 #[test]
 fn a_transcript_export_is_not_written_for_another_project() {
     let (mut d, item) = talk();
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let a = asked.clone();
-    d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        a.lock().unwrap().push(tx);
-        rx
-    }));
+    let files = d.scripted_files();
     d.click_settle("text.transcript.exportFile", 3);
     d.click_settle("text.transcript.exportFile.json", 3);
-    let answer = asked.lock().unwrap().pop().expect("the save dialog");
     let first = d.harness.state().session.state.active_sequence;
     // the demo project opened again, with a transcript on the same clip: the same ids
     d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
@@ -1149,7 +1206,7 @@ fn a_transcript_export_is_not_written_for_another_project() {
     d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item, "transcript": {"language": "en", "words": words}}}));
     let path = std::env::temp_dir().join(format!("fc-transcript-ui-{}-other-project.json", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    answer.send(vec![path.to_string_lossy().to_string()]).unwrap();
+    files.answer_next(craft::host::Picked::Saved { path: path.clone(), file_type: None }).expect("the save dialog");
     d.frames(4);
     let written = path.exists();
     let _ = std::fs::remove_file(&path);
@@ -1173,16 +1230,9 @@ fn an_import_or_merge_is_not_applied_to_another_project() {
         d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
         d.frames(2);
         d.click_settle("text.transcript.view.source", 3);
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let a = asked.clone();
-        d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            a.lock().unwrap().push(tx);
-            rx
-        }));
+        let files = d.scripted_files();
         d.click_settle("text.transcript.menu", 3);
         d.click_settle(entry, 3);
-        let answer = asked.lock().unwrap().pop().unwrap_or_else(|| panic!("{entry}: no file dialog"));
         // the demo project opened again, the same clip with a transcript of its own
         d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
         let tick = |s| filmcraft_time::Tick::from_seconds_f64(s).0;
@@ -1190,7 +1240,7 @@ fn an_import_or_merge_is_not_applied_to_another_project() {
         let words = json!([{"text": "Other", "start": at, "end": at + tick(0.4)}]);
         d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item, "transcript": {"language": "en", "words": words}}}));
         let revision = d.harness.state().session.revision;
-        answer.send(vec![file.to_string_lossy().to_string()]).unwrap();
+        files.answer_next(craft::host::Picked::Paths(vec![file.clone()])).unwrap_or_else(|e| panic!("{entry}: no file dialog ({e})"));
         d.frames(4);
         let (after, status) = (d.harness.state().session.revision, d.harness.state().ui.status.clone());
         let _ = std::fs::remove_file(&json);

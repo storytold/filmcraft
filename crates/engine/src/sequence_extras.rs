@@ -9,7 +9,7 @@
 //! | `captions.showActiveOnly` | Sequence ▸ Captions ▸ Show Active Caption Tracks Only | |
 //! | `markers.addFlashCue` | Markers ▸ Add Flash Cue Marker… | `MarkerKind::FlashCue` |
 //!
-//! **Simplify Sequence** (Premiere 26): makes a copy named "<name> (Simplified)" and opens it;
+//! **Simplify Sequence** (Premiere 26): makes a copy named "`<name>` (Simplified)" and opens it;
 //! the original is untouched. Options: remove disabled clips, remove empty tracks, close gaps (spans
 //! where no track has a clip), move video clips down to the lowest free track, remove video / audio
 //! effects (standard effects; Motion, Opacity, Volume… are kept), remove text (graphic clips and
