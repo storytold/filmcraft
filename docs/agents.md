@@ -429,8 +429,9 @@ its own key in Edit ▸ Keyboard Shortcuts. They ship unbound. Each runs `marker
 its color: it adds at the playhead of the active sequence, or to the Source clip with
 `target:"source"` (a bound key does this when the Source monitor has focus), takes the same
 `time`, `name`, `comment`, `author` and `durationFrames`, and is one Undo step. Passing
-`color` is an error; use `markers.add` to choose any color. The menu items and the Keyboard
-Shortcuts list use the label names from Settings ▸ Labels.
+`color` is an error; use `markers.add` to choose any color. The menu items, `shortcuts.list` and
+`shortcuts.get` use the label names from Settings ▸ Labels; the Edit ▸ Keyboard Shortcuts dialog
+names the built-in color (its command names come from the shortcut catalogue).
 `markers.add` keeps its own key and its Green default.
 
 ### Marker authors and custom colors
