@@ -77,10 +77,15 @@ for bin in filmcraft filmcraft-cli; do
   else
     lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
   fi
-  lipo -info "$WORK/bin/$bin"
+  lipo_info="$(lipo -info "$WORK/bin/$bin")"
+  echo "$lipo_info"
   have_archs="$(lipo -archs "$WORK/bin/$bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
   if [[ "$have_archs" != "$want_archs" ]]; then
     echo "error: $bin architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+    exit 1
+  fi
+  if [[ "$ARCH" != universal && "$lipo_info" != "Non-fat file:"* ]]; then
+    echo "error: $bin must be a thin Mach-O for $ARCH, got: $lipo_info" >&2
     exit 1
   fi
 done
@@ -200,8 +205,10 @@ if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$HOST_ARCH" = arm64 ) || ( 
   "$WORK/bin/filmcraft-cli" --version
 elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
   arch -x86_64 "$WORK/bin/filmcraft-cli" --version
-else
+elif [[ "$ARCH" = x86_64 ]]; then
   warn "macOS: skipped filmcraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host without Rosetta)"
+else
+  warn "macOS: skipped filmcraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host)"
 fi
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"
