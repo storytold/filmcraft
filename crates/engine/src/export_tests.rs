@@ -824,8 +824,36 @@ fn a_bin_destination_through_a_missing_folder_sees_the_files_of_the_folder_it_re
     let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": alias, "format": "wav"})).unwrap();
     let path = Path::new(queued["items"][0]["path"].as_str().unwrap());
     assert_eq!(path.file_name().unwrap(), "Shot_2.wav", "{}", path.display());
-    assert!(path.starts_with(&alias), "the output keeps the folder as given: {}", path.display());
+    assert!(path.starts_with(std::path::absolute(&alias).unwrap()), "the output keeps the absolute folder as given: {}", path.display());
     assert_eq!(std::fs::read(renders.join("Shot.wav")).unwrap(), b"earlier export");
+}
+
+#[test]
+#[cfg(unix)]
+fn bin_destination_lists_existing_outputs_at_the_exact_virtual_path() {
+    struct Virtual;
+    impl crate::Services for Virtual {
+        fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn exclusive_writes(&self, _dir: &str) -> bool {
+            true
+        }
+        fn export_in_memory(&self) -> bool {
+            true
+        }
+        fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+            Some(Ok(if dir == "/exports/new/../renders" { vec!["Shot.wav".into()] } else { Vec::new() }))
+        }
+    }
+    let mut s = Session::new(std::sync::Arc::new(Virtual));
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36})).unwrap();
+    let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": "/exports/new/../renders", "format": "wav"})).unwrap();
+    assert_eq!(queued["items"][0]["path"], "/exports/new/../renders/Shot_2.wav");
 }
 
 #[test]

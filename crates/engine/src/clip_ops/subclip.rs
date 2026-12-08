@@ -35,11 +35,12 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
     })
 }
 
-/// The Make Subclip dialog's defaults: `{name, startFrame, endFrame, fps}` (media frames).
+/// The Make Subclip dialog's opening values in source frames and exact ticks.
 pub fn subclip_defaults(s: &Session, p: &Value) -> Option<Value> {
     let (parent, range, base, _) = subclip_plan(s, p).ok()?;
     let rate = item_rate(&s.project, parent);
-    Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()), "fps": rate.as_f64()}))
+    Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()),
+        "start": range.start.0, "end": range.end().0, "fps": rate.as_f64(), "rateNum": rate.num, "rateDen": rate.den}))
 }
 
 pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {

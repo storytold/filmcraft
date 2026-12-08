@@ -293,7 +293,8 @@ impl<'a> OutputNames<'a> {
         // List the folder the export will really write to: `new/../renders` cannot be listed
         // while `new` does not exist, yet it becomes usable when the export creates its parents.
         let resolved = normalized_dir(dir);
-        let entries = match s.services.list_entries(&resolved.to_string_lossy()) {
+        let listed = if s.services.export_in_memory() { dir } else { &resolved };
+        let entries = match s.services.list_entries(&listed.to_string_lossy()) {
             Some(Ok(entries)) => entries,
             Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => return Err(bad(command, format!("{}: {error}", dir.display()))),
             _ => Vec::new(),
@@ -311,7 +312,11 @@ impl<'a> OutputNames<'a> {
                 continue;
             }
             let path = Path::new(&job.settings.path);
-            if path.parent().is_some_and(|parent| same_directory(&normalized_dir(parent), &resolved)) {
+            if path.parent().is_some_and(
+                |parent| {
+                    if s.services.export_in_memory() { parent == dir } else { same_directory(&normalized_dir(parent), &resolved) }
+                },
+            ) {
                 for stem in output_stems(&job.settings.path, &job.settings) {
                     if job.settings.is_image_sequence() {
                         names.stems.insert(stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string());

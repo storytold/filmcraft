@@ -236,7 +236,7 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             params["startFrame"] = defaults["startFrame"].clone();
             params["endFrame"] = defaults["endFrame"].clone();
             params["restrictTrims"] = json!(true);
-            (params, json!({"fps": defaults["fps"], "startFrame": defaults["startFrame"], "endFrame": defaults["endFrame"]}))
+            (params, defaults)
         }
         "clip.editSubclip" => {
             let sub = s.state.project_selection.iter().find_map(|i| s.project.item(*i).filter(|it| matches!(it.kind, ItemKind::Subclip { .. })));
@@ -736,8 +736,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             return;
         }
         Some("ok") => {
-            let mut params = finish(&d);
-            keep_displayed_subclip_bounds(&app.session, &d, &mut params);
+            let params = finish(&d);
             match app.session.execute(&d.command, params) {
                 Ok(_) => {
                     app.ui.clip_dialog = None;
@@ -843,33 +842,22 @@ fn edit_after_open(app: &mut FilmcraftApp, prompt: &ClipDialogDraft) {
     }
 }
 
-/// Make Subclip for a Timeline clip leaves out the frame fields the user did not change, so the
-/// clip's exact source times apply. If the clip was trimmed while the dialog was open, those times
-/// are no longer the range the dialog shows: send the displayed frames, so the subclip is what the
-/// user confirmed.
-fn keep_displayed_subclip_bounds(s: &filmcraft_engine::Session, d: &ClipDialogDraft, params: &mut Value) {
-    if d.command != "clip.makeSubclip" || !params["clip"].is_number() {
-        return;
-    }
-    let now = filmcraft_engine::clip_ops::subclip_defaults(s, &json!({"clip": params["clip"]}));
-    for key in ["startFrame", "endFrame"] {
-        let trimmed = now.as_ref().is_some_and(|now| now.get(key) != d.info.get(key));
-        if let (true, Some(fields)) = (trimmed, params.as_object_mut()) {
-            fields.insert(key.into(), d.params[key].clone());
-        }
-    }
-}
-
 /// The parameters sent on OK (dialog-only fields dropped or converted).
 fn finish(d: &ClipDialogDraft) -> Value {
     let mut p = d.params.clone();
     match d.command.as_str() {
         "clip.makeSubclip" if p["clip"].is_number() => {
-            // Unchanged frame fields use the clip's exact timeline-derived source times.
+            // Confirm against the media rate displayed when the dialog opened. Untouched fields
+            // keep their exact opening ticks, including ranges shorter than one media frame.
             if let Some(fields) = p.as_object_mut() {
-                for key in ["startFrame", "endFrame"] {
-                    if fields.get(key) == d.info.get(key) {
-                        fields.remove(key);
+                let rate = filmcraft_time::FrameRate { num: d.info["rateNum"].as_i64().unwrap_or(24), den: d.info["rateDen"].as_i64().unwrap_or(1) };
+                for (key, ticks) in [("startFrame", "start"), ("endFrame", "end")] {
+                    if let Some(value) = fields.remove(key) {
+                        if value == d.info[key] {
+                            fields.insert(ticks.into(), d.info[ticks].clone());
+                        } else if let Some(frame) = value.as_i64() {
+                            fields.insert(ticks.into(), json!(rate.tick_of(frame).0));
+                        }
                     }
                 }
             }
@@ -902,6 +890,24 @@ fn finish(d: &ClipDialogDraft) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_subclip_confirms_exact_opening_ticks_and_interprets_edits_at_the_displayed_rate() {
+        let d = ClipDialogDraft {
+            command: "clip.makeSubclip".into(),
+            params: json!({"clip": 1, "startFrame": 0, "endFrame": 0}),
+            info: json!({"startFrame": 0, "endFrame": 0, "start": 0, "end": filmcraft_time::FrameRate::FPS_60.tick_of(1).0,
+                "rateNum": 24, "rateDen": 1}),
+            ..Default::default()
+        };
+        let untouched = finish(&d);
+        assert_eq!(untouched["end"], d.info["end"]);
+        let mut edited = d;
+        edited.params["endFrame"] = json!(48);
+        let confirmed = finish(&edited);
+        assert_eq!(confirmed["end"], filmcraft_time::FrameRate::FPS_24.tick_of(48).0);
+        assert!(!confirmed.as_object().unwrap().contains_key("endFrame"));
+    }
 
     /// Speed/Duration seeds Maintain Audio Pitch from the first selected clip; pressing OK without
     /// touching it must not overwrite the other clips' settings (#1684).

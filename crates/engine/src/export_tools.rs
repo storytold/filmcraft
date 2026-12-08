@@ -526,7 +526,7 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         ),
     );
     let path = sidecar_path(&settings.path, kind, format);
-    let written = if settings.exclusive_output { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) };
+    let written = if settings.exclusive_output { s.services.stage_export_sidecar(&path, &bytes) } else { s.services.write_file(&path, &bytes) };
     written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(path))
 }
@@ -826,12 +826,16 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     it.error = Some(e);
                 }
             }
-            // A bin job created its caption sidecar exclusively before encoding. Remove it when the
-            // job did not finish, so a retry does not leave it behind under the old name.
-            if it.status != QueueStatus::Done {
-                let sidecar = bin::caption_sidecar(&it.project, it.sequence, &it.settings);
-                let exclusive = it.settings.exclusive_output;
-                discard_sidecar(s, exclusive, sidecar.as_deref());
+            // Only successful bin exports offer the previously reserved sidecar for download.
+            // Failed and cancelled jobs release the file so a retry can use the same name.
+            if it.settings.exclusive_output
+                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
+            {
+                if it.status == QueueStatus::Done {
+                    s.services.publish_export_sidecar(&sidecar);
+                } else {
+                    discard_sidecar(s, true, Some(&sidecar));
+                }
             }
             finished_any = true;
         }

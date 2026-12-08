@@ -928,6 +928,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let Some(bin) = target else {
                 return Some(Err(tl!("Select a bin in the Project panel").into()));
             };
+            if app.session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_none() {
+                return Some(Err(tlf!("No Project bin {bin}", bin)));
+            }
             let ex = &app.ui.export;
             let mut queue_params = json!({"bin": bin, "settings": ex.settings});
             if !ex.location.is_empty() {
@@ -947,9 +950,16 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
                         .iter()
                         .map(|entry| {
                             let reason = entry["reason"].as_str().unwrap_or_default();
+                            let reason = if let Some(format) = reason.strip_suffix(" export requires picture") {
+                                tlf!("{format} export requires picture", format)
+                            } else if let Some(format) = reason.strip_suffix(" export requires sound") {
+                                tlf!("{format} export requires sound", format)
+                            } else {
+                                crate::i18n::t(reason).to_owned()
+                            };
                             match entry["name"].as_str() {
-                                Some(name) => format!("{name} ({reason})"),
-                                None => reason.to_string(),
+                                Some(name) => tlf!("{name} ({reason})", name, reason),
+                                None => reason,
                             }
                         })
                         .collect::<Vec<_>>()

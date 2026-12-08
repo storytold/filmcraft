@@ -190,6 +190,13 @@ pub trait Services: Send + Sync {
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
     }
+    /// Reserve a new sidecar for a queued export. Download hosts can hold its bytes until the
+    /// media succeeds. Native filesystems create it exclusively now.
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
+    /// Offer a staged sidecar for download after the media succeeds.
+    fn publish_export_sidecar(&self, _path: &str) {}
     /// Whether [`Services::write_file_new`] can create files in the folder `dir`.
     fn exclusive_writes(&self, _dir: &str) -> bool {
         false
