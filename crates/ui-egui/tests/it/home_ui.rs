@@ -149,10 +149,11 @@ fn file_recent_projects_gives_the_page_details_to_automation() {
 }
 
 /// The header's controls that are there.
-const HEADER: [&str; 11] = [
+const HEADER: [&str; 12] = [
     "header.home",
     "header.mode.import",
     "header.mode.edit",
+    "header.mode.export",
     "header.discord",
     "header.workspaceName",
     "header.appearance",
@@ -166,6 +167,11 @@ const HEADER: [&str; 11] = [
 impl Driver {
     fn header(&mut self) -> Vec<&'static str> {
         HEADER.into_iter().filter(|id| self.has(id)).collect()
+    }
+
+    /// The header's controls that are there and disabled.
+    fn header_disabled(&mut self) -> Vec<&'static str> {
+        HEADER.into_iter().filter(|id| self.find_element(id).is_some_and(|e| e["enabled"] == json!(false))).collect()
     }
 
     /// Whether the menu bar's item for `id` (with no parameters) is enabled; `None` when no menu holds it.
@@ -185,7 +191,18 @@ fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_
     d.frames(3);
     assert_eq!(d.app().ui.mode, Mode::Home, "Close Project shows Home");
     assert!(!d.app().project_open());
-    assert_eq!(d.header(), ["header.home", "header.appearance", "header.fullscreen"], "the app's own controls only");
+    // The header keeps its controls; those that act on a project are disabled and say so. Progress waits for a job.
+    let all_but_progress: Vec<_> = HEADER.into_iter().filter(|id| *id != "header.notifications").collect();
+    assert_eq!(d.header(), all_but_progress, "the header's controls are all there");
+    assert_eq!(
+        d.header_disabled(),
+        ["header.mode.import", "header.mode.edit", "header.mode.export", "header.quickExport", "header.search", "header.volume"],
+        "what needs a project is disabled"
+    );
+    d.click("header.mode.edit");
+    assert_eq!(d.app().ui.mode, Mode::Home, "a disabled tab keeps Home");
+    d.click("header.search");
+    assert_eq!(d.app().ui.mode, Mode::Home, "Search waits for a project");
     assert_eq!(d.app().document_title(), "FilmCraft", "the window names the app, not the empty project");
     let status = d.find_element("status.text").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
     assert!(!status.contains("marquee"), "no timeline hint: {status}");
@@ -219,7 +236,7 @@ fn home_with_a_project_open_keeps_the_way_back_to_it() {
     assert_eq!(d.app().ui.mode, Mode::Home);
     let header = d.header();
     assert!(header.contains(&"header.mode.edit"), "the mode tabs go back to the project: {header:?}");
-    assert!(!header.contains(&"header.discord"), "the footer has Discord: {header:?}");
+    assert!(d.header_disabled().is_empty(), "with a project open every control works");
     assert!(d.app().session.project.sequences().count() > 0, "the project stays open");
     d.click("header.mode.edit");
     assert_eq!(d.app().ui.mode, Mode::Edit);

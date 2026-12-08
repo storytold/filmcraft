@@ -24,8 +24,11 @@ use crate::state::Mode;
 /// The modes in tab order; a tab's key is its index here. Home is the house before them.
 const MODES: [Mode; 3] = [Mode::Import, Mode::Edit, Mode::Export];
 
-/// The mode tabs' source: every mode, in order, keyed by its place in [`MODES`].
-struct ModeTabs;
+/// The mode tabs' source: every mode, in order, keyed by its place in [`MODES`]. With no project open the tabs show,
+/// disabled: each page is an open project's.
+struct ModeTabs {
+    project_open: bool,
+}
 
 impl DisplayOrder<usize> for ModeTabs {
     fn len(&self) -> usize {
@@ -34,6 +37,10 @@ impl DisplayOrder<usize> for ModeTabs {
 
     fn key(&self, at: usize) -> usize {
         at
+    }
+
+    fn enabled(&self, _: usize) -> bool {
+        self.project_open
     }
 }
 
@@ -65,9 +72,9 @@ fn discord_pill(tokens: &Tokens) -> VariantLook {
 /// Saved Layout, Save Changes to this Workspace, Save as New Workspace…, Edit Workspaces…) and the
 /// quick actions at the end. A move band and the window's caption buttons are the title bar's.
 ///
-/// With no project open (the launch screen) the bar keeps Home, Appearance Mode, Full screen and, while a job runs,
-/// Progress: the mode tabs, Discord (Home's footer has it), the workspaces, Quick Export, Search and Volume act on a
-/// project. Home with a project open keeps the mode tabs, none of them shown, to go back to it.
+/// With no project open (the launch screen) the bar keeps every control, Progress only while a job runs: Discord,
+/// the workspaces, Appearance Mode and Full screen work, and the mode tabs, Quick Export, Search and Volume, which act
+/// on a project, show disabled with a tooltip that says to open or create one. On Home no mode tab is the shown one.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     let title = Title::new(app.document_title());
     let project_open = app.project_open();
@@ -98,12 +105,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             if clicked(&house) {
                 app.ui.mode = Mode::Home;
             }
-            if !project_open {
-                if show_menu_bar {
-                    MenuBarUi::new(&app.menu_bar).show(ui);
-                }
-                return;
-            }
             let current = MODES.iter().position(|mode| *mode == app.ui.mode);
             // The mode tabs are as wide as their titles, so the menus follow them and the title
             // keeps the rest of the bar. They stand apart as large tabs, in the large regular type,
@@ -120,7 +121,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                     overrides.values.set(TextTabLook::Faint);
                 },
                 |ui| {
-                    strip.show_items(ui, &ModeTabs, &mut |at, _| {
+                    strip.show_items(ui, &ModeTabs { project_open }, &mut |at, _| {
                         let mode = MODES[*at];
                         let label = match mode {
                             Mode::Home => tl!("Home"),
@@ -128,12 +129,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                             Mode::Edit => tl!("Edit"),
                             Mode::Export => tl!("Export"),
                         };
-                        Tab::new(label.to_string()).text_role(TypeRole::BodyLarge).automation_key(format!("header.mode.{}", mode_key(mode)))
+                        let tab = Tab::new(label.to_string()).text_role(TypeRole::BodyLarge).automation_key(format!("header.mode.{}", mode_key(mode)));
+                        if project_open { tab } else { tab.enabled(false).tooltip(needs_project(label)) }
                     })
                 },
             );
             for event in tabs.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                    && project_open
                     && let Some(at) = keys.into_iter().last()
                 {
                     // `set_mode` stops the transports before Export, which only previews
@@ -148,35 +151,28 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             let mut guard = app.borrow_mut();
             let app: &mut FilmcraftApp = &mut guard;
             let ctx = ui.ctx().clone();
-            // Appearance Mode and Full screen are the whole bar on Home with no project open, with Progress while a job
-            // runs.
-            let in_project = project_open && !home;
-            // Community: a labelled Discord button, one click away inside a project; Home's footer has it.
-            let discord = in_project.then(|| {
-                Button::new("Discord")
-                    .icon(IconId::new("chat"))
-                    .variant(Variant::Custom(DISCORD_PILL))
-                    .tooltip(tl!("Join the ArtCraft Discord (discord.gg/artcraft)").to_string())
-                    .automation_key("header.discord")
-                    .show(ui)
-            });
-            if discord.is_some_and(|discord| clicked(&discord)) {
+            // Community: a labelled Discord button, always one click away (Home's footer has it too).
+            let discord = Button::new("Discord")
+                .icon(IconId::new("chat"))
+                .variant(Variant::Custom(DISCORD_PILL))
+                .tooltip(tl!("Join the ArtCraft Discord (discord.gg/artcraft)").to_string())
+                .automation_key("header.discord")
+                .show(ui);
+            if clicked(&discord) {
                 crate::links::open(app, &ctx, crate::links::DISCORD);
             }
             let rows: Vec<CommandRef> = WORKSPACE_ACTIONS.iter().map(|action| CommandRef::new(format!("window.workspace.{action}"))).collect();
-            // The workspaces lay out the editor's panels: not on Home.
-            let switched = (!home).then(|| {
-                WorkspaceSwitcher::new(&app.workspaces)
-                    // The name with the workspaces glyph after it, one face that opens the list.
-                    .kind(SwitcherKind::CapsMark)
-                    // The header's list shows Reset, Save Changes, Save as New and Edit under the names.
-                    .actions(SwitcherActions::Inline)
-                    .commands(rows)
-                    .automation_keys("header.workspaceName", "header.workspaces")
-                    .show(ui)
-                    .switched
-            });
-            if let Some(name) = switched.flatten() {
+            // The workspace lays out the editor's panels; picked on Home, it is the layout the editor opens in.
+            let switched = WorkspaceSwitcher::new(&app.workspaces)
+                // The name with the workspaces glyph after it, one face that opens the list.
+                .kind(SwitcherKind::CapsMark)
+                // The header's list shows Reset, Save Changes, Save as New and Edit under the names.
+                .actions(SwitcherActions::Inline)
+                .commands(rows)
+                .automation_keys("header.workspaceName", "header.workspaces")
+                .show(ui)
+                .switched;
+            if let Some(name) = switched {
                 app.set_workspace(&name);
             }
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
@@ -194,11 +190,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             if clicked(&appearance) {
                 crate::panels::settings::cycle_appearance(app, &ctx);
             }
-            if in_project {
-                quick_actions(app, ui, &ctx);
-            } else if app.background_job_running() {
-                progress_button(app, ui);
-            }
+            quick_actions(app, ui, project_open);
             let full = IconButton::new(IconId::new("maximize_2"))
                 .label(tl!("Full screen").to_string())
                 .tooltip(tl!("Full screen").to_string())
@@ -213,37 +205,53 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     );
 }
 
-/// The quick actions of a project: Quick Export, Progress, Search and Volume.
-fn quick_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
+/// The tooltip of a control that acts on a project while none is open.
+fn needs_project(name: &str) -> String {
+    tlf!("{name}: open or create a project first", name = name)
+}
+
+/// The quick actions: Quick Export, Progress, Search and Volume. With no project open, Quick Export, Search and Volume
+/// show disabled and say why, and Progress shows only while a job runs.
+fn quick_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, project_open: bool) {
+    let tip = |name: &str| if project_open { name.to_string() } else { needs_project(name) };
     // The button shows the on look while its popover is open.
-    let quick_open = app.ui.export.quick_open;
+    let quick_open = app.ui.export.quick_open && project_open;
     let quick = IconButton::new(IconId::new("export"))
         .label(tl!("Quick Export").to_string())
-        .tooltip(tl!("Quick Export").to_string())
+        .tooltip(tip(tl!("Quick Export")))
+        .enabled(project_open)
         .popup(PopupKind::Dialog)
         .expanded(quick_open)
         .selected(quick_open)
         .glyphs(GlyphRole::Header)
         .automation_key("header.quickExport")
         .show(ui);
-    crate::panels::export_mode::quick_export(app, ui, &quick);
-    progress_button(app, ui);
+    if project_open {
+        crate::panels::export_mode::quick_export(app, ui, &quick);
+    }
+    if project_open || app.background_job_running() {
+        progress_button(app, ui);
+    }
     let search = IconButton::new(IconId::new("search"))
         .label(tl!("Search").to_string())
-        .tooltip(tl!("Search").to_string())
+        .tooltip(tip(tl!("Search")))
+        .enabled(project_open)
         .glyphs(GlyphRole::Header)
         .automation_key("header.search")
         .show(ui);
-    if clicked(&search) {
+    if project_open && clicked(&search) {
+        // The Effects panel is the editor's: from Home or another page, the editor shows it.
+        app.set_mode(Mode::Edit);
         app.show_panel(crate::dock::PanelKind::Effects);
     }
     let volume = IconButton::new(IconId::new("volume"))
         .label(tl!("Volume").to_string())
-        .tooltip(tl!("Volume").to_string())
+        .tooltip(tip(tl!("Volume")))
+        .enabled(project_open)
         .glyphs(GlyphRole::Header)
         .automation_key("header.volume")
         .show(ui);
-    if clicked(&volume) {
+    if project_open && clicked(&volume) {
         app.ui.status = tl!("Master volume: use the Audio Track Mixer").into();
     }
 }
