@@ -1090,6 +1090,7 @@ fn route(
         id if crate::links::url_for(id).is_some() => {
             let url = crate::links::url_for(id).unwrap_or_default();
             crate::links::open(app, ctx, url);
+            // the browser opens at the start of the next frame, which `open` asks for; a failure replaces this
             app.ui.status = tlf!("Opened {url}", url);
             return Ok(json!({"url": url}));
         }
