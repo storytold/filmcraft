@@ -251,6 +251,11 @@ fn a_hyphen_after_a_grouped_number_is_a_range() {
         assert_eq!(words("10,000-12,500,000", lang), "ten thousand to twelve million five hundred thousand");
         // a leading zero after the hyphen is no quantity: the old reading stands
         assert_eq!(words("1,000-0500", lang), words("1,000", lang) + " - " + &words("0500", lang));
+        // nor before it
+        assert!(!words("01,000-2", lang).contains(" to "), "{}", words("01,000-2", lang));
+        // a range that crosses a thousand, and one of percentages
+        assert_eq!(words("900-1,100 people", lang), "nine hundred to one thousand one hundred people");
+        assert_eq!(words("1,000-2,000%", lang), "one thousand to two thousand percent");
     }
 }
 

@@ -749,19 +749,30 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Opti
 fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
     let head = rest.get(..used)?;
-    if head.contains(',') {
-        // A number with thousands marks is a quantity, never a phone-number or code group: the
-        // hyphen after it starts a range to another number, "1,000-2,000" → "one thousand to two
-        // thousand". (Its marks also kept `head` from parsing as a number below.)
-        let (b, b_digits, b_used) = grouped_integer(after)?;
-        if has_leading_zero_str(&b_digits) {
-            return None;
-        }
-        let a = head.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok()?;
+    let head_digits: String = head.chars().filter(char::is_ascii_digit).collect();
+    // A number with thousands marks on either side is a quantity, never a phone-number or code
+    // group: the hyphen starts a range, "1,000-2,000" → "one thousand to two thousand",
+    // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number keeps the
+    // digit-by-digit reading below.
+    if let Some((b, b_digits, b_used)) = grouped_integer(after)
+        && (head.contains(',') || after.get(..b_used).is_some_and(|b| b.contains(',')))
+        && !has_leading_zero_str(&head_digits)
+        && !has_leading_zero_str(&b_digits)
+    {
+        let a = head_digits.parse::<u64>().ok()?;
         let mut words = english_cardinal(a);
         words.push("to".into());
         words.extend(english_cardinal(b));
-        return Some((words.into_iter().map(Token::Word).collect(), used + 1 + b_used));
+        let mut end = used + 1 + b_used;
+        if let Some(suffix) = rest.get(end..).and_then(percent_suffix_len) {
+            words.push("percent".into());
+            end += suffix;
+        }
+        return Some((words.into_iter().map(Token::Word).collect(), end));
+    }
+    if head.contains(',') && !has_leading_zero_str(&head_digits) {
+        // "1,000-0500": a quantity, then something that is no number; the hyphen stays a mark.
+        return None;
     }
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
