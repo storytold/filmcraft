@@ -276,6 +276,8 @@ pub struct FilmcraftApp {
     pub(crate) graphics_tools: panels::graphics::GraphicsTools,
     /// The suite's theme store.
     pub(crate) theme: craft::theme_store::SuiteClient,
+    /// The command catalog last handed to the runtime and its `menus::catalog_generation`: rebuilt only when that moves.
+    pub(crate) catalog_cache: Option<(u64, craft::ui::runtime::commands::AppCatalog)>,
     /// The app-scope command states handed to the runtime; rewritten only when they differ, so the
     /// runtime sees one revision while nothing changes.
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,

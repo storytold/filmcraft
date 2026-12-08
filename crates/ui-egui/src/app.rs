@@ -74,6 +74,7 @@ impl FilmcraftApp {
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
             theme,
+            catalog_cache: None,
             command_states: craft::ui::contract::Tracked::new(Default::default()),
             template_watch: craft::platform::watch::FileWatch::new(craft::host::Wake::new({
                 let ctx = ctx.clone();
