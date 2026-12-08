@@ -5,7 +5,9 @@
 #       filmcraft-<version>-freebsd-<arch>/{bin, share/applications, share/icons, share/mime,
 #       share/metainfo, share/doc/filmcraft}
 #
-# Install by copying the tree's contents into /usr/local:
+# Install the alsa-lib package (bin/filmcraft links libasound.so.2, which base FreeBSD lacks), then
+# copy the tree's contents into /usr/local:
+#   pkg install alsa-lib
 #   tar -xzf filmcraft-<version>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local
 #
 # Usage: packaging/freebsd/package.sh [--skip-build] [--dry-run]
@@ -24,7 +26,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --dry-run) DRY_RUN=1; SKIP_BUILD=1; shift ;;
-    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done

@@ -407,6 +407,15 @@ Current prebuilt FreeBSD downloads require FreeBSD 15.1 or later; they are not c
 |---|---|
 | x86_64 | `filmcraft-<ver>-freebsd-x86_64.tar.gz` |
 
+The `filmcraft` program links `libasound.so.2`, which the FreeBSD base system does not include. It
+does not start until the `alsa-lib` package is installed. Install the package, then unpack the
+archive into `/usr/local`:
+
+```sh
+pkg install alsa-lib
+tar -xzf filmcraft-<ver>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local
+```
+
 ### Web (WebAssembly)
 
 | Build | File | Notes |
