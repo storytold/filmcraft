@@ -333,7 +333,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                             app.stop_source();
                         }
                         hosted = Some(response);
-                    } else if let Some(tool) = crate::panels::graphics::active_tool(app) {
+                    } else if let Some(tool) = crate::panels::graphics::active_tool(app, pass.id) {
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
                     }
                 }

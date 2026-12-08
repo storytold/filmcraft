@@ -857,7 +857,7 @@ fn route(
     }
     if let Some(t) = id.strip_prefix("tool.") {
         let tool = Tool::from_name(t).ok_or_else(|| format!("unknown tool `{t}`"))?;
-        app.ui.tool = tool;
+        crate::panels::graphics::select_tool(app, ctx, tool);
         return Ok(json!({"tool": tool}));
     }
     if let Some(r) = crate::panels::keyboard::route(app, ctx, id, &params) {
