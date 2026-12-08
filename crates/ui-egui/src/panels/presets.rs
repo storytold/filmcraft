@@ -61,7 +61,9 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
         }
         for &index in &node.presets {
             if let Some(preset) = presets.get(index) {
-                let mut row = Row::leaf(RowKind::Preset(preset.name.clone()), preset.name.clone(), depth);
+                // inside its folder a preset shows the last part of its `Folder ▸ Name` path; the tooltip keeps it whole
+                let shown = preset.name.rsplit(" ▸ ").next().map(str::trim).filter(|leaf| !leaf.is_empty()).unwrap_or(&preset.name);
+                let mut row = Row::leaf(RowKind::Preset(preset.name.clone()), shown.to_owned(), depth);
                 row.tip = Some(if preset.description.is_empty() { preset.name.clone() } else { preset.description.clone() });
                 row.accent = !preset.builtin;
                 rows.push(row);
@@ -103,7 +105,7 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
             let request = PickRequest::save("effectPresets").filter(tl!("Effect presets"), &["json"]).file_name(format!("{name}.json"));
             app.pick_ui(request, move |app, picked| {
                 let Picked::Saved { path, .. } = picked else { return };
-                if let Err(e) = app.session.execute("presets.export", json!({"path": path, "names": [name]})) {
+                if let Err(e) = app.session.execute("presets.export", json!({"path": path.to_string_lossy(), "names": [name]})) {
                     app.ui.status = e.to_string();
                 }
             });
@@ -117,7 +119,7 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
                 let mut warnings = 0usize;
                 let mut errors = Vec::new();
                 for path in paths {
-                    match app.session.execute("presets.import", json!({"path": path})) {
+                    match app.session.execute("presets.import", json!({"path": path.to_string_lossy()})) {
                         Ok(v) => {
                             imported += v["imported"].as_array().map_or(0, Vec::len);
                             skipped += v["skipped"].as_array().map_or(0, Vec::len);
