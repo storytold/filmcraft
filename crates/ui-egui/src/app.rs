@@ -147,6 +147,7 @@ impl FilmcraftApp {
             watched_render: None,
             steady_texts: Default::default(),
             applied_prefs: None,
+            hindi_pref_save_error: None,
             applied_ui_scale: None,
             workspace_restored: false,
             unrestored_layout,
@@ -275,7 +276,7 @@ impl FilmcraftApp {
         if self.fonts_ready {
             return;
         }
-        let code = self.ui.language.clone();
+        let code = self.session.prefs.general.interface_language.clone();
         i18n::apply_language(self, ctx, &code);
         self.fonts_ready = true;
         ctx.request_repaint();

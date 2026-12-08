@@ -424,6 +424,8 @@ pub struct FilmcraftApp {
     steady_texts: panels::SteadyTexts,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
+    /// A Hindi preference write failed after changing the in-memory value. Consumed on application.
+    hindi_pref_save_error: Option<String>,
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,

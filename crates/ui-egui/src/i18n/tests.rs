@@ -29,9 +29,9 @@ impl Drop for English {
     }
 }
 
-/// Every offered language but English, the source, with its code.
+/// Every embedded catalog, with its code and drawing language.
 fn translated() -> impl Iterator<Item = (&'static str, Lang)> {
-    LANGUAGES.iter().filter(|(code, _)| *code != "en").map(|(code, _)| (*code, code_lang(code).unwrap_or_else(|| panic!("{code} is offered"))))
+    EMBEDDED.iter().map(|(code, _, _)| (*code, code_lang(code).unwrap_or_else(|| panic!("{code} is offered"))))
 }
 
 /// The catalog text of `code`.
@@ -55,9 +55,7 @@ fn catalogs_are_well_formed() {
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
     let (_, unusable) = craft::i18n::I18n::new(&EMBEDDED, &offered);
     assert!(unusable.is_empty(), "{unusable:#?}");
-    for (code, _) in LANGUAGES {
-        assert!(code_lang(code).is_some(), "{code} is offered and usable");
-    }
+    assert_eq!(I18N.languages().len(), EMBEDDED.len() + 1, "every embedded catalog and English are usable");
 }
 
 /// A renamed feature label has to read differently from every other label in the same catalog:
@@ -605,9 +603,9 @@ fn system_language_preference_uses_the_host_languages() {
         "ko" => "ko-KR",
         other => panic!("no host tag for {other}"),
     };
-    for (code, _) in LANGUAGES {
+    for (code, lang) in std::iter::once(("en", Lang::EN)).chain(translated()) {
         let tag = host_tag(code);
-        assert_eq!(lang_for_pref("system", &tags(&[tag])), code_lang(code).unwrap(), "{tag} picks {code}");
+        assert_eq!(lang_for_pref("system", &tags(&[tag])), lang, "{tag} picks {code}");
         assert_eq!(super::code(lang_for_pref("system", &tags(&[tag]))), code, "and saves as {code}");
     }
     let es = code_lang("es").unwrap();
@@ -643,14 +641,97 @@ fn the_system_language_comes_from_the_host_tags_everywhere() {
     let _english = English::hold();
     let ctx = with_build_fonts();
     let mut app = App::new(english_session(), &ctx);
-    app.hooks = host(&["nl-NL", "id-ID"]);
+    let fr = code_lang("fr").unwrap();
+    for hindi in ["hi", "hi-IN", "hi_IN.UTF-8"] {
+        assert_eq!(lang_for_pref("system", &[hindi.into()]), Lang::EN);
+        assert_eq!(lang_for_pref("system", &[hindi.into(), "fr-FR".into()]), fr);
+    }
+    app.hooks = host(&["hi-IN", "fr-FR"]);
     let r = crate::menus::invoke(&mut app, &ctx, "app.language", serde_json::json!({"lang": "auto"}));
-    assert_eq!(r.ok(), Some(serde_json::json!("id")), "Automatic shows the host's first offered language");
-    assert_eq!((app.ui.language.as_str(), app.session.prefs.general.interface_language.as_str()), ("id", "system"));
+    assert_eq!(r.ok(), Some(serde_json::json!("fr")), "Automatic skips Hindi and uses French");
+    assert_eq!((app.ui.language.as_str(), app.session.prefs.general.interface_language.as_str()), ("fr", "system"));
     crate::i18n::apply_language(&mut app, &ctx, "en");
     crate::i18n::apply_language(&mut app, &ctx, "system");
-    assert_eq!(app.ui.language, "id", "a `system` preference resolves the same way");
+    assert_eq!(app.ui.language, "fr", "a `system` preference resolves the same way");
     switch(&mut app, &ctx, "app.language.english");
+}
+
+#[test]
+fn hindi_requires_devanagari_and_reports_the_english_fallback() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = installed(&source);
+    let mut app = App::new(english_session(), &ctx).with_font_source(source);
+    let result = crate::menus::invoke(&mut app, &ctx, "app.language", serde_json::json!({"lang": "hi"}));
+    assert!(result.unwrap_err().contains("no Hindi font is installed"));
+    assert_eq!(app.session.prefs.general.interface_language, "en");
+
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, b"x").unwrap();
+    app.session.prefs_path = Some(blocker.join("preferences.json"));
+    let result = crate::menus::invoke(&mut app, &ctx, "prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"}));
+    assert!(result.is_err());
+    app.apply_prefs(&ctx);
+    assert!(app.ui.status.starts_with("saving preferences:"));
+    assert!(app.ui.status.contains("no Hindi font is installed"));
+    assert_eq!(app.ui.language, "en");
+
+    let ctx = with_build_fonts();
+    if !crate::appearance::covers_language(&ctx, "hi") {
+        eprintln!("skipped the switch: no craft or system face draws Hindi here");
+        return;
+    }
+    let mut app = App::new(english_session(), &ctx);
+    app.ui.status = "saving preferences: stale error".into();
+    let result = crate::menus::invoke(&mut app, &ctx, "app.language", serde_json::json!({"lang": "hi"})).unwrap();
+    let warning = "the interface stays in English until a Hindi catalog exists";
+    assert_eq!(result, serde_json::json!({"language": "hi", "warning": warning}));
+    assert_eq!((app.ui.language.as_str(), lang()), ("hi", Lang::EN));
+    assert_eq!(app.session.prefs.general.interface_language, "hi");
+    assert_eq!(app.ui.status, warning);
+    assert!(menu_labels(&crate::menu_model::build(&app)).iter().any(|label| label == "हिन्दी"));
+
+    app.ui.status = "Opened the project".into();
+    app.apply_prefs(&ctx);
+    assert_eq!(app.ui.status, "Opened the project");
+}
+
+#[test]
+fn failed_hindi_preference_write_keeps_its_status() {
+    let _english = English::hold();
+    let ctx = with_build_fonts();
+    if !crate::appearance::covers_language(&ctx, "hi") {
+        eprintln!("skipped: no craft or system face draws Hindi here");
+        return;
+    }
+    let mut app = App::new(english_session(), &ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, b"x").unwrap();
+    app.session.prefs_path = Some(blocker.join("preferences.json"));
+    let result = crate::menus::invoke(&mut app, &ctx, "prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"}));
+    assert!(result.is_err(), "{result:?}");
+    let status = app.ui.status.clone();
+    assert!(status.starts_with("saving preferences:"), "{status}");
+    app.apply_prefs(&ctx);
+    assert_eq!(app.ui.language, "hi");
+    assert_eq!(app.ui.status, status);
+
+    let result = crate::menus::invoke(&mut app, &ctx, "app.language.hindi", serde_json::json!({})).unwrap();
+    assert_eq!(result["language"], "hi");
+    assert!(result["warning"].as_str().unwrap().contains("stays in English"));
+    assert!(result["save_error"].as_str().unwrap().contains("saving preferences:"));
+    assert!(app.ui.status.starts_with("The language changed but could not be saved:"));
+
+    let mut app = App::new(english_session(), &ctx);
+    app.session.prefs_path = Some(blocker.join("preferences.json"));
+    let params = serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"});
+    assert!(crate::menus::invoke(&mut app, &ctx, "prefs.set", params.clone()).is_err());
+    app.session.prefs_path = Some(dir.path().join("preferences.json"));
+    assert!(crate::menus::invoke(&mut app, &ctx, "prefs.set", params).is_ok());
+    app.apply_prefs(&ctx);
+    assert_eq!(app.ui.status, "the interface stays in English until a Hindi catalog exists");
 }
 
 /// Japanese is refused, and the interface stays English, while no installed face draws it (no
@@ -746,7 +827,7 @@ fn accesskit_tags_use_protocol_spelling() {
     assert_eq!(tag("en"), "en");
     assert_eq!(tag("pt-br"), "pt-BR");
     assert_eq!(tag("zh-cn"), "zh-CN");
-    for (code, _) in LANGUAGES {
+    for (code, _) in std::iter::once(("en", Lang::EN)).chain(translated()) {
         let t = tag(code);
         assert!(!t.is_empty() && t.is_ascii() && t.eq_ignore_ascii_case(code), "{code}: {t:?}");
     }
