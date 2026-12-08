@@ -721,6 +721,105 @@ fn open_prompt_reveals_script_review_offline_after_relink_others() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A later Relink with empty `needsReview` must keep an earlier unresolved Offline review target revealed.
+#[test]
+fn later_relink_keeps_unresolved_script_review_reveal() {
+    let root = tmp_dir("link-retain-script-review-reveal");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let files = [media.join("A.mov"), media.join("B.mov"), media.join("C.mov")];
+    make_movie(&files[0], DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&files[1], DemoScene::CityNight, 320, 180, 12);
+    make_movie(&files[2], DemoScene::Aurora, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "B\nC"})).unwrap()["item"].as_u64().unwrap();
+    let lines: Vec<u64> = s.project.item(filmcraft_engine::project::ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|l| l.id.0).collect();
+    let takes: Vec<u64> = [items[1], items[2]]
+        .iter()
+        .zip(&lines)
+        .map(|(source, line)| {
+            let take =
+                s.execute("script.addTake", json!({"item": script, "source": source, "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
+            s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+            take
+        })
+        .collect();
+    {
+        let project = Arc::make_mut(&mut s.project);
+        let doc = project.item_mut(filmcraft_engine::project::ItemId(script)).unwrap().as_script_mut().unwrap();
+        for take in &takes {
+            doc.take_mut(filmcraft_project::ScriptTakeId(*take)).unwrap().source_identity = None;
+        }
+        for &id in &[items[1], items[2]] {
+            project.item_mut(filmcraft_engine::project::ItemId(id)).unwrap().as_media_mut().unwrap().identity = None;
+        }
+    }
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": &path})).unwrap();
+    drop(s);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&media, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    s.execute("media.makeOffline", json!({"items": [items[1], items[2]]})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": &path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert_eq!(d.ids("linkMedia.row.").len(), 1, "only Missing A listed before link");
+    let folder = moved.to_string_lossy().into_owned();
+    d.app().ui.link_media.as_mut().unwrap().folder = folder.clone();
+    d.click("linkMedia.search");
+    d.click("linkMedia.link");
+    d.frames(4);
+    {
+        let draft = d.app().ui.link_media.as_ref().expect("dialog stays open");
+        let revealed: std::collections::BTreeSet<_> = draft.reveal_for_review.iter().copied().collect();
+        assert_eq!(revealed, std::collections::BTreeSet::from([items[1], items[2]]), "both Script Offline clips revealed");
+    }
+    // Confirm C alone with Relink others off: that result's needsReview is empty and must not clear B.
+    d.app().ui.link_media.as_mut().unwrap().relink_others = false;
+    let row_c = {
+        let app = d.app();
+        let draft = app.ui.link_media.as_ref().unwrap();
+        app.session
+            .offline
+            .missing
+            .iter()
+            .map(|id| id.0)
+            .filter(|id| draft.pool.is_empty() || draft.pool.contains(id))
+            .filter(|id| !draft.skipped.contains(id))
+            .filter(|id| {
+                let offline = app.session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
+                draft.reveal_for_review.contains(id) || !draft.hide_remembered_offline || !offline
+            })
+            .position(|id| id == items[2])
+            .expect("C listed for review")
+    };
+    assert_eq!(d.ids("linkMedia.row.").len(), 2);
+    d.click(&format!("linkMedia.row.{row_c}"));
+    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    d.click("linkMedia.search");
+    d.click("linkMedia.link");
+    d.frames(2);
+    assert!(d.app().ui.link_media.as_ref().unwrap().pending_script_mark_relink.is_some(), "primary C needs Script confirm");
+    d.click("linkMedia.scriptMarks.confirm");
+    d.frames(4);
+    let draft = d.app().ui.link_media.as_ref().expect("dialog stays for remaining review");
+    assert_eq!(draft.reveal_for_review, vec![items[1]], "B stays revealed after a later empty needsReview");
+    assert!(d.app().ui.status.contains("still need review"), "status retains unresolved review: {}", d.app().ui.status);
+    let st = d.exec("media.status", json!({}));
+    let by: std::collections::BTreeMap<u64, &str> = st.as_array().unwrap().iter().filter_map(|m| Some((m["item"].as_u64()?, m["status"].as_str()?))).collect();
+    assert_eq!(by.get(&items[2]).copied(), Some("online"), "C confirmed: {st}");
+    assert_eq!(by.get(&items[1]).copied(), Some("offline"), "B still awaits review: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Clip ▸ Link Media… Offline on a one-item selection keeps the pool (via `skipped`) so the dialog
 /// closes instead of expanding to other missing clips in the project.
 #[test]

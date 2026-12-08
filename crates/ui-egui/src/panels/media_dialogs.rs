@@ -410,6 +410,7 @@ fn link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
             // Keep the id in `pool` and hide it via `skipped`. Removing it would empty a
             // one-item selection pool, and an empty pool means unrestricted (File open / legacy).
             d.skipped.push(item);
+            d.reveal_for_review.retain(|id| *id != item);
             d.candidates.clear();
             d.candidate = None;
         }
@@ -720,11 +721,23 @@ fn relink_to(app: &mut FilmcraftApp, d: &mut LinkMediaDraft, item: &Value, path:
 }
 
 fn set_relink_result(app: &mut FilmcraftApp, d: &mut LinkMediaDraft, result: &Value) {
-    let linked = result["relinked"].as_array().map_or(0, Vec::len);
+    let linked_rows = result["relinked"].as_array().cloned().unwrap_or_default();
+    let linked = linked_rows.len();
+    let linked_ids: Vec<u64> = linked_rows.iter().filter_map(|e| e["item"].as_u64()).collect();
     let needs = result["needsReview"].as_array().cloned().unwrap_or_default();
-    let review_count = needs.len();
-    // Keep Script-review targets selectable: Relink others can leave Offline clips in needsReview while Remember Offline All would hide them and close an empty list.
-    d.reveal_for_review = needs.iter().filter_map(|e| e["item"].as_u64()).collect();
+    // Keep Script-review targets across Relink results: a later call with an empty needsReview must not hide an earlier Offline review clip under Remember Offline All, or report the dialog as fully linked.
+    d.reveal_for_review.retain(|id| !linked_ids.contains(id));
+    for id in needs.iter().filter_map(|e| e["item"].as_u64()) {
+        if !d.reveal_for_review.contains(&id) {
+            d.reveal_for_review.push(id);
+        }
+    }
+    // Drop targets that are no longer Offline/missing (resolved outside this result's needsReview).
+    d.reveal_for_review.retain(|id| {
+        let iid = filmcraft_project::ItemId(*id);
+        app.session.offline.missing.contains(&iid) || app.session.project.item(iid).and_then(|it| it.as_media()).is_some_and(|m| m.offline)
+    });
+    let review_count = d.reveal_for_review.len();
     app.ui.status = if review_count == 0 {
         tlf!("Linked {n} clip(s)", n = linked)
     } else if linked == 0 {

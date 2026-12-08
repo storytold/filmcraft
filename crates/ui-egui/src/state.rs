@@ -766,7 +766,7 @@ pub struct LinkMediaDraft {
     pub pool: Vec<u64>,
     /// Open-prompt with Remember Offline All: hide Offline rows from the list without putting them in `skipped`, so Include Offline can still Relink others them.
     pub hide_remembered_offline: bool,
-    /// Item ids from `media.relink` `needsReview` that must stay listed even while `hide_remembered_offline` would hide Offline rows.
+    /// Item ids from `media.relink` `needsReview` that must stay listed even while `hide_remembered_offline` would hide Offline rows. Accumulated across Relink calls until each id is linked, Offline'd in this dialog, or no longer Offline/missing.
     pub reveal_for_review: Vec<u64>,
     pub message: String,
     /// Original `media.relink` request awaiting explicit review of Script marks.
