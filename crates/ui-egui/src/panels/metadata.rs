@@ -6,21 +6,28 @@
 //! Automation ids: `metadata.empty` (nothing selected), `metadata.header`, `metadata.field.<Name>` (spaces removed: `metadata.field.LogNote`),
 //! `metadata.label`, `metadata.section.<Clip|File>`.
 
-use egui::{Rect, RichText, Sense, vec2};
-use filmcraft_engine::panels::{Field, metadata_fields};
+use craft::behavior::{EditEvent, EditPolicy};
+use craft::ui::contract::{Bind, Entry, LabelScheme, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::Elide;
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::patterns::panels::Inspector;
+use craft::ui::pickers::Select;
+use craft::ui::sections::Section;
+use craft::ui::text::{SelectableText, TextField};
+use filmcraft_engine::panels::metadata_fields;
 use filmcraft_project::{ItemId, Label};
 use serde_json::json;
 
+use super::{labels, panel_state::InspectorSource};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
-use crate::theme::Tokens;
-
-use super::panel_state::InspectorSource;
 
 /// Remember the selection source even when both item inspectors are hidden.
-pub(crate) fn follow_selection(app: &mut FilmcraftApp) {
+pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
+    // The focused Project or Timeline names the source on every pass, as production does; any other focused
+    // panel keeps the last source.
     match app.ui.focused {
-        PanelKind::Project => app.ui.panels.inspector_source = InspectorSource::Project,
+        PanelKind::Project | PanelKind::Bin(_) => app.ui.panels.inspector_source = InspectorSource::Project,
         PanelKind::Timeline => app.ui.panels.inspector_source = InspectorSource::Timeline,
         _ => {}
     }
@@ -40,101 +47,81 @@ pub fn target(app: &FilmcraftApp) -> Option<ItemId> {
 }
 
 pub fn field_id(name: &str) -> String {
-    format!("metadata.field.{}", name.replace(' ', ""))
+    if filmcraft_project::find::metadata_key(name).is_some() { format!("metadata.field.{name}") } else { format!("metadata.field.{}", name.replace(' ', "")) }
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let Some(item) = target(app) else {
-        crate::dock::placeholder(ui, rect, &t, tl!("Select a clip to view its metadata."));
-        app.auto.add("metadata.empty", rect, "Select a clip to view its metadata.");
-        return;
-    };
-    let fields = metadata_fields(&app.session.project, item);
-    let name = app.session.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 8.0))));
+/// Shows the selected item's metadata and commits edits as commands.
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    // Production's metadata form stood inside the panel padding, off the panel's edges.
+    let mut child = super::padded_body(ui, rect);
     let ui = &mut child;
-    let mut elems: Vec<(String, Rect, String)> = Vec::new();
-    let mut commit: Option<(String, String)> = None;
-    // header: "Clip: name" with a rule (like the Info panel)
-    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let g = ui.painter().layout_no_wrap(tlf!("Clip: {name}", name), Tokens::semibold(14.0), t.text);
-    let gw = g.size().x;
-    ui.painter().galley(egui::pos2(hr.min.x, hr.center().y - g.size().y / 2.0), g, t.text);
-    ui.painter().line_segment([egui::pos2(hr.min.x + gw + 10.0, hr.center().y), egui::pos2(hr.max.x, hr.center().y)], egui::Stroke::new(2.0, t.separator));
-    elems.push(("metadata.header".into(), hr, format!("Clip: {name}")));
-    let label_w = 120.0;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let mut section = "";
-        for f in &fields {
-            if f.section != section {
-                section = f.section;
-                ui.add_space(4.0);
-                let r = ui.label(RichText::new(crate::i18n::t(section)).color(t.text_dim).strong());
-                elems.push((format!("metadata.section.{section}"), r.rect, section.to_string()));
+    let item = target(app);
+    let mut inspector =
+        Inspector::new(tl!("Metadata")).empty(tl!("Select a clip to view its metadata.")).header_key("metadata.header").empty_key("metadata.empty");
+    if let Some(item) = item {
+        let name = app.session.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+        inspector = inspector.target(item.0).header(tlf!("Clip: {name}", name));
+    }
+    let fields = item.map(|item| metadata_fields(&app.session.project, item)).unwrap_or_default();
+    let prefs = &app.session.prefs.labels;
+    let mut commit = None;
+    inspector.show(ui, |ui, _| {
+        let mut start = 0;
+        while start < fields.len() {
+            let section = fields[start].section;
+            let mut end = start + 1;
+            while end < fields.len() && fields[end].section == section {
+                end += 1;
             }
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(label_w, 20.0), egui::Label::new(RichText::new(format!("{}:", crate::i18n::t(&f.name))).color(t.text_dim)).truncate());
-                if f.name == "Label" {
-                    let cur = Label::from_name(&f.value).unwrap_or(Label::Violet);
-                    let mut sel = cur;
-                    let r = crate::legacy_dropdown::Dropdown::from_id_salt(("md-label", item.0))
-                        .selected_text(crate::i18n::t(cur.name()))
-                        .width(ui.available_width().min(200.0))
-                        .show_ui(ui, |ui| {
-                            for l in Label::ALL {
-                                let c = l.rgb();
-                                let rr = ui.horizontal(|ui| {
-                                    let (sw, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                    ui.painter().rect_filled(sw, 2.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
-                                    ui.selectable_value(&mut sel, l, crate::i18n::t(l.name()))
-                                });
-                                elems.push((format!("metadata.label.{}", l.name()), rr.inner.rect, l.name().to_string()));
+            let heading = crate::i18n::t(section);
+            // Production's metadata reads as a form: one column of labels ending in colons, the values beside it.
+            Section::fixed(heading).automation_key(format!("metadata.section.{section}")).show(ui, |ui, _| {
+                FieldGroup::new(heading).labels(LabelScheme::Form).show(ui, |ui, _| {
+                    for f in &fields[start..end] {
+                        // A field is known by its id (#2535): a custom metadata field keeps the exact name it
+                        // was given, untranslated, and its edits and automation key follow the id.
+                        let label = if filmcraft_project::find::metadata_key(&f.id).is_some() { f.name.clone() } else { crate::i18n::t(&f.name).to_owned() };
+                        let mut row = Field::new(label.clone());
+                        if !f.editable || f.id == "Label" {
+                            row = row.automation_key(field_id(&f.id)).value(f.value.clone());
+                        }
+                        row.show(ui, |ui, _| {
+                            if f.id == "Label" {
+                                let current = Label::from_name(&f.value).unwrap_or(Label::Violet);
+                                let entries: Vec<_> = Label::ALL
+                                    .into_iter()
+                                    .map(|l| Entry::new(l, labels::name(prefs, l, None)).swatch(labels::rgba(prefs, l, None)).key(l.name()))
+                                    .collect();
+                                let out = Select::new(label.clone(), Bind::given(current), &entries).automation_key("metadata.label").show(ui);
+                                if let Some(&picked) = out.value()
+                                    && picked != current
+                                {
+                                    commit = Some((f.id.clone(), picked.name().to_owned()));
+                                }
+                            } else if f.editable {
+                                let bind = Bind::given(f.value.clone()).policy(EditPolicy::OnCommit);
+                                let name = if f.section == "Metadata" { tlf!("{field} (metadata)", field = f.name) } else { label.clone() };
+                                let out = TextField::new(name, bind).submits().automation_key(field_id(&f.id)).show(ui);
+                                for event in out.events.iter() {
+                                    if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                        && *after != f.value
+                                    {
+                                        commit = Some((f.id.clone(), after.clone()));
+                                    }
+                                }
+                            } else {
+                                SelectableText::new(label.clone(), &f.value).elide(Elide::End).field_inset().show(ui);
                             }
                         });
-                    elems.push(("metadata.label".into(), r.response.rect, cur.name().to_string()));
-                    if sel != cur {
-                        commit = Some(("Label".into(), sel.name().to_string()));
                     }
-                } else if f.editable {
-                    if let Some(c) = text_field(ui, item, f, &mut elems) {
-                        commit = Some(c);
-                    }
-                } else {
-                    let r = ui.add(egui::Label::new(RichText::new(&f.value).color(t.text)).truncate());
-                    elems.push((field_id(&f.name), r.rect, f.value.clone()));
-                }
+                });
             });
+            start = end;
         }
     });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    if let Some((field, value)) = commit
+    if let (Some(item), Some((field, value))) = (item, commit)
         && let Err(e) = app.session.execute("metadata.set", json!({"item": item.0, "field": field, "value": value}))
     {
         app.ui.status = e.to_string();
     }
-}
-
-/// An editable value: a text field whose edit is committed when it loses focus (Enter, Tab or a
-/// click elsewhere). Returns (field, new value) on commit.
-fn text_field(ui: &mut egui::Ui, item: ItemId, f: &Field, elems: &mut Vec<(String, Rect, String)>) -> Option<(String, String)> {
-    let id = egui::Id::unique(("md-draft", item.0, f.name.clone()));
-    let mut draft: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| f.value.clone());
-    let r = crate::widgets::accessible_name(
-        ui.add(egui::TextEdit::singleline(&mut draft).desired_width(ui.available_width()).id_salt(("md-edit", item.0, f.name.clone()))),
-        f.name.clone(),
-    );
-    elems.push((field_id(&f.name), r.rect, f.value.clone()));
-    let mut out = None;
-    if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, draft.clone()));
-    } else {
-        if r.lost_focus() && draft != f.value {
-            out = Some((f.name.clone(), draft));
-        }
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    out
 }

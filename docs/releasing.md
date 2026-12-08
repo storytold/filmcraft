@@ -23,8 +23,9 @@ User-facing names say **FilmCraft**. Files, binaries and ids stay lowercase
 2. **Review the release trust boundary, then merge `main` into `release`** (or fast-forward it)
    and push. The stable workflow starts by itself. Compare the proposed tree with the
    **previous trusted release**, not a manifest from main. Review and preserve:
-   - `.github/workflows/nightly-sign.yml`, `.github/nightly-signing-policy.json`, and
-     every transitive reusable workflow/action pin;
+   - every transitive reusable workflow/action pin. The nightly signer no longer rides this sync:
+     it runs on the dedicated `nightly-signer` branch (see below), but the `release` environment
+     trusts both branches, so this review still covers everything that can reach it;
    - `packaging/windows/sign.ps1`, its signing configuration, tool installers and imports;
    - the macOS nightly signing scripts (`packaging/macos/nightly-sign.sh`, `nightly-verify.sh`,
      `nightly-lib.sh`, `import-cert.sh`) and entitlements, and the Linux public key
@@ -33,9 +34,8 @@ User-facing names say **FilmCraft**. Files, binaries and ids stay lowercase
      callees, dynamic environment selection and changed executable dependencies. A new
      workflow outside the named nightly paths is not exempt.
 
-   Stop the sync if that closure is unreviewed. The intended signer-owned files are identical
-   on main and release after promotion; actual top-level repository/event/branch checks and
-   the existing environment restrictions provide authority, not permanent branch divergence.
+   Stop the sync if that closure is unreviewed. Actual top-level repository/event/branch checks
+   and the existing environment restrictions provide authority, not permanent branch divergence.
 3. **Wait for the draft.** When every job is done (macOS notarization is the slow part), the
    Releases page has a draft `FilmCraft v0.3.0`, targeting the pushed commit, with every artifact
    and `SHA256SUMS.txt`. The notes are generated from the merged pull requests.
@@ -68,7 +68,7 @@ signing jobs are refused, and the draft-release job, which needs them, is skippe
 | Linux riscv64 | `filmcraft-<v>-linux-riscv64.tar.gz` | `ubuntu-24.04`, cross-compiled (glibc 2.39+; CLI smoke-tested under QEMU) |
 | AppImage updates | `filmcraft-<v>-linux-{x86_64,aarch64}.AppImage.zsync` | with the AppImage |
 | Flatpak | `filmcraft-<v>-linux-x86_64.flatpak`, `filmcraft-<v>-linux-aarch64.flatpak` | `ubuntu-24.04`, `ubuntu-24.04-arm` (repackaged Linux tarball) |
-| FreeBSD 14 x86_64 | `filmcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 14.3 VM on `ubuntu-latest` |
+| FreeBSD 15.1+ x86_64 | `filmcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 15.1-STABLE VM on `ubuntu-latest` |
 | Web | `filmcraft-web-<v>.zip`, a static site (see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
 
 `filmcraft --version` and `filmcraft-cli --version` print the version from `Cargo.toml`.
@@ -162,7 +162,7 @@ headless commands and the MCP server in the sandbox
 
 ### FreeBSD
 
-GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 14.3 VM
+GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 15.1-STABLE VM
 ([vmactions/freebsd-vm](https://github.com/vmactions/freebsd-vm), pinned by commit) on
 `ubuntu-latest`. `packaging/freebsd/package.sh` builds both programs and packs a
 `/usr/local`-style tree as `filmcraft-<v>-freebsd-x86_64.tar.gz`; install it with

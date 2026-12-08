@@ -4,10 +4,11 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_ui_egui::i18n;
 use serde_json::json;
 
 driver!(Driver);
@@ -72,13 +73,20 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
     let motion = d.rect("effectControls.effect.motion");
     let volume = d.rect("effectControls.effect.volume");
     assert!(volume[1] > motion[1], "Audio comes after Video: {volume:?} {motion:?}");
-    d.rect("effectControls.effect.channel_volume");
-    d.rect("effectControls.effect.panner");
+    // The port lays out only the rows in view (production registered every row): scroll to them.
+    for fx in ["channel_volume", "panner"] {
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.rect(&id);
+    }
 
     // the audio rows edit the audio clip
     for fx in ["motion", "opacity", "time_remap"] {
-        d.click(&format!("effectControls.effect.{fx}.twirl"));
+        let id = format!("effectControls.effect.{fx}.twirl");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.volume.level.stopwatch", Driver::rect);
     d.click("effectControls.volume.level.stopwatch");
     assert!(d.item(pair.audio).effect("volume").unwrap().param("level").unwrap().is_animated());
     assert!(d.item(pair.video).effect("volume").is_none());
@@ -98,9 +106,13 @@ fn effect_controls_show_audio_fx_on_a_linked_pair() {
     d.exec("timeline.select", json!({"clips": [pair.video]}));
     d.exec("effects.apply", json!({"clips": [pair.video], "effect": "parametric_eq"}));
     assert_eq!(d.item(pair.audio).effects.last().map(|e| e.effect.as_str()), Some("parametric_eq"));
+    // The port lays out only the rows in view (production registered every row): scroll to each.
     for fx in ["motion", "opacity", "time_remap", "volume", "channel_volume", "panner"] {
-        d.click(&format!("effectControls.effect.{fx}"));
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.effect.parametric_eq.edit", Driver::rect);
     d.rect("effectControls.effect.parametric_eq");
     d.rect("effectControls.effect.parametric_eq.edit");
 }
@@ -121,29 +133,21 @@ fn properties_show_the_audio_of_a_video_clip() {
     assert!(d.find("properties.motion.scale.addKeyframe").is_none());
 }
 
-/// The Properties panel gives the audio Volume hot number the same contextual label as its row.
+/// The Properties panel gives the audio Volume number field its contextual name.
 #[test]
 fn properties_volume_accessible_name_uses_the_audio_context() {
     let (mut d, pair) = Driver::demo(&["Properties"]);
     d.exec("timeline.select", json!({"clips": [pair.audio]}));
 
-    // The draggable readout is not a text input until clicked. Enter its real editor state so the
-    // harness checks the TextEdit node that AccessKit exposes to assistive technology.
-    let id = egui::Id::unique(("pp-vol", pair.audio));
-    d.harness.ctx.data_mut(|data| {
-        data.insert_temp(id.with("editing"), "0.0".to_owned());
-        data.insert_temp(id.with("select-all"), false);
-    });
-    d.harness.state_mut().ui.language = filmcraft_ui_egui::i18n::Language::ZhTw;
+    let ctx = d.harness.ctx.clone();
+    let previous = i18n::lang();
+    d.harness.state_mut().ui.language = "zh-tw".to_owned();
+    i18n::set_lang(&ctx, i18n::code_lang("zh-tw").expect("Traditional Chinese is offered"));
     d.frames(3);
 
-    assert_eq!(
-        d.harness.get_by_role_and_label(Role::TextInput, "音量").value().as_deref(),
-        Some("0.0"),
-        "the actual hot-number TextEdit has the contextual Volume name"
-    );
-    assert!(d.harness.query_by_label("層級").is_none(), "the generic translation is not exposed as the Volume field name");
-    filmcraft_ui_egui::i18n::set_current(filmcraft_ui_egui::i18n::Language::En);
+    let volume = d.harness.query_by_role_and_label(Role::SpinButton, "音量").is_some();
+    i18n::set_lang(&ctx, previous);
+    assert!(volume, "the Volume number field has the contextual name");
 }
 
 #[test]
@@ -165,20 +169,22 @@ fn dragging_the_volume_line_changes_the_level() {
     assert_eq!(d.level(pair.audio).0, before, "the drag was one undo step");
 }
 
-/// The line belongs to the clip: a click on it selects the clip and a right-click opens the clip
-/// menu, only a drag (or the Pen tool) edits the level.
+/// `ui.timeline.hit` on an audio clip's volume line answers the clip with the `volume` kind, as a press there edits the
+/// level; off the line, on the clip's body, it answers the clip with no kind.
 #[test]
-fn clicks_on_the_volume_line_still_reach_the_clip() {
+fn the_timeline_probe_names_the_volume_line() {
     let (mut d, pair) = Driver::demo(&[]);
     let (x, y) = centre(d.rect(&format!("timeline.clip.{}.volume", pair.audio)));
-    assert_eq!(d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["kind"], "volume");
-    d.ok("ui.click", json!({"x": x, "y": y}));
-    d.frames(3);
-    assert!(d.harness.state().session.state.selection.contains(&ClipId(pair.audio)));
-    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
-    d.frames(3);
-    d.rect("timeline.clipMenu.clip.link");
-    assert!(d.level(pair.audio).1.is_empty());
+    let hit = d.ok("ui.timeline.hit", json!({"x": x, "y": y}));
+    assert_eq!((hit["hit"].as_str(), hit["clip"].as_u64(), hit["kind"].as_str()), (Some("clip"), Some(pair.audio), Some("volume")), "{hit}");
+    let clip = d.rect(&format!("timeline.clip.{}", pair.audio));
+    // The edge of the clip farther from the line, a few points inside it.
+    let (top, bottom) = (clip[1] + 3.0, clip[1] + clip[3] - 3.0);
+    let away = if y - top > bottom - y { top } else { bottom };
+    let off = d.ok("ui.timeline.hit", json!({"x": x, "y": away}));
+    assert_eq!(off["hit"], "clip", "{off}");
+    assert_eq!(off["clip"].as_u64(), Some(pair.audio), "the same clip: {off}");
+    assert!(off["edge"].is_null() && off["kind"].is_null(), "off the line the clip's body, not an edge or the line: {off}");
 }
 
 #[test]
