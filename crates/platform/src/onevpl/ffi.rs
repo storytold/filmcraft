@@ -887,6 +887,7 @@ impl Session {
     fn take(&mut self, picture: *mut MfxFrameSurface1, sync: *mut c_void) {
         if let Some(i) = self.index_of(picture) {
             self.free.retain(|f| *f != i);
+            self.submitted.retain(|s| *s != i);
         }
         self.pending.push_back(Pending { surface: picture, sync });
     }
@@ -925,8 +926,8 @@ impl Session {
             // surface's data while it holds it: here it is being asked whether it still does.
             let locked = unsafe { (*self.surfaces[index]).data.locked };
             if locked == 0 {
-                self.free.push_back(index);
                 self.submitted.swap_remove(i);
+                self.to_free(index);
             } else {
                 i += 1;
             }
@@ -935,8 +936,23 @@ impl Session {
 
     fn release(&mut self, surface: *mut MfxFrameSurface1) {
         if let Some(i) = self.index_of(surface) {
-            self.free.push_back(i);
+            // a surface that came back as a picture is no longer one the driver holds: leaving it
+            // in `submitted` would let `reclaim` return it to the pool a second time, and the same
+            // surface would then be handed to two access units at once (eliets2 on #5381)
+            self.submitted.retain(|s| *s != i);
+            self.to_free(i);
         }
+    }
+
+    /// Put a surface back in the free list, once: an index in there twice is handed out twice, and
+    /// the same surface would then be decoded into by two access units at once.
+    fn to_free(&mut self, index: usize) {
+        let held = self.pending.iter().any(|p| p.surface == self.surfaces[index]);
+        if held || self.free.contains(&index) {
+            log::error!("oneVPL: surface {index} returned to the pool while it is still in use");
+            return;
+        }
+        self.free.push_back(index);
     }
 
     fn index_of(&self, surface: *mut MfxFrameSurface1) -> Option<usize> {
