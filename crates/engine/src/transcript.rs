@@ -227,12 +227,12 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
 ///
 /// One channel is read from the original media, never a proxy: a proxy may carry fewer channels
 /// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. When
-/// the original can't be read (offline, missing, unreadable or still loading) that is an error:
-/// the pool would hand back its slate, whose silence would replace the transcript. A file whose
-/// picture alone fails to decode is still read. The mix reads
-/// the source the monitors play, as before. `loading`: a read was deferred before this one
-/// (the caller has taken the flag).
-fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel, loading: bool) -> Result<Option<(Vec<f32>, Tick)>> {
+/// the original can't be read (offline, missing or unreadable) that is an error: the pool would
+/// hand back its slate, whose silence would replace the transcript. A file whose picture alone
+/// fails to decode is still read. A read the host defers while still fetching the file's bytes is
+/// refused by the caller, which checks the pending flag after this read. The mix reads the source
+/// the monitors play, as before.
+fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
     let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Ok(None) };
     let src = match channel {
         Channel::Mix => s.source(item),
@@ -241,7 +241,7 @@ fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel, loa
             let unreadable = || {
                 bad("transcript.generate", format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0))
             };
-            if m.offline || loading {
+            if m.offline {
                 return Err(unreadable());
             }
             match s.media.offline_status(item) {
@@ -418,9 +418,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         // read the host deferred while still fetching the file's bytes (the web build).
         let mut from_file = true;
         for &range in &ranges {
-            // A deferral flagged before this read is not this read's; keep it for whoever set it.
+            // A deferral flagged before this read is not this read's: it neither refuses this read
+            // nor counts as one, and it is set again for whoever set it.
             let earlier = filmcraft_media::pending::take();
-            let read = item_audio(s, item, range, channel, earlier);
+            let read = item_audio(s, item, range, channel);
             let deferred = filmcraft_media::pending::take();
             if earlier || deferred {
                 filmcraft_media::pending::mark();

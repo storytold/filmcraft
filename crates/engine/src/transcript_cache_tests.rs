@@ -328,6 +328,24 @@ fn a_deferred_read_refuses_a_channel_range_or_merge() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A deferral flagged before the run belongs to whoever set it: a channel of a readable file is
+/// still transcribed, and the earlier flag is left set for its caller.
+#[test]
+fn an_earlier_deferral_neither_refuses_a_readable_channel_nor_is_lost() {
+    let dir = tmp_dir("transcript-earlier-pending");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&dir.join("cache"), "whisper-base");
+    let item = import(&mut s, &file);
+    filmcraft_media::pending::mark();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "channel": 0}));
+    let r = r.unwrap_or_else(|e| panic!("an earlier deferral refused a readable channel: {e}"));
+    assert_eq!(r["items"][0]["item"], json!(item.0), "{r}");
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert!(s.project.transcripts.get(&item).is_some_and(|t| !t.words.is_empty()), "{r}");
+    assert!(filmcraft_media::pending::take(), "the earlier deferral is still flagged for its caller");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recording that is silent throughout is the file's own audio, not a placeholder.
 #[test]
 fn a_silent_recording_is_cached() {
