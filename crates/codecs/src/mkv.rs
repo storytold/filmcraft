@@ -9,9 +9,9 @@
 //! read; random access decodes `SeekPreRoll` (at least [`crate::audio::OPUS_PRE_ROLL`]) of preceding
 //! packets before the target. Packet starts are accumulated from TOC durations (see [`opus_starts`]).
 //!
-//! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, and a PCM block lasts
-//! its size in sample frames, which millisecond timestamps can't express: their packets run on from
-//! one another (see [`audio_starts`]).
+//! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, a PCM block lasts its
+//! size in sample frames and a FLAC frame the block size in its header, which millisecond
+//! timestamps can't express: their packets run on from one another (see [`audio_starts`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -76,10 +76,11 @@ pub struct MkvSource {
 /// tick: a 1024-sample AAC frame at 48 kHz lasts 21.33 ms. Packets that all decode to the same
 /// length (AAC, MPEG audio, AC-3, E-AC-3) therefore run on from one another, resynchronising to the
 /// timestamp only across gaps of more than half a packet (and more than two ticks); see
-/// [`crate::audio::contiguous_starts`]. PCM blocks last their size in sample frames and run on the
-/// same way, resynchronising across gaps of more than two ticks (ffmpeg writes 1024-frame blocks,
-/// stamped 0, 21, 43… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their
-/// timestamps. Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
+/// [`crate::audio::contiguous_starts`]. PCM blocks last their size in sample frames, and FLAC frames
+/// the block size in their header (RFC 9639 §9.1); they run on the same way, resynchronising across
+/// gaps of more than two ticks (ffmpeg writes PCM and FLAC in blocks of 1024 samples, stamped 0, 21,
+/// 43… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their timestamps.
+/// Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
 ///
 /// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
 fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channels: u32) -> Vec<i64> {
@@ -96,6 +97,19 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
             stamp: at(s.pts),
             stamped: own_stamp(s),
             samples: t.sample_size(i).and_then(|n| n.checked_div(frame_bytes)).and_then(|k| i64::try_from(k).ok()),
+        });
+        return contiguous_starts(packets, stamp_tolerance(t, rate));
+    }
+    if let Codec::Flac { .. } = t.codec {
+        // only the frame headers are read; a frame whose header does not read starts at its stamp, as
+        // does every frame of a track without a STREAMINFO at `rate`
+        let flac = craft_audio::TrackDecoder::new(&t.codec_params(), &[]).ok();
+        let flac = flac.filter(|d| d.flac_stream_info().is_some_and(|s| i64::from(s.sample_rate) == rate));
+        let frames = |i: usize| flac.as_ref()?.flac_packet_frames(&sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES)?);
+        let packets = t.samples.iter().enumerate().map(|(i, s)| PacketTime {
+            stamp: at(s.pts),
+            stamped: own_stamp(s),
+            samples: frames(i).and_then(|k| i64::try_from(k).ok()),
         });
         return contiguous_starts(packets, stamp_tolerance(t, rate));
     }
@@ -221,6 +235,25 @@ fn stamp_tolerance(t: &filmcraft_matroska::Track, rate: i64) -> i64 {
 /// duration repeat the block's timestamp.
 fn own_stamp(s: &filmcraft_matroska::Sample) -> bool {
     s.lace == 0 || s.duration > 0
+}
+
+/// The longest FLAC frame header with its CRC-8 (RFC 9639 §9.1): four fixed bytes, a coded number
+/// of up to seven, an uncommon block size and an uncommon sample rate of up to two each, and the CRC.
+const FLAC_HEADER_BYTES: usize = 16;
+
+/// The first `n` bytes of sample `i` of track `ti` as [`MkvFile::read_sample`] returns it (all of
+/// it when it is shorter), without reading the rest; `None` when it can't be read.
+fn sample_head(file: &MkvFile, bytes: &crate::Src, ti: usize, i: usize, n: usize) -> Option<Vec<u8>> {
+    let t = file.tracks.get(ti)?;
+    let s = t.samples.get(i)?;
+    if !t.frames_readable() {
+        return None;
+    }
+    let mut head = t.frame_prefix(u64::from(s.size));
+    let at = head.len();
+    head.resize(at + n.saturating_sub(at).min(s.size as usize), 0);
+    bytes.0.read_at(s.offset, &mut head[at..]).ok()?;
+    Some(head)
 }
 
 /// The parsed `OpusHead` of an `A_OPUS` track.

@@ -4,8 +4,8 @@
 //! whole milliseconds, and OBS's remux to MP4 carries that rounding into sample durations of 1008,
 //! 1008, 1056… Placing each decoded packet at its own timestamp overwrote the end of one packet and
 //! left a hole of silence after another: playback and export crackled throughout. The streams here
-//! are AAC from our own encoder (and PCM) muxed with such timestamps; read back block by block, as
-//! playback reads them, they must be exactly the access units decoded back to back.
+//! are AAC from our own encoder (and PCM and FLAC) muxed with such timestamps; read back block by
+//! block, as playback reads them, they must be exactly the access units decoded back to back.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -207,6 +207,42 @@ fn matroska_pcm_blocks_play_back_to_back() {
     let src = MkvSource::open("pcm.mkv", w.finish().unwrap().into_inner().into()).unwrap();
     let (n, first) = mismatches(&played(&src, rate, frames), &want, 0);
     assert_eq!(n, 0, "{n} samples differ from the blocks played back to back, first (channel, sample) {first:?}");
+}
+
+/// A FLAC frame lasts the block size in its header, which millisecond stamps can't express either:
+/// ffmpeg writes frames of 1024 samples, stamped 0, 21, 43, 64… ms at 48 kHz and 0, 23, 46, 70… ms
+/// at 44.1 kHz. Placed at its stamp, each frame overlapped the one before or left a hole after it.
+#[test]
+fn matroska_flac_frames_play_back_to_back() {
+    use craft_audio::flac::{Encoder, EncoderConfig};
+    for rate in [48_000u32, 44_100] {
+        let frames = 47 * 1024;
+        // stereo 16-bit; neighbouring samples differ, so a frame out of place shows
+        let left: Vec<i32> = (0..frames).map(|k| i32::from((k * 37 % 65_536) as u16 as i16)).collect();
+        let right: Vec<i32> = left.iter().map(|v| -v / 2).collect();
+        let mut enc = Encoder::new(EncoderConfig { block_size: 1024, ..EncoderConfig::new(rate, 2, 16) }).unwrap();
+        let units = enc.encode_frames(&[&left, &right]).unwrap();
+        assert_eq!(enc.pending_samples(), 0);
+        let info = enc.streaminfo();
+        let mut dec = PacketDecoder::new(symphonia::core::codecs::CODEC_TYPE_FLAC, rate, Some(info.to_vec())).unwrap();
+        let mut want = vec![Vec::new(), Vec::new()];
+        for u in &units {
+            for (o, c) in want.iter_mut().zip(dec.decode(u, 0).unwrap()) {
+                o.extend(c);
+            }
+        }
+        let mut spec = TrackSpec::new(TrackKind::Audio, "A_FLAC");
+        // `fLaC` and the STREAMINFO block, flagged as the last metadata block
+        spec.codec_private = [b"fLaC".as_slice(), &[0x80, 0, 0, 34], &info].concat();
+        spec.audio = Some((f64::from(rate), 2, Some(16)));
+        let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default()).unwrap();
+        for (k, u) in units.iter().enumerate() {
+            w.write_frame(0, stamp_ms(rate, k) * 1_000_000, true, u, None).unwrap();
+        }
+        let src = MkvSource::open("flac.mkv", w.finish().unwrap().into_inner().into()).unwrap();
+        let (n, first) = mismatches(&played(&src, rate, frames), &want, 0);
+        assert_eq!(n, 0, "{rate} Hz: {n} samples differ from the frames decoded back to back, first (channel, sample) {first:?}");
+    }
 }
 
 /// #790: the encoder priming stored as `CodecDelay` (1024 samples: 21.333 ms at 48 kHz, 23.220 ms
