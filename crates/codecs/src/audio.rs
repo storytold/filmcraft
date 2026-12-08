@@ -768,7 +768,11 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
             Ok(c) if out.is_empty() || c.len() == out.len() => Some(c),
             Ok(_) => None,
             Err(e) => {
-                log::debug!("skipping undecodable frame: {e:?}");
+                if out.is_empty() {
+                    log::debug!("skipped undecodable frame, no samples emitted: {e:?}");
+                } else {
+                    log::debug!("replaced undecodable frame with per-channel silence to preserve timing: {e:?}");
+                }
                 None
             }
         };
