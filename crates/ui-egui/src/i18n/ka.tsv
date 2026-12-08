@@ -1,10 +1,11 @@
+@id	language.name	ქართული
 # Georgian (ka) catalog. Columns separated by TAB: context <TAB> source <TAB> translation (format in es.tsv).
 # Clean-room: original translations written from the plain meaning of FilmCraft's English text with
 # ordinary Georgian video-editing vocabulary (ტრეკი, კლიპი, სეკვენცია, დროის ხაზი, დაკვრის კურსორი,
 # საკვანძო კადრი, გადასვლა), sharing the terminology of the other Craft apps' Georgian catalogs.
 # No proprietary localisation resource was used. Commands are verbal nouns (შენახვა, გახსნა); counts
 # are count-neutral (კლიპი: {n}); Georgian has no capitals, so no Mtavruli. Product, codec and
-# format names (FilmCraft, Lumetri, ProRes, H.264…) keep their spelling. Covers every Spanish entry.
+# format names (FilmCraft, ProRes, H.264…) keep their spelling. Covers every Spanish entry.
 
 	About FilmCraft	FilmCraft-ის შესახებ
 	Add Audio Submix Track	აუდიოს ქვემიქსის ტრეკის დამატება
