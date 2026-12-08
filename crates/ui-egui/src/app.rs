@@ -43,7 +43,7 @@ impl FilmcraftApp {
         let language = i18n::code(i18n::pref_lang(&session.prefs.general.interface_language, &HostHooks::default())).to_owned();
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
-        let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
+        let follow = appearance::open_follow(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
         Self {
             session,
             script_practice: None,
@@ -73,7 +73,7 @@ impl FilmcraftApp {
             mask_pen: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
-            theme,
+            follow,
             catalog_cache: None,
             command_states: craft::ui::contract::Tracked::new(Default::default()),
             template_watch: craft::platform::watch::FileWatch::new(craft::host::Wake::new({
@@ -270,6 +270,22 @@ impl FilmcraftApp {
 }
 
 impl FilmcraftApp {
+    /// Each pass: takes the suite's latest state, copies the retired appearance keys once, keeps the saved copy of the
+    /// selection current and carries the Preferences window's Appearance draft: it shows while the window is open (any
+    /// way of closing it clears the preview), the group's actions run and an imported theme lands in the draft.
+    pub(crate) fn follow_appearance(&mut self) {
+        self.follow.sync();
+        appearance::copy_legacy(self);
+        appearance::save_accepted(self);
+        self.follow.preview(self.ui.settings.as_ref().map(|draft| &draft.appearance));
+        for action in self.ui.settings.as_mut().map(|draft| std::mem::take(&mut draft.appearance_actions)).unwrap_or_default() {
+            self.follow.run(action);
+        }
+        if let Some(id) = self.follow.take_imported() {
+            panels::settings::pick_imported(self, &id);
+        }
+    }
+
     /// Applies the saved interface language once: `apply_language` installs its fonts and falls
     /// back to English when none cover it. The UI pass waits for it.
     fn logic_theme(&mut self, ctx: &egui::Context) {
@@ -373,8 +389,7 @@ impl FilmcraftApp {
         let (now, dt) = self.logic_clock(ctx);
         panels::meters::step(self, ctx, dt);
         panels::voiceover::step(self);
-        self.theme.sync();
-        appearance::save_accepted(self);
+        self.follow_appearance();
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);

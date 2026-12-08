@@ -2,8 +2,7 @@
 //! menu bar the framework draws and the native menu.
 
 use craft::menu::{
-    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice,
-    ThemeLabels, ThemeMenu, ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
+    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeLabels, ThemeMenu, apply_keymap, apply_state, from_items, mac_layout,
 };
 
 use craft::ui::contract::Tracked;
@@ -80,10 +79,10 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         Some(text) => row.tooltip(text),
         None => row,
     };
-    // The framework builds the language and appearance submenus itself, and the workspace rows come from the
+    // The framework builds the language submenu itself, and the workspace rows come from the
     // workspace set below; only the layout commands of Workspaces are table rows.
     let own = |menu: &[&str], id: &str| match menu {
-        ["Edit", "Language", ..] | ["View", "Appearance", ..] => true,
+        ["Edit", "Language", ..] => true,
         ["Window", "Workspaces", ..] => !id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)),
         _ => false,
     };
@@ -135,19 +134,6 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     rows
 }
 
-/// The Appearance choice the theme client shows: the system mode, or the theme of the shown mode's slot.
-fn current_theme(app: &FilmcraftApp) -> ThemeChoice {
-    use craft::theme::ModeChoice;
-    let shown = app.theme.shown();
-    let dark = match shown.mode {
-        Some(ModeChoice::Dark) => true,
-        Some(ModeChoice::Light) => false,
-        _ => return ThemeChoice::System,
-    };
-    let slot = if dark { shown.theme_dark } else { shown.theme_light };
-    slot.map_or(ThemeChoice::System, |id| ThemeChoice::theme(id, dark))
-}
-
 /// The menu bar of the app's current state.
 pub fn build(app: &FilmcraftApp) -> MenuBar {
     let mut bar = from_items(&MENUS, &rows(app));
@@ -166,7 +152,8 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     // In the order of Settings ▸ Interface Language (`i18n::LANGUAGES`), as production lists them.
     let rows = crate::i18n::LANGUAGES.iter().map(|(code, name)| LanguageRow::new(*code, *name)).collect();
     let language = LanguageMenu::new(rows, choice).submenu(&LanguageLabels::default());
-    let appearance = ThemeMenu::new(theme_rows(), current_theme(app)).submenu(&ThemeLabels::default());
+    let favorites: Vec<craft::theme::ThemeId> = app.follow.client().accepted().favorites.iter().cloned().collect();
+    let appearance = ThemeMenu::of(&app.follow.themes(), app.follow.selection()).favorites(&favorites).submenu(&ThemeLabels::default());
     // Language sits in Edit before Keyboard Shortcuts, as production placed it; Appearance ends View.
     if let Some(edit) = bar.menus.iter_mut().find(|m| m.role == MenuRole::Edit) {
         let at =
@@ -214,17 +201,6 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
         translate_titles(&mut menu.children);
     }
     bar
-}
-
-/// The themes of Settings ▸ Appearance ▸ Color Theme as Appearance rows, from the one table of saved names.
-fn theme_rows() -> Vec<ThemeRow> {
-    crate::appearance::COLOR_THEMES
-        .iter()
-        .map(|(_, saved, name)| {
-            let (id, mode) = crate::appearance::theme_for(saved);
-            ThemeRow::new(id, mode == craft::theme::Mode::Dark, translate(name))
-        })
-        .collect()
 }
 
 /// Runs the keymap, command states and text-editing gate into the menu bar, syncs the held

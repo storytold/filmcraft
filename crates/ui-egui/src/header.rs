@@ -153,10 +153,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             }
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
             // The mode the theme selection shows, which a theme picked from any surface sets, not the saved preference.
-            let (icon, mode) = match app.theme.shown().mode {
-                Some(craft::theme::ModeChoice::System) => ("monitor", tl!("Sync with system")),
-                Some(craft::theme::ModeChoice::Light) => ("sun", tl!("Light")),
-                _ => ("moon", tl!("Dark")),
+            let (icon, mode) = match app.follow.selection().mode {
+                craft::theme::ModeChoice::System => ("monitor", tl!("Sync with system")),
+                craft::theme::ModeChoice::Light => ("sun", tl!("Light")),
+                craft::theme::ModeChoice::Dark => ("moon", tl!("Dark")),
             };
             let tip = format!("{}: {mode}", tl!("Appearance Mode"));
             let appearance =
