@@ -115,10 +115,19 @@ impl Default for MediaBrowserPrefs {
             column_widths: BTreeMap::new(),
             import_as_image_sequence: false,
             hover_scrub: true,
-            thumbnail_size: 120.0,
+            thumbnail_size: THUMBNAIL_SIZE_DEFAULT,
         }
     }
 }
+
+/// The least Thumbnails view tile size (`thumbnailSize`, points).
+pub const THUMBNAIL_SIZE_MIN: f32 = 60.0;
+/// The largest Thumbnails view tile size.
+pub const THUMBNAIL_SIZE_MAX: f32 = 320.0;
+/// The default tile size: the size the UI shows at zoom 1, the card side.
+pub const THUMBNAIL_SIZE_DEFAULT: f32 = 120.0;
+/// The tile size change per key press on the size slider.
+pub const THUMBNAIL_SIZE_STEP: f32 = 1.0;
 
 /// Session state of the Media Browser.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -390,12 +399,14 @@ fn favorite(s: &mut Session, p: &Value) -> Result<Value> {
 fn settings(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs.clone();
     let mb = &mut prefs.media_browser;
+    let mut filter = None;
     if let Some(v) = str_p(p, "fileTypes") {
         let v = v.trim().trim_start_matches('.').to_ascii_lowercase();
         if !FILE_TYPES.iter().any(|f| f.0 == v) && !extensions().contains(&v.as_str()) {
             return Err(bad("mediaBrowser.settings", format!("unknown file type `{v}`")));
         }
-        mb.file_types = v;
+        mb.file_types.clone_from(&v);
+        filter = Some(v);
     }
     if let Some(v) = str_p(p, "view") {
         mb.view = match v.to_ascii_lowercase().as_str() {
@@ -414,6 +425,9 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         }
         mb.columns = cols;
     }
+    if bool_p(p, "resetColumnWidths").unwrap_or(false) {
+        mb.column_widths.clear();
+    }
     if let Some(o) = p.get("columnWidths").and_then(Value::as_object) {
         for (c, w) in o {
             let c = ALL_COLUMNS.iter().find(|x| x.eq_ignore_ascii_case(c)).ok_or_else(|| bad("mediaBrowser.settings", format!("unknown column `{c}`")))?;
@@ -428,9 +442,17 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         mb.hover_scrub = v;
     }
     if let Some(v) = f64_p(p, "thumbnailSize") {
-        mb.thumbnail_size = (v as f32).clamp(60.0, 320.0);
+        mb.thumbnail_size = (v as f32).clamp(THUMBNAIL_SIZE_MIN, THUMBNAIL_SIZE_MAX);
     }
     save_prefs(s, prefs)?;
+    // Files the new filter hides leave the selection, so Import and Open In Source act only on files the listing shows
+    // (folders always show).
+    if let Some(filter) = filter {
+        s.browser.selection.retain(|path| {
+            let name = base_name(path);
+            kind_of(&name).is_none_or(|kind| passes(&filter, kind, &name))
+        });
+    }
     Ok(serde_json::to_value(&s.prefs.media_browser).unwrap_or_default())
 }
 
@@ -454,16 +476,25 @@ struct Folder {
 }
 
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
-/// holds none (or `budget` folders were walked already).
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize) -> Option<Folder> {
+/// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
+/// to `errors` rather than silently left out of the import.
+fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>, include_projects: bool) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
-    let entries = list(services, dir, "all").ok()?;
+    let entries = match list(services, dir, "all") {
+        Ok(entries) => entries,
+        Err(e) => {
+            errors.push(format!("{dir}: {e}"));
+            return None;
+        }
+    };
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
-            folder.files.push(e.path);
+            if include_projects || !crate::project_import::is_project_file(&e.path) {
+                folder.files.push(e.path);
+            }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, include_projects)
         {
             folder.subs.push(sub);
         }
@@ -517,7 +548,7 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
 /// Premiere; the result then also lists the new `bins`. Import as Image Sequence takes the first
-/// file instead.
+/// file instead. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
     if paths.is_empty() {
@@ -525,22 +556,28 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
+    let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
+    let mut walk_errors = Vec::new();
     let mut budget = FOLDER_IMPORT_MAX_FOLDERS;
     for path in paths {
         let is_dir = matches!(s.services.list_entries(&path), Some(Ok(_))) && kind_of(&path).is_none();
         if !is_dir {
-            files.push(path);
+            if include_projects || !crate::project_import::is_project_file(&path) {
+                files.push(path);
+            }
         } else if seq {
             // an image sequence: the folder's frames
             match list(&*s.services, &path, "all") {
-                Ok(entries) => files.extend(entries.into_iter().filter(|e| !e.is_dir).map(|e| e.path)),
+                Ok(entries) => files.extend(
+                    entries.into_iter().filter(|e| !e.is_dir && (include_projects || !crate::project_import::is_project_file(&e.path))).map(|e| e.path),
+                ),
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget) {
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, include_projects) {
                 Some(f) => folders.push(f),
                 None => empty.push(path),
             }
@@ -550,18 +587,38 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     if seq {
         files.truncate(1);
     }
+    // folders without media, or with sub-folders that could not be listed: reported alongside
+    // whatever did import, not silently skipped
+    let folder_errors: Vec<String> = walk_errors.into_iter().chain(empty.iter().map(|e| format!("{e}: no media files"))).collect();
     if folders.is_empty() {
-        if files.is_empty() && !empty.is_empty() {
-            return Err(bad("mediaBrowser.import", format!("no media files in {}", empty.join(", "))));
+        if files.is_empty() && !folder_errors.is_empty() {
+            return Err(bad("mediaBrowser.import", folder_errors.join("; ")));
         }
         let mut q = json!({"paths": files, "imageSequence": seq});
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
-        return s.execute("file.import", q);
+        return match s.execute("file.import", q) {
+            Ok(r) if folder_errors.is_empty() => Ok(r),
+            // `file.import`'s result keeps its shape (an Ingest result stays an object); the folder
+            // errors are added to its `errors`
+            Ok(mut r) => {
+                if let Value::Object(m) = &mut r {
+                    match m.get_mut("errors") {
+                        Some(Value::Array(a)) => a.extend(folder_errors.into_iter().map(Value::String)),
+                        _ => {
+                            m.insert("errors".into(), json!(folder_errors));
+                        }
+                    }
+                }
+                Ok(r)
+            }
+            Err(e) if folder_errors.is_empty() => Err(e),
+            Err(e) => Err(bad("mediaBrowser.import", format!("{e}; {}", folder_errors.join("; ")))),
+        };
     }
     let mut out = serde_json::Map::new();
-    merge_import(&mut out, json!({"items": [], "errors": empty.iter().map(|e| format!("{e}: no media files")).collect::<Vec<_>>(), "bins": []}));
+    merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
     if !files.is_empty() {
         import_into(s, &files, bin, &mut out);
     }
@@ -571,12 +628,22 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// The project item that already references a file.
+/// The project item that already references a file. Items loaded from a project file carry stored
+/// paths (relative to it), so the comparison is between the files they resolve to.
 pub fn item_for_path(s: &Session, path: &str) -> Option<ItemId> {
+    // A path that does not resolve on its own (on Windows, a rooted path without a drive) is
+    // compared as given, on both sides.
+    let file = |p: &str| crate::doc_path::resolve(p, None).unwrap_or_else(|_| p.to_string());
+    let path = file(path);
     s.project
         .items
         .values()
-        .find(|i| i.as_media().is_some_and(|m| matches!(&m.media, filmcraft_project::MediaRef::File { path: p } if p == path)))
+        .find(|i| {
+            i.as_media().is_some_and(|m| {
+                matches!(&m.media, filmcraft_project::MediaRef::File { path: p }
+                    if s.media.follow(p).ok().map(|f| file(&f)).as_deref() == Some(path.as_str()))
+            })
+        })
         .map(|i| i.id)
 }
 
@@ -724,8 +791,28 @@ fn probe_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    let c = |id, label, params, run| CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: true };
-    let q = |id, label, params, run| CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false };
+    let c = |id, label, params, run| CommandSpec {
+        id,
+        label,
+        menu: &[],
+        shortcut: None,
+        params,
+        enabled: always,
+        run,
+        journal: true,
+        named: crate::commands::NamedKeys::NONE,
+    };
+    let q = |id, label, params, run| CommandSpec {
+        id,
+        label,
+        menu: &[],
+        shortcut: None,
+        params,
+        enabled: always,
+        run,
+        journal: false,
+        named: crate::commands::NamedKeys::NONE,
+    };
     vec![
         q("mediaBrowser.roots", "Media Browser Locations", "{}", roots),
         q("mediaBrowser.list", "List Directory", r#"{"path":str?,"fileTypes":str?}"#, list_cmd),
@@ -741,10 +828,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c(
             "mediaBrowser.settings",
             "Media Browser Settings",
-            r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
+            r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"resetColumnWidths":bool?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
             settings,
         ),
-        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?}"#, import),
+        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true}"#, import),
         CommandSpec {
             id: "mediaBrowser.openInSource",
             label: "Open In Source Monitor",
@@ -754,6 +841,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: open_in_source,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         q("mediaBrowser.probe", "Media File Properties", r#"{"path":str}"#, probe_cmd),
     ]

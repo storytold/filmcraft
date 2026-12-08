@@ -30,7 +30,9 @@ version 2; version 1 projects open with no caption tracks).
 new caption track to the open sequence (a sequence is created when none is open). Cue times are
 snapped to the sequence's frames. `File ▸ Export ▸ Captions…` (and **Export captions…** in the Text
 panel) opens Caption Export Settings: pick the File Format (SRT, WebVTT, SCC, MCC, EBU STL, TTML or
-DFXP; the last choice is offered next time), then the file name in a save panel that offers only
+DFXP; the last choice is offered next time) and, when the sequence has more than one caption track,
+the Caption Track to write (the Text panel's button offers the track shown there; the menu starts on
+the first track), then the file name in a save panel that offers only
 that format. A name typed with another caption format's extension (`subs.srt` with WebVTT chosen)
 is written in that format, since that is the file the save panel asked about; any other name gets
 the chosen format's extension (`subs` becomes `subs.vtt`). If a file with that new name already
@@ -42,7 +44,7 @@ format from `format` or from the file extension. Its result's `warnings` names e
 cannot carry: SCC and MCC drop the ones CEA-608 has no code for (such as …) or send a close one
 (’ as '), and the CEA-708 service in MCC sends `?` for the ones it has no code for (such as —).
 
-Details of each format and the SCC encoder are in [`crates/captions/README.md`](../crates/captions/README.md).
+Details of each format and the SCC encoder are in craft-libs' [`crates/captions/README.md`](https://github.com/storytold/craft-libs/blob/main/crates/captions/README.md); FilmCraft's side (track mapping, burn-in) is in [`crates/captions/README.md`](../crates/captions/README.md).
 
 ## Editing
 
@@ -82,8 +84,7 @@ also splits captions.
   `timeline.captionTrack.C1[.locked|.enabled]`.
 - **Text panel ▸ Captions**: search, track picker (also creates tracks of each format), add /
   split / merge / delete / export buttons, the list of segments with editable in/out timecodes
-  and text (committed when the field loses focus; Arabic and Hebrew show in reading order and are
-  edited in logical order while the field has focus), and the track style strip (font, font style, size, colour, box,
+  and text (committed when the field loses focus), and the track style strip (font, font style, size, colour, box,
   alignment, position). The list keeps the caption under the playhead in view (centred as the
   playhead reaches it, not while a field is being edited). Automation ids: `text.tab.Captions`, `text.captions.add|split|merge|delete|export|search|track`,
   `text.captions.<id>.in|out|text|goto|row`, `text.captions.style.*`.

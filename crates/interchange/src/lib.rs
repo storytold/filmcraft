@@ -3,9 +3,9 @@
 //! - **CMX 3600 EDL** (`.edl`) with the common comment extensions (`* FROM CLIP NAME:`,
 //!   `* SOURCE FILE:`, `* LOC:`), `M2` speed lines, dissolves, wipes, key events, audio channels and
 //!   drop-frame timecode ([`edl`]);
-//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) ([`fcp7`]);
-//! - **FCPXML** 1.9–1.11 ([`fcpxml`]);
-//! - **OpenTimelineIO** JSON (`.otio`) ([`otio`]);
+//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) (`fcp7`);
+//! - **FCPXML** 1.9–1.11 (`fcpxml`);
+//! - **OpenTimelineIO** JSON (`.otio`) (`otio`);
 //! - **AAF** (`.aaf`, Edit Protocol, structured storage) ([`aaf`]);
 //! - **OMF Interchange 2.0** (`.omf`, Bento) for audio post ([`omf`]).
 //!
@@ -29,19 +29,27 @@ pub mod aaf;
 pub mod ale;
 pub mod edl;
 pub mod essence;
-pub mod fcp7;
-pub mod fcpxml;
+#[cfg(test)]
+#[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
+mod fcp7;
+#[cfg(test)]
+#[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
+mod fcpxml;
 pub mod omf;
-pub mod otio;
+#[cfg(test)]
+#[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
+mod otio;
 
 mod common;
 mod comp;
-pub mod wav;
+mod timeline_model;
+pub use craft_audio::essence_pcm as wav;
+#[cfg(test)]
 mod xml;
 
 use std::collections::{BTreeMap, HashMap};
 
-use filmcraft_project::{BinEntry, BinId, ClipId, ItemId, ItemKind, MarkerId, Project, TrackId, TransitionId};
+use filmcraft_project::{Bin, BinEntry, BinId, ClipId, EffectInstance, ItemId, ItemKind, MarkerId, ParamValue, Project, Sequence, TrackId, TransitionId};
 use filmcraft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 
@@ -222,13 +230,31 @@ pub struct Report {
     pub entries: Vec<ReportEntry>,
 }
 
+/// Sequences nested inside each other that an importer follows before treating the rest as a gap;
+/// every level is a native recursion in the FCP7 and FCPXML readers.
+pub const MAX_NESTING_DEPTH: usize = 64;
+
+/// Distinct messages a report keeps; a document can produce one per element, so beyond this
+/// they collapse into a single counted entry (the lookup in [`Report::push`] stays bounded too).
+pub const MAX_REPORT_ENTRIES: usize = 2000;
+
 impl Report {
     pub fn push(&mut self, level: Level, message: impl Into<String>) {
-        let message = message.into();
+        self.push_n(level, message, 1);
+    }
+    /// Record `count` occurrences of one message in a single step.
+    pub fn push_n(&mut self, level: Level, message: impl Into<String>, count: u32) {
+        if count == 0 {
+            return;
+        }
+        let mut message = message.into();
+        if self.entries.len() >= MAX_REPORT_ENTRIES && !self.entries.iter().any(|e| e.level == level && e.message == message) {
+            message = "further diagnostics omitted".into();
+        }
         if let Some(e) = self.entries.iter_mut().find(|e| e.level == level && e.message == message) {
-            e.count += 1;
+            e.count = e.count.saturating_add(count);
         } else {
-            self.entries.push(ReportEntry { level, message, count: 1 });
+            self.entries.push(ReportEntry { level, message, count });
         }
     }
     pub fn warn(&mut self, message: impl Into<String>) {
@@ -311,9 +337,9 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
     let mut report = Report::default();
     let imported = match format {
         Format::Edl => edl::import(&text, opts, &mut report)?,
-        Format::Fcp7Xml => fcp7::import(&text, opts, &mut report)?,
-        Format::Fcpxml => fcpxml::import(&text, opts, &mut report)?,
-        Format::Otio => otio::import(&text, opts, &mut report)?,
+        Format::Fcp7Xml => timeline_model::import_fcp7(&text, opts, &mut report)?,
+        Format::Fcpxml => timeline_model::import_fcpxml(&text, opts, &mut report)?,
+        Format::Otio => timeline_model::import_otio(&text, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
     };
     let mut imported = imported;
@@ -465,9 +491,9 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
     let mut report = Report::default();
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
-        Format::Fcp7Xml => fcp7::export(project, sequence, opts, &mut report)?,
-        Format::Fcpxml => fcpxml::export(project, sequence, opts, &mut report)?,
-        Format::Otio => otio::export(project, sequence, opts, &mut report)?,
+        Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,
+        Format::Fcpxml => timeline_model::export_fcpxml(project, sequence, opts, &mut report)?,
+        Format::Otio => timeline_model::export_otio(project, sequence, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
     };
     Ok((text.into_bytes(), report))
@@ -514,80 +540,174 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
             target.custom_color_names.entry(*color).or_insert_with(|| name.clone());
         }
     }
-    let mut items: HashMap<ItemId, ItemId> = HashMap::new();
-    for id in frag.items.keys() {
-        items.insert(*id, ItemId(target.alloc_id()));
+    let mut ids = FragmentIds { items: frag.items.keys().map(|&id| (id, ItemId(target.alloc_id()))).collect(), luts: HashMap::new() };
+    for mut lut in frag.luts {
+        lut.id = ids.lut(target, &lut.id).to_string();
+        target.luts.push(lut);
     }
-    let mut map_u64: HashMap<u64, u64> = HashMap::new();
-    let mut fresh = |target: &mut Project, old: u64| *map_u64.entry(old).or_insert_with(|| target.alloc_id());
 
-    let mut new_items: BTreeMap<ItemId, filmcraft_project::ProjectItem> = BTreeMap::new();
+    let mut new_items = BTreeMap::new();
     for (old, mut it) in frag.items {
-        it.id = items[&old];
+        it.id = ids.item(target, old);
         it.created = it.id.0;
+        if let Some(stack) = it.metadata.get_mut(filmcraft_project::FREEFORM_STACK)
+            && let Ok(old) = stack.parse()
+        {
+            *stack = ids.item(target, ItemId(old)).0.to_string();
+        }
         match &mut it.kind {
-            ItemKind::Sequence(seq) => {
-                let seq = std::sync::Arc::make_mut(seq);
-                for m in &mut seq.markers {
-                    m.id = MarkerId(target.alloc_id());
-                }
-                for t in seq.all_tracks_mut() {
-                    t.id = TrackId(target.alloc_id());
-                    let mut clips: HashMap<ClipId, ClipId> = HashMap::new();
-                    for ti in &mut t.items {
-                        let n = ClipId(target.alloc_id());
-                        clips.insert(ti.id, n);
-                        ti.id = n;
-                        if let Some(i) = items.get(&ti.item) {
-                            ti.item = *i;
-                        }
-                        ti.link = ti.link.map(|l| fresh(target, l | (1 << 62)));
-                        ti.group = ti.group.map(|g| fresh(target, g | (1 << 61)));
-                        for m in &mut ti.markers {
-                            m.id = MarkerId(target.alloc_id());
-                        }
-                    }
-                    for tr in &mut t.transitions {
-                        tr.id = TransitionId(target.alloc_id());
-                        tr.from = tr.from.and_then(|c| clips.get(&c).copied());
-                        tr.to = tr.to.and_then(|c| clips.get(&c).copied());
-                    }
-                }
-            }
-            ItemKind::Subclip { parent, .. } => {
-                if let Some(p) = items.get(parent) {
-                    *parent = *p;
-                }
-            }
+            ItemKind::Sequence(seq) => ids.sequence(target, std::sync::Arc::make_mut(seq)),
+            ItemKind::Subclip { parent, .. } => *parent = ids.item(target, *parent),
             ItemKind::Media(m) => {
-                for mk in &mut m.markers {
-                    mk.id = MarkerId(target.alloc_id());
+                for marker in &mut m.markers {
+                    marker.id = MarkerId(target.alloc_id());
+                }
+            }
+            ItemKind::Script(doc) => {
+                for take in std::sync::Arc::make_mut(doc).slates.iter_mut().flat_map(|slate| &mut slate.takes) {
+                    take.source = take.source.map(|source| ids.item(target, source));
                 }
             }
             ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
         }
         new_items.insert(it.id, it);
     }
-    fn remap_bin(b: &mut filmcraft_project::Bin, items: &HashMap<ItemId, ItemId>, target: &mut Project) {
-        for c in &mut b.children {
-            match c {
-                BinEntry::Item(i) => *i = items[i],
-                BinEntry::Bin(sub) => {
-                    sub.id = BinId(target.alloc_id());
-                    remap_bin(sub, items, target);
-                }
-            }
-        }
-    }
     let mut root = frag.root;
-    remap_bin(&mut root, &items, target);
+    ids.bin(target, &mut root);
     target.items.extend(new_items);
+    for (old, transcript) in frag.transcripts {
+        let id = ids.item(target, old);
+        target.transcripts.insert(id, transcript);
+    }
+    for (old, narration) in frag.narrations {
+        let id = ids.item(target, old);
+        target.narrations.insert(id, narration);
+    }
+    for (old, mut graphic) in frag.source_graphics {
+        let id = ids.item(target, old);
+        ids.effects(target, &mut graphic.layers);
+        target.source_graphics.insert(id, graphic);
+    }
+    for mut search in frag.search_bins {
+        search.id = BinId(target.alloc_id());
+        target.search_bins.push(search);
+    }
     let dest = match bin.and_then(|b| target.root.find_bin_mut(b)) {
         Some(b) => b,
         None => &mut target.root,
     };
     dest.children.extend(root.children);
-    sequences.iter().filter_map(|s| items.get(s).copied()).collect()
+    sequences.iter().filter_map(|s| ids.items.get(s).copied()).filter(|s| target.sequence(*s).is_some()).collect()
+}
+
+struct FragmentIds {
+    items: HashMap<ItemId, ItemId>,
+    luts: HashMap<String, String>,
+}
+
+impl FragmentIds {
+    // Reserve a fresh id for a missing reference too. Leaving the original id in place could
+    // make a clip with deleted footage, for example, play an unrelated item from the destination.
+    fn item(&mut self, target: &mut Project, old: ItemId) -> ItemId {
+        *self.items.entry(old).or_insert_with(|| ItemId(target.alloc_id()))
+    }
+
+    fn lut(&mut self, target: &mut Project, old: &str) -> &str {
+        self.luts.entry(old.to_string()).or_insert_with(|| format!("lut{}", target.alloc_id()))
+    }
+
+    fn effects(&mut self, target: &mut Project, effects: &mut [EffectInstance]) {
+        for effect in effects.iter_mut().filter(|effect| effect.effect == "lumetri") {
+            for name in ["input_lut", "look_lut"] {
+                if let Some(param) = effect.param_mut(name) {
+                    for value in std::iter::once(&mut param.value).chain(param.keyframes.iter_mut().map(|key| &mut key.value)) {
+                        if let ParamValue::Text(reference) = value
+                            && let Some(old) = reference.trim().strip_prefix("lib:")
+                        {
+                            *reference = format!("lib:{}", self.lut(target, old));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn sequence(&mut self, target: &mut Project, seq: &mut Sequence) {
+        let mut tracks = HashMap::new();
+        for track in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks) {
+            let old = track.id;
+            track.id = TrackId(target.alloc_id());
+            tracks.entry(old).or_insert(track.id);
+        }
+        let mut track_id = |target: &mut Project, old| *tracks.entry(old).or_insert_with(|| TrackId(target.alloc_id()));
+        let (mut links, mut groups) = (HashMap::new(), HashMap::new());
+        for marker in &mut seq.markers {
+            marker.id = MarkerId(target.alloc_id());
+        }
+        for t in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks) {
+            let mut clips = HashMap::new();
+            for clip in &mut t.items {
+                let id = ClipId(target.alloc_id());
+                clips.insert(clip.id, id);
+                clip.id = id;
+                clip.item = self.item(target, clip.item);
+                clip.link = clip.link.map(|old| *links.entry(old).or_insert_with(|| target.alloc_id()));
+                clip.group = clip.group.map(|old| *groups.entry(old).or_insert_with(|| target.alloc_id()));
+                for marker in &mut clip.markers {
+                    marker.id = MarkerId(target.alloc_id());
+                }
+                self.effects(target, &mut clip.effects);
+            }
+            for transition in &mut t.transitions {
+                transition.id = TransitionId(target.alloc_id());
+                transition.from = transition.from.and_then(|id| clips.get(&id).copied());
+                transition.to = transition.to.and_then(|id| clips.get(&id).copied());
+                self.effects(target, std::slice::from_mut(&mut transition.effect));
+            }
+            self.effects(target, &mut t.effects);
+        }
+        let strips = seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks).map(|t| &mut t.mixer);
+        for mixer in strips.chain([&mut seq.master_mixer]) {
+            mixer.output = mixer.output.map(|id| track_id(target, id));
+            for send in &mut mixer.sends {
+                send.target = track_id(target, send.target);
+            }
+        }
+        self.effects(target, &mut seq.master_effects);
+        for track in &mut seq.caption_tracks {
+            track.id = TrackId(target.alloc_id());
+            for caption in &mut track.captions {
+                caption.id = ClipId(target.alloc_id());
+            }
+        }
+        if let Some(multicam) = &mut seq.multicam {
+            for camera in &mut multicam.cameras {
+                camera.video_track = camera.video_track.map(|id| track_id(target, id));
+                for track in &mut camera.audio_tracks {
+                    *track = track_id(target, *track);
+                }
+                camera.source = camera.source.map(|id| self.item(target, id));
+            }
+        }
+        if let Some(merged) = &mut seq.merged {
+            merged.video = merged.video.map(|id| self.item(target, id));
+            for item in &mut merged.audio {
+                *item = self.item(target, *item);
+            }
+        }
+    }
+
+    fn bin(&mut self, target: &mut Project, bin: &mut Bin) {
+        for child in &mut bin.children {
+            match child {
+                BinEntry::Item(id) => *id = self.item(target, *id),
+                BinEntry::Bin(sub) => {
+                    sub.id = BinId(target.alloc_id());
+                    self.bin(target, sub);
+                }
+            }
+        }
+    }
 }
 
 /// After probing a media file imported from an EDL (whose source times are absolute timecode),
@@ -621,5 +741,34 @@ pub fn rebase_source_timecode(project: &mut Project, item: ItemId, start_tc_fram
     if let Some(m) = project.item_mut(item).and_then(|i| i.as_media_mut()) {
         m.info.start_timecode = Some(start_tc_frames);
         m.markers.iter_mut().for_each(|mk| mk.start -= off);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn report_keeps_a_bounded_number_of_distinct_messages() {
+        let mut r = Report::default();
+        for i in 0..(MAX_REPORT_ENTRIES * 2) {
+            r.warn(format!("line {i} is not recognised"));
+        }
+        assert_eq!(r.entries.len(), MAX_REPORT_ENTRIES + 1);
+        let last = r.entries.last().unwrap();
+        assert_eq!((last.message.as_str(), last.count as usize), ("further diagnostics omitted", MAX_REPORT_ENTRIES));
+        // known messages still merge after the cap
+        r.warn("line 0 is not recognised");
+        assert_eq!(r.entries[0].count, 2);
+    }
+
+    #[test]
+    fn repeated_counts_merge_in_one_step() {
+        let mut r = Report::default();
+        r.push_n(Level::Info, "skipped", 0);
+        assert!(r.entries.is_empty());
+        r.push_n(Level::Info, "skipped", 3);
+        r.push_n(Level::Info, "skipped", u32::MAX);
+        assert_eq!((r.entries.len(), r.entries[0].count), (1, u32::MAX));
     }
 }
