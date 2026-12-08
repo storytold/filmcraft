@@ -429,6 +429,9 @@ pub struct Shortcuts {
     /// The committed keymap while the Keyboard Shortcuts dialog's edited copy is in force
     /// ([`Self::preview`]). Commands edit and save this one, so Cancel keeps their changes.
     before_preview: Option<Keymap>,
+    /// The committed overrides the open Keyboard Shortcuts dialog started from ([`Self::editing_copy`]): OK keeps what
+    /// commands changed meanwhile for the keys the dialog left as they were.
+    edit_base: Option<Overrides>,
 }
 
 impl Default for Shortcuts {
@@ -453,6 +456,7 @@ impl Shortcuts {
             current: Arc::new(Overrides::new()),
             legacy_pending: false,
             before_preview: None,
+            edit_base: None,
         };
         s.rebuild();
         s
@@ -534,7 +538,8 @@ impl Shortcuts {
     /// Copies of the keymap, the sets and the built-in sets, for the Keyboard Shortcuts dialog to edit on its own while
     /// it is open: [`Self::preview`] puts its keymap in force as it changes, OK hands its edits to [`Self::accept`] and
     /// Cancel calls [`Self::end_preview`].
-    pub fn editing_copy(&self) -> (Keymap, Profiles, Vec<(&'static str, Overrides)>) {
+    pub fn editing_copy(&mut self) -> (Keymap, Profiles, Vec<(&'static str, Overrides)>) {
+        self.edit_base = Some(self.committed().overrides().clone());
         (self.committed().clone(), self.profiles.clone(), self.builtins.clone())
     }
 
@@ -549,14 +554,39 @@ impl Shortcuts {
 
     /// Put the committed keymap back in force (the dialog was cancelled), with what commands changed meanwhile.
     pub fn end_preview(&mut self) {
+        self.edit_base = None;
         if let Some(keymap) = self.before_preview.take() {
             self.keymap = keymap;
             self.refresh();
         }
     }
 
-    /// Keep the dialog's edited keymap and, when it showed them, its sets, and save them.
+    /// Keep the dialog's edited keymap and, when it showed them, its sets, and save them. A command that changed keys
+    /// while the dialog was open (`shortcuts.set` over the control channel) keeps its change wherever the dialog left
+    /// that command's keys as they were when it opened.
     pub fn accept(&mut self, keymap: Keymap, profiles: Option<Profiles>) {
+        let mut keymap = keymap;
+        if let Some(base) = self.edit_base.take() {
+            let committed = self.committed().overrides();
+            if *committed != base {
+                let edited = keymap.overrides();
+                let mut merged = committed.clone();
+                let keys: std::collections::BTreeSet<&str> = base.iter().chain(edited.iter()).map(|(key, _)| key).collect();
+                for key in keys {
+                    if edited.get(key) != base.get(key) {
+                        match edited.get(key) {
+                            Some(texts) => {
+                                merged.insert(key, texts.to_vec());
+                            }
+                            None => {
+                                merged.remove(key);
+                            }
+                        }
+                    }
+                }
+                keymap.set_overrides(merged);
+            }
+        }
         self.before_preview = None;
         self.keymap = keymap;
         if let Some(profiles) = profiles {
