@@ -490,10 +490,13 @@ impl eframe::App for FilmcraftApp {
         crate::exit_hook::run_once();
     }
 
-    /// Eframe's UI entry: hand the runtime the root's native window, then draw `ui_inner`.
+    /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then show the file panels the
+    /// pass asked for.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
         self.ui_inner(ui, frame);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pump_file_panels(ui.ctx(), frame);
     }
 }
