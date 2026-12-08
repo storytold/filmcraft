@@ -401,6 +401,10 @@ pub struct EditorState {
     pub source_history: Vec<ItemId>,
     /// Selected timeline items.
     pub selection: Vec<ClipId>,
+    /// The sequence marker a press on the Timeline picked (`markers.select`): Clear Selected Marker clears it, and with
+    /// none it clears the marker at the playhead. A scrub or Go to Next / Previous Marker drops it.
+    #[serde(default)]
+    pub selected_marker: Option<filmcraft_project::MarkerId>,
     /// Selected project panel items.
     pub project_selection: Vec<ItemId>,
     pub targeting: std::collections::BTreeMap<ItemId, Targeting>,

@@ -43,13 +43,8 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             }
         }
         TimelineEdit::Marker(marker) => match marker {
-            MarkerEdit::Pressed(id) => {
-                let start = app.session.active_sequence().and_then(|seq| seq.markers.iter().find(|m| m.id.0 == id.0)).map(|m| m.start);
-                if let Some(start) = start {
-                    app.stop_for_scrub();
-                    app.session.set_playhead(start.max(Tick::ZERO));
-                }
-            }
+            // A press on a marker selects it and leaves the playhead where it is: Clear Selected Marker clears it.
+            MarkerEdit::Pressed(id) => exec(app, "markers.select", json!({"marker": id.0})),
             MarkerEdit::Open(id) => {
                 let found = app.session.active_sequence().and_then(|seq| seq.markers.iter().find(|m| m.id.0 == id.0)).cloned();
                 if let Some(found) = found {
@@ -323,6 +318,10 @@ fn playhead(app: &mut FilmcraftApp, event: &EditEvent<Tick>) {
             // the Source monitor runs on its own clock; `stop_for_scrub` leaves it alone
             app.stop_source();
             app.stop_for_scrub();
+            // a press beside the markers lets go of the selected one: Clear Selected Marker goes back to the playhead's
+            if app.session.state.selected_marker.is_some() {
+                exec(app, "markers.select", json!({"marker": null}));
+            }
         }
         EditEvent::Cancel { .. } => {
             if let Some(before) = event.landed() {
