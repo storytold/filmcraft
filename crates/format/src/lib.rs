@@ -46,6 +46,8 @@
 //!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
 //! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
 //!   (#2726), defined in storytold/craft-libs.
+//! - **v20**: mask colour ranges, defined in storytold/craft-libs. This build keeps a mask's range as read
+//!   (`Mask::color`) and writes it back unchanged; it does not apply it yet.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
