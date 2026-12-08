@@ -24,13 +24,17 @@ const SEG_LVL_SKIP: usize = 3;
 struct LoopFilter {
     level: u8,
     sharpness: u8,
+    /// Whether the reference and mode deltas apply to the per-segment levels (8.8.1).
+    delta_enabled: bool,
     ref_deltas: [i8; 4],
     mode_deltas: [i8; 2],
 }
 
 impl Default for LoopFilter {
     fn default() -> Self {
-        Self { level: 0, sharpness: 0, ref_deltas: [1, 0, -1, -1], mode_deltas: [0, 0] }
+        // The values setup_past_independence (7.2) installs; every frame reads delta_enabled and
+        // may update the deltas.
+        Self { level: 0, sharpness: 0, delta_enabled: true, ref_deltas: [1, 0, -1, -1], mode_deltas: [0, 0] }
     }
 }
 
@@ -310,8 +314,8 @@ fn read_color_config(r: &mut BitReader, profile: u8) -> Result<(u32, bool, bool)
 fn read_loop_filter(r: &mut BitReader, lf: &mut LoopFilter) -> Result<()> {
     lf.level = r.read_bits(6).map_err(decode_err)? as u8;
     lf.sharpness = r.read_bits(3).map_err(decode_err)? as u8;
-    let delta_enabled = r.read_flag().map_err(decode_err)?;
-    if delta_enabled && r.read_flag().map_err(decode_err)? {
+    lf.delta_enabled = r.read_flag().map_err(decode_err)?;
+    if lf.delta_enabled && r.read_flag().map_err(decode_err)? {
         for delta in &mut lf.ref_deltas {
             if r.read_flag().map_err(decode_err)? {
                 *delta = read_signed(r, 6)? as i8;
@@ -489,15 +493,28 @@ fn segment_params(info: &FrameInfo, bit_depth: u32) -> [VASegmentParameterVP9; 8
             param.segment_flags |= 1 << 3;
         }
 
-        // Loop filter level per segment, reference and mode: lfi->lvl[seg][ref][mode].
+        // Loop filter level per segment, reference and mode (8.8.1, lfi->lvl[seg][ref][mode]).
+        // Deltas are shifted by nShift: doubled from frame level 32 up, and not applied at all
+        // when the frame disables them.
+        let scale = 1i32 << (info.lf.level >> 5);
         let mut level = i32::from(info.lf.level);
         if active(SEG_LVL_ALT_LF) {
             let data = i32::from(features.data[segment][SEG_LVL_ALT_LF]);
             level = if features.abs_delta { data } else { level + data };
+            level = level.clamp(0, 63);
         }
         for (reference, levels) in param.filter_level.iter_mut().enumerate() {
             for (mode, filter) in levels.iter_mut().enumerate() {
-                *filter = (level + i32::from(info.lf.ref_deltas[reference]) + i32::from(info.lf.mode_deltas[mode])).clamp(0, 63) as u8;
+                let mut lvl = level;
+                if info.lf.delta_enabled {
+                    lvl += i32::from(info.lf.ref_deltas[reference]) * scale;
+                    // Intra blocks always use mode type 0 (8.8.4), so only inter references
+                    // take the mode delta.
+                    if reference != 0 {
+                        lvl += i32::from(info.lf.mode_deltas[mode]) * scale;
+                    }
+                }
+                *filter = lvl.clamp(0, 63) as u8;
             }
         }
     }
@@ -879,6 +896,44 @@ mod tests {
         absolute.features.data[2][SEG_LVL_ALT_Q] = 70;
         let info = FrameInfo { base_q_idx: 100, delta_q: [0; 3], seg: absolute, ..Default::default() };
         assert_eq!(segment_params(&info, 8)[2].luma_ac_quant_scale, ac_q(70, 8));
+    }
+
+    #[test]
+    fn vp9_segment_filter_levels_double_deltas_from_32() {
+        let lf = LoopFilter { level: 40, sharpness: 0, delta_enabled: true, ref_deltas: [1, 0, -1, -1], mode_deltas: [0, 1] };
+        let info = FrameInfo { lf, ..Default::default() };
+        let params = segment_params(&info, 8);
+        assert_eq!(params[0].filter_level[0][0], 42, "intra: ref delta doubled at level 40");
+        assert_eq!(params[0].filter_level[1][0], 40, "last: no ref delta");
+        assert_eq!(params[0].filter_level[2][0], 38, "golden: -1 doubled");
+        assert_eq!(params[0].filter_level[1][1], 42, "last, mode 1: mode delta doubled");
+
+        let info = FrameInfo { lf: LoopFilter { level: 31, ..lf }, ..Default::default() };
+        let params = segment_params(&info, 8);
+        assert_eq!(params[0].filter_level[0][0], 32, "below 32 the delta counts once");
+        assert_eq!(params[0].filter_level[2][0], 30);
+
+        // The level is clamped to 0..63 before and after the deltas.
+        let info = FrameInfo { lf: LoopFilter { level: 63, ..lf }, ..Default::default() };
+        assert_eq!(segment_params(&info, 8)[0].filter_level[0][0], 63);
+    }
+
+    #[test]
+    fn vp9_segment_filter_levels_ignore_deltas_when_disabled() {
+        let lf = LoopFilter { level: 40, delta_enabled: false, ..Default::default() };
+        let info = FrameInfo { lf, ..Default::default() };
+        let params = segment_params(&info, 8);
+        assert!(params[0].filter_level.iter().flatten().all(|&lvl| lvl == 40));
+    }
+
+    #[test]
+    fn vp9_segment_filter_level_applies_the_segment_feature() {
+        let mut seg = SegInfo { enabled: true, ..Default::default() };
+        seg.features.enabled[1][SEG_LVL_ALT_LF] = true;
+        seg.features.data[1][SEG_LVL_ALT_LF] = -3;
+        let lf = LoopFilter { level: 20, delta_enabled: false, ..Default::default() };
+        let info = FrameInfo { lf, seg, ..Default::default() };
+        assert_eq!(segment_params(&info, 8)[1].filter_level[0][0], 17, "20 - 3, no deltas");
     }
 
     #[test]
