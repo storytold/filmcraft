@@ -703,12 +703,15 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             // far: each frame job as queue wait / source wait / render, in ms. `enable: true`
             // opens the next window, so the records drained here are the previous one's, and a job
             // that started in it and is still running is not counted in the new measurement.
-            if let Some(on) = p.get("enable").and_then(Value::as_bool) {
-                app.frames.set_profiling(on);
-            }
-            let rows: Vec<Value> = app
-                .frames
-                .take_records()
+            // Opening a window returns what the previous one collected; a plain read drains the
+            // open one. Doing both through `set_profiling` keeps the records of the new window out
+            // of the previous window's answer.
+            let mut collected = match p.get("enable").and_then(Value::as_bool) {
+                Some(on) => app.frames.set_profiling(on),
+                None => Vec::new(),
+            };
+            collected.extend(app.frames.take_records());
+            let rows: Vec<Value> = collected
                 .into_iter()
                 .map(|r| {
                     let wall = r.finished.duration_since(r.started);

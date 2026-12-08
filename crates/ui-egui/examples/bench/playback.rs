@@ -805,7 +805,7 @@ pub fn cli_main() {
             for rep_i in 0..args.repeat {
                 // A fresh frame server per run so caches start cold, as after opening a project.
                 let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), args.workers);
-                server.set_profiling(true);
+                let _ = server.set_profiling(true);
                 let bench = Bench { server, refresh_hz: args.refresh, seconds: args.seconds, draft: false };
                 let mut display = Display::new(args.gpu);
                 if args.gpu && display.gpu.is_none() {

@@ -913,15 +913,21 @@ impl FrameServer {
     /// Collect a [`JobRecord`] per finished job (benchmarks); `take_records` drains them.
     ///
     /// Turning it on opens a new window: a job still running records into the window it started
-    /// in, not this one, and the records the previous window collected are still there for
-    /// `take_records` to return.
-    pub fn set_profiling(&self, on: bool) {
-        if on {
-            // bump and clear under the same lock a finishing job takes to add its record, so a job
-            // cannot slip in between the two
-            self.shared.records.lock().unwrap_or_else(PoisonError::into_inner).open();
-        }
+    /// in, not this one, and the records the previous window collected come back here — drained
+    /// under the same lock that opens the window, so a record of the new one cannot be handed back
+    /// as if it belonged to the old measurement.
+    #[must_use = "the records of the previous window"]
+    pub fn set_profiling(&self, on: bool) -> Vec<JobRecord> {
+        let previous = if on {
+            let mut rows = self.shared.records.lock().unwrap_or_else(PoisonError::into_inner);
+            let previous = rows.drain();
+            rows.open();
+            previous
+        } else {
+            Vec::new()
+        };
         self.shared.profiling.store(on, Ordering::Relaxed);
+        previous
     }
 
     /// Whether per-job records are being collected ([`Self::set_profiling`]).
