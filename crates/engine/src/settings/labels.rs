@@ -298,6 +298,50 @@ impl LabelPreset {
     }
 }
 
+/// Why a name cannot name a new label colour preset ([`Session::label_preset_name_error`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelPresetNameError {
+    /// The name is blank.
+    Empty,
+    /// A built-in or saved preset has the name, ignoring case.
+    Taken,
+    /// The name has no letter or digit, or has a control character.
+    Invalid,
+}
+
+impl LabelPresetNameError {
+    /// The error as the dialog's status says it.
+    pub fn message(self, name: &str) -> String {
+        match self {
+            Self::Empty => "a preset needs a name".into(),
+            Self::Taken => format!("there is already a preset named “{name}”"),
+            Self::Invalid => format!("“{name}” can't name a preset"),
+        }
+    }
+}
+
+/// Why `name` cannot name a new label colour preset beside the presets named `taken` (the built-ins among them): blank,
+/// taken (ignoring case), or with no letter or digit to name its file by, or with a control character.
+pub fn label_preset_name_error<'a>(name: &str, taken: impl IntoIterator<Item = &'a str>) -> Option<LabelPresetNameError> {
+    let name = name.trim();
+    if name.is_empty() {
+        Some(LabelPresetNameError::Empty)
+    } else if taken.into_iter().any(|other| other.trim().eq_ignore_ascii_case(name)) {
+        Some(LabelPresetNameError::Taken)
+    } else if !name.chars().any(char::is_alphanumeric) || name.chars().any(char::is_control) {
+        Some(LabelPresetNameError::Invalid)
+    } else {
+        None
+    }
+}
+
+/// The file name (without `.json`) of a preset named `name` in the presets folder: letters, digits, spaces and
+/// `-_()`, every other character `_`, so a name never leaves the folder.
+fn preset_file_stem(name: &str) -> String {
+    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '_' }).collect();
+    safe.trim().to_owned()
+}
+
 impl Session {
     /// The label colour presets folder (None without a data directory, e.g. tests and the web).
     pub fn label_presets_dir(&self) -> Option<PathBuf> {
@@ -342,9 +386,33 @@ impl Session {
                 std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             }
         }
-        let safe: String = p.name.chars().map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '_' }).collect();
-        p.write(&dir.join(format!("{}.json", safe.trim())))?;
+        p.write(&dir.join(format!("{}.json", preset_file_stem(&p.name))))?;
         Ok(p)
+    }
+
+    /// Why `name` cannot name a new label colour preset ([`label_preset_name_error`] against the presets listed now).
+    pub fn label_preset_name_error(&self, name: &str) -> Option<LabelPresetNameError> {
+        let presets = self.label_presets();
+        label_preset_name_error(name, presets.iter().map(|(p, _)| p.name.as_str()))
+    }
+
+    /// Save `labels` as a new preset named `name` in the presets folder. A name [`Self::label_preset_name_error`]
+    /// refuses is an error, and so is a name whose file another preset already has: no file is replaced, and the
+    /// file stays in the folder whatever the name holds (`/`, `..`).
+    pub fn save_label_preset(&self, name: &str, labels: &LabelPrefs) -> std::result::Result<LabelPreset, String> {
+        let name: String = name.trim().chars().take(LABEL_NAME_MAX).collect();
+        if let Some(error) = self.label_preset_name_error(&name) {
+            return Err(error.message(&name));
+        }
+        let dir = self.label_presets_dir().ok_or("there is no presets folder in this session")?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join(format!("{}.json", preset_file_stem(&name)));
+        if path.exists() {
+            return Err(format!("{} already exists; choose another name", path.display()));
+        }
+        let preset = LabelPreset::from_prefs(&name, labels);
+        preset.write(&path)?;
+        Ok(preset)
     }
 
     /// Delete a preset from the presets folder (built-in presets can't be deleted).

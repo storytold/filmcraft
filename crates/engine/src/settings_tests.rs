@@ -1126,6 +1126,31 @@ fn label_presets_import_export_and_delete() {
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
 }
 
+/// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
+#[test]
+fn a_new_label_preset_refuses_taken_and_unsafe_names() {
+    use settings::LabelPresetNameError;
+    let dir = tmp_dir("label-preset-names");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let labels = s.prefs.labels.clone();
+    let saved = s.save_label_preset(" Team ", &labels).unwrap();
+    assert_eq!(saved.name, "Team");
+    assert!(dir.join("Label Presets").join("Team.json").is_file());
+    assert_eq!(s.label_preset_name_error("team"), Some(LabelPresetNameError::Taken), "a saved preset's name, any case");
+    assert!(s.save_label_preset("TEAM", &labels).is_err());
+    assert_eq!(s.label_preset_name_error("bright"), Some(LabelPresetNameError::Taken), "a built-in's name");
+    assert_eq!(s.label_preset_name_error("   "), Some(LabelPresetNameError::Empty));
+    assert_eq!(s.label_preset_name_error("../.."), Some(LabelPresetNameError::Invalid));
+    // a name with a path in it is written inside the folder, under its own name
+    let odd = s.save_label_preset("../Escape", &labels).unwrap();
+    assert_eq!(odd.name, "../Escape");
+    assert!(!dir.join("Escape.json").exists(), "nothing outside the folder");
+    assert!(s.label_presets().iter().any(|(p, file)| p.name == "../Escape" && file.as_ref().is_some_and(|f| f.parent() == Some(&*dir.join("Label Presets")))));
+    // another name for the same file replaces nothing
+    assert!(s.save_label_preset("_./Escape", &labels).is_err());
+    assert_eq!(settings::LabelPreset::read(&dir.join("Label Presets").join("___Escape.json")).unwrap().name, "../Escape");
+}
+
 /// The built-in presets: Default (the labels as shipped), Bright and Roles, each with 16 distinct
 /// names and valid colours (Bright's and Roles' clearly different); Roles puts the label defaults
 /// on matching roles.
