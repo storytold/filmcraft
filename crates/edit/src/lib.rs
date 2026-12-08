@@ -24,7 +24,7 @@ pub mod through;
 pub mod transcript;
 pub mod transitions;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
@@ -426,6 +426,7 @@ pub fn extract(seq: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &m
 
 /// Delete track items (leaving gaps).
 pub fn delete_items(seq: &mut Sequence, items: &[ClipId]) -> usize {
+    let items: HashSet<ClipId> = items.iter().copied().collect();
     let mut n = 0;
     for tr in seq.all_tracks_mut() {
         if tr.locked {
@@ -445,7 +446,7 @@ pub fn delete_items(seq: &mut Sequence, items: &[ClipId]) -> usize {
 /// nothing is overwritten. A clip and its linked sound with a split edit have different edges;
 /// closing each one's own range would move the tracks twice. Locked tracks lose nothing and do
 /// not count.
-fn ripple_delete_spans(seq: &Sequence, items: &[ClipId]) -> Vec<TimeRange> {
+fn ripple_delete_spans(seq: &Sequence, items: &HashSet<ClipId>) -> Vec<TimeRange> {
     let (mut deleted, mut kept) = (Vec::new(), Vec::new());
     for tr in seq.all_tracks().filter(|t| !t.locked && t.items.iter().any(|i| items.contains(&i.id))) {
         for i in &tr.items {
@@ -497,13 +498,20 @@ fn merged(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
 /// that were closed, in time order. Refused when no gap can close (what stays on the items'
 /// tracks covers all of their time): that would be a plain delete.
 pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<TimeRange>> {
-    // Collect the tracks that lose an item; the gaps close right-to-left.
-    let mut affected: Vec<TrackId> = Vec::new();
-    for c in items {
-        let (tid, _) = seq.find_item(*c).ok_or(EditError::NoItem(*c))?;
-        affected.push(tid);
+    // Collect the tracks that lose an item (each item on the first track that holds it, as
+    // `Sequence::find_item` finds it); the gaps close right-to-left.
+    let wanted: HashSet<ClipId> = items.iter().copied().collect();
+    let mut owner: HashMap<ClipId, TrackId> = HashMap::with_capacity(wanted.len());
+    for tr in seq.all_tracks() {
+        for i in tr.items.iter().filter(|i| wanted.contains(&i.id)) {
+            owner.entry(i.id).or_insert(tr.id);
+        }
     }
-    let spans = ripple_delete_spans(seq, items);
+    let mut affected: HashSet<TrackId> = HashSet::new();
+    for c in items {
+        affected.insert(*owner.get(c).ok_or(EditError::NoItem(*c))?);
+    }
+    let spans = ripple_delete_spans(seq, &wanted);
     if spans.is_empty() && !items.is_empty() {
         let locked = affected.iter().all(|t| seq.track(*t).is_some_and(|tr| tr.locked));
         return Err(if locked { EditError::Locked } else { EditError::Other("no gap can close: other clips on these tracks cover the deleted time".into()) });
