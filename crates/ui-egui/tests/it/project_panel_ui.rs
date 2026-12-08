@@ -381,6 +381,15 @@ fn bins_open_in_place_in_a_tab_or_in_a_window() {
     let tab = d.app().ui.project_panel.tabs.first().copied().expect("bin tab");
     assert_eq!(d.app().ui.project_panel.active_tab, Some(tab), "the new tab shows");
     assert!(!d.app().ui.dock.panels().into_iter().any(|p| matches!(p, PanelKind::Bin(_))), "a tab opens inside the Project panel, not in the dock");
+    // `tab` names the tab by its place in the strip: one past the end is refused and closes nothing
+    let refused = d.call("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {"tab": 1}}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(d.app().ui.project_panel.tabs, [tab]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {"tab": 0}}));
+    assert!(d.app().ui.project_panel.tabs.is_empty());
+    d.frames(3);
+    double_click_bin(&mut d, bin, false);
+    assert_eq!(d.app().ui.project_panel.tabs.len(), 1);
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {}}));
     assert!(d.app().ui.project_panel.tabs.is_empty());
     d.frames(3);
