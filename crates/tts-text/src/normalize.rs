@@ -477,7 +477,8 @@ fn parse_time(rest: &str) -> Option<(Vec<Token>, usize)> {
     let mut tokens = time_words(hour, minute);
     let after = rest.get(used..)?;
     for (lit, letter_pair) in [("am", ['a', 'm']), ("pm", ['p', 'm'])] {
-        if after.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(lit)) {
+        // only as a whole word: in "3:30amazing" the letters begin the next word
+        if after.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(lit)) && !peek(after, 2).is_some_and(char::is_alphanumeric) {
             for letter in letter_pair {
                 // Uppercase "A" so it is read as a letter name, not the article.
                 let letter = if letter == 'a' { 'A' } else { letter };
