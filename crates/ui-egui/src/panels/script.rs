@@ -105,6 +105,10 @@ pub struct ScriptUi {
     pub thumbnail_width: Option<f32>,
     pub show_row_colors: Option<bool>,
     pub show_line_numbers: Option<bool>,
+    /// The page labels stay out of the right margin (Script settings ▸ Hide page numbers in the right margin).
+    pub hide_page_numbers: bool,
+    /// The toolbar shows the page jump beside the scene jump (Script settings ▸ Show page controls).
+    pub show_page_controls: bool,
     pub search: String,
     #[serde(skip)]
     search_results: Vec<u64>,

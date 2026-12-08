@@ -1068,6 +1068,9 @@ fn scene_and_page_combos_keep_repeated_labels_in_script_order() {
     }
     driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    // the page jump shows with Script settings ▸ Show page controls
+    driver.harness.state_mut().ui.script.show_page_controls = true;
+    driver.frames(2);
     for key in ["scene", "page"] {
         driver.ok("ui.click", json!({"id":format!("script.{key}.combo")}));
         let options: Vec<_> = lines.iter().map(|line| driver.rect(&format!("script.{key}.option.{line}"))).collect();
@@ -1955,6 +1958,8 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
     // One narrow width: the controls wrap onto another line instead of scrolling, all inside the bar and above the
     // search row; the bar's own wrap and overlap rules are the framework's.
     driver.harness.set_size(egui::vec2(700.0, 980.0));
+    // every control the toolbar can show, the page jump of Show page controls included
+    driver.harness.state_mut().ui.script.show_page_controls = true;
     driver.frames(4);
     let [x, y, w, h] = driver.rect("script.toolbar");
     let search = driver.rect("script.search");
@@ -2233,4 +2238,37 @@ fn apply_candle_color_runs_by_its_command() {
     let colors = &styled["document"]["slates"][0]["takes"][0]["line_colors"];
     assert_eq!(colors.as_array().map(Vec::len), Some(2), "{colors}");
     assert_eq!(colors[0]["color"], "Rose");
+}
+
+/// Script settings has the pre-roll, Show page controls and Hide page numbers in the right margin: the pre-roll sets
+/// the playback preference, the page jump shows only with page controls on, and hidden page numbers leave the margin.
+#[test]
+fn script_settings_set_the_preroll_page_controls_and_page_numbers() {
+    let mut driver = Driver::new();
+    let script = driver.exec("script.importText", json!({"name":"Pages","text":"One\nTwo"}))["item"].as_u64().unwrap();
+    let line = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"][0]["id"].as_u64().unwrap();
+    driver.exec("script.setLabel", json!({"item":script,"line":line,"scene":"4","page":"12"}));
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(2);
+    let _ = driver.rect("script.scene.combo");
+    assert!(driver.ok("ui.elements", json!({"prefix":"script.page.combo"})).as_array().unwrap().is_empty(), "no page jump by default");
+    let page_label = format!("script.page.{line}");
+    let shown = |driver: &mut Driver| driver.ok("ui.elements", json!({"prefix": page_label})).as_array().unwrap().iter().any(|e| e["id"] == page_label);
+    assert!(shown(&mut driver), "the page number shows in the margin");
+
+    driver.ok("ui.click", json!({"id":"script.settings"}));
+    let before = driver.harness.state().session.prefs.playback.lined_script_preroll_seconds;
+    driver.ok("ui.drag", json!({"from":{"id":"script.settings.preroll","fx":0.1},"to":{"id":"script.settings.preroll","fx":0.9},"steps":8}));
+    let after = driver.harness.state().session.prefs.playback.lined_script_preroll_seconds;
+    assert!(after > before, "the pre-roll grew: {before} -> {after}");
+    driver.ok("ui.click", json!({"id":"script.settings.hidePageNumbers"}));
+    driver.ok("ui.key", json!({"key":"Escape"}));
+    driver.frames(2);
+    assert!(!shown(&mut driver), "the page number left the margin");
+    driver.ok("ui.click", json!({"id":"script.settings"}));
+    driver.ok("ui.click", json!({"id":"script.settings.showPageControls"}));
+    driver.ok("ui.key", json!({"key":"Escape"}));
+    driver.frames(2);
+    let _ = driver.rect("script.page.combo");
 }
