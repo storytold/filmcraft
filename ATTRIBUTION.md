@@ -121,9 +121,7 @@ is traced or derived from Adobe artwork.
 
 | Asset | Where |
 |---|---|
-| UI icons (tools, transport, panels, header) | `crates/ui-egui/src/icons.rs`: vector paths on a 16×16 grid |
 | Script window marks, candle outlines, off-screen notation, and thumbnail frames | `crates/ui-egui/src/panels/script/canvas.rs`: original generic vector shapes drawn with the egui painter |
-| Source and Program range braces and trim hover cues | `crates/ui-egui/src/panels/monitor.rs` and `source_range.rs`: original generic vector shapes by FilmCraft contributors, MIT OR Apache-2.0; no third-party artwork |
 | Align / distribute / paragraph-alignment glyphs in the graphics panel | `crates/ui-egui/src/panels/graphics.rs` (`align_glyph`): bars and lines drawn with the egui painter |
 | Demo footage (ocean sunset, aurora, city night, dunes, forest, plasma), bars and tone, counting leader, colour matte | `crates/media/src/generators.rs` |
 | Built-in graphics templates (Lower Third – Slab / Rule, Ticker – Crawl, Title – Centered / Boxed, End Credits – Roll, Callout – Pointer / Tag) and their placeholder text | `crates/project/src/gtemplate.rs` (`builtin_templates`): original designs defined in code with the bundled Inter font; thumbnails are rendered at runtime, no template, image or font files |
@@ -190,6 +188,12 @@ SHA-256 (`crates/speech/src/models.rs`, `docs/transcripts.md`).
 |---|---|---|---|
 | Whisper tiny / base / small speech-recognition weights (`model.safetensors`, `config.json`, `generation_config.json`, `tokenizer.json`) | OpenAI | `https://huggingface.co/openai/whisper-{tiny,base,small}` (revisions `169d4a43…`, `e37978b9…`, `973afd24…`); weights released with `https://github.com/openai/whisper` | MIT (weights and code, github.com/openai/whisper); the Hugging Face conversion is labelled Apache-2.0 |
 
+## Suite icon catalog
+
+| Asset | Author | Source | Licence |
+|---|---|---|---|
+| UI icon catalog | Lucide, Phosphor, IBM Carbon, Tabler, and suite contributors | [craft-libs icon attribution](https://github.com/storytold/craft-libs/blob/main/crates/ui-contract/icons/ATTRIBUTION.md) | ISC, MIT, Apache-2.0, and suite licences; see the catalog attribution for details |
+
 ## egui dependency fonts
 
 | Asset | Author | Source | Licence | Use |
@@ -198,3 +202,16 @@ SHA-256 (`crates/speech/src/models.rs`, `docs/transcripts.md`).
 | `epaint_default_fonts::UBUNTU_LIGHT` (dependency font input) | Canonical Ltd. | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts) | Ubuntu Font Licence 1.0 (Copyright 2011 Canonical Ltd.; full upstream text in `NOTICE`) | Ubuntu-Light.ttf is egui's default proportional fallback, included by `default_fonts`; `system_fonts` is not enabled. Dependency asset unmodified here; no font file copied into this repository. |
 | `epaint_default_fonts::NOTO_EMOJI_REGULAR` (dependency font input) | The Noto Project Authors (Google) | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) | OFL-1.1 (Copyright 2013 Google Inc.; full upstream text in `NOTICE`) | NotoEmoji-Regular.ttf is the monochrome emoji fallback, included because the workspace enables `monochrome_emoji_fonts`. Dependency asset unmodified here; no font file copied into this repository. |
 | `epaint_default_fonts::HACK_REGULAR` (dependency font input) | Source Foundry Authors; Bitstream Inc.; DejaVu contributors | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Hack](https://github.com/source-foundry/Hack) | MIT (Copyright (c) 2018 Source Foundry Authors) and the Bitstream Vera License (Copyright (c) 2003 Bitstream, Inc.); the DejaVu work is public domain; full upstream notices in `NOTICE` | Hack-Regular.ttf is egui's default monospace fallback, included by `default_fonts`. Dependency asset unmodified here; no font file copied into this repository. |
+
+## Third-party Rust dependencies
+
+The following dependencies enter via the shared craft-libs and egui revisions. Their upstream copyright and
+licence texts are reproduced in NOTICE; checksums are pinned in Cargo.lock.
+
+| Dependency | Version | Source | Licence as published |
+|---|---|---|---|
+| base64 | 0.22.1 | [rust-base64](https://github.com/marshallpierce/rust-base64/tree/e14400697453bcc85997119b874bc03d9601d0af) | MIT OR Apache-2.0 (MIT option reproduced in NOTICE) |
+| brotli | 9.1.5 | [rust-brotli](https://github.com/dropbox/rust-brotli/tree/b23eafa2124658637e4f13306173f4443ab21175) | BSD-3-Clause AND MIT |
+| brotli-decompressor | 6.4.2 | [rust-brotli-decompressor](https://github.com/dropbox/rust-brotli-decompressor/tree/e41b4179f5c500f1d7d4df8c38ac8d6d616fab4e) | BSD-3-Clause/MIT (upstream metadata) |
+| alloc-no-stdlib | 3.0.0 | [rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib/tree/c87781251c135aa8d099da54b60287f4ff0ccf1c) | BSD-3-Clause |
+| alloc-stdlib | 0.3.0 | [rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib/tree/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/alloc-stdlib) | BSD-3-Clause |

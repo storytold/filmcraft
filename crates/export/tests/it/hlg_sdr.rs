@@ -89,6 +89,7 @@ fn tmp(name: &str) -> String {
 
 #[test]
 fn source_program_layer_plan_and_sdr_exports_agree() {
+    let _pool = crate::hold_frame_pool();
     let (mut p, item, seq, map) = project();
     let source = render_item(&p, item, Tick::ZERO, 1.0, &map).unwrap().over_black_rgba8();
     let program = render_sequence(&p, seq, Tick::ZERO, RenderOptions::default(), &map).over_black_rgba8();

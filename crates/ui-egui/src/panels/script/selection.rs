@@ -6,6 +6,7 @@ use super::{ScriptDocument, ScriptLine, ScriptTake, ScriptUi};
 
 impl ScriptUi {
     /// A new project can reuse the same item IDs. Its edits and take links need a fresh owner.
+    /// The tabs open when the project was saved (`view`) come back with it.
     pub(crate) fn sync_project(&mut self, project: &Arc<()>, view: &filmcraft_project::ScriptTabsView) {
         if let Some(previous) = &self.project {
             if Arc::ptr_eq(previous, project) {
@@ -23,7 +24,10 @@ impl ScriptUi {
     }
 
     /// IDs belong to one script. Retain view preferences and the cross-script clipboard,
-    /// but never carry an edit, drag or replacement confirmation into another document.
+    /// but never carry an edit or replacement confirmation into another document. The content
+    /// version keeps counting, so another script never shows under the version of the last one;
+    /// the open review prompt's id stays only so the panel cancels it, as nothing is pending.
+    /// The document gets a tab when it has none; each tab keeps its row selection and take scroll while another shows.
     pub(crate) fn open_document(&mut self, item: Option<u64>) {
         self.ensure_tab(item);
         if self.item == item && !self.practicing {
@@ -32,6 +36,7 @@ impl ScriptUi {
         self.reset_document(item);
     }
 
+    /// Shows `item` with a fresh document-local state, leaving Help's practice when it was shown.
     pub(super) fn reset_document(&mut self, item: Option<u64>) {
         let mut previous = std::mem::take(self);
         if let Some(tab) = previous.tabs.iter_mut().find(|tab| tab.item.is_some() && tab.item == previous.item) {
@@ -45,21 +50,19 @@ impl ScriptUi {
             take_scroll: tab.map_or(0.0, |tab| tab.take_scroll),
             tabs: previous.tabs,
             project: previous.project,
+            // `open_document` has no `Context` to cancel the prompt by id; it keeps the id and
+            // `rebind_answer` cancels a prompt whose rebind is no longer pending.
+            rebind_prompt: previous.rebind_prompt,
+            shown_revision: previous.shown_revision,
+            shown_pass: previous.shown_pass,
             paint_color: previous.paint_color,
-            edit_mode: previous.edit_mode,
             section_clipboard: previous.section_clipboard,
             text_column_width: previous.text_column_width,
             text_inset: previous.text_inset,
             font_size: previous.font_size,
-            row_spacing: previous.row_spacing,
             thumbnail_width: previous.thumbnail_width,
-            candle_width: previous.candle_width,
-            candle_distance: previous.candle_distance,
-            keep_thumbnails_visible: previous.keep_thumbnails_visible,
             show_row_colors: previous.show_row_colors,
             show_line_numbers: previous.show_line_numbers,
-            hide_page_numbers: previous.hide_page_numbers,
-            show_page_controls: previous.show_page_controls,
             search: previous.search,
             ..Self::default()
         };
@@ -69,6 +72,12 @@ impl ScriptUi {
         self.practicing
     }
 
+    /// Whether the panel drew in the pass `pass`.
+    pub(crate) fn shown_in(&self, pass: u64) -> bool {
+        self.shown_pass == pass
+    }
+
+    /// Leaves Help's practice: its edits and marks are dropped, and the next visit starts afresh.
     pub(crate) fn leave_practice(&mut self) {
         if self.practicing {
             self.reset_document(None);
