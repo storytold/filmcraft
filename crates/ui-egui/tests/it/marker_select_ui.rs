@@ -57,6 +57,9 @@ fn clear_selected_marker_clears_the_clicked_marker() {
     d.frames(2);
     let flag = d.element_center(&format!("marker.{clicked}"));
     pointer_drag_by(&mut d, flag, 0.0, 0.0, 1, 3);
+    // the playhead is on the other marker when Clear Selected Marker runs, whatever the click did to it
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.frames(2);
     d.exec("markers.clearCurrent", json!({"target": "program"}));
     d.frames(2);
     assert!(!d.has_marker(clicked), "the clicked marker is cleared");
