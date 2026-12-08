@@ -110,6 +110,64 @@ fn demo() -> Session {
 }
 
 #[test]
+fn each_job_reports_the_kind_that_started_it() {
+    use filmcraft_media::{Generator, generators::GeneratorSource};
+    use filmcraft_project::{Label, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    use std::sync::Arc;
+
+    let dir = Scratch::new("job-kinds");
+    let mut s = Session::default();
+    s.previews.set_dir(Some(dir.0.join("previews")));
+    let rate = FrameRate::FPS_24;
+    let mut project = (*s.project).clone();
+    let video = crate::demo::add_generator(
+        &mut project,
+        &s.media,
+        GeneratorSource::new(Generator::ColorMatte { color: [0.2, 0.5, 0.8, 1.0] }, 64, 36, rate, rate.tick_of(2)),
+        "Matte",
+        Label::Iris,
+        None,
+    );
+    let audio = crate::demo::add_generator(
+        &mut project,
+        &s.media,
+        GeneratorSource::new(Generator::Tone { hz: 440.0, db: -12.0 }, 0, 0, rate, rate.tick_of(2)),
+        "Tone",
+        Label::Iris,
+        None,
+    );
+    let seq = project.new_sequence("Seq", SequenceSettings { width: 64, height: 36, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let range = TimeRange::new(Tick::ZERO, rate.tick_of(2));
+    let video_item = project.make_track_item(video, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    let audio_item = project.make_track_item(audio, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+    let sequence = project.sequence_mut(seq).unwrap();
+    sequence.video_tracks[0].items.push(video_item);
+    sequence.audio_tracks[0].items.push(audio_item);
+    s.project = Arc::new(project);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+
+    let export = s.execute("file.exportMedia", json!({"path": dir.path("export.wav"), "format": "wav", "wait": true})).unwrap()["job"].as_u64().unwrap();
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("quick.wav"), "wait": true})).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let item =
+        s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("queue.wav")})).unwrap()["added"][0].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let queued = queue(&mut s).iter().find(|entry| entry["id"] == item).unwrap()["job"].as_u64().unwrap();
+    let preview = s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();
+    let audio_preview = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();
+    let other = s.jobs.iter().map(|j| j.id).max().unwrap() + 1;
+    s.jobs.push(crate::Job::new(other, "Other".into(), crate::JobKind::Other));
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    for (id, kind) in [(export, "export"), (quick, "quickExport"), (queued, "queue"), (preview, "preview"), (audio_preview, "audioPreview"), (other, "other")] {
+        let job = jobs.as_array().unwrap().iter().find(|job| job["id"] == id).unwrap();
+        assert_eq!(job["kind"], kind, "job {id}");
+    }
+}
+
+#[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();
     for rate in [filmcraft_time::FrameRate::FPS_25, filmcraft_time::FrameRate::FPS_23_976] {
@@ -774,7 +832,7 @@ fn jobs_and_queue_items_report_the_time_they_have_left() {
     use crate::export_tools::QueueStatus;
     let mut s = demo();
     let dir = Scratch::new("eta");
-    let job = crate::Job { id: 77, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
     job.progress.total.store(1000, Ordering::Relaxed);
     assert!(job.to_json()["etaSeconds"].is_null(), "no speed measured yet");
     // 50 units a second for 5 s, read from the near future (the JSON reads the real clock, which is then behind them)

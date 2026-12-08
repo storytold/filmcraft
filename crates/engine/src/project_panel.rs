@@ -133,6 +133,13 @@ impl Default for ViewSettings {
     }
 }
 
+/// The smallest Icon and Freeform thumbnail width `project.view.set {iconSize}` keeps (points).
+pub const ICON_SIZE_MIN: f32 = 48.0;
+/// The largest Icon and Freeform thumbnail width `project.view.set {iconSize}` keeps (points).
+pub const ICON_SIZE_MAX: f32 = 400.0;
+/// The thumbnail width change of one zoom key press, as a share of the default width.
+pub const ICON_SIZE_KEY_STEP: f32 = 0.25;
+
 /// A saved view preset (Restore View Preset ▸ Project View Preset N).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +161,11 @@ pub struct FreeformOptions {
     /// Size of cards that have no Clip Size of their own (points).
     pub card_size: f32,
 }
+
+/// The finest Freeform grid spacing `project.freeform.options {grid}` keeps (points).
+pub const FREEFORM_GRID_MIN: f32 = 4.0;
+/// The coarsest Freeform grid spacing `project.freeform.options {grid}` keeps (points).
+pub const FREEFORM_GRID_MAX: f32 = 200.0;
 
 impl Default for FreeformOptions {
     fn default() -> Self {
@@ -812,7 +824,8 @@ fn freeform_stack(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
     Ok(layout_json(s, bin, width))
 }
 
-fn arrangement_names(p: &Project, bin: Option<BinId>) -> Vec<String> {
+/// The names of the arrangements saved for the cards of `bin` (`None`: the root), sorted.
+pub fn arrangement_names(p: &Project, bin: Option<BinId>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for i in freeform_items(p, bin) {
         if let Some(it) = p.item(i) {
@@ -892,7 +905,7 @@ fn freeform_options(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs.clone();
     let o = &mut prefs.project_panel.freeform;
     if let Some(v) = f64_p(p, "grid") {
-        o.grid = (v as f32).clamp(4.0, 200.0);
+        o.grid = (v as f32).clamp(FREEFORM_GRID_MIN, FREEFORM_GRID_MAX);
     }
     if let Some(v) = bool_p(p, "snap") {
         o.snap = v;
@@ -942,7 +955,7 @@ fn view_set(s: &mut Session, p: &Value) -> Result<Value> {
         pp.view.mode = ViewMode::from_name(v).ok_or_else(|| bad("project.view.set", format!("unknown view `{v}` (list, icon, freeform)")))?;
     }
     if let Some(v) = f64_p(p, "iconSize") {
-        pp.view.icon_size = (v as f32).clamp(48.0, 400.0);
+        pp.view.icon_size = (v as f32).clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
     }
     if let Some(v) = str_p(p, "fontSize") {
         pp.view.font_size = FontSize::from_name(v).ok_or_else(|| bad("project.view.set", format!("unknown font size `{v}`")))?;

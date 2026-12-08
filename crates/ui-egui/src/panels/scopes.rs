@@ -2,12 +2,11 @@
 //! (RGB / Luma / YC / YC no Chroma) of the Program frame, in a grid when several are shown.
 //!
 //! The maths is in `filmcraft-scopes` (count grids from the decimated frame); this module has them
-//! computed on the scope worker (`crate::scope_worker`, never in the UI pass, so open scopes do not
-//! stall playback), turns them into textures (cached per frame and settings) and draws the
-//! graticules, labels and the
-//! panel chrome: the footer (colour space, wrench, Clamp Signal, 8 Bit / Float / HDR) and the
-//! settings menu (wrench or right-click: Presets, the scopes, Waveform / Parade Type, Colour
-//! Space, Brightness, Vectorscope Targets).
+//! counted on the scope worker (`crate::scope_worker`, never in the UI pass, so open scopes do not
+//! stall playback) and hands the counts to the framework's `VideoScopes`, which draws the cells,
+//! graticules and targets. The panel chrome is the footer (colour space, wrench, Clamp Signal,
+//! 8 Bit / Float / HDR) and the settings menu (wrench or right-click: Presets, the scopes,
+//! Waveform / Parade Type, Colour Space, Brightness, Vectorscope Targets).
 //!
 //! Automation ids: `scopes.view.<kind>` (each scope), `scopes.wrench`, `scopes.clamp`,
 //! `scopes.scale`, `scopes.space`; menu items `scopes.menu.<kind>`, `scopes.menu.preset.<n>`,
@@ -18,19 +17,29 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, TextureHandle, TextureOptions, pos2, vec2};
+use craft::behavior::IconId;
+use craft::imaging::scopes::{HUES, SATURATIONS};
+use craft::imaging::ui::{
+    ChannelColor, ChannelOverlay, HistogramSet, LevelCodes, LevelFrame, LevelScale, ScopeChannel, ScopeTarget, VectorscopeFrame, VideoScope, VideoScopeFrame,
+    VideoScopes,
+};
+use craft::theme::variant::Tone;
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::buttons::IconButton;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::display::{Divider, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::with_env;
+use egui::{Rect, Response};
 use filmcraft_scopes::{self as sc, Brightness, ColorSpace, ParadeType, Params, Scale, ScopeKind, Signal, Targets, WaveformType};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
-use crate::icons::{self, Icon};
 use crate::panels::panel_state::{SCOPE_PRESETS, ScopesState};
 use crate::scope_worker::Done;
-use crate::theme::Tokens;
-
-const GRATICULE: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
-const LABEL: Color32 = Color32::from_rgb(0xb0, 0xb0, 0xb0);
-const FOOTER_H: f32 = 30.0;
 
 /// A frame prepared for the scopes.
 #[derive(Clone)]
@@ -59,10 +68,6 @@ struct SignalOut {
     pq: bool,
 }
 
-/// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
-/// the frame workers at priority `prio`) or, for Rec. 2100 scopes of an HDR sequence, a small
-/// working-space render. Both are turned into a signal on the scope worker, never in the UI pass;
-/// until the new frame's signal is there the last one stays.
 /// Whether the newest signal the scope worker finished for `slot` (`"program"`, `"reference"`)
 /// holds PQ code values: `None` until the worker has made one.
 pub fn worker_signal_pq(app: &FilmcraftApp, slot: &str) -> Option<bool> {
@@ -70,6 +75,10 @@ pub fn worker_signal_pq(app: &FilmcraftApp, slot: &str) -> Option<bool> {
     done.downcast_ref::<SignalOut>().map(|o| o.pq)
 }
 
+/// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
+/// the frame workers at priority `prio`) or, for Rec. 2100 scopes of an HDR sequence, a small
+/// working-space render. Both are turned into a signal on the scope worker, never in the UI pass;
+/// until the new frame's signal is there the last one stays.
 pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32) -> Option<ScopeFrame> {
     let seq_id = app.session.state.active_sequence?;
     let q = app.session.active_sequence()?;
@@ -122,149 +131,130 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
 
 /// The Video Scopes panel.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
     let st = app.ui.panels.scopes.clone();
-    let area = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - FOOTER_H));
-    ui.painter().rect_filled(area, 0.0, Color32::BLACK);
     let ctx = ui.ctx().clone();
     let frame = app.session.state.active_sequence.map(|_| app.session.sequence_rate().frame_at(app.session.playhead()));
     // while playing, scopes come after the Program monitor's prefetch
     let prio = if app.playback.playing { 40 } else { 2 };
     let sf = frame.and_then(|f| frame_signal(app, &ctx, "program", f, &st, prio));
-    match &sf {
-        Some(sf) => draw(app, ui, area, &st.shown, sf, &st, "scopes"),
-        None => crate::dock::placeholder(ui, area, &t, if app.session.state.active_sequence.is_some() { "…" } else { tl!("(no sequence)") }),
+    let space = sf.as_ref().map_or_else(|| st.color_space.resolve(false), |s| s.space);
+    let viewer: &FilmcraftApp = app;
+    let mut footer_picks = Vec::new();
+    let body = Stack::new().fill().gap(Gap::None).footer(|ui, _| footer_picks = footer(ui, &st, space)).show_at(ui, rect, |ui, _| {
+        let view = ScopesView { slot: "program", key: "scopes", outline: None };
+        let scopes = show_scopes(viewer, ui, view, &st.shown, sf.as_ref(), &st);
+        // right-click anywhere on the scopes: the settings menu
+        Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| settings_menu(&st, ui)).inner.flatten()
+    });
+    for id in body.inner.flatten().into_iter().chain(footer_picks) {
+        apply_menu_id(&mut app.ui.panels.scopes, &id);
     }
-    // right-click anywhere on the scopes: the settings menu
-    let resp = ui.interact(area, egui::Id::unique("scopes-area"), Sense::click());
-    egui::Popup::context_menu(&resp).show(|ui| settings_menu(app, ui));
-    footer(app, ui, Rect::from_min_max(pos2(rect.min.x, area.max.y), rect.max), sf.as_ref().map(|s| s.space));
 }
 
-fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, space: Option<ColorSpace>) {
-    let t = app.tokens;
-    let (scale0, clamp0, space0) = (app.ui.panels.scopes.scale, app.ui.panels.scopes.clamp, app.ui.panels.scopes.color_space);
-    let space = space.unwrap_or(space0.resolve(false));
+/// The automation id of a signal scale's menu row.
+fn scale_id(s: Scale) -> String {
+    format!("scopes.menu.scale.{}", s.label().replace(' ', ""))
+}
+
+/// The footer: the colour space, then the wrench (the settings menu), Clamp Signal and the signal
+/// scale at the end. Returns the settings ids it picked, each applied through [`apply_menu_id`].
+fn footer(ui: &mut egui::Ui, st: &ScopesState, space: ColorSpace) -> Vec<String> {
     let label = match space {
         ColorSpace::Rec2100 => "Rec. 2100".to_string(),
         s => crate::i18n::t(s.label()).to_string(),
     };
-    let lr = ui.painter().text(pos2(r.min.x + 8.0, r.center().y), Align2::LEFT_CENTER, &label, Tokens::ui(12.0), t.text);
-    app.auto.add("scopes.space", lr, &label);
-    // right side: wrench · ☑ Clamp Signal · [8 Bit ▾]
-    let scale_w = 92.0;
-    let sr = Rect::from_min_size(pos2(r.max.x - scale_w - 6.0, r.min.y + 4.0), vec2(scale_w, 22.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sr));
-    let mut scale = scale0;
-    let cb = crate::legacy_dropdown::Dropdown::from_id_salt("scopes-scale").selected_text(crate::i18n::t(scale.label())).width(scale_w - 8.0).show_ui(
-        &mut child,
-        |ui| {
-            for s in Scale::ALL {
-                let r = ui.selectable_value(&mut scale, s, crate::i18n::t(s.label()));
-                app.auto.add(&format!("scopes.menu.scale.{}", s.label().replace(' ', "")), r.rect, s.label());
-            }
-        },
-    );
-    app.auto.add("scopes.scale", cb.response.rect, "Signal scale");
-    let galley = ui.painter().layout_no_wrap(tl!("Clamp Signal").into(), Tokens::ui(12.0), t.text);
-    let cw = galley.size().x + 24.0;
-    let cr = Rect::from_min_size(pos2(sr.min.x - cw - 10.0, r.min.y + 4.0), vec2(cw, 22.0));
-    let mut clamp = clamp0;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cr));
-    let cresp = child.checkbox(&mut clamp, tl!("Clamp Signal"));
-    app.auto.add("scopes.clamp", cresp.rect, "Clamp Signal");
-    let wr = Rect::from_center_size(pos2(cr.min.x - 16.0, r.center().y), vec2(22.0, 22.0));
-    let wresp = ui.interact(wr, egui::Id::unique("scopes-wrench"), Sense::click());
-    icons::paint(ui.painter(), wr.shrink(4.0), Icon::Wrench, if wresp.hovered() { t.tab_text_active } else { t.icon });
-    app.auto.add("scopes.wrench", wr, "Scope settings");
-    egui::Popup::menu(&wresp).show(|ui| settings_menu(app, ui));
-    // only what the footer itself changed (the wrench menu above may have changed more)
-    let st = &mut app.ui.panels.scopes;
-    if scale != scale0 {
-        st.scale = scale;
-        st.preset.clear();
+    let mut scale = st.scale;
+    let mut clamp = st.clamp;
+    let entries: Vec<Entry<Scale>> = Scale::ALL.into_iter().map(|s| Entry::new(s, crate::i18n::t(s.label())).full_key(scale_id(s))).collect();
+    let mut picked = None;
+    Bar::new(tl!("Video Scopes"), BarKind::Status)
+        .trailing(|ui, _| {
+            let wrench = IconButton::new(IconId::new("wrench")).label(tl!("Scope settings")).automation_key("scopes.wrench").show(ui);
+            picked = Menu::new(tl!("Scope settings")).opened_by(&wrench.response, Trigger::Click).show(ui, |ui, _| settings_menu(st, ui)).inner.flatten();
+            Checkbox::new(Bind::bound(&mut clamp)).label(tl!("Clamp Signal")).automation_key("scopes.clamp").show(ui);
+            // Production's signal scale dropdown stood 76 points wide, roomier than its widest entry.
+            craft::ui::layout_components::Stack::new().sizing(craft::ui::contract::Sizing::RoleWidth(craft::ui::contract::LeastWidth::Points(76))).show(
+                ui,
+                |ui, _| {
+                    Select::new(tl!("Signal scale"), Bind::bound(&mut scale), &entries)
+                        .sizing(craft::ui::contract::Sizing::FillWidth)
+                        .automation_key("scopes.scale")
+                        .show(ui);
+                },
+            );
+        })
+        .show(ui, |ui, _| {
+            Text::new(label.clone()).automation_key("scopes.space").show(ui);
+        });
+    // only what the footer itself changed (the wrench menu may have changed more)
+    let mut ids: Vec<String> = picked.into_iter().collect();
+    if scale != st.scale {
+        ids.push(scale_id(scale));
     }
-    if clamp != clamp0 {
-        st.clamp = clamp;
-        st.preset.clear();
+    if clamp != st.clamp {
+        ids.push("scopes.menu.clamp".into());
+    }
+    ids
+}
+
+fn menu_row(ui: &mut egui::Ui, picked: &mut Option<String>, id: String, label: &str, on: bool) {
+    if MenuItem::new(label.to_owned()).check(on).automation_key(id.clone()).show(ui).ran {
+        *picked = Some(id);
     }
 }
 
-type Picks = Vec<(String, Rect, String, bool)>;
-
-fn pick(ui: &mut egui::Ui, out: &mut Picks, id: &str, label: &str, on: bool) {
-    let r = ui.selectable_label(on, label);
-    out.push((id.to_string(), r.rect, label.to_string(), r.clicked()));
-}
-
-/// The scopes' settings menu (wrench and right-click).
-pub fn settings_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    ui.set_min_width(220.0);
-    let st = app.ui.panels.scopes.clone();
-    let mut out: Picks = Vec::new();
-    let pr = ui.menu_button(tl!("Presets"), |ui| {
+/// The scopes' settings menu (wrench and right-click): the id of the row picked in this pass.
+pub fn settings_menu(st: &ScopesState, ui: &mut egui::Ui) -> Option<String> {
+    let mut picked = None;
+    Menu::submenu_row_keyed(ui, tl!("Presets"), "scopes.menu.presets", true, None, |ui, _| {
         for (i, p) in SCOPE_PRESETS.iter().enumerate() {
-            pick(ui, &mut out, &format!("scopes.menu.preset.{i}"), crate::i18n::t(p.0), st.preset == p.0);
+            menu_row(ui, &mut picked, format!("scopes.menu.preset.{i}"), crate::i18n::t(p.0), st.preset == p.0);
         }
     });
-    out.push(("scopes.menu.presets".into(), pr.response.rect, "Presets".into(), false));
-    ui.separator();
+    // production's groups: presets, the scopes, their types, the signal
+    Divider::horizontal().show(ui);
     for k in ScopeKind::ALL {
         let label = match k {
             ScopeKind::Parade => tlf!("Parade ({kind})", kind = crate::i18n::t(st.parade_type.label())),
             ScopeKind::Waveform => tlf!("Waveform ({kind})", kind = crate::i18n::t(st.waveform_type.label())),
             k => crate::i18n::t(k.label()).to_string(),
         };
-        pick(ui, &mut out, &format!("scopes.menu.{}", k.name()), &label, st.shown.contains(&k));
+        menu_row(ui, &mut picked, format!("scopes.menu.{}", k.name()), &label, st.shown.contains(&k));
     }
-    ui.separator();
-    let sub = |ui: &mut egui::Ui, out: &mut Picks, id: &str, label: &str, f: &mut dyn FnMut(&mut egui::Ui, &mut Picks)| {
-        let r = ui.menu_button(label, |ui| f(ui, out));
-        out.push((format!("scopes.menu.{id}"), r.response.rect, label.into(), false));
-    };
-    sub(ui, &mut out, "paradeTypes", tl!("Parade Type"), &mut |ui, out| {
+    Divider::horizontal().show(ui);
+    Menu::submenu_row_keyed(ui, tl!("Parade Type"), "scopes.menu.paradeTypes", true, None, |ui, _| {
         for p in ParadeType::ALL {
-            pick(ui, out, &format!("scopes.menu.paradeType.{}", serde_name(&p)), crate::i18n::t(p.label()), st.parade_type == p);
+            menu_row(ui, &mut picked, format!("scopes.menu.paradeType.{}", serde_name(&p)), crate::i18n::t(p.label()), st.parade_type == p);
         }
     });
-    sub(ui, &mut out, "waveformTypes", tl!("Waveform Type"), &mut |ui, out| {
+    Menu::submenu_row_keyed(ui, tl!("Waveform Type"), "scopes.menu.waveformTypes", true, None, |ui, _| {
         for w in WaveformType::ALL {
-            pick(ui, out, &format!("scopes.menu.waveformType.{}", serde_name(&w)), crate::i18n::t(w.label()), st.waveform_type == w);
+            menu_row(ui, &mut picked, format!("scopes.menu.waveformType.{}", serde_name(&w)), crate::i18n::t(w.label()), st.waveform_type == w);
         }
     });
-    sub(ui, &mut out, "vectorscopeTargets", tl!("Vectorscope Targets"), &mut |ui, out| {
+    Menu::submenu_row_keyed(ui, tl!("Vectorscope Targets"), "scopes.menu.vectorscopeTargets", true, None, |ui, _| {
         for v in [Targets::Percent75, Targets::Percent100] {
-            pick(ui, out, &format!("scopes.menu.targets.{}", serde_name(&v)), crate::i18n::t(v.label()), st.targets == v);
+            menu_row(ui, &mut picked, format!("scopes.menu.targets.{}", serde_name(&v)), crate::i18n::t(v.label()), st.targets == v);
         }
     });
-    ui.separator();
-    sub(ui, &mut out, "colorSpaces", tl!("Colour Space"), &mut |ui, out| {
+    Divider::horizontal().show(ui);
+    Menu::submenu_row_keyed(ui, tl!("Colour Space"), "scopes.menu.colorSpaces", true, None, |ui, _| {
         for c in ColorSpace::ALL {
-            pick(ui, out, &format!("scopes.menu.colorSpace.{}", serde_name(&c)), crate::i18n::t(c.label()), st.color_space == c);
+            menu_row(ui, &mut picked, format!("scopes.menu.colorSpace.{}", serde_name(&c)), crate::i18n::t(c.label()), st.color_space == c);
         }
     });
-    sub(ui, &mut out, "brightnesses", tl!("Brightness"), &mut |ui, out| {
+    Menu::submenu_row_keyed(ui, tl!("Brightness"), "scopes.menu.brightnesses", true, None, |ui, _| {
         for b in Brightness::ALL {
-            pick(ui, out, &format!("scopes.menu.brightness.{}", serde_name(&b)), crate::i18n::t(b.label()), st.brightness == b);
+            menu_row(ui, &mut picked, format!("scopes.menu.brightness.{}", serde_name(&b)), crate::i18n::t(b.label()), st.brightness == b);
         }
     });
-    sub(ui, &mut out, "scales", tl!("Signal Scale"), &mut |ui, out| {
+    Menu::submenu_row_keyed(ui, tl!("Signal Scale"), "scopes.menu.scales", true, None, |ui, _| {
         for s in Scale::ALL {
-            pick(ui, out, &format!("scopes.menu.scale.{}", s.label().replace(' ', "")), crate::i18n::t(s.label()), st.scale == s);
+            menu_row(ui, &mut picked, scale_id(s), crate::i18n::t(s.label()), st.scale == s);
         }
     });
-    pick(ui, &mut out, "scopes.menu.clamp", tl!("Clamp Signal"), st.clamp);
-    let mut close = false;
-    for (id, r, label, clicked) in out {
-        app.auto.add(&id, r, &label);
-        if clicked {
-            apply_menu_id(&mut app.ui.panels.scopes, &id);
-            close = true;
-        }
-    }
-    if close {
-        ui.close();
-    }
+    menu_row(ui, &mut picked, "scopes.menu.clamp".into(), tl!("Clamp Signal"), st.clamp);
+    picked
 }
 
 fn serde_name<T: serde::Serialize>(v: &T) -> String {
@@ -304,40 +294,7 @@ pub fn apply_menu_id(st: &mut ScopesState, id: &str) -> bool {
     ok
 }
 
-/// Cells for `n` scopes in `area`: the grid whose cells are closest to 4:3.
-pub fn layout(area: Rect, n: usize) -> Vec<Rect> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let best = (1..=n)
-        .map(|cols| {
-            let rows = n.div_ceil(cols);
-            let a = (area.width() / cols as f32) / (area.height() / rows as f32).max(1.0);
-            (cols, (a / 1.33).ln().abs() + if cols * rows > n { 0.15 } else { 0.0 })
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|x| x.0)
-        .unwrap_or(1);
-    let rows = n.div_ceil(best);
-    let (cw, ch) = (area.width() / best as f32, area.height() / rows as f32);
-    (0..n).map(|i| Rect::from_min_size(area.min + vec2((i % best) as f32 * cw, (i / best) as f32 * ch), vec2(cw, ch)).shrink(2.0)).collect()
-}
-
-/// Draw `shown` scopes of a frame into `area` (black background expected).
-pub fn draw(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, shown: &[ScopeKind], sf: &ScopeFrame, st: &ScopesState, prefix: &str) {
-    let cells = layout(area, shown.len());
-    if shown.len() > 1 {
-        for c in &cells {
-            ui.painter().rect_stroke(c.expand(1.0), 0.0, Stroke::new(1.0, Color32::from_gray(24)), egui::StrokeKind::Outside);
-        }
-    }
-    for (k, cell) in shown.iter().zip(cells) {
-        draw_one(app, ui, cell, *k, sf, st, prefix);
-        app.auto.add(&format!("{prefix}.view.{}", k.name()), cell, k.label());
-    }
-}
-
-/// Scope parameters; `rows` = the plot's height in pixels (64–256), so levels are not resampled.
+/// Scope parameters; `rows` = the levels of a waveform or parade.
 fn params(st: &ScopesState, sf: &ScopeFrame, rows: usize) -> Params {
     Params { matrix: sf.space.matrix(), clamp: st.clamp, rows, ..Params::default() }
 }
@@ -347,257 +304,322 @@ fn nits_axis(st: &ScopesState, sf: &ScopeFrame) -> bool {
     sf.pq || st.scale == Scale::Hdr
 }
 
+/// The level axis of `sf` under the settings `st`: cd/m² for HDR, else percent of the signal range.
+fn level_scale(st: &ScopesState, sf: Option<&ScopeFrame>) -> LevelScale {
+    let nits = sf.map_or(st.scale == Scale::Hdr, |sf| nits_axis(st, sf));
+    let codes = if st.scale == Scale::Float { LevelCodes::Float } else { LevelCodes::Bits8 };
+    let range = Params { clamp: st.clamp, ..Params::default() }.range();
+    if nits { LevelScale::nits(10_000.0) } else { LevelScale::percent(range, codes) }
+}
+
 /// The frame's signal on the axis the scale asks for (SDR frames on the HDR scale go to PQ).
 fn plotted(st: &ScopesState, sf: &ScopeFrame) -> Arc<Signal> {
     if st.scale == Scale::Hdr && !sf.pq { Arc::new(sf.signal.map(|c| c.map(sc::sdr_to_pq))) } else { sf.signal.clone() }
 }
 
-/// A scope image the worker made: width, height, premultiplied RGBA.
-type ImageOut = (usize, usize, Vec<u8>);
+/// The levels a waveform or parade is counted in. The plot's height is the framework's, so the
+/// counts take the most levels a plot shows and levels are not resampled.
+const LEVEL_ROWS: usize = 256;
 
-/// A texture computed from (frame, settings, scope), kept until either changes. `make` runs on the
-/// scope worker; until its image is there the slot's last texture stays (none at first).
-fn cached_texture(app: &FilmcraftApp, ctx: &egui::Context, slot: String, key: u64, make: impl FnOnce() -> ImageOut + Send + 'static) -> Option<TextureHandle> {
-    let id = egui::Id::unique(("scope-tex", slot.clone()));
-    let mut cached: Option<(u64, TextureHandle)> = ctx.data(|d| d.get_temp::<(u64, TextureHandle)>(id));
-    if let Some((k, tex)) = &cached
-        && *k == key
-    {
-        return Some(tex.clone());
-    }
-    let wslot = format!("texture-{slot}");
-    if let Some((k, done)) = app.scope_worker.result(&wslot)
-        && cached.as_ref().is_none_or(|c| c.0 != k)
-        && let Some((w, h, px)) = done.downcast_ref::<ImageOut>()
-        && *w > 0
-        && *h > 0
-        && px.len() == w.saturating_mul(*h).saturating_mul(4)
-    {
-        let tex = ctx.load_texture(slot, egui::ColorImage::from_rgba_premultiplied([*w, *h], px), TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(id, (k, tex.clone())));
-        if k == key {
-            return Some(tex);
-        }
-        cached = Some((k, tex));
-    }
-    app.scope_worker.submit(ctx, &wslot, key, move || Some(Arc::new(make()) as Done));
-    cached.map(|c| c.1)
+/// Signal value of the vectorscope's outer ring: saturation 1 of the polar grid.
+const RING: f32 = 0.5;
+
+/// The counts of one level scope: channel-major, each channel level-major with columns across.
+struct Levels {
+    counts: Vec<u32>,
+    columns: usize,
+    levels: usize,
+    channels: usize,
+    /// The channels overlay across the whole plot (an RGB waveform's traces in their colours).
+    overlaid: bool,
 }
 
-fn settings_key(st: &ScopesState) -> u64 {
-    hash_of(serde_json::to_string(st).unwrap_or_default())
-}
-
-const RED: [f32; 3] = [1.0, 0.16, 0.16];
-const GREEN: [f32; 3] = [0.16, 1.0, 0.16];
-const BLUE: [f32; 3] = [0.3, 0.38, 1.0];
-const WHITE: [f32; 3] = [0.85, 0.85, 0.85];
-const LUMA: [f32; 3] = [0.55, 1.0, 0.7];
-
-fn trace_color(name: &str, wt: Option<WaveformType>) -> [f32; 3] {
-    match (name, wt) {
-        ("R", _) => RED,
-        ("G", _) => GREEN,
-        ("B", _) | ("Cb", _) | ("C", _) => BLUE,
-        ("Cr", _) => [1.0, 0.45, 0.45],
-        ("Y", Some(WaveformType::Luma)) => WHITE,
-        ("Y", Some(_)) => LUMA,
-        _ => WHITE,
-    }
-}
-
-fn draw_one(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Rect, k: ScopeKind, sf: &ScopeFrame, st: &ScopesState, prefix: &str) {
-    let ctx = ui.ctx().clone();
-    let rows = ((cell.height() - 20.0) * ctx.pixels_per_point()).clamp(64.0, 256.0) as usize;
-    let key = hash_of((sf.key, settings_key(st), k, rows));
-    let slot = format!("{prefix}-{}", k.name());
-    let gain = st.brightness.gain();
-    let p = params(st, sf, rows);
-    match k {
-        ScopeKind::Waveform | ScopeKind::Parade => {
-            let plot = Rect::from_min_max(cell.min + vec2(34.0, 10.0), cell.max - vec2(34.0, 10.0));
-            if plot.width() < 8.0 || plot.height() < 8.0 {
-                return;
-            }
-            let (st2, sf2) = (st.clone(), sf.clone());
-            let tex = cached_texture(app, &ctx, slot, key, move || {
-                let sig = plotted(&st2, &sf2);
-                if k == ScopeKind::Waveform {
-                    let w = sc::waveform(&sig, st2.waveform_type, &p);
-                    let layers: Vec<(&sc::Grid, [f32; 3])> = w.traces.iter().map(|g| (g, trace_color(g.name, Some(st2.waveform_type)))).collect();
-                    sc::paint::grids(&layers, sc::paint::waveform_reference(w.per_column), gain)
-                } else {
-                    let w = sc::parade(&sig, st2.parade_type, &p);
-                    parade_image(&w, gain)
-                }
-            });
-            level_graticule(ui, plot, st, sf, p.range());
-            if let Some(tex) = tex {
-                ui.painter().image(tex.id(), plot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            if k == ScopeKind::Parade {
-                let n = match st.parade_type {
-                    ParadeType::RgbWhite => 4,
-                    _ => 3,
-                };
-                for i in 1..n {
-                    let x = plot.min.x + plot.width() * i as f32 / n as f32;
-                    ui.painter().line_segment([pos2(x, plot.min.y), pos2(x, plot.max.y)], Stroke::new(1.0, Color32::from_gray(40)));
+impl Levels {
+    /// The traces of `w`: each its own channel (`separate`, the parade's panels and the RGB
+    /// waveform's coloured traces) or added into one (a luma or YC waveform).
+    fn of(w: &sc::Waveform, separate: bool) -> Option<Levels> {
+        let first = w.traces.first()?;
+        let (columns, levels) = (first.cols, first.rows);
+        let counts = if separate {
+            w.traces.iter().flat_map(|g| g.data.iter().copied()).collect()
+        } else {
+            let mut sum = vec![0u32; columns * levels];
+            for g in &w.traces {
+                for (s, c) in sum.iter_mut().zip(&g.data) {
+                    *s = s.saturating_add(*c);
                 }
             }
-            let title = match k {
-                ScopeKind::Parade => tlf!("Parade ({kind})", kind = crate::i18n::t(st.parade_type.label())),
-                _ => tlf!("Waveform ({kind})", kind = crate::i18n::t(st.waveform_type.label())),
-            };
-            ui.painter().text(plot.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, title, Tokens::ui(9.0), Color32::from_gray(110));
-            if nits_axis(st, sf) {
-                app.auto.add(&format!("{prefix}.hdrWaveform"), plot, "HDR levels (cd/m²)");
-            }
-        }
-        ScopeKind::Histogram => {
-            let plot = Rect::from_min_max(cell.min + vec2(34.0, 10.0), cell.max - vec2(34.0, 10.0));
-            if plot.width() < 8.0 || plot.height() < 8.0 {
-                return;
-            }
-            let (st2, sf2) = (st.clone(), sf.clone());
-            let tex = cached_texture(app, &ctx, slot, key, move || histogram_image(&sc::histogram(&plotted(&st2, &sf2), &p), gain));
-            level_graticule(ui, plot, st, sf, (0.0, 1.0));
-            if let Some(tex) = tex {
-                ui.painter().image(tex.id(), plot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            ui.painter().text(plot.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, tl!("Histogram"), Tokens::ui(9.0), Color32::from_gray(110));
-            if nits_axis(st, sf) {
-                app.auto.add(&format!("{prefix}.hdrWaveform"), plot, "HDR levels (cd/m²)");
-            }
-        }
-        ScopeKind::VectorscopeYuv | ScopeKind::VectorscopeHls => {
-            let side = (cell.width().min(cell.height()) - 16.0).max(8.0);
-            let sq = Rect::from_center_size(cell.center(), vec2(side, side));
-            let hls = k == ScopeKind::VectorscopeHls;
-            let signal = sf.signal.clone();
-            let tex = cached_texture(app, &ctx, slot, key, move || {
-                let v = if hls { sc::vectorscope_hls(&signal, &p) } else { sc::vectorscope_yuv(&signal, &p) };
-                sc::paint::vectorscope(&v, WHITE, gain, true)
-            });
-            vector_graticule(ui, sq, sf.space, st.targets, hls);
-            if let Some(tex) = tex {
-                ui.painter().image(tex.id(), sq, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            ui.painter().text(cell.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, k.label(), Tokens::ui(9.0), Color32::from_gray(110));
-        }
-    }
-}
-
-/// The parade's traces side by side in one image.
-fn parade_image(w: &sc::Waveform, gain: f32) -> (usize, usize, Vec<u8>) {
-    let n = w.traces.len();
-    let Some(first) = w.traces.first() else { return (0, 0, Vec::new()) };
-    let (cw, rows) = (first.cols, first.rows);
-    let gap = (cw / 24).max(2);
-    let width = cw * n + gap * (n - 1);
-    let mut out = vec![0u8; width * rows * 4];
-    for (i, g) in w.traces.iter().enumerate() {
-        let (_, _, px) = sc::paint::grids(&[(g, trace_color(g.name, None))], sc::paint::waveform_reference(w.per_column), gain);
-        let x0 = i * (cw + gap);
-        for y in 0..rows {
-            let src = &px[y * cw * 4..(y + 1) * cw * 4];
-            out[(y * width + x0) * 4..(y * width + x0 + cw) * 4].copy_from_slice(src);
-        }
-    }
-    (width, rows, out)
-}
-
-/// The histogram as an image: levels bottom to top, counts to the right, R/G/B added.
-fn histogram_image(h: &sc::Histogram, gain: f32) -> (usize, usize, Vec<u8>) {
-    let (w, rows) = (256usize, sc::BINS);
-    let max = h.r.iter().chain(&h.g).chain(&h.b).copied().max().unwrap_or(0).max(1) as f32;
-    let len = |c: u32| ((c as f32 / max).sqrt() * w as f32).round() as usize;
-    let mut out = vec![0u8; w * rows * 4];
-    for bin in 0..rows {
-        let y = rows - 1 - bin;
-        let (lr, lg, lb) = (len(h.r[bin]), len(h.g[bin]), len(h.b[bin]));
-        for x in 0..w {
-            let c = [if x < lr { RED } else { [0.0; 3] }, if x < lg { GREEN } else { [0.0; 3] }, if x < lb { BLUE } else { [0.0; 3] }];
-            let s = [c[0][0] + c[1][0] + c[2][0], c[0][1] + c[1][1] + c[2][1], c[0][2] + c[1][2] + c[2][2]].map(|v| (v * 0.75 * gain).min(1.0));
-            let a = s[0].max(s[1]).max(s[2]);
-            if a > 0.0 {
-                let o = &mut out[(y * w + x) * 4..(y * w + x) * 4 + 4];
-                o.copy_from_slice(&[(s[0] * 255.0) as u8, (s[1] * 255.0) as u8, (s[2] * 255.0) as u8, (a * 255.0) as u8]);
-            }
-        }
-    }
-    (w, rows, out)
-}
-
-/// Horizontal graticule and labels of a levels scope (`range` = the value range of the plot).
-fn level_graticule(ui: &egui::Ui, plot: Rect, st: &ScopesState, sf: &ScopeFrame, (lo, hi): (f32, f32)) {
-    let painter = ui.painter();
-    let y_of = |v: f32| plot.max.y - (v - lo) / (hi - lo) * plot.height();
-    let font = Tokens::ui(10.0);
-    if nits_axis(st, sf) {
-        for (nits, label) in [(0.0, "0"), (10.0, "10"), (100.0, "100"), (203.0, "203"), (1000.0, "1000"), (4000.0, "4000"), (10_000.0, "10000")] {
-            let y = y_of(sc::nits_to_pq(nits));
-            let col = if nits == 203.0 { Color32::from_rgba_unmultiplied(255, 200, 80, 90) } else { GRATICULE };
-            painter.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], Stroke::new(1.0, col));
-            painter.text(pos2(plot.min.x - 4.0, y), Align2::RIGHT_CENTER, label, font.clone(), LABEL);
-        }
-        painter.text(pos2(plot.max.x + 4.0, plot.min.y), Align2::LEFT_TOP, "cd/m²", Tokens::ui(9.0), LABEL);
-        return;
-    }
-    for i in 0..=10 {
-        let v = i as f32 / 10.0;
-        let y = y_of(v);
-        painter.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], Stroke::new(1.0, GRATICULE));
-        painter.text(pos2(plot.min.x - 4.0, y), Align2::RIGHT_CENTER, format!("{}", i * 10), font.clone(), LABEL);
-        let right = match st.scale {
-            Scale::Float => format!("{v:.1}"),
-            _ => format!("{}", (v * 255.0).round() as i32),
+            sum
         };
-        painter.text(pos2(plot.max.x + 4.0, y), Align2::LEFT_CENTER, right, font.clone(), LABEL);
+        Some(Levels { counts, columns, levels, channels: if separate { w.traces.len() } else { 1 }, overlaid: false })
+    }
+
+    /// A YC waveform's luma and chroma traces over each other in their own tints: Y in the luma tint, C in the blue
+    /// (the overlaid frame's fourth and third channels; red and green stay empty).
+    fn luma_chroma(w: &sc::Waveform) -> Option<Levels> {
+        let (y, c) = (w.trace("Y")?, w.trace("C")?);
+        let (columns, levels) = (y.cols, y.rows);
+        let cells = columns.checked_mul(levels)?;
+        if (c.cols, c.rows) != (columns, levels) || y.data.len() != cells || c.data.len() != cells {
+            return None;
+        }
+        let mut counts = vec![0u32; cells.checked_mul(2)?];
+        counts.extend_from_slice(&c.data);
+        counts.extend_from_slice(&y.data);
+        Some(Levels { counts, columns, levels, channels: 4, overlaid: true })
+    }
+
+    fn frame(&self, revision: u64) -> LevelFrame<'_> {
+        let frame = LevelFrame::new(&self.counts, self.columns, self.levels, self.channels, revision);
+        if self.overlaid { frame.overlaid() } else { frame }
     }
 }
 
-/// Circles, axes, colour targets (YUV) or hue labels (HLS) and the skin-tone line.
-fn vector_graticule(ui: &egui::Ui, sq: Rect, space: ColorSpace, targets: Targets, hls: bool) {
-    let painter = ui.painter();
-    let c = sq.center();
-    let scale = sq.width() / 2.0 / sc::VECTOR_EXTENT;
-    let at = |cb: f32, cr: f32| pos2(c.x + cb * scale, c.y - cr * scale);
-    let ring = 0.5 * scale;
-    painter.circle_stroke(c, ring, Stroke::new(1.0, Color32::from_gray(64)));
-    painter.circle_stroke(c, ring * 0.5, Stroke::new(1.0, GRATICULE));
-    painter.line_segment([pos2(c.x - ring, c.y), pos2(c.x + ring, c.y)], Stroke::new(1.0, GRATICULE));
-    painter.line_segment([pos2(c.x, c.y - ring), pos2(c.x, c.y + ring)], Stroke::new(1.0, GRATICULE));
-    // 10° ticks on the outer ring
-    for d in (0..360).step_by(10) {
-        let a = (d as f32).to_radians();
-        let (ix, iy) = (a.cos(), a.sin());
-        let l = if d % 30 == 0 { 0.94 } else { 0.97 };
-        painter
-            .line_segment([pos2(c.x + ix * ring * l, c.y - iy * ring * l), pos2(c.x + ix * ring, c.y - iy * ring)], Stroke::new(1.0, Color32::from_gray(64)));
-    }
-    let m = space.matrix();
-    if hls {
-        for (name, cb, cr) in sc::hls_targets(m) {
-            let p = at(cb * 1.12, cr * 1.12);
-            painter.text(p, Align2::CENTER_CENTER, name, Tokens::ui(10.0), LABEL);
-        }
-        return;
-    }
-    // skin-tone line
-    let a = sc::SKIN_TONE_DEG.to_radians();
-    painter.line_segment([c, pos2(c.x + a.cos() * ring, c.y - a.sin() * ring)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(220, 170, 120, 110)));
-    for (amp, strong) in [(0.75, targets == Targets::Percent75), (1.0, targets == Targets::Percent100)] {
-        for tg in sc::targets(m, amp) {
-            let p = at(tg.cb, tg.cr);
-            let col = Color32::from_rgb((tg.rgb[0] / amp * 200.0) as u8 + 40, (tg.rgb[1] / amp * 200.0) as u8 + 40, (tg.rgb[2] / amp * 200.0) as u8 + 40);
-            let size = if strong { 9.0 } else { 5.0 };
-            let col = if strong { col } else { col.gamma_multiply(0.45) };
-            painter.rect_stroke(Rect::from_center_size(p, vec2(size, size)), 0.0, Stroke::new(1.0, col), egui::StrokeKind::Middle);
-            if strong {
-                let off = egui::Vec2::new(tg.cb, -tg.cr).normalized() * 12.0;
-                painter.text(p + off, Align2::CENTER_CENTER, tg.name, Tokens::ui(10.0), col);
+/// What the scope worker counted of one frame for the scopes shown.
+struct ScopeCounts {
+    /// The level axis the counts were made for: they are drawn on it until counts on the new one land.
+    scale: LevelScale,
+    waveform: Option<Levels>,
+    parade: Option<Levels>,
+    histogram: Option<sc::Histogram>,
+    /// The vectorscopes on the hue-major polar grid ([`polar_counts`]).
+    yuv: Option<Vec<u32>>,
+    hls: Option<Vec<u32>>,
+}
+
+/// Count the scopes `shown` of `sf` (on the scope worker).
+fn scope_counts(sf: &ScopeFrame, st: &ScopesState, shown: &[ScopeKind]) -> ScopeCounts {
+    let p = params(st, sf, LEVEL_ROWS);
+    let red = sc::red_angle(p.matrix);
+    let levels = plotted(st, sf);
+    let mut out = ScopeCounts { scale: level_scale(st, Some(sf)), waveform: None, parade: None, histogram: None, yuv: None, hls: None };
+    for k in shown {
+        match k {
+            // production draws the RGB waveform's R, G and B traces over each other in their colours, and the YC
+            // waveform's Y and C traces each in its own
+            ScopeKind::Waveform => {
+                let w = sc::waveform(&levels, st.waveform_type, &p);
+                out.waveform = match st.waveform_type {
+                    WaveformType::Rgb => Levels::of(&w, true).map(|l| Levels { overlaid: true, ..l }),
+                    WaveformType::Yc => Levels::luma_chroma(&w),
+                    _ => Levels::of(&w, false),
+                };
             }
+            ScopeKind::Parade => out.parade = Levels::of(&sc::parade(&levels, st.parade_type, &p), true),
+            ScopeKind::Histogram => out.histogram = Some(sc::histogram(&levels, &p)),
+            ScopeKind::VectorscopeYuv => out.yuv = Some(polar_counts(&sc::vectorscope_yuv(&sf.signal, &p), red)),
+            ScopeKind::VectorscopeHls => out.hls = Some(polar_counts(&sc::vectorscope_hls(&sf.signal, &p), red)),
         }
+    }
+    out
+}
+
+/// The hue (turns counter-clockwise from the matrix's red at `red_deg`, the framework plot's
+/// convention) and saturation (1 on the outer ring) of a chroma point.
+fn polar(cb: f32, cr: f32, red_deg: f32) -> (f32, f32) {
+    (((sc::angle_deg(cb, cr) - red_deg) / 360.0).rem_euclid(1.0), cb.hypot(cr) / RING)
+}
+
+/// The engine's Cartesian Cb/Cr cells re-binned into the hue-major `HUES × SATURATIONS` grid the
+/// framework plot takes. A cell beyond the outer ring counts in the outermost saturation, so every
+/// sample stays counted.
+fn polar_counts(v: &sc::Vectorscope, red_deg: f32) -> Vec<u32> {
+    let mut out = vec![0u32; HUES * SATURATIONS];
+    let size = v.size.max(1);
+    for (i, &count) in v.data.iter().enumerate().filter(|(_, c)| **c > 0) {
+        let [cb, cr] = v.point(i % size, i / size);
+        let (hue, saturation) = polar(cb, cr, red_deg);
+        let h = (hue * HUES as f32).round() as usize % HUES;
+        let s = ((saturation * (SATURATIONS - 1) as f32).round() as usize).min(SATURATIONS - 1);
+        if let Some(bin) = out.get_mut(h * SATURATIONS + s) {
+            *bin = bin.saturating_add(count);
+        }
+    }
+    out
+}
+
+fn video_scope(k: ScopeKind) -> VideoScope {
+    match k {
+        ScopeKind::Waveform => VideoScope::Waveform,
+        ScopeKind::Parade => VideoScope::Parade,
+        ScopeKind::Histogram => VideoScope::Histogram,
+        ScopeKind::VectorscopeYuv => VideoScope::VectorscopeYuv,
+        ScopeKind::VectorscopeHls => VideoScope::VectorscopeHls,
+    }
+}
+
+/// Which panel's scopes these are.
+pub struct ScopesView<'a> {
+    /// The panel's slot on the scope worker.
+    pub slot: &'a str,
+    /// The automation key (`scopes`, `reference.scopes`).
+    pub key: &'a str,
+    /// The focus border (the ganged Reference view passes `Tone::Accent`).
+    pub outline: Option<Tone>,
+}
+
+/// The scopes `shown` of `sf` in `view`, counted on the scope worker in the view's slot. Until the counts of this
+/// frame and these settings land, the slot's last counts stay; with no frame the cells show they have no data.
+pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, shown: &[ScopeKind], sf: Option<&ScopeFrame>, st: &ScopesState) -> Response {
+    let ScopesView { slot, key, outline } = view;
+    // one slot per set of scopes shown, so a job for one set never replaces the last counts of another
+    let wslot = format!("counts-{slot}-{:x}", hash_of(shown));
+    let done = sf.and_then(|sf| {
+        let want = hash_of((sf.key, sf.space, shown, st.waveform_type, st.parade_type, st.scale, st.clamp));
+        let (sf, st, kinds) = (sf.clone(), st.clone(), shown.to_vec());
+        app.scope_worker.submit(ui.ctx(), &wslot, want, move || Some(Arc::new(scope_counts(&sf, &st, &kinds)) as Done));
+        app.scope_worker.result(&wslot)
+    });
+    let counts = done.as_ref().and_then(|(revision, d)| d.downcast_ref::<ScopeCounts>().map(|c| (*revision, c)));
+    // the axis of the counts drawn: until counts on a new scale land, the last ones keep their own
+    let scale = counts.map_or_else(|| level_scale(st, sf), |(_, c)| c.scale);
+    // the colour-bar targets of both amplitudes, one box per colour each as production drew them: the chosen
+    // amplitude's strong and captioned, the other's weak
+    let m = sf.map_or_else(|| st.color_space.resolve(false), |sf| sf.space).matrix();
+    let red = sc::red_angle(m);
+    let targets: Vec<ScopeTarget> = [Targets::Percent75, Targets::Percent100]
+        .into_iter()
+        .flat_map(|amp| {
+            sc::targets(m, amp.amplitude()).map(|tg| {
+                let (hue, saturation) = polar(tg.cb, tg.cr, red);
+                ScopeTarget::new(hue, saturation, tg.name, amp == st.targets)
+            })
+        })
+        .collect();
+    let channels: Vec<ScopeChannel<'_>> = counts
+        .and_then(|(_, c)| c.histogram.as_ref())
+        .map(|h| {
+            vec![
+                ScopeChannel::new("luma", tl!("Luma"), ChannelColor::Neutral, &h.y, false),
+                ScopeChannel::new("red", tl!("Red"), ChannelColor::Red, &h.r, true),
+                ScopeChannel::new("green", tl!("Green"), ChannelColor::Green, &h.g, true),
+                ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Blue, &h.b, true),
+            ]
+        })
+        .unwrap_or_default();
+    // R, G and B added, as light
+    let histogram = (!channels.is_empty()).then(|| HistogramSet::new(&channels).colors(ChannelOverlay::Light));
+    let yuv = counts.and_then(|(_, c)| c.yuv.as_deref()).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None).targets(&targets));
+    // the plot's own hue letters are the HLS scope's labels
+    let hls = counts.and_then(|(_, c)| c.hls.as_deref()).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None));
+    // each level scope is named by its type, as production's cells are ("Waveform (RGB)")
+    let mut frame = VideoScopeFrame::new(scale)
+        .gain(st.brightness.gain())
+        .name(VideoScope::Waveform, tlf!("Waveform ({kind})", kind = crate::i18n::t(st.waveform_type.label())))
+        .name(VideoScope::Parade, tlf!("Parade ({kind})", kind = crate::i18n::t(st.parade_type.label())));
+    if let Some((revision, c)) = counts {
+        if let Some(l) = &c.waveform {
+            frame = frame.levels(l.frame(revision));
+        }
+        if let Some(l) = &c.parade {
+            frame = frame.parade(l.frame(revision));
+        }
+    }
+    if let Some(h) = &histogram {
+        frame = frame.histogram(h);
+    }
+    if let Some(v) = &yuv {
+        frame = frame.yuv(v);
+    }
+    if let Some(v) = &hls {
+        frame = frame.hls(v);
+    }
+    let kinds: Vec<VideoScope> = shown.iter().copied().map(video_scope).collect();
+    let mut scopes = VideoScopes::new(tl!("Video Scopes"), &kinds, &frame).automation_key(key.to_owned());
+    // With no sequence there is nothing to scope: one line in place of the cells, as production's panel said it.
+    if app.session.state.active_sequence.is_none() {
+        scopes = scopes.status(tl!("(no sequence)"));
+    }
+    let scopes = match outline {
+        Some(tone) => scopes.outline(tone),
+        None => scopes,
+    };
+    with_env(ui, |overrides| overrides.words = Some(hue_words()), |ui| scopes.show(ui))
+}
+
+/// The HLS vectorscope's hue letters as production wrote them: two letters for yellow, cyan and magenta ("Yl", "Cy",
+/// "Mg"), the names its colour-bar targets carry.
+fn hue_words() -> craft::ui::runtime::env::WordsOverride {
+    use craft::i18n::{Word, WordRows};
+    let rows = WordRows::new()
+        .row(Word::keyed("scopes.hueYellow", "Y"), tl!("Yl"))
+        .row(Word::keyed("scopes.hueCyan", "C"), tl!("Cy"))
+        .row(Word::keyed("scopes.hueMagenta", "M"), tl!("Mg"));
+    craft::ui::runtime::env::WordsOverride::Overlay(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `bins` has a count within one bin of (`hue`, `saturation`), hue wrapping.
+    fn hit(bins: &[u32], hue: usize, saturation: usize) -> bool {
+        (0..HUES).any(|h| {
+            let d = h.abs_diff(hue).min(HUES - h.abs_diff(hue));
+            d <= 1 && (saturation.saturating_sub(1)..=saturation + 1).any(|s| s < SATURATIONS && bins[h * SATURATIONS + s] > 0)
+        })
+    }
+
+    fn frame_of(rgb: [f32; 3], pq: bool) -> ScopeFrame {
+        ScopeFrame { signal: Arc::new(Signal::from_fn(8, 8, |_, _| rgb)), key: 1, pq, space: ColorSpace::default() }
+    }
+
+    /// The YC waveform keeps luma and chroma apart: Y in the luma channel, C in the blue, over each other; Luma and
+    /// YC no Chroma stay one channel.
+    #[test]
+    fn the_yc_waveform_draws_luma_and_chroma_apart() {
+        let st = ScopesState { waveform_type: WaveformType::Yc, ..ScopesState::default() };
+        let counts = scope_counts(&frame_of([1.0, 0.0, 0.0], false), &st, &[ScopeKind::Waveform]);
+        let w = counts.waveform.expect("a waveform");
+        assert_eq!((w.channels, w.overlaid), (4, true));
+        let cells = w.columns * w.levels;
+        let channel = |n: usize| &w.counts[n * cells..(n + 1) * cells];
+        assert!(channel(0).iter().chain(channel(1)).all(|c| *c == 0), "red and green stay empty");
+        assert!(channel(2).iter().any(|c| *c > 0) && channel(3).iter().any(|c| *c > 0), "chroma and luma each have a trace");
+        assert_ne!(channel(2), channel(3), "the chroma trace is not the luma's");
+        for kind in [WaveformType::Luma, WaveformType::YcNoChroma] {
+            let st = ScopesState { waveform_type: kind, ..ScopesState::default() };
+            let w = scope_counts(&frame_of([1.0, 0.0, 0.0], false), &st, &[ScopeKind::Waveform]).waveform.expect("a waveform");
+            assert_eq!(w.channels, 1, "{kind:?}");
+        }
+    }
+
+    /// Counts carry the axis they were made on: SDR counts keep the percent axis after the scale turns to HDR.
+    #[test]
+    fn counts_keep_the_axis_they_were_made_on() {
+        let sdr = ScopesState { scale: Scale::Bits8, ..ScopesState::default() };
+        let hdr = ScopesState { scale: Scale::Hdr, ..ScopesState::default() };
+        let frame = frame_of([0.5, 0.5, 0.5], false);
+        let counts = scope_counts(&frame, &sdr, &[ScopeKind::Waveform]);
+        assert_eq!(counts.scale, level_scale(&sdr, Some(&frame)));
+        assert_ne!(counts.scale, level_scale(&hdr, Some(&frame)), "the scales differ, so the counts must carry theirs");
+    }
+
+    #[test]
+    fn a_vectorscope_cell_lands_in_the_polar_bin_of_its_hue_and_radius() {
+        let m = sc::Matrix::Bt709;
+        let bars = sc::targets(m, 191.0 / 255.0);
+        // the six 75 % bars and a neutral grey, one column each
+        let colours: Vec<[f32; 3]> = bars.iter().map(|b| b.rgb).chain([[0.5, 0.5, 0.5]]).collect();
+        let signal = Signal::from_fn(colours.len(), 4, |x, _| colours[x]);
+        let v = sc::vectorscope_yuv(&signal, &Params::default());
+        let red = sc::red_angle(m);
+        let bins = polar_counts(&v, red);
+        assert_eq!(bins.iter().map(|&c| u64::from(c)).sum::<u64>(), u64::from(v.samples), "every sample stays counted");
+        // each bar alone: its fullest bin is where its samples land, with no formula of ours
+        let mut hues = Vec::new();
+        for (i, b) in bars.iter().enumerate() {
+            let one = Signal::from_fn(1, 4, |_, _| colours[i]);
+            let alone = polar_counts(&sc::vectorscope_yuv(&one, &Params::default()), red);
+            let top = (0..alone.len()).max_by_key(|&k| alone[k]).unwrap_or(0);
+            let (h, s) = (top / SATURATIONS, top % SATURATIONS);
+            assert!(hit(&bins, h, s), "{}: nothing near hue bin {h}, saturation bin {s}", b.name);
+            assert!(s > 0, "{} is a colour, off the centre", b.name);
+            hues.push(h);
+        }
+        // red is hue 0; the other bars (Mg, B, Cy, G, Yl) go clockwise from it, hue falling
+        assert!(hues[0].min(HUES - hues[0]) <= 1, "red sits at hue 0: {hues:?}");
+        assert!(hues[1..].windows(2).all(|w| w[0] > w[1]), "the bars' hues turn the plot's way: {hues:?}");
+        assert!((0..HUES).any(|h| bins[h * SATURATIONS] > 0), "the grey lands at saturation 0");
     }
 }

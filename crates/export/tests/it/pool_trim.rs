@@ -45,6 +45,7 @@ fn idle_mb() -> f64 {
 
 #[test]
 fn the_float_shelf_is_empty_when_a_standalone_export_ends_however_it_ended() {
+    let _pool = crate::hold_frame_pool();
     let (p, seq, sources) = project();
     let dir = std::env::temp_dir().join(format!("fc-pool-trim-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
