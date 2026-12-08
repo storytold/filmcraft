@@ -433,11 +433,20 @@ impl PlanCache {
     }
 }
 
+/// How many of the frames last asked for on screen the cache keeps outside its budget: the Program
+/// and Source monitors, and the Trim Monitor's two pictures.
+const ON_SCREEN_KEPT: usize = 4;
+
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
     bytes: usize,
     budget: usize,
     clock: u64,
+    /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0), newest first.
+    /// They are never evicted and don't count against the budget: a frame larger than the budget,
+    /// or two monitors' frames that don't fit it together, would otherwise be evicted before they
+    /// are shown, asked for again and rendered again on every refresh.
+    on_screen: VecDeque<FrameKey>,
 }
 
 impl Cache {
@@ -447,17 +456,29 @@ impl Cache {
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
-        if self.bytes > self.budget {
-            let mut all: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
+        let kept: usize = self.on_screen.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
+        if self.bytes > self.budget + kept {
+            let mut all: Vec<(u64, FrameKey, usize)> =
+                self.map.iter().filter(|(k, _)| !self.on_screen.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
             all.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in all {
-                if self.bytes <= self.budget * 8 / 10 {
+                if self.bytes <= self.budget * 8 / 10 + kept {
                     break;
                 }
                 self.map.remove(&k);
                 self.bytes -= b;
             }
         }
+    }
+
+    /// Note `k` as on screen now; the oldest of the kept frames goes back under the budget.
+    fn show(&mut self, k: FrameKey) {
+        if self.on_screen.front() == Some(&k) {
+            return;
+        }
+        self.on_screen.retain(|x| *x != k);
+        self.on_screen.push_front(k);
+        self.on_screen.truncate(ON_SCREEN_KEPT);
     }
 }
 
@@ -633,7 +654,7 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0 }),
+            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
@@ -790,9 +811,14 @@ impl FrameServer {
     fn request_job(&self, request: FrameRequest<'_>) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
-        if self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-            || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-        {
+        let cached = {
+            let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            if prio == 0 && !prefetch {
+                c.show(key);
+            }
+            c.map.contains_key(&key)
+        };
+        if cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key) {
             hit();
             return;
         }
@@ -1403,6 +1429,53 @@ mod tests {
         playback_plan, playback_span, prefetch_depth, recent_keys, source_cannot_keep_up,
     };
     use filmcraft_project::ItemId;
+
+    #[test]
+    fn frames_on_screen_stay_cached_when_they_do_not_fit_the_budget() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        // Settings ▸ Memory at its smallest, and frames as large as a paused Full frame of an 8K
+        // sequence is next to it (#5670): a frame cache that evicts a frame before the monitor shows
+        // it renders that frame again on every refresh.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |item, frame| FrameKey { target: Target::Item(ItemId(item)), frame, size: 1000, revision: 0, draft: false };
+        let frame = |bytes: usize| Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] });
+        let ask = |k, prio| fs.request(k, Tick::ZERO, 1.0, &s.project, prio);
+        let finish = |k, bytes| fs.shared.done.lock().unwrap().insert(k, frame(bytes));
+
+        // the Program and Source monitors, each frame over half the budget
+        let (program, source) = (key(1, 10), key(2, 20));
+        ask(program, 0);
+        ask(source, 0);
+        finish(program, budget * 6 / 10);
+        finish(source, budget * 6 / 10);
+        assert!(fs.get(&program).is_some(), "the Program frame was evicted for the Source frame before it was shown");
+        assert!(fs.get(&source).is_some());
+
+        // one frame larger than the whole budget
+        let huge = key(1, 11);
+        ask(huge, 0);
+        finish(huge, budget * 2);
+        assert!(fs.get(&huge).is_some(), "a frame larger than the budget was evicted as it was cached");
+
+        // a thumbnail that doesn't fit is still evicted, so off-screen frames stay within the budget
+        let thumbnail = key(3, 0);
+        ask(thumbnail, 50);
+        finish(thumbnail, budget * 2);
+        assert!(fs.get(&thumbnail).is_none(), "an off-screen frame past the budget stayed cached");
+
+        // only the frames last asked for on screen are kept: four more, and the Program frame goes
+        for f in 0..4 {
+            ask(key(4, f), 0);
+        }
+        finish(key(5, 0), budget);
+        assert!(fs.get(&program).is_none(), "frames no longer on screen were kept outside the budget");
+    }
 
     #[test]
     fn the_other_pictures_running_decode_survives_a_request() {
