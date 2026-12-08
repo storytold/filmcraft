@@ -9,11 +9,11 @@
 //! ([`crate::MediaPool::follow`]): it records the paths of each document it loads, with that
 //! document, and forgets a path once the user picks it again.
 //!
-//! The other direction is [`store_with_absolute`], used when a document is written: a path is resolved against
+//! The other direction is `store_with_absolute`, used when a document is written: a path is resolved against
 //! the document it came from, then stored relative to the new document's folder when that
 //! round-trips, so a project and the media beside it survive moving to another folder, drive,
 //! share or machine (#3067). The file also keeps the absolute path of each file it stores
-//! relative ([`Project::saved_media_paths`]), and opening falls back to it ([`absolutize`]), so a
+//! relative ([`Project::saved_media_paths`]), and opening falls back to it (`absolutize`), so a
 //! project file copied away from its media still finds it (#5568).
 
 use std::fmt;
@@ -95,7 +95,7 @@ fn foreign_root(path: &Path) -> bool {
 }
 
 /// `p` with every media and proxy `File` path in its stored form for a document written to
-/// `document` (see [`store_with_absolute`]): paths beside the document are stored relative to its folder, so a
+/// `document` (see `store_with_absolute`): paths beside the document are stored relative to its folder, so a
 /// project and its media move together between drives, shares and machines. `document` = None (a
 /// document without a file) keeps the paths as they are.
 pub(crate) fn project_for_document<'p>(
@@ -166,7 +166,7 @@ pub(crate) fn absolutize(p: &mut Project, document: Option<&str>, find: FindMedi
 }
 
 /// The file to open for media `stored` in the document at `document`, with `saved`, the absolute
-/// path the document kept for it, as the other choice ([`absolutize`]). Both go through
+/// path the document kept for it, as the other choice (`absolutize`). Both go through
 /// [`resolve`], so the fallback follows the same rules as any stored path. None: `stored` cannot
 /// be followed and nothing else names a file.
 fn open_path(stored: &str, saved: Option<&str>, document: Option<&Path>, find: FindMedia, exists: impl Fn(&str) -> bool) -> Option<String> {
@@ -203,7 +203,7 @@ fn rewrite_paths(p: &Project, f: impl Fn(&str) -> String) -> Project {
     out
 }
 
-/// The stored form alone ([`store_with_absolute`]).
+/// The stored form alone (`store_with_absolute`).
 #[cfg(test)]
 fn store(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> String {
     store_with_absolute(path, document, follow).0

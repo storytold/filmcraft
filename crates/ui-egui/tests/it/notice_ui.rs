@@ -20,7 +20,7 @@ struct Driver {
 impl Driver {
     fn new(notice: Option<Notice>) -> Self {
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(Session::default()).with_control(rx);
+        let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default()).with_control(rx);
         app.notice = notice;
         // The window hosts the craft runtime now: a harness that drives frames without installing it
         // headless panics ("the runtime plugin's hooks did not run for the previous pass").
