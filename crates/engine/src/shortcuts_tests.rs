@@ -304,6 +304,25 @@ fn an_unreadable_profile_file_is_not_migrated_over() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A `profiles.json` that exists but cannot be read (damaged, or from a newer version) is not saved over by a later
+/// shortcut change: the change applies to the session, and the file keeps its bytes.
+#[test]
+fn an_unreadable_profile_file_is_not_overwritten_by_a_change() {
+    let dir = temp_dir("unreadable-kept");
+    let folder = dir.join("Keyboard Shortcuts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let damaged = b"{\"sets\": [ not json";
+    std::fs::write(folder.join("profiles.json"), damaged).unwrap();
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    with_ui_commands(&mut s);
+    s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+Shift+B"})).unwrap();
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")), "the change applies to the session");
+    assert!(s.execute("shortcuts.savePreset", json!({"name": "Mine"})).is_err(), "saving a set says it cannot be saved");
+    assert_eq!(std::fs::read(folder.join("profiles.json")).unwrap(), damaged, "left alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Undoing a switch between two custom sets selects the earlier set again with its keys, and saves
 /// nothing over the set switched to; redo switches again.
 #[test]

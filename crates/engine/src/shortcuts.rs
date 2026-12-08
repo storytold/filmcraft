@@ -419,6 +419,8 @@ pub struct Shortcuts {
     /// Overrides the app fixes for keys it owns itself; folded into [`Self::overrides_for_current`].
     fixed: Overrides,
     dir: Option<PathBuf>,
+    /// Why the `profiles.json` in `dir` could not be read: it is left alone, so nothing is saved over it this session.
+    unreadable: Option<String>,
     builtins: Vec<(&'static str, Overrides)>,
     /// What [`Self::overrides_for_current`] hands out; one `Arc` until the bindings change, because the
     /// runtime rebuilds its keymap when the `Arc` changes.
@@ -449,6 +451,7 @@ impl Shortcuts {
             external: Vec::new(),
             fixed: Overrides::new(),
             dir: None,
+            unreadable: None,
             builtins: Vec::new(),
             current: Arc::new(Overrides::new()),
             legacy_pending: false,
@@ -769,6 +772,9 @@ impl Shortcuts {
     /// Write the sets to `profiles.json` (nothing without a data directory).
     fn write_profiles(&self) -> std::result::Result<(), String> {
         let Some(path) = self.profiles_path() else { return Ok(()) };
+        if let Some(why) = &self.unreadable {
+            return Err(format!("{} could not be read ({why}) and is left as it is; the change applies to this session only", path.display()));
+        }
         let text = serde_json::to_string_pretty(&self.profiles).map_err(|e| e.to_string())?;
         write_text(&path, &text)
     }
@@ -781,15 +787,20 @@ impl Shortcuts {
 
     /// Use the per-user data directory: loads the saved sets, or, when there is no `profiles.json`,
     /// migrates the files of earlier versions (which stay in place). A `profiles.json` that cannot be
-    /// read is left alone. The migration is written once the frontend's commands are registered
+    /// read is left alone: nothing is saved over it in this session, and the changes made meanwhile apply to the
+    /// session only. The migration is written once the frontend's commands are registered
     /// ([`Self::register_external`]), so an interrupted start migrates again from the old files.
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
+        self.unreadable = None;
         let Some(path) = self.profiles_path() else { return };
         match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
                 Ok(p) => self.adopt(p, true),
-                Err(e) => log::warn!("{}: {e}", path.display()),
+                Err(e) => {
+                    log::warn!("{}: {e}", path.display());
+                    self.unreadable = Some(e.to_string());
+                }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(p) = self.load_legacy(data_dir) {
@@ -797,7 +808,10 @@ impl Shortcuts {
                     self.adopt(p, false);
                 }
             }
-            Err(e) => log::warn!("{}: {e}", path.display()),
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                self.unreadable = Some(e.to_string());
+            }
         }
     }
 
