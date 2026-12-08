@@ -35,3 +35,7 @@ jobs:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       skip-tests: true
       run-package-check: true
+      # bin/filmcraft links libasound.so.2, which the FreeBSD base system does not include. The
+      # package check installs these packages on a base system before it looks for missing
+      # shared libraries in the archive.
+      runtime-packages: alsa-lib
