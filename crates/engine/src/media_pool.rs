@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
+use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
 use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
@@ -105,10 +106,14 @@ pub fn media_key(m: &MediaClip) -> String {
 }
 
 /// Open the image sequence that `first` (a numbered still) starts: its frames from that number to
-/// the highest present one, played at `rate`. Frames are listed with [`Services::list_dir`], or
-/// found by probing consecutive numbers (stopping after 100 missing in a row) when the host cannot
-/// list directories.
+/// the highest present one, played at the embedded CinemaDNG rate or `rate`. Frames are listed
+/// with [`Services::list_dir`], or found by probing consecutive numbers (stopping after 100 missing
+/// in a row) when the host cannot list directories.
 pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft_time::FrameRate, name: &str) -> Result<SharedSource, MediaError> {
+    open_image_sequence_with_rate(first, services, ImageSequenceRate::MetadataOr(rate), name)
+}
+
+pub(crate) fn open_image_sequence_with_rate(first: &str, services: &dyn Services, rate: ImageSequenceRate, name: &str) -> Result<SharedSource, MediaError> {
     let frames = image_sequence_frames(first, services)?;
     let loader = match services.file_loader() {
         Some(l) => l,
@@ -123,7 +128,7 @@ pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft
             Arc::new(move |p: &str| files.get(p).map(|b| b.to_vec()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, p.to_string())))
         }
     };
-    Ok(Arc::new(filmcraft_media::sequence::ImageSequenceSource::new(name, frames, rate, loader)?))
+    Ok(Arc::new(filmcraft_media::sequence::ImageSequenceSource::with_rate(name, frames, rate, loader)?))
 }
 
 /// The frames of the image sequence starting at `first` (see [`open_image_sequence`]).
@@ -417,7 +422,11 @@ impl MediaPool {
             }
             MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
                 if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-                    open_image_sequence(&file, services, m.info.frame_rate(), &it.name)
+                    // The stored native rate is the effective playback rate chosen at import.
+                    // A sequence reference without a video description still uses embedded timing.
+                    let rate =
+                        m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate));
+                    open_image_sequence_with_rate(&file, services, rate, &it.name)
                 } else {
                     self.open_file(&file, services)
                 }

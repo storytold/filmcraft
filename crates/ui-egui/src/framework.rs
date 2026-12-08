@@ -124,7 +124,10 @@ pub fn install_headless(ctx: &Context) {
     install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless());
 }
 
-/// The one start of the global font catalog, with `filmcraft_text`'s bundled faces added.
+/// The one start of the global font catalog, with `filmcraft_text`'s bundled faces and the craft-fonts this build
+/// embedded ([`filmcraft_text::fonts::CRAFT_FONTS`], empty without `CRAFT_FONTS_DIR`) added, so the Font pickers list
+/// every family titles draw with, as `filmcraft_text`'s own list did before the framework's catalog took over. A
+/// system copy of the same face is listed once.
 pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static Arc<craft::font_catalog::Catalog> {
     static STARTED: OnceLock<&'static Arc<craft::font_catalog::Catalog>> = OnceLock::new();
     STARTED.get_or_init(|| {
@@ -141,6 +144,12 @@ pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static
         ] {
             if let Err(error) = catalog.add_bytes(face.to_vec(), craft::font_catalog::Source::Bundled, &limits) {
                 log::warn!("a bundled font face was not added to the catalog: {error}");
+            }
+        }
+        // read in place from the binary: the CJK faces are tens of megabytes
+        for font in filmcraft_text::fonts::CRAFT_FONTS {
+            if let Err(error) = catalog.add_static(font.bytes, craft::font_catalog::Source::Bundled) {
+                log::warn!("the craft-fonts face {} {} was not added to the catalog: {error}", font.family, font.style);
             }
         }
         catalog
@@ -191,8 +200,15 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         app.fired.extend(pastes);
         links::drain_open_requests(app, ctx, output.opened, output.open_failures);
         let mut commands = CommandInput::new();
-        match menus::catalog(app) {
-            Ok(catalog) => commands = commands.catalog(catalog),
+        // The catalog is rebuilt only when its generation moves (shortcuts, language, source history): every input
+        // hook asks for it.
+        let generation = menus::catalog_generation(app);
+        let cached = app.catalog_cache.as_ref().filter(|(at, _)| *at == generation).map(|(_, catalog)| catalog.clone());
+        match cached.map_or_else(|| menus::catalog(app), Ok) {
+            Ok(catalog) => {
+                app.catalog_cache = Some((generation, catalog.clone()));
+                commands = commands.catalog(catalog);
+            }
             Err(error) => app.ui.status = error.to_string(),
         }
         let states = menus::command_states(app);
@@ -425,4 +441,29 @@ pub fn field_focused(ctx: &Context, except: Option<Id>) -> bool {
 /// Gives `ui` the app's own egui style, for panel bodies and the group view: the pin lays them out in the dock's style.
 pub fn app_style(ui: &mut Ui) {
     ui.set_style(ui.ctx().global_style());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Font pickers list the craft-fonts families (AutoCraft review of #5581: `start_font_catalog` added only the
+    /// bundled faces, so a family titles draw with was missing from every picker), each once, and titles draw them.
+    /// Skipped without craft-fonts.
+    #[test]
+    fn the_font_catalog_lists_the_craft_fonts_families() {
+        if filmcraft_text::fonts::CRAFT_FONTS.is_empty() {
+            eprintln!("SKIPPED: built without craft-fonts (set CRAFT_FONTS_DIR to run)");
+            return;
+        }
+        let catalog = start_font_catalog(craft::font_catalog::app::AppFonts::default());
+        let families = catalog.families();
+        let drawn: Vec<String> = filmcraft_text::picker_families().into_iter().map(|(family, _)| family).collect();
+        for font in filmcraft_text::fonts::CRAFT_FONTS {
+            let listed = families.iter().filter(|f| f.eq_ignore_ascii_case(font.family)).count();
+            assert_eq!(listed, 1, "{} is listed once in {families:?}", font.family);
+            assert!(catalog.styles(font.family).iter().any(|s| s.style.eq_ignore_ascii_case(font.style)), "{} {}", font.family, font.style);
+            assert!(drawn.iter().any(|f| f.eq_ignore_ascii_case(font.family)), "titles draw {}", font.family);
+        }
+    }
 }

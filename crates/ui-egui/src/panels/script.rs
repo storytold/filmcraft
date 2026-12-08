@@ -105,6 +105,10 @@ pub struct ScriptUi {
     pub thumbnail_width: Option<f32>,
     pub show_row_colors: Option<bool>,
     pub show_line_numbers: Option<bool>,
+    /// The page labels stay out of the right margin (Script settings ▸ Hide page numbers in the right margin).
+    pub hide_page_numbers: bool,
+    /// The toolbar shows the page jump beside the scene jump (Script settings ▸ Show page controls).
+    pub show_page_controls: bool,
     pub search: String,
     #[serde(skip)]
     search_results: Vec<u64>,
@@ -826,7 +830,7 @@ pub fn find_source(app: &mut FilmcraftApp, source: ItemId) -> Result<Value, Stri
         if !finish_script_fields(app) {
             return Err("The open edit could not be saved; the script was not changed.".into());
         }
-        select_source_match(&mut app.ui.script, first);
+        select_source_match(app, first);
     } else {
         app.ui.script.find_source = Some(source.0);
     }
@@ -864,8 +868,10 @@ fn source_matches(app: &FilmcraftApp, source: ItemId) -> Vec<SourceMatch> {
     matches
 }
 
-fn select_source_match(state: &mut ScriptUi, entry: &SourceMatch) {
-    state.open_document(Some(entry.item.0));
+/// Shows `entry`'s script, recording its tab in the project's view as a tab switch does, and selects the take's rows.
+fn select_source_match(app: &mut FilmcraftApp, entry: &SourceMatch) {
+    tabs::activate(app, Some(entry.item.0));
+    let state = &mut app.ui.script;
     state.selected_take = Some(entry.take);
     state.selected_thumbnail = None;
     state.selected_mark = None;

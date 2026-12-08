@@ -624,7 +624,7 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
     // Font: picking a family in the drop-down sets it on every selected text clip. The drop-down
     // lists the framework's font catalog once its scan is done; the family is one it lists that
     // titles can draw as well (`filmcraft_text`), so it holds on any machine's fonts and with or
-    // without the craft-fonts build input, whose families only `filmcraft_text` has.
+    // without the craft-fonts build input.
     let catalog = craft::font_catalog::Catalog::global();
     d.wait_until("the font catalog's scan", |_| catalog.is_ready());
     let drawn: Vec<String> = filmcraft_text::picker_families().into_iter().map(|(f, _)| f).collect();
@@ -645,4 +645,33 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
         assert_eq!(text_param(&mut d, *clip, "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "clip {clip} has the picked family");
     }
     assert_ne!(text_param(&mut d, clips[2], "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "the locked clip keeps its family");
+}
+
+/// Switching tools ends the Pen's draft as the Pen documents: a draft of three points becomes a closed path layer
+/// instead of waiting, unseen, for the Pen to come back.
+#[test]
+fn switching_away_from_the_pen_keeps_its_draft_as_a_path() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.2, "y": pic[1] + pic[3] * 0.2}));
+    d.ok("ui.type", json!({"text": "Title"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    let before = d.exec("graphics.list", json!({}))["layers"].as_array().map_or(0, Vec::len);
+    d.ok("ui.set", json!({"tool": "Pen"}));
+    d.frames(2);
+    for (fx, fy) in [(0.3, 0.6), (0.7, 0.6), (0.5, 0.9)] {
+        d.ok("ui.click", json!({"x": pic[0] + pic[2] * fx, "y": pic[1] + pic[3] * fy}));
+    }
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(4);
+    let list = d.exec("graphics.list", json!({}));
+    assert_eq!(list["layers"].as_array().map_or(0, Vec::len), before + 1, "the draft became a layer: {list}");
+    d.ok("ui.set", json!({"tool": "Pen"}));
+    d.frames(2);
+    let again = d.exec("graphics.list", json!({}));
+    assert_eq!(again["layers"].as_array().map_or(0, Vec::len), before + 1, "the Pen comes back with no draft: {again}");
 }

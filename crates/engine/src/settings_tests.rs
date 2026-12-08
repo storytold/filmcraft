@@ -98,6 +98,20 @@ fn interface_language_persists_and_rejects_hostile_values() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hindi is stored as `hi`. A region tag or a different case is not a preference value.
+#[test]
+fn hindi_interface_language_persists_as_the_bare_code() {
+    let dir = tmp_dir("interface-language-hi");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    for value in [json!("hi-IN"), json!("HI")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("hi"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "hi");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new installation follows the operating system's language (#218); a saved choice is kept.
 #[test]
 fn interface_language_defaults_to_the_system_language() {
@@ -973,6 +987,19 @@ fn appearance_defaults_and_legacy_theme_migrate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Agents connect only when the person said so: a file saved before `connectAgents` existed loads
+/// with it off, even with a Control Port saved; one that turned it on keeps it on.
+#[test]
+fn agents_stay_off_unless_the_file_turns_them_on() {
+    let dir = tmp_dir("prefs-connect-agents");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886}}"#).unwrap();
+    assert!(!Preferences::load(&path).integrations.connect_agents, "a saved Control Port alone is no consent");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886,"connectAgents":true}}"#).unwrap();
+    assert!(Preferences::load(&path).integrations.connect_agents);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn appearance_choices_validate_and_legacy_theme_still_selects() {
     let mut s = Session::default();
@@ -1124,6 +1151,31 @@ fn label_presets_import_export_and_delete() {
     s.execute("labels.deletePreset", json!({"name": "Team"})).unwrap();
     assert_eq!(names(&mut s), ["Default", "Bright", "Roles", "default (imported)", "ROLES (imported)"]);
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
+}
+
+/// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
+#[test]
+fn a_new_label_preset_refuses_taken_and_unsafe_names() {
+    use settings::LabelPresetNameError;
+    let dir = tmp_dir("label-preset-names");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let labels = s.prefs.labels.clone();
+    let saved = s.save_label_preset(" Team ", &labels).unwrap();
+    assert_eq!(saved.name, "Team");
+    assert!(dir.join("Label Presets").join("Team.json").is_file());
+    assert_eq!(s.label_preset_name_error("team"), Some(LabelPresetNameError::Taken), "a saved preset's name, any case");
+    assert!(s.save_label_preset("TEAM", &labels).is_err());
+    assert_eq!(s.label_preset_name_error("bright"), Some(LabelPresetNameError::Taken), "a built-in's name");
+    assert_eq!(s.label_preset_name_error("   "), Some(LabelPresetNameError::Empty));
+    assert_eq!(s.label_preset_name_error("../.."), Some(LabelPresetNameError::Invalid));
+    // a name with a path in it is written inside the folder, under its own name
+    let odd = s.save_label_preset("../Escape", &labels).unwrap();
+    assert_eq!(odd.name, "../Escape");
+    assert!(!dir.join("Escape.json").exists(), "nothing outside the folder");
+    assert!(s.label_presets().iter().any(|(p, file)| p.name == "../Escape" && file.as_ref().is_some_and(|f| f.parent() == Some(&*dir.join("Label Presets")))));
+    // another name for the same file replaces nothing
+    assert!(s.save_label_preset("_./Escape", &labels).is_err());
+    assert_eq!(settings::LabelPreset::read(&dir.join("Label Presets").join("___Escape.json")).unwrap().name, "../Escape");
 }
 
 /// The built-in presets: Default (the labels as shipped), Bright and Roles, each with 16 distinct

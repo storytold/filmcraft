@@ -160,7 +160,8 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
     if app.ui.script.selected_mark.is_some_and(|mark| app.ui.script.selected_take.is_none_or(|take| !visible_mark(take, mark))) {
         app.ui.script.selected_mark = None;
     }
-    let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().map(|page| truncate(page, 3))).collect();
+    let hide_pages = app.ui.script.hide_page_numbers;
+    let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().filter(|_| !hide_pages).map(|page| truncate(page, 3))).collect();
     let rows: Vec<ScriptRowInfo<'_>> =
         doc.lines.iter().zip(&pages).map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref())).collect();
     let setup_data = setup_rows(app, doc, &indices);

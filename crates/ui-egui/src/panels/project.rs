@@ -148,7 +148,7 @@ const FIND: usize = 2;
 const AUTOMATE: usize = 3;
 
 /// The framework's name column.
-const NAME: ColumnKey = ColumnKey::new("name");
+pub(crate) const NAME: ColumnKey = ColumnKey::new("name");
 
 /// The card thumbnail side at zoom 1: the engine's default icon size.
 fn card_side() -> f64 {
@@ -312,7 +312,7 @@ fn widen_name(ctx: &egui::Context, settings: &mut BinSettings) -> Option<f32> {
 
 /// The settings a panel shows: the Project panel's from the preferences (a zoom or column-width
 /// drag holds its value in its own gesture until it commits), a bin panel's its own.
-fn settings_of(app: &FilmcraftApp, panel: Panel) -> BinSettings {
+pub(crate) fn settings_of(app: &FilmcraftApp, panel: Panel) -> BinSettings {
     match panel {
         Panel::Main => main_settings(app),
         Panel::Bin(n) => app.ui.project_panel.bins.get(&n).map(|p| p.state.settings.clone()).unwrap_or_default(),
@@ -1267,6 +1267,18 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             navigate(app, panel, parent.map(|b| b.0));
             Ok(json!({"bin": shown_bin_of(app, panel).0}))
         }
+        // `tab` names a bin tab by its place in the Project panel's strip (0 is the first bin tab); without it, the
+        // focused bin panel's tab closes.
+        "closeBinTab" if params.get("tab").is_some() => {
+            let tab = params.get("tab").and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
+            match tab.and_then(|at| app.ui.project_panel.tabs.get(at).copied()) {
+                Some(n) => {
+                    close_tab(app, n);
+                    Ok(Value::Null)
+                }
+                None => Err("no such bin tab".into()),
+            }
+        }
         "closeBinTab" => match panel {
             Panel::Bin(n) if app.ui.project_panel.tabs.contains(&n) => {
                 close_tab(app, n);
@@ -1481,5 +1493,43 @@ pub(crate) fn commit_rename(app: &mut FilmcraftApp, key: ProjectKey, text: &str)
     };
     if let Err(e) = res {
         app.ui.status = e.to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bin panel's keyboard order (Select All while filtered, Move and Extend Selection) follows the sort it draws
+    /// with, its own, not the Project panel's.
+    #[test]
+    fn a_bin_panel_steps_through_its_items_in_its_own_sort() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
+        app.session.execute("project.sort", json!({"column": "Name", "descending": false})).unwrap();
+        // the demo's items sit in bins: both panels show the fullest one
+        let fullest = |bin: &filmcraft_project::Bin| bin.children.iter().filter(|e| matches!(e, filmcraft_project::BinEntry::Item(_))).count();
+        let bin = app
+            .session
+            .project
+            .root
+            .children
+            .iter()
+            .filter_map(|e| if let filmcraft_project::BinEntry::Bin(b) = e { Some(b) } else { None })
+            .max_by_key(|b| fullest(b))
+            .map(|b| b.id.0);
+        let bin = bin.unwrap_or(app.session.project.root.id.0);
+        navigate(&mut app, Panel::Main, Some(bin));
+        let n = new_bin_panel(&mut app, Panel::Main, bin);
+        let panel = app.ui.project_panel.bins.get_mut(&n).unwrap();
+        panel.state.settings.view = BinView::List;
+        panel.state.settings.sort = Some(ColumnSort::new(NAME, true));
+        let main = visible_items(&app, Panel::Main);
+        assert!(main.len() > 1, "the premise: several items to order");
+        let mut descending = main.clone();
+        descending.reverse();
+        assert_eq!(visible_items(&app, Panel::Bin(n)), descending);
     }
 }

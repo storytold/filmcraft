@@ -183,7 +183,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let ctx = ctx.clone();
             Some(app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
                 if let Some(path) = picked_path(picked) {
-                    match app.session.execute("file.mediaPropertiesFile", json!({"path": path})) {
+                    match app.session.execute("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()})) {
                         Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
                         Err(e) => app.ui.status = e.to_string(),
                     }
