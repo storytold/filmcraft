@@ -768,12 +768,13 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     // `host` gives the `WindowDialogs` handle; its `with` lends the `DialogHost` that `inspect` reads.
     let dialogs = crate::panels::dialogs::host(ctx).with(|host| craft::automation::dialogs::inspect(host));
     // Agents in the open window: where the link stands (`port`, `launchFlags`, `error`), the suite's
-    // `AI-MCP` flag and whether the launcher's switch lets agents in now.
+    // `AI-MCP` flag and whether agents may use the window now (the launcher's switch with the flag,
+    // Settings ▸ AI Integrations without it).
     #[cfg(not(target_arch = "wasm32"))]
     let agents = {
         let mut v = serde_json::to_value(app.agents.status()).unwrap_or(Value::Null);
         v["mcpFlag"] = json!(app.agents.mcp_flag());
-        v["allowed"] = json!(app.agents.allowed());
+        v["allowed"] = json!(app.agents.allowed(&app.session.prefs.integrations));
         v
     };
     #[cfg(target_arch = "wasm32")]
