@@ -1347,9 +1347,15 @@ impl Session {
         if let Some(seq) = self.state.active_sequence.and_then(|s| p.sequence(s)) {
             self.state.selection.retain(|c| seq.find_item(*c).is_some());
             self.state.caption_selection.retain(|c| seq.find_caption(*c).is_some());
+            // An undo gives back the marker ids it took: a selected marker that is gone must not pick up a later
+            // marker that reuses its id.
+            if self.state.selected_marker.is_some_and(|id| !seq.markers.iter().any(|m| m.id == id)) {
+                self.state.selected_marker = None;
+            }
         } else {
             self.state.selection.clear();
             self.state.caption_selection.clear();
+            self.state.selected_marker = None;
         }
         self.state.project_selection.retain(|i| p.item(*i).is_some());
         self.drop_stale_gap();

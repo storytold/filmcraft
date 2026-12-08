@@ -73,3 +73,31 @@ fn selecting_a_marker_that_is_not_there_is_an_error() {
     assert!(s.execute("markers.select", json!({"marker": "x"})).is_err());
     assert_eq!(s.execute("markers.select", json!({"marker": Value::Null})).unwrap()["marker"], Value::Null);
 }
+
+/// Go to Next Marker with no marker after the playhead still lets go of the selection: Clear Selected Marker then
+/// clears the marker at the playhead.
+#[test]
+fn go_to_next_marker_at_the_last_marker_lets_go_of_the_selection() {
+    let (mut s, first, _) = two_markers();
+    s.execute("playhead.set", json!({"frame": 90})).unwrap();
+    s.execute("markers.select", json!({"marker": first})).unwrap();
+    s.execute("markers.goNext", json!({})).unwrap();
+    s.execute("markers.clearCurrent", json!({})).unwrap();
+    assert_eq!(ids(&s), vec![first], "the marker at the playhead went, not the one selected before");
+}
+
+/// A selected marker taken back by undo is forgotten, so a new marker that gets its id is not taken for it.
+#[test]
+fn an_undone_selected_marker_does_not_select_the_marker_that_reuses_its_id() {
+    let (mut s, first, second) = two_markers();
+    let third = s.execute("markers.add", json!({"frame": 150})).unwrap()["marker"].as_u64().unwrap();
+    s.execute("markers.select", json!({"marker": third})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("playhead.set", json!({"frame": 30})).unwrap();
+    let reused = s.execute("markers.add", json!({"frame": 200})).unwrap()["marker"].as_u64().unwrap();
+    assert_eq!(reused, third, "the undo gave the id back, so the new marker reuses it");
+    s.execute("markers.clearCurrent", json!({})).unwrap();
+    assert!(ids(&s).contains(&reused), "the new marker stays");
+    assert!(!ids(&s).contains(&first), "the marker at the playhead went");
+    assert!(ids(&s).contains(&second));
+}

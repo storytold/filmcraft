@@ -3253,10 +3253,10 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.active_sequence().ok_or(EngineError::NoSequence)?;
+            // the marker at the playhead is now the one Clear Selected Marker clears, also when there is no next one
+            s.state.selected_marker = None;
             if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().map(|m| m.start).find(|m| *m > t)) {
                 s.set_playhead(m);
-                // the marker at the playhead is now the one Clear Selected Marker clears
-                s.state.selected_marker = None;
             }
             Ok(Value::Null)
         }),
@@ -3266,9 +3266,9 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.active_sequence().ok_or(EngineError::NoSequence)?;
+            s.state.selected_marker = None;
             if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().map(|m| m.start).find(|m| *m < t)) {
                 s.set_playhead(m);
-                s.state.selected_marker = None;
             }
             Ok(Value::Null)
         }),
