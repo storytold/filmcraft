@@ -138,6 +138,9 @@ impl VideoSamples for ApvVideo<'_> {
 }
 
 impl MediaSource for ApvSource {
+    fn release_cached(&self) {
+        self.video.release_now();
+    }
     fn info(&self) -> &MediaInfo {
         &self.info
     }

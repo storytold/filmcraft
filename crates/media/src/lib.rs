@@ -270,6 +270,13 @@ pub trait MediaSource: Send + Sync {
     fn still_orientation(&self) -> image::metadata::Orientation {
         image::metadata::Orientation::NoTransforms
     }
+    /// Drop the decoded frames and decoders this source holds. Called when the project that owns
+    /// the source is closed: the source object may still be alive (a worker or a monitor holds it)
+    /// and nothing will ask it for more pictures, so its pictures can go now instead of waiting
+    /// for the frame budget to reclaim them under a different project. Sources that hold nothing
+    /// cacheable keep the default.
+    fn release_cached(&self) {}
+
     /// Like [`audio`](Self::audio) for audio stream `stream` (an index into
     /// [`MediaInfo::audio_streams`]). Sources with a single audio stream need not override this:
     /// stream 0 is `audio`, any other index is [`MediaError::NoStream`].

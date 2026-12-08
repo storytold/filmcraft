@@ -505,6 +505,23 @@ impl MediaPool {
     }
 
     /// Sources opened so far (originals and proxies; `perf.stats`).
+    /// Drop the decoded frames and decoders of every source this pool holds. Called when the
+    /// project closes: the pool is that project's, so this is "the closing session" and nothing
+    /// else — a second project's export source, or a monitor of another document, is not in here.
+    pub fn release_cached(&self) {
+        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for map in [&self.sources, &self.proxies] {
+            let map = map.read().unwrap_or_else(PoisonError::into_inner);
+            for (_, src) in map.values() {
+                // the same source can sit in both maps (a proxy that is the source, or one file
+                // opened for two items): release each object once
+                if seen.insert(Arc::as_ptr(src) as *const () as usize) {
+                    src.release_cached();
+                }
+            }
+        }
+    }
+
     pub fn open_sources(&self) -> usize {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.len() + self.proxies.read().unwrap_or_else(PoisonError::into_inner).len()
     }

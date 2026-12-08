@@ -534,6 +534,9 @@ impl VideoSamples for MxfVideo<'_> {
 }
 
 impl MediaSource for MxfSource {
+    fn release_cached(&self) {
+        self.video.release_now();
+    }
     fn info(&self) -> &MediaInfo {
         &self.info
     }

@@ -634,6 +634,9 @@ impl VideoSamples for AviVideo<'_> {
 }
 
 impl MediaSource for AviSource {
+    fn release_cached(&self) {
+        self.video.release_now();
+    }
     fn info(&self) -> &MediaInfo {
         &self.info
     }

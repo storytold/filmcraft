@@ -501,14 +501,23 @@ impl Pool {
         released
     }
 
-    /// Empty every cache whose lock is free (see [`release_idle`]). Decoders are dropped with no
-    /// cache lock held, as for [`Self::trim_decoders`].
-    fn release_idle(&self) {
+    /// Empty every cache whose lock is free and that nothing has asked for in `min_idle` (see
+    /// [`release_idle`]). Decoders are dropped with no cache lock held, as for
+    /// [`Self::trim_decoders`].
+    ///
+    /// The age check is what keeps a manual sweep from taking a decoder under a consumer that has
+    /// already let go of the cache lock: playback composites a 6K frame for tens of milliseconds
+    /// and an export encodes one for longer, and a long-GOP source re-reads from its sync sample
+    /// when its decoder is taken. A cache a thread is decoding right now is skipped either way
+    /// (its lock is held).
+    fn release_idle(&self, min_idle: Duration) {
         let all: Vec<Arc<Shared>> = self.caches.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
         let mut released = Vec::new();
         for c in &all {
             // try-locked: a cache another thread holds is decoding, so it is in use
-            if let Some(mut st) = try_state(c) {
+            if let Some(mut st) = try_state(c)
+                && st.last_used.elapsed() >= min_idle
+            {
                 st.release_frames(self, || true);
                 released.extend(st.release_decoder(self));
             }
@@ -536,15 +545,18 @@ impl Pool {
     }
 }
 
-/// Free the decoded frames and the decoders of every cache that nobody is using right now,
-/// process-wide. The frame budget only trims caches that were idle for [`RECENT`] while another
-/// cache is asking for frames, so after a long job (an export) every source keeps up to
-/// [`FRAME_CACHE_CEILING`] of frames and its decoders until the session ends. Whoever finishes
-/// such a job calls this. A cache a thread is decoding on (its lock is held) is skipped, so
-/// concurrent users lose nothing; a cache emptied here only re-decodes from a sync sample when
-/// asked again.
+/// Free the decoded frames and the decoders of every cache that nobody has asked for in
+/// [`RECENT`], process-wide. The frame budget only trims caches that were idle for [`RECENT`]
+/// while another cache is asking for frames, so after a long job (an export) every source keeps
+/// up to [`FRAME_CACHE_CEILING`] of frames and its decoders until the session ends. Whoever
+/// finishes such a job calls this.
+///
+/// Judged by age, not only by the cache lock: playback and export hold the lock for the length of
+/// a decode, then composite or encode the frame they got with the lock released. A source asked
+/// for within [`RECENT`] is still in use, whatever it is doing, and a source emptied here only
+/// re-decodes from a sync sample when asked again.
 pub fn release_idle() {
-    Pool::global().release_idle();
+    Pool::global().release_idle(RECENT);
 }
 
 /// Caches that hold a decoder right now, process-wide (`perf.stats`).
@@ -717,6 +729,22 @@ impl GopCache {
 
     /// Cut every decoded frame to `region` (the container's clean aperture, in stored picture
     /// coordinates) before the rotation, as cropping and the display matrix compose.
+    /// Drop this cache's decoded frames and its decoder now, whatever their age: the source is
+    /// gone (the project that owned it was closed) and nothing will ask it for pictures.
+    ///
+    /// Unlike [`release_idle`], which has to guess from age whether someone is still looking at a
+    /// frame, this is called for a source the caller knows belongs to the closing project — so a
+    /// second project's export keeps its decoder and frames. Dropping the decoder happens with no
+    /// cache lock held: a hardware session waits for its frames in flight there.
+    pub fn release_now(&self) {
+        let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let pool = Arc::clone(&self.shared.pool);
+        st.release_frames(&pool, || true);
+        let released = st.release_decoder(&pool);
+        drop(st);
+        drop(released);
+    }
+
     pub fn with_crop(mut self, region: Option<Region>) -> Self {
         self.crop = region;
         self
