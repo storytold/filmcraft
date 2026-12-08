@@ -1,4 +1,4 @@
-//! Media Foundation / Direct3D 11 (Windows) hardware H.264 / HEVC decoding.
+//! Media Foundation / Direct3D 11 (Windows) hardware H.264 / HEVC / VP8 / VP9 / AV1 decoding.
 //!
 //! The decoder is a Direct3D-aware decoder MFT (Microsoft's H.264 decoder, the HEVC Video
 //! Extensions' decoder, or a vendor's synchronous hardware MFT) driven at the level of single
@@ -49,7 +49,7 @@ const MAX_IN_FLIGHT: usize = 64;
 const MAX_OUTPUTS_PER_CALL: usize = 4096;
 
 /// The stream description of a sample entry this backend could take (`avcC` / `hvcC` / `vpcC` /
-/// `av1C`), or `None` for other codecs and unreadable configuration records.
+/// `av1C`, or a `vp08` entry), or `None` for other codecs and unreadable configuration records.
 pub fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
     use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo};
     match NalStreamInfo::from_entry(entry) {
@@ -73,9 +73,13 @@ pub fn capabilities() -> String {
         Err(e) => return format!("no Media Foundation / Direct3D 11 video device: {e}"),
     };
     let mut out = format!("adapter: {}\n", gpu.name());
-    for (name, subtype) in
-        [("H.264", mf::MFVideoFormat_H264), ("HEVC", mf::MFVideoFormat_HEVC), ("VP9", mf::MFVideoFormat_VP90), ("AV1", mf::MFVideoFormat_AV1)]
-    {
+    for (name, subtype) in [
+        ("H.264", mf::MFVideoFormat_H264),
+        ("HEVC", mf::MFVideoFormat_HEVC),
+        ("VP8", mf::MFVideoFormat_VP80),
+        ("VP9", mf::MFVideoFormat_VP90),
+        ("AV1", mf::MFVideoFormat_AV1),
+    ] {
         let list = mft::describe(api, subtype);
         out += &format!("{name} decoder MFTs: {}\n", if list.is_empty() { "none".into() } else { list.join("; ") });
     }
@@ -84,6 +88,7 @@ pub fn capabilities() -> String {
         ("H.264 VLD", d3d::D3D11_DECODER_PROFILE_H264_VLD_NOFGT),
         ("HEVC Main", d3d::D3D11_DECODER_PROFILE_HEVC_VLD_MAIN),
         ("HEVC Main 10", d3d::D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10),
+        ("VP8", d3d::D3D11_DECODER_PROFILE_VP8_VLD),
         ("VP9 profile 0", d3d::D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0),
         ("VP9 profile 2 (10-bit)", d3d::D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2),
         ("AV1 profile 0", d3d::D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
@@ -128,8 +133,9 @@ pub struct MfDecoder {
     /// out (as the software decoder does).
     skip_rasl: bool,
     first: bool,
-    /// The size the MFT declares for its pictures was checked against the stream's (VP9 / AV1: the
-    /// picture size is in the bitstream, and a decoder that disagrees would show padding or crop).
+    /// The size the MFT declares for its pictures was checked against the stream's (VP8 / VP9 /
+    /// AV1: the picture size is in the bitstream, and a decoder that disagrees would show padding
+    /// or crop).
     size_checked: bool,
     /// [`VideoDecoder::flush`] drained the MFT, which then behaves as at the end of a stream: it
     /// only restarts at an IDR picture, the references of the run are gone.
@@ -203,7 +209,7 @@ impl MfDecoder {
         }
     }
 
-    /// A VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
+    /// A VP8 / VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
     /// decoders report coded or cropped sizes, which the cropping handles).
     fn check_size(&mut self) -> std::result::Result<(), String> {
         self.size_checked = true;
