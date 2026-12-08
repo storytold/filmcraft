@@ -206,6 +206,17 @@ impl State {
         Ok(())
     }
     fn map_picture(&mut self, info: &CUVIDPARSERDISPINFO) -> Result<(), String> {
+        // Both resident and CPU-backed pictures occupy this queue. Check its budget before
+        // mapping or copying, regardless of which output path is available for this picture.
+        let picture_bytes = (self.coded.0 as usize)
+            .checked_mul(self.coded.1 as usize)
+            .and_then(|n| n.checked_mul(if self.geometry.bits == 10 { 3 } else { 2 }))
+            .ok_or("NVDEC output size overflows")?;
+        if self.ready.len() >= MAX_SURFACES as usize
+            || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
+        {
+            return Err("NVDEC output queue exceeds its memory limit".into());
+        }
         // SAFETY: this C struct contains integers and nullable pointers only.
         let mut proc: CUVIDPROCPARAMS = unsafe { std::mem::zeroed() };
         proc.progressive_frame = 1;
@@ -233,15 +244,6 @@ impl State {
             return Err("NVDEC returned a null mapped address".into());
         }
         let (luma_size, total) = mapped_layout(self.coded, self.geometry.bits, pitch)?;
-        let picture_bytes = (self.coded.0 as usize)
-            .checked_mul(self.coded.1 as usize)
-            .and_then(|n| n.checked_mul(if self.geometry.bits == 10 { 3 } else { 2 }))
-            .ok_or("NVDEC output size overflows")?;
-        if self.ready.len() >= MAX_SURFACES as usize
-            || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
-        {
-            return Err("NVDEC output queue exceeds its memory limit".into());
-        }
         address.checked_add(u64::try_from(total).map_err(|_| "NVDEC mapped size overflows")?).ok_or("NVDEC mapped address overflows")?;
         let mut host = Vec::new();
         host.try_reserve_exact(total).map_err(|e| format!("NVDEC readback allocation failed: {e}"))?;
@@ -617,7 +619,7 @@ mod tests {
         is_send::<Session>();
     }
 
-    // These stubs must never be called: the callback tests stop before driver access.
+    // Driver stand-ins return a sentinel error if a test reaches them.
     unsafe extern "C" fn test_caps(_: *mut CUVIDDECODECAPS) -> i32 {
         999
     }
@@ -669,6 +671,24 @@ mod tests {
             error: None,
         }
     }
+
+    #[test]
+    fn output_queue_budget_is_checked_before_mapping_a_picture() {
+        let picture = CUVIDPARSERDISPINFO { picture_index: 0, progressive_frame: 1, top_field_first: 0, repeat_first_field: 0, timestamp: 0 };
+        for (coded, bits, limit) in [((640, 368), 8, MAX_SURFACES as usize), ((8192, 8192), 8, 4), ((8192, 8192), 10, 2)] {
+            let mut state = test_state();
+            state.coded = coded;
+            state.geometry.bits = bits;
+            // These stand-ins keep the test small. Admission uses the coded dimensions of the
+            // decoder, independent of how any picture currently in the queue is represented.
+            state.ready.resize_with(limit, || (0, VideoFrame::rgba8(1, 1, vec![0; 4])));
+            assert_eq!(state.map_picture(&picture).unwrap_err(), "NVDEC output queue exceeds its memory limit");
+            assert_eq!(state.ready.len(), limit);
+            state.ready.truncate(limit - 1);
+            assert_eq!(state.map_picture(&picture).unwrap_err(), "cuvidMapVideoFrame64 failed (999)", "a picture within the budget reaches the driver");
+        }
+    }
+
     #[test]
     fn callback_panics_and_hostile_metadata_do_not_escape() {
         let mut state = test_state();
