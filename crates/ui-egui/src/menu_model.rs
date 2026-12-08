@@ -96,9 +96,11 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
             // a name the user typed is shown as typed, a name FilmCraft ships is translated
             Some(l) => {
                 let name = prefs.labels.name(l);
-                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l))
-                    .english(name)
-                    .swatch(crate::panels::labels::rgba(&prefs.labels, l, None))
+                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
+                    &prefs.labels,
+                    l,
+                    None,
+                ))
             }
             // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
             None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
