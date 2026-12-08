@@ -4,8 +4,9 @@
 //! [project.fcproj | media files…]`; `--help` prints the options, `--version` the version. An
 //! unknown option is an error (exit code 2), not a file to open.
 //!
-//! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! Without a project, media, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
+//! (an empty project on the Import page, with New Project, Demo project and the recent projects),
+//! Open Most Recent (Home when none is there), or an empty project. `--demo` opens the demo project.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -525,10 +526,14 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
+        // Home: the Import page over an empty project, when nothing else was asked for.
+        let mut show_home = false;
         if let Some(p) = project {
             if let Err(e) = session.execute("file.open", json!({"path": p})) {
                 log::error!("{e}");
             }
+        } else if demo {
+            let _ = session.execute("file.openDemoProject", json!({}));
         } else if !startup_flag && session.prefs.general.at_startup == "openMostRecent" {
             // Settings ▸ General ▸ At Startup ▸ Open Most Recent
             let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
@@ -538,13 +543,11 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
                         log::error!("{e}");
                     }
                 }
-                None => {
-                    let _ = session.execute("file.openDemoProject", json!({}));
-                }
+                None => show_home = media.is_empty(),
             }
-        } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
-        } else if demo {
-            let _ = session.execute("file.openDemoProject", json!({}));
+        } else if !startup_flag && session.prefs.general.at_startup != "emptyProject" {
+            // Settings ▸ General ▸ At Startup ▸ Show Home
+            show_home = media.is_empty();
         }
         if !media.is_empty() {
             let _ = session.execute("file.import", json!({"paths": media}));
@@ -557,6 +560,9 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
             }
         }
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
+        if show_home {
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
+        }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.

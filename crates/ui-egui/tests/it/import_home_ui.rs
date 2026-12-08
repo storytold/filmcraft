@@ -57,15 +57,15 @@ fn projects(d: &mut Driver, test: &str) -> (PathBuf, String, String, String) {
 }
 
 #[test]
-fn the_import_page_starts_a_new_project_files_or_the_demo() {
+fn the_import_page_starts_a_new_project_or_the_demo() {
     let mut d = Driver::demo();
     d.home();
     let cards = d.ids("import.file.");
-    for id in ["import.file.newProject", "import.file.import", "import.file.openDemoProject"] {
+    for id in ["import.file.newProject", "import.file.openDemoProject"] {
         assert!(cards.iter().any(|c| c == id), "{id} in {cards:?}");
     }
-    // Bars and Tone and the demo footage are tools for an open project, not starting points.
-    for id in ["import.file.newBarsAndTone", "import.file.importDemoFootage"] {
+    // Importing files, Bars and Tone and the demo footage are for an open project, not starting points.
+    for id in ["import.file.import", "import.file.newBarsAndTone", "import.file.importDemoFootage"] {
         assert!(!cards.iter().any(|c| c == id), "{id} is not on the page: {cards:?}");
     }
     // The New Project card is a card named by its visible title, which a keyboard reaches.
@@ -104,6 +104,10 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     }
     let tops: Vec<f64> = (0..3).map(|i| d.expect_rect(&format!("import.recent.{i}"))[1]).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "the rows follow the list's order: {tops:?}");
+    // The community links stand in a footer under the list, never over it.
+    let last = d.expect_rect("import.recent.2");
+    let discord = d.expect_rect("import.link.discord");
+    assert!(discord[1] >= last[1] + last[3], "the footer {discord:?} is under the last row {last:?}");
     // The columns: the type, the size, the folder, and a missing file said in words.
     let texts = d.texts();
     assert!(texts.contains("FilmCraft Project"), "the type column: {texts}");
