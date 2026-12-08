@@ -24,7 +24,7 @@ mod inflate;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use craft_exr::channels::{main_picture, part_channel_name};
+use craft_exr::channels::{ColorLayout, main_picture, part_channel_name};
 use craft_exr::decode::{self as cx, Limits, PartInfo, SampleType, Window};
 use filmcraft_color::{ColorInfo, Transfer};
 use filmcraft_frame::VideoFrame;
@@ -45,6 +45,10 @@ const MAX_PIXELS: u64 = 1 << 26;
 const MAX_DECODED_BYTES: usize = 2 << 30;
 /// Most channels the shown part may declare.
 const MAX_CHANNELS: usize = 1024;
+/// Largest decompressed block (a scan-line group or a tile, every channel of it) we decode. The
+/// `exr` crate decompresses up to its thread count plus two blocks at once, so this also bounds
+/// that memory: 64 MiB is an 8K ZIP block of 256 half or 128 float channels.
+const MAX_BLOCK_BYTES: usize = 64 << 20;
 
 /// Whether `b` starts like an OpenEXR file.
 pub fn sniff(b: &[u8]) -> bool {
@@ -100,11 +104,29 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
     Ok(StillSource { info, frame: Arc::new(d.frame), orientation: Orientation::NoTransforms })
 }
 
-/// What a file may ask the header reader for: our pixel cap, `craft-exr`'s defaults otherwise.
+/// What a file may ask the header reader for: our pixel cap and `craft-exr`'s other defaults, but no
+/// byte budget. The header pass charges 4 bytes for every sample every part declares, channels we
+/// never decode included, and allocates nothing; what the decode allocates is bounded by
+/// [`MAX_DECODED_BYTES`] and [`MAX_BLOCK_BYTES`], and `craft-exr`'s file-size check still applies.
 fn limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_pixels = MAX_PIXELS;
+    limits.max_bytes = u64::MAX;
     limits
+}
+
+/// The largest decompressed block of part `index`, from its header: a tile, or a scan-line group
+/// across the data window (cut to the window, as the decoder does).
+fn block_bytes(b: &[u8], index: usize) -> Option<usize> {
+    use exr::meta::{BlockDescription, MetaData};
+    let meta = MetaData::read_from_buffered(std::io::Cursor::new(b), false).ok()?;
+    let h = meta.headers.get(index)?;
+    let (w, ht) = (h.layer_size.0, h.layer_size.1);
+    let pixels = match h.blocks {
+        BlockDescription::Tiles(t) => t.tile_size.0.min(w).checked_mul(t.tile_size.1.min(ht)),
+        BlockDescription::ScanLines => h.compression.scan_lines_per_block().min(ht).checked_mul(w),
+    }?;
+    pixels.checked_mul(h.channels.bytes_per_pixel)
 }
 
 /// A window's width and height, when it is not empty and holds at most [`MAX_PIXELS`].
@@ -143,9 +165,9 @@ impl Picture {
 
 /// The part and channels FilmCraft shows (see the module docs).
 fn picture(name: &str, parts: Vec<PartInfo>) -> Result<Picture> {
-    let main = main_picture(parts.iter().map(|p| p.channels.iter().map(|c| c.name.as_str()))).map(|(part, _, _)| part);
+    let main = main_picture(parts.iter().map(|p| p.channels.iter().map(|c| c.name.as_str())));
     let partial = || parts.iter().position(|p| p.channels.iter().any(|c| matches!(c.name.as_str(), "R" | "G" | "B")));
-    let Some(info) = main.or_else(partial).and_then(|i| parts.into_iter().nth(i)) else {
+    let Some(info) = main.as_ref().map(|(part, _, _)| *part).or_else(partial).and_then(|i| parts.into_iter().nth(i)) else {
         return Err(MediaError::Unsupported(format!("{name}: EXR has no R, G, B or Y channel")));
     };
     if info.channels.len() > MAX_CHANNELS {
@@ -155,8 +177,19 @@ fn picture(name: &str, parts: Vec<PartInfo>) -> Result<Picture> {
     if find("RY").is_some() || find("BY").is_some() {
         return Err(MediaError::Unsupported(format!("{name}: luminance / chroma OpenEXR is not supported yet")));
     }
-    let slots = [find("R"), find("G"), find("B"), find("A")];
-    let grey = if slots[..3].iter().all(Option::is_none) { find("Y") } else { None };
+    let (slots, grey) = match main {
+        // the channels the convention picked, so a part's Y is not traded for a lone R beside it
+        Some((_, layout, c)) => {
+            let at = |i: usize| c.get(i).copied();
+            match layout {
+                ColorLayout::Rgba | ColorLayout::Rgb => ([at(0), at(1), at(2), at(3)], None),
+                ColorLayout::YA => ([None, None, None, at(1)], at(0)),
+                ColorLayout::Y => ([None; 4], at(0)),
+            }
+        }
+        // no main picture: the first part with any R, G or B, its missing colours at 0
+        None => ([find("R"), find("G"), find("B"), find("A")], None),
+    };
     Ok(Picture { info, slots, grey })
 }
 
@@ -184,13 +217,18 @@ pub fn decode(name: &str, b: &[u8]) -> Result<Decoded> {
     let picture = picture(name, cx::parts(b, &limits()).map_err(|e| exr_error(name, e))?)?;
     let info = &picture.info;
     let (fw, fh) = size(info.display_window).ok_or_else(|| MediaError::Decode(format!("{name}: EXR display window size")))?;
+    if block_bytes(b, info.index).is_none_or(|n| n > MAX_BLOCK_BYTES) {
+        return Err(MediaError::Unsupported(format!("{name}: EXR blocks exceed the {MAX_BLOCK_BYTES}-byte limit")));
+    }
     let kept = picture.targets().count();
     let decoded_bytes = (fw * fh).checked_mul((4 + kept) * std::mem::size_of::<f32>());
     if decoded_bytes.is_none_or(|n| n > MAX_DECODED_BYTES) {
         return Err(MediaError::Unsupported(format!("{name}: EXR decoded buffers exceed the {MAX_DECODED_BYTES}-byte limit")));
     }
     let channel = |c: usize| info.channels.get(c).map_or("", |ch| ch.name.as_str());
-    let qualified = |c: usize| part_channel_name(info.name.as_deref(), channel(c));
+    // an empty part name is no prefix, as the decoder reads it
+    let prefix = info.name.as_deref().filter(|n| !n.is_empty());
+    let qualified = |c: usize| part_channel_name(prefix, channel(c));
     let keep: HashSet<String> = picture.targets().map(|(c, _)| qualified(c)).collect();
     let mut decode_limits = limits();
     decode_limits.max_bytes = MAX_DECODED_BYTES as u64;

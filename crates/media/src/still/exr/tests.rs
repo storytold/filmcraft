@@ -106,6 +106,18 @@ fn f16(v: f32) -> u16 {
 /// An EXR file: `chans` (alphabetical, as EXR stores them), data window `data`, display window
 /// `display`, compression `comp`; `value(channel index, x, y)` gives each sample.
 fn exr_file(chans: &[Chan], data: [i32; 4], display: [i32; 4], comp: u8, value: impl Fn(usize, i32, i32) -> f32) -> Vec<u8> {
+    exr_file_with(&[], chans, data, display, comp, value)
+}
+
+/// [`exr_file`] with extra header attributes `(name, type, value)`.
+fn exr_file_with(
+    extra: &[(&str, &str, &[u8])],
+    chans: &[Chan],
+    data: [i32; 4],
+    display: [i32; 4],
+    comp: u8,
+    value: impl Fn(usize, i32, i32) -> f32,
+) -> Vec<u8> {
     let mut f = MAGIC.to_vec();
     f.extend_from_slice(&2u32.to_le_bytes());
     let mut cl = Vec::new();
@@ -124,6 +136,9 @@ fn exr_file(chans: &[Chan], data: [i32; 4], display: [i32; 4], comp: u8, value: 
     attr(&mut f, "displayWindow", "box2i", &box2i(display));
     attr(&mut f, "lineOrder", "lineOrder", &[0]);
     attr(&mut f, "pixelAspectRatio", "float", &1f32.to_le_bytes());
+    for (name, ty, v) in extra {
+        attr(&mut f, name, ty, v);
+    }
     f.push(0);
     let lpc = if comp == 3 || comp == 5 { 16 } else { 1 };
     let ys: Vec<i32> = (data[1]..=data[3]).step_by(lpc).collect();
@@ -347,6 +362,60 @@ fn huge_scan_lines_are_refused_before_allocating() {
     let mut g = f.clone();
     g[at..at + 16].copy_from_slice(&box2i([0, 0, (1 << 26) - 1, 0]));
     assert!(decode("h.exr", &g).is_err());
+}
+
+/// The file with its data and display windows set to `window`.
+fn with_window(f: &[u8], window: [i32; 4]) -> Vec<u8> {
+    let mut g = f.to_vec();
+    for name in [&b"dataWindow"[..], b"displayWindow"] {
+        let at = g.windows(name.len()).position(|w| w == name).unwrap() + name.len() + 1 + 6 + 4;
+        g[at..at + 16].copy_from_slice(&box2i(window));
+    }
+    g
+}
+
+/// The header pass does not charge channels the decode never keeps: an 8K plate with 64 channels
+/// declares more than `craft-exr`'s default budget, but only its colour channels are decoded.
+#[test]
+fn a_large_plate_with_many_channels_is_not_refused_from_its_header() {
+    let names: Vec<String> = (0..61).map(|i| format!("Z{i:02}")).collect();
+    let mut chans: Vec<Chan> = vec![("B", 1), ("G", 1), ("R", 1)];
+    chans.extend(names.iter().map(|n| (&*n.clone().leak(), 1)));
+    let f = exr_file(&chans, [0, 0, 0, 0], [0, 0, 0, 0], 3, pattern);
+    let mut g = with_window(&f, [0, 0, 8191, 4319]);
+    g.resize(256 << 10, 0); // big enough to hold that many samples at the compression ratio limit
+    assert_eq!(geometry("p.exr", &g).map(|(w, h, _)| (w, h)), Some((8192, 4320)));
+}
+
+/// Each block holds every channel, kept or not, and several are decompressed at once: a part whose
+/// blocks are too large is refused before decoding, however small the picture it shows.
+#[test]
+fn oversized_blocks_are_refused_before_decoding() {
+    let names: Vec<String> = (0..255).map(|i| format!("A{i:03}")).collect();
+    let mut chans: Vec<Chan> = names.iter().map(|n| (&*n.clone().leak(), 2)).collect();
+    chans.push(("R", 2));
+    let f = exr_file(&chans, [0, 0, 0, 0], [0, 0, 0, 0], 3, pattern);
+    let g = with_window(&f, [0, 0, 8191, 15]); // one ZIP block of 8192 × 16 × 256 floats
+    assert!(matches!(decode("b.exr", &g), Err(MediaError::Unsupported(m)) if m.contains("block")));
+    // the same channels on a narrow part open
+    let small = exr_file(&chans, [0, 0, 3, 3], [0, 0, 3, 3], 3, pattern);
+    assert!(decode("s.exr", &small).is_ok());
+}
+
+/// A part with Y and a lone R (no G or B) shows its Y grey, as the convention picks, not the R.
+#[test]
+fn luminance_beside_a_lone_red_is_shown_grey() {
+    let f = exr_file(&[("R", 1), ("Y", 1)], [0, 0, 1, 1], [0, 0, 1, 1], 0, |c, _, _| if c == 0 { 0.25 } else { 0.75 });
+    let d = decode("y.exr", &f).unwrap();
+    assert_eq!(&floats(&d)[..4], &[0.75, 0.75, 0.75, 1.0]);
+}
+
+/// An empty part name is no prefix: the file's R, G and B are found.
+#[test]
+fn an_empty_part_name_is_no_prefix() {
+    let f = exr_file_with(&[("name", "string", b"")], RGBA_HALF, [0, 0, 1, 1], [0, 0, 1, 1], 0, pattern);
+    let d = decode("n.exr", &f).unwrap();
+    assert_eq!(&floats(&d)[..4], &[pattern(3, 0, 0), pattern(2, 0, 0), pattern(1, 0, 0), pattern(0, 0, 0)]);
 }
 
 #[test]
