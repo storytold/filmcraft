@@ -240,8 +240,8 @@ impl FilmcraftMcp {
         // A full-size 268M-pixel RGBA PNG encoded as base64 can exceed 1 GiB.
         // Bound both directions without imposing the internal duplex pipe's 1 MiB capacity.
         const MAX_MCP_LINE: usize = 2 * 1024 * 1024 * 1024;
-        let craft_jsonrpc::async_lines::Adapter { service_in, service_out, tasks } =
-            craft_jsonrpc::async_lines::spawn(input, output, MAX_MCP_LINE, MAX_MCP_LINE);
+        let craft::jsonrpc::async_lines::Adapter { service_in, service_out, tasks } =
+            craft::jsonrpc::async_lines::spawn(input, output, MAX_MCP_LINE, MAX_MCP_LINE);
         let running = self.serve((service_in, service_out)).await.map_err(|e| AutomationError::Other(format!("MCP init: {e}")))?;
         let r = running.waiting().await.map_err(|e| AutomationError::Other(e.to_string()));
         tasks.finish().await;
@@ -603,9 +603,9 @@ impl FilmcraftMcp {
     async fn agent_folders(&self) -> Result<CallToolResult, McpError> {
         let folders = match &*self.backend {
             Backend::Live(live) => match live.current() {
-                Some(Target::Headless(h)) => craft_control::agents::folders_answer(&headless_folders(&h.folders)),
+                Some(Target::Headless(h)) => craft::control::agents::folders_answer(&headless_folders(&h.folders)),
                 _ => match live.window_folders().await {
-                    Ok(folders) => craft_control::agents::folders_answer(&folders),
+                    Ok(folders) => craft::control::agents::folders_answer(&folders),
                     Err(e) => return Ok(fail(e)),
                 },
             },
@@ -616,8 +616,8 @@ impl FilmcraftMcp {
 }
 
 /// A headless session's folders in the shape of the window's: the first read folder.
-fn headless_folders(f: &craft_control::agents::HeadlessFolders) -> craft_control::agents::AgentFolders {
-    let mut folders = craft_control::agents::AgentFolders::default();
+fn headless_folders(f: &craft::control::agents::HeadlessFolders) -> craft::control::agents::AgentFolders {
+    let mut folders = craft::control::agents::AgentFolders::default();
     folders.read = f.read.first().cloned();
     folders.write = f.write.clone();
     folders
