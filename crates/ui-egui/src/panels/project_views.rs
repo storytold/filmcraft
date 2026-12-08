@@ -14,7 +14,7 @@ use craft::ui::display::BadgeShape;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
 use filmcraft_engine::project_panel as pp;
-use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind};
+use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -236,9 +236,10 @@ fn matches_filter(app: &FilmcraftApp, id: ItemId, filter: &str) -> bool {
     app.session.project.item(id).is_some_and(|i| pp::listed(&app.session.project, i) && craft::browse::ui::bin::name_matches(&i.name, filter))
 }
 
-/// Items of a panel in display order (Select All while a search filters): with a search, every
-/// match under the shown bin, as `MediaBin` lists them; else the List view's rows with open bins
-/// followed, or the Icon / Freeform cards.
+/// Items of a panel in display order (Select All while a search filters, keyboard stepping): with a search, every
+/// match under the shown bin, as `MediaBin` lists them; else the List view's rows with open bins followed, or the Icon /
+/// Freeform cards. The List and Icon views order them as `MediaBin` draws them, by the panel's own sort (a bin panel
+/// keeps its own), so a step lands on the row drawn next.
 pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
     let p = &app.session.project;
     let shown = crate::panels::project::shown_bin_of(app, panel);
@@ -251,38 +252,84 @@ pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
         ids.retain(|i| matches_filter(app, *i, &filter));
         return ids;
     }
+    let settings = crate::panels::project::settings_of(app, panel);
+    let model = FilmBins { app, top: shown, search_bins: false, durations: true };
+    let collator = craft::i18n::Collator::new(&crate::i18n::bcp47(lang()));
+    let item = |entry: &ModelEntry<ProjectKey>| match entry {
+        ModelEntry::Item(ProjectKey::Item(id)) => Some(ItemId(*id)),
+        _ => None,
+    };
     match view {
-        BinView::Icon => icon_order(app, bin),
+        BinView::Icon => {
+            let mut children = Vec::new();
+            model.children(None, &mut children);
+            drawn_order(&model, settings.icon_sort.as_ref(), &collator, children).iter().filter_map(item).collect()
+        }
         BinView::Freeform => bin.children.iter().filter_map(|e| if let BinEntry::Item(i) = e { Some(*i) } else { None }).filter(|i| listed(app, *i)).collect(),
         _ => {
-            fn walk(app: &FilmcraftApp, b: &Bin, open: &dyn Fn(u64) -> bool, out: &mut Vec<ItemId>, depth: usize) {
+            fn walk(
+                model: &FilmBins<'_>,
+                parent: Option<&ProjectKey>,
+                sort: Option<&craft::ui::contract::ColumnSort>,
+                collator: &craft::i18n::Collator,
+                open: &dyn Fn(&ProjectKey) -> bool,
+                out: &mut Vec<ItemId>,
+                depth: usize,
+            ) {
                 // a project file can nest bins arbitrarily deep
                 if depth > 256 {
                     return;
                 }
-                let (bins, items) = pp::bin_children(&app.session.project, b, &app.session.prefs.project_panel.view.sort);
-                for bid in bins {
-                    if open(bid.0)
-                        && let Some(sub) = app.session.project.root.find_bin(bid)
-                    {
-                        walk(app, sub, open, out, depth + 1);
+                let mut children = Vec::new();
+                model.children(parent, &mut children);
+                for entry in drawn_order(model, sort, collator, children) {
+                    match entry {
+                        ModelEntry::Bin(key) if open(&key) => walk(model, Some(&key), sort, collator, open, out, depth + 1),
+                        ModelEntry::Item(ProjectKey::Item(id)) => out.push(ItemId(id)),
+                        _ => {}
                     }
                 }
-                out.extend(items.into_iter().filter(|i| listed(app, *i)));
             }
             let mut out = Vec::new();
-            walk(app, bin, &|b| expanded.is_open(&ProjectKey::Bin(b)), &mut out, 0);
+            walk(&model, None, settings.sort.as_ref(), &collator, &|key| expanded.is_open(key), &mut out, 0);
             out
         }
     }
 }
 
-/// Icon view order: the Sort Icons column, else the bin's order (User Order).
-fn icon_order(app: &FilmcraftApp, bin: &Bin) -> Vec<ItemId> {
-    let mut ids: Vec<ItemId> = bin.children.iter().filter_map(|e| if let BinEntry::Item(i) = e { Some(*i) } else { None }).collect();
-    ids.retain(|i| listed(app, *i));
-    pp::sort_items(&app.session.project, &mut ids, &app.session.prefs.project_panel.view.icon_sort);
-    ids
+/// `entries` in the order `MediaBin` draws them under `sort` (craft-libs `browse::ui::bin::list::sort_entries`, which
+/// it does not export): bins before items; sorted, items by the column's text in the interface language's order, ties
+/// by name, the bins by name and in the sort's direction only under the Name column.
+fn drawn_order(
+    model: &FilmBins<'_>,
+    sort: Option<&craft::ui::contract::ColumnSort>,
+    collator: &craft::i18n::Collator,
+    entries: Vec<ModelEntry<ProjectKey>>,
+) -> Vec<ModelEntry<ProjectKey>> {
+    let (mut bins, mut items): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| matches!(entry, ModelEntry::Bin(_)));
+    if let Some(sort) = sort {
+        let by_name = sort.key == crate::panels::project::NAME;
+        let keys = |entry: &ModelEntry<ProjectKey>| {
+            let (ModelEntry::Bin(key) | ModelEntry::Item(key)) = entry else { return (String::new(), String::new()) };
+            let mut item = BinItem::default();
+            model.item(key, &mut item);
+            let value = match entry {
+                ModelEntry::Item(key) if !by_name => model.cell(key, &sort.key),
+                _ => String::new(),
+            };
+            (value, item.name)
+        };
+        for (group, follows) in [(&mut bins, by_name), (&mut items, true)] {
+            let mut keyed: Vec<((String, String), ModelEntry<ProjectKey>)> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
+            keyed.sort_by(|a, b| {
+                let order = collator.compare(&a.0.0, &b.0.0).then_with(|| collator.compare(&a.0.1, &b.0.1));
+                if sort.descending && follows { order.reverse() } else { order }
+            });
+            group.extend(keyed.into_iter().map(|(_, entry)| entry));
+        }
+    }
+    bins.append(&mut items);
+    bins
 }
 
 // ------------------------------------------------------------------------------------ thumbnails
