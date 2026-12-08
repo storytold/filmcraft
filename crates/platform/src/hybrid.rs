@@ -50,6 +50,10 @@ impl HybridDecoder {
     pub fn new(hw: Box<dyn VideoDecoder>, entry: SampleEntry, info: impl Into<StreamInfo>) -> Self {
         let info = info.into();
         filmcraft_codecs::hw::note_hw_session();
+        // A VP9 sample entry may carry provisional defaults (WebM without `CodecPrivate`): the
+        // first key frame establishes the real format baseline before it is compared. Every
+        // factory gets this, so none can forget it.
+        let vp9_baseline_pending = matches!(&info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
         Self {
             hw: Some(hw),
             sw: None,
@@ -61,15 +65,8 @@ impl HybridDecoder {
             last_irap: 0,
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
-            vp9_baseline_pending: false,
+            vp9_baseline_pending,
         }
-    }
-
-    /// Defer establishing the VP9 format baseline until the first key frame supplies its
-    /// authoritative picture parameters (e.g. WebM without `CodecPrivate`).
-    pub fn defer_vp9_baseline(mut self) -> Self {
-        self.vp9_baseline_pending = matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
-        self
     }
 
     /// Whether the hardware decoder is still in use (false after a fallback).
@@ -347,7 +344,7 @@ mod tests {
             32,
         );
         let info = filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
-        let mut hybrid = HybridDecoder::new(Box::new(StubHwDecoder), entry, info).defer_vp9_baseline();
+        let mut hybrid = HybridDecoder::new(Box::new(StubHwDecoder), entry, info);
 
         let kf64 = vp9_keyframe_header(64, 64);
         hybrid.decode(&kf64, 0).unwrap();
