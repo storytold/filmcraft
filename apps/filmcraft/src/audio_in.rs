@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use crate::audio::{list_devices, pick_device};
+use crate::audio::{device_index, list_devices, pick_device};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use filmcraft_engine::voiceover::{AudioInput, InputFormat};
 
@@ -139,19 +139,16 @@ impl AudioInput for CpalIn {
     fn devices(&self) -> Vec<String> {
         host(&self.host).input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default()
     }
-    fn device_channels(&self, _devices: &[String]) -> Vec<(String, u16)> {
+    fn device_channels(&self, devices: &[String]) -> Vec<(String, u16)> {
         let h = host(&self.host);
-        h.input_devices()
-            .map(|devices| {
-                list_devices(devices)
-                    .into_iter()
-                    .map(|entry| {
-                        let count = entry.device.default_input_config().map(|cfg| cfg.channels()).unwrap_or(0);
-                        (entry.label, count)
-                    })
-                    .collect()
+        let listed = h.input_devices().map(list_devices).unwrap_or_default();
+        devices
+            .iter()
+            .map(|name| {
+                let count = device_index(&listed, name).and_then(|index| listed[index].device.default_input_config().ok()).map_or(0, |cfg| cfg.channels());
+                (name.clone(), count)
             })
-            .unwrap_or_default()
+            .collect()
     }
     fn channels(&self, name: &str) -> u16 {
         device(&host(&self.host), name).and_then(|d| d.default_input_config().ok()).map(|c| c.channels()).unwrap_or(0)

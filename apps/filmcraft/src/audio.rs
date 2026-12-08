@@ -257,12 +257,14 @@ fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<us
 }
 
 /// The listed device a saved Settings choice stands for.
+pub(crate) fn device_index(devs: &[Listed], saved: &str) -> Option<usize> {
+    let entries: Vec<(&str, &str, Option<&str>)> = devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect();
+    position_of(&entries, saved)
+}
+
 pub(crate) fn pick_device(mut devs: Vec<Listed>, saved: &str) -> Option<Listed> {
-    let i = {
-        let entries: Vec<(&str, &str, Option<&str>)> = devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect();
-        position_of(&entries, saved)?
-    };
-    Some(devs.swap_remove(i))
+    let index = device_index(&devs, saved)?;
+    Some(devs.swap_remove(index))
 }
 
 /// Fallback order when the default device cannot be opened, keyed on the backend id (the ALSA PCM
