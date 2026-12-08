@@ -82,13 +82,13 @@ fn needs_rate_search(default_rate: u32, want: u32) -> bool {
 fn stream_config(hw: &AudioHardwarePrefs, document_rate: Option<u32>, dev: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
     let default = dev.default_output_config().map_err(|e| e.to_string())?;
     let want = if hw.force_document_rate { document_rate.unwrap_or(hw.sample_rate) } else { hw.sample_rate };
-    if !needs_rate_search(default.sample_rate().0, want) {
+    if !needs_rate_search(default.sample_rate(), want) {
         return Ok(default);
     }
     let exact = dev.supported_output_configs().ok().and_then(|it| {
-        it.filter(|c| c.channels() > 0 && (c.min_sample_rate().0..=c.max_sample_rate().0).contains(&want))
+        it.filter(|c| c.channels() > 0 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&want))
             .max_by_key(|c| (c.channels() == default.channels(), c.sample_format() == cpal::SampleFormat::F32, c.sample_format() == default.sample_format()))
-            .and_then(|c| c.try_with_sample_rate(cpal::SampleRate(want)))
+            .and_then(|c| c.try_with_sample_rate(want))
     });
     Ok(exact.unwrap_or(default))
 }
@@ -107,7 +107,7 @@ fn stream_for(
         cpal::SampleFormat::F32 => {
             let error_health = health.clone();
             dev.build_output_stream(
-                config,
+                *config,
                 move |buf: &mut [f32], _| render(&fill, buf, channels, &played, &health),
                 move |e| stream_error(&error_health, e),
                 None,
@@ -134,7 +134,7 @@ fn converted_stream<T>(
     fill: Arc<Mutex<Fill>>,
     played: Arc<AtomicU64>,
     health: Arc<Health>,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
+) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
@@ -142,7 +142,7 @@ where
     let error_health = health.clone();
     let mut scratch = Vec::new();
     dev.build_output_stream(
-        config,
+        *config,
         move |buf: &mut [T], _| {
             // Reuse the conversion buffer. A pathological driver buffer must not panic the audio thread.
             if buf.len() > 1_048_576 || scratch.try_reserve(buf.len().saturating_sub(scratch.len())).is_err() {
@@ -203,7 +203,7 @@ fn fallback_rank(name: &str) -> u8 {
 fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, String)>>) -> Option<DeviceChoice> {
     if !name.is_empty()
         && let Ok(mut devs) = h.output_devices()
-        && let Some(d) = devs.find(|d| d.name().is_ok_and(|n| n == name))
+        && let Some(d) = devs.find(|d| d.description().map(|desc| desc.name().to_owned()).is_ok_and(|n| n == name))
     {
         return Some(DeviceChoice { device: d, fallback: None });
     }
@@ -214,7 +214,8 @@ fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, Strin
     }
     let host_name = h.id().name().to_string();
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut devs: Vec<(String, cpal::Device)> = h.output_devices().ok()?.filter_map(|d| d.name().ok().map(|n| (n, d))).collect();
+    let mut devs: Vec<(String, cpal::Device)> =
+        h.output_devices().ok()?.filter_map(|d| d.description().map(|desc| desc.name().to_owned()).ok().map(|n| (n, d))).collect();
     if let Some((cached_host, cached)) = cache.as_ref()
         && *cached_host == host_name
         && let Some(i) = devs.iter().position(|(n, _)| n == cached)
@@ -249,7 +250,7 @@ impl CpalOut {
             health: Arc::new(Health::default()),
             watchdog: Watchdog::default(),
             epoch: Instant::now(),
-            rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate().0),
+            rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate()),
             channels: cfg.as_ref().map_or(2, |c| c.channels()),
             hw: AudioHardwarePrefs::default(),
             document_rate: None,
@@ -272,13 +273,13 @@ impl CpalOut {
         self.note = fallback;
         let cfg = self.config(&dev)?;
         let channels = cfg.channels() as usize;
-        if channels == 0 || cfg.sample_rate().0 == 0 {
+        if channels == 0 || cfg.sample_rate() == 0 {
             return Err("the output device returned an invalid channel count or sample rate".into());
         }
         if let Some((rate, ch)) = expect
-            && (rate, ch) != (cfg.sample_rate().0, cfg.channels())
+            && (rate, ch) != (cfg.sample_rate(), cfg.channels())
         {
-            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate().0, cfg.channels()));
+            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
         }
         let mut config: cpal::StreamConfig = cfg.clone().into();
         if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
@@ -286,7 +287,7 @@ impl CpalOut {
         {
             config.buffer_size = cpal::BufferSize::Fixed(self.hw.buffer_size);
         }
-        self.rate = cfg.sample_rate().0;
+        self.rate = cfg.sample_rate();
         self.channels = cfg.channels();
         let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
@@ -403,10 +404,11 @@ fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU
     played.fetch_add((buf.len() / channels.max(1)) as u64, Ordering::SeqCst);
 }
 
-fn stream_error(health: &Health, e: cpal::StreamError) {
-    match e {
-        cpal::StreamError::DeviceNotAvailable => health.lost.store(true, Ordering::SeqCst),
-        cpal::StreamError::BackendSpecific { .. } => health.errored.store(true, Ordering::SeqCst),
+fn stream_error(health: &Health, e: cpal::Error) {
+    match e.kind() {
+        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => health.lost.store(true, Ordering::SeqCst),
+        cpal::ErrorKind::DeviceChanged => return,
+        _ => health.errored.store(true, Ordering::SeqCst),
     }
     if !health.reported.swap(true, Ordering::SeqCst) {
         eprintln!("filmcraft: audio stream error: {e}");
@@ -469,8 +471,8 @@ impl AudioOut for CpalOut {
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
-        let outputs = h.output_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
-        let inputs = h.input_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
+        let outputs = h.output_devices().map(|d| d.filter_map(|x| x.description().map(|desc| desc.name().to_owned()).ok()).collect()).unwrap_or_default();
+        let inputs = h.input_devices().map(|d| d.filter_map(|x| x.description().map(|desc| desc.name().to_owned()).ok()).collect()).unwrap_or_default();
         let output_channels =
             output_device(&h, &self.hw.default_output, &self.fallback).and_then(|c| self.config(&c.device).ok()).map(|cfg| cfg.channels()).unwrap_or(0);
         AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels }
@@ -483,7 +485,7 @@ impl AudioOut for CpalOut {
         if let Some(choice) = output_device(&host, &self.hw.default_output, &self.fallback)
             && let Ok(cfg) = self.config(&choice.device)
         {
-            self.rate = cfg.sample_rate().0;
+            self.rate = cfg.sample_rate();
             self.channels = cfg.channels();
             self.note = choice.fallback;
         }
@@ -640,7 +642,7 @@ fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
     let host = host(&hw.device_class);
     output_device(&host, &hw.default_output, &Mutex::new(None))
         .and_then(|c| stream_config(hw, document_rate, &c.device).ok())
-        .map_or(48_000, |c| c.sample_rate().0)
+        .map_or(48_000, |c| c.sample_rate())
 }
 
 fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
@@ -706,9 +708,9 @@ mod tests {
     #[test]
     fn stream_errors_ask_for_a_restart_instead_of_failing_playback() {
         let health = Health::default();
-        stream_error(&health, cpal::StreamError::BackendSpecific { err: cpal::BackendSpecificError { description: "`alsa::poll()` returned POLLERR".into() } });
+        stream_error(&health, cpal::Error::with_message(cpal::ErrorKind::BackendError, "poll error"));
         assert!(health.errored.load(Ordering::SeqCst) && !health.lost.load(Ordering::SeqCst));
-        stream_error(&health, cpal::StreamError::DeviceNotAvailable);
+        stream_error(&health, cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(health.lost.load(Ordering::SeqCst));
         assert!(!health.failed.load(Ordering::SeqCst), "a stream error alone must not silence playback");
         let output = CpalOut::new();
