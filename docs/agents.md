@@ -428,8 +428,11 @@ Markers ▸ Add Colored Marker has one command per marker color, `markers.add.<c
 its own key in Edit ▸ Keyboard Shortcuts. They ship unbound. Each runs `markers.add` with
 its color: it adds at the playhead of the active sequence, or to the Source clip with
 `target:"source"` (a bound key does this when the Source monitor has focus), takes the same
-`time`, `name`, `comment`, `author` and `durationFrames`, and is one Undo step. Passing
-`color` is an error; use `markers.add` to choose any color. The menu items, `shortcuts.list` and
+`time`, `name`, `comment`, `author` and `durationFrames`, and is one Undo step. A `color`
+other than `null` is an error (`null` is the same as leaving it out); use `markers.add` to
+choose any color. Through `engine.execute` they always add a marker. From a key, a button or
+the menu, on a frame that already has a marker, they open that marker's Edit Marker dialog
+instead, as Add Marker does. The menu items, `shortcuts.list` and
 `shortcuts.get` use the label names from Settings ▸ Labels; the Edit ▸ Keyboard Shortcuts dialog
 names the built-in color (its command names come from the shortcut catalogue).
 `markers.add` keeps its own key and its Green default.
