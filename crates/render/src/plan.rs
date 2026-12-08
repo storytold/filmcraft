@@ -357,14 +357,15 @@ pub fn gpu_transition(effect: &filmcraft_project::EffectInstance, progress: f32,
         // CPU would clamp (shake/motion_blur/seed are non-finite-checked the same way) is kept;
         // non-finite values fall back so the numbers stay honest.
         let shake = effect.f64_at("shake", filmcraft_time::Tick::ZERO) as f32;
-        let seed = effect.f64_at("seed", filmcraft_time::Tick::ZERO) as f32;
+        let seed_raw = effect.f64_at("seed", filmcraft_time::Tick::ZERO);
         let motion_blur = effect.f64_at("motion_blur", filmcraft_time::Tick::ZERO) as f32;
-        if !shake.is_finite() || !seed.is_finite() || !motion_blur.is_finite() {
+        if !shake.is_finite() || !seed_raw.is_finite() || !motion_blur.is_finite() {
             return false;
         }
-        // `seed` is cast to u32 by the CPU with saturation; stay below that ceiling so the
-        // WGSL path selects the same bit pattern.
-        if seed < 0.0 || seed >= 4294967296.0 {
+        // `seed` is packed into an f32 uniform and converted with `u32(...)` in WGSL; stay below
+        // 2^24 where f32 represents every integer exactly so the shader selects the same seed as
+        // the CPU.
+        if seed_raw < 0.0 || seed_raw >= 16_777_216.0 {
             return false;
         }
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };

@@ -1088,6 +1088,17 @@ fn earthquake_plan_matches_reference_at_progress_fractions() {
 }
 
 #[test]
+fn earthquake_gpu_gate_rejects_seeds_at_or_above_f32_exact_integer_limit() {
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("seed").unwrap().value = filmcraft_project::ParamValue::Float(16_777_215.0);
+    assert!(plan::gpu_transition(&e, 0.5, 1.0, true), "2^24 - 1 is exact in f32");
+    e.params.get_mut("seed").unwrap().value = filmcraft_project::ParamValue::Float(16_777_216.0);
+    assert!(!plan::gpu_transition(&e, 0.5, 1.0, true), "2^24 and above fall back to CPU");
+    e.params.get_mut("seed").unwrap().value = filmcraft_project::ParamValue::Float(16_777_217.0);
+    assert!(!plan::gpu_transition(&e, 0.5, 1.0, true), "2^24 + 1 is not exact in f32");
+}
+
+#[test]
 fn morph_cut_frames_render_on_the_cpu_with_the_morph() {
     // the GPU compositor can only cross-fade layers: a Morph Cut frame is planned whole on the
     // CPU, so preview and export show the optical-flow morph, not a dissolve

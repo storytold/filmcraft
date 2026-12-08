@@ -310,7 +310,7 @@ fn zoom_blur_pass(at: vec4<f32>) -> vec4<f32> {
     let tt = 4.0*p*(1.0-p);
     let env = tt*tt*(3.0-2.0*tt);
     let blur = st*env*0.6;
-    let n = clamp(u32(ceil(blur*maxwh*0.25)), 1u, 40u);
+    let n = clamp(u32(ceil(abs(blur)*maxwh*0.25)), 1u, 40u);
     let za = 1.0 + 0.1*st*p*p*p;
     let zb = 1.0 + 0.1*st*(1.0-p)*(1.0-p)*(1.0-p);
     var a_col = vec4<f32>(0.0);
@@ -400,8 +400,8 @@ fn whip_pushed_sampled(direction: vec2<f32>, travel: f32, e: f32, sx: f32, sy: f
 fn whip(at: vec4<f32>) -> vec4<f32> {
     let p = params.image.z;
     let blur_frac = params.image.w;
-    var direction = vec2(0.0, 1.0);
-    switch u32(params.direction.x) { case 1u: { direction = vec2(-1.0, 0.0); } case 2u: { direction = vec2(0.0, -1.0); } case 3u: { direction = vec2(1.0, 0.0); } default: {} }
+    var direction = vec2(1.0, 0.0);
+    switch u32(params.direction.x) { case 0u: { direction = vec2(0.0, 1.0); } case 1u: { direction = vec2(-1.0, 0.0); } case 2u: { direction = vec2(0.0, -1.0); } default: {} }
     let travel = max(dot(abs(direction), params.image.xy), 1.0);
     let e = (sigmoid(p) - sigmoid(0.0)) / (sigmoid(1.0) - sigmoid(0.0));
     let bell_t = 4.0 * p * (1.0 - p);

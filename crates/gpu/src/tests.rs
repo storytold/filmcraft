@@ -1253,3 +1253,35 @@ fn a_composite_glow_step_keeps_the_planner_radius_check() {
         }
     }
 }
+
+#[test]
+fn zoom_blur_negative_strength_and_whip_unknown_direction_match_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (96u32, 54u32);
+    let px_a = blur_dissolve_pattern(w, h, false);
+    let px_b = blur_dissolve_pattern(w, h, true);
+    let side = |px: &[f32]| PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w, h, px.to_vec())), Affine::IDENTITY, 1.0, Blend::Normal);
+
+    let mut zoom = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    zoom.params.get_mut("strength").unwrap().value = filmcraft_project::ParamValue::Float(-80.0);
+    let mut whip = filmcraft_project::find_effect("whip").unwrap().instance();
+    whip.params.get_mut("direction").unwrap().value = filmcraft_project::ParamValue::Choice(4);
+
+    for (label, effect) in [("zoom_blur negative strength", zoom), ("whip choice 4", whip)] {
+        let plan = FramePlan::Composite {
+            width: w as usize,
+            height: h as usize,
+            steps: vec![PlanStep::Transition { inputs: [vec![side(&px_a)], vec![side(&px_b)]], effect, progress: 0.5, scale: 1.0, blend: Blend::Normal }],
+        };
+        let gpu_before = c.gpu_transitions;
+        c.composite(&plan);
+        assert_eq!(c.gpu_transitions, gpu_before + 1, "{label}: drawn on the GPU");
+        let (_, _, gpu) = c.read_accumulator().expect("readback");
+        let max = max_px_diff(&gpu, &execute_cpu(&plan).px);
+        assert!(max <= 2e-3, "{label}: GPU vs CPU differs by {max}");
+    }
+}
