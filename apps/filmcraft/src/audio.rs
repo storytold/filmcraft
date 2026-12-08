@@ -367,6 +367,9 @@ impl CpalOut {
         if channels == 0 || cfg.sample_rate() == 0 {
             return Err("the output device returned an invalid channel count or sample rate".into());
         }
+        // A retry builds a fresh mixer from these values even if this mixer can no longer run.
+        self.rate = cfg.sample_rate();
+        self.channels = cfg.channels();
         if let Some((rate, ch)) = expect
             && (rate, ch) != (cfg.sample_rate(), cfg.channels())
         {
@@ -378,8 +381,6 @@ impl CpalOut {
         {
             config.buffer_size = cpal::BufferSize::Fixed(self.hw.buffer_size);
         }
-        self.rate = cfg.sample_rate();
-        self.channels = cfg.channels();
         let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
         self.stream = Some(stream);
