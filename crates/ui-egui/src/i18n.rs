@@ -27,7 +27,7 @@ use craft::ui::fonts::I18nScripts;
 /// (Latin, Cyrillic, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
 /// and the name shown in its own language; Edit ▸ Language and Settings ▸ Interface Language both
 /// list this table.
-pub const LANGUAGES: [(&str, &str); 17] = [
+pub const LANGUAGES: [(&str, &str); 18] = [
     ("en", "English"),
     ("id", "Bahasa Indonesia"),
     ("bs", "Bosanski"),
@@ -45,11 +45,12 @@ pub const LANGUAGES: [(&str, &str); 17] = [
     ("ja", "日本語"),
     ("zh-cn", "简体中文"),
     ("ko", "한국어"),
+    ("ka", "ქართული"),
 ];
 
 /// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
 /// embedded catalogs (no shared catalog yet).
-pub static EMBEDDED: [(&str, &str, &str); 16] = [
+pub static EMBEDDED: [(&str, &str, &str); 17] = [
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
@@ -58,6 +59,7 @@ pub static EMBEDDED: [(&str, &str, &str); 16] = [
     ("id", "", include_str!("i18n/id.tsv")),
     ("it", "", include_str!("i18n/it.tsv")),
     ("ja", "", include_str!("i18n/ja.tsv")),
+    ("ka", "", include_str!("i18n/ka.tsv")),
     ("ko", "", include_str!("i18n/ko.tsv")),
     ("pl", "", include_str!("i18n/pl.tsv")),
     ("pt-br", "", include_str!("i18n/pt-br.tsv")),

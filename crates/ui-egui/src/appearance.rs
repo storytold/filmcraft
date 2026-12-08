@@ -565,6 +565,21 @@ mod tests {
         }
     }
 
+    /// The Georgian interface draws with craft-fonts' Noto Sans Georgian: every proportional family
+    /// falls back to it. Skipped without a craft-fonts that has it.
+    #[test]
+    fn every_text_family_falls_back_to_the_georgian_face() {
+        if !CRAFT_FACES.iter().any(|f| f.scripts.contains(&"Geor")) {
+            eprintln!("SKIPPED: no craft-fonts Georgian face");
+            return;
+        }
+        let stack = fonts_with(&I18nScripts, "ka", &CRAFT_FACES).system_fonts(SystemFonts::Off).stack();
+        for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD)] {
+            let chain = stack.chain(&family);
+            assert!(chain.iter().any(|name| name.contains("Georgian")), "{family:?}: {chain:?}");
+        }
+    }
+
     #[test]
     fn sizes_json_parses() {
         let sizes = AppSizes::parse(include_bytes!("sizes.json")).map_err(|e| e.0.iter().map(ToString::to_string).collect::<Vec<_>>());

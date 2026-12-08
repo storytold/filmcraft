@@ -603,6 +603,7 @@ fn system_language_preference_uses_the_host_languages() {
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
         "ko" => "ko-KR",
+        "ka" => "ka-GE",
         other => panic!("no host tag for {other}"),
     };
     for (code, _) in LANGUAGES {
@@ -676,6 +677,37 @@ fn japanese_needs_an_installed_font() {
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.japanese", serde_json::json!({}));
     assert_eq!(r.ok(), Some(serde_json::json!("ja")));
     assert_eq!((app.ui.language.as_str(), lang()), ("ja", code_lang("ja").unwrap()));
+    switch(&mut app, &ctx, "app.language.english");
+}
+
+/// Georgian is refused, and the interface stays English, while no face draws it (no craft face, no
+/// system face); where the build's fonts draw it, it switches, persists, and every letter of its
+/// catalog and its own name is drawn. Without craft-fonts and a system face the second half is skipped.
+#[test]
+fn georgian_needs_its_face() {
+    let _english = English::hold();
+    let ctx = without_cjk();
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    assert!(!crate::appearance::covers_language(&ctx, "ka"), "the premise: no face draws Georgian");
+    let r = crate::menus::invoke(&mut app, &ctx, "app.language.georgian", serde_json::json!({}));
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert_eq!(app.session.prefs.general.interface_language, "en", "the refused switch leaves the preference");
+    app.session.execute("prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "ka"})).unwrap();
+    app.apply_prefs(&ctx);
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN), "a saved Georgian preference falls back to English");
+
+    let ctx = with_build_fonts();
+    if !crate::appearance::covers_language(&ctx, "ka") {
+        eprintln!("SKIPPED the switch: no craft or system face draws Georgian here (set CRAFT_FONTS_DIR to a craft-fonts with Noto Sans Georgian)");
+        return;
+    }
+    let mut app = App::new(english_session(), &ctx);
+    switch_and_check(&mut app, &ctx, "georgian", "ka", "ქართული", Some(("app.language.italian", "Italiano")));
+    let own_name = LANGUAGES.iter().find(|(c, _)| *c == "ka").map(|(_, name)| *name).unwrap_or_default();
+    let letters = raw_rows(catalog_text("ka")).flat_map(|(_, _, translation)| translation.chars()).filter(|ch| !ch.is_ascii());
+    let missing = undrawn(&ctx, own_name.chars().chain(letters));
+    assert!(missing.is_empty(), "ka: {missing:?}");
     switch(&mut app, &ctx, "app.language.english");
 }
 
