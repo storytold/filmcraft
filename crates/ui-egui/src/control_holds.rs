@@ -736,6 +736,28 @@ mod tests {
         assert!(app.holds.source_waveform_pending && app.holds.title_override.as_deref() == Some("Held"));
     }
 
+    /// The updater and log keys, a released playback hold and the single-key setters go through the same check
+    /// and apply.
+    #[test]
+    fn updater_log_and_single_key_setters_apply_once_checked() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let error = set(&mut app, &json!({"log": {"level": "info", "source": "test", "message": "held"}, "updater": {"status": "sideways"}}))
+            .expect_err("an unknown status");
+        assert!(error.contains("sideways"), "{error}");
+        assert!(app.session.log.entries.iter().all(|entry| entry.message != "held"), "no event is logged");
+        for updater in [json!({"status": "failed", "detail": "offline"}), json!({"available": {"version": "99.0.0"}}), Value::Null] {
+            set(&mut app, &json!({"updater": updater, "playback": {"hold": false}})).unwrap();
+        }
+        set(&mut app, &json!({"log": {"level": "info", "source": "test", "message": "held", "count": 2}})).unwrap();
+        assert_eq!(app.session.log.entries.iter().filter(|entry| entry.message == "held").map(|entry| entry.count).sum::<u32>(), 2);
+        assert!(app.holds.playback.is_none());
+        set_meters(&mut app, &Value::Null).unwrap();
+        set_voiceover(&mut app, &Value::Null).unwrap();
+        set_tts_hold(&mut app, &Value::Null).unwrap();
+        assert!(app.holds.meters.is_none() && app.holds.voiceover.is_none() && app.holds.tts_download_job.is_none());
+        assert!(set(&mut app, &json!({"audio": null})).expect_err("no output").contains("audio"));
+    }
+
     fn held(app: &FilmcraftApp, key: &str) -> bool {
         match key {
             "meters" => app.holds.meters.is_some(),
