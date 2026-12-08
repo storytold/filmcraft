@@ -549,7 +549,7 @@ pub fn spawn_export(
     }
     // A queued item renders a snapshot of the project: media imported since then counts too.
     if !s.services.export_in_memory()
-        && let Some(name) = media_at(&project, &settings).or_else(|| media_at(&s.project, &settings))
+        && let Some(name) = media_at(&project, &settings, &*s.services).or_else(|| media_at(&s.project, &settings, &*s.services))
     {
         return Err(EngineError::Other(format!(
             "exporting to {} would write over the media of “{name}” in this project, footage the export reads. Choose another file.",
@@ -598,43 +598,59 @@ pub fn spawn_export(
 /// The name of the project item whose media or proxy file the export would write over, if any
 /// (#2793): the destination itself, or for image sequences and MXF OP-Atom the numbered frames and
 /// `_A<n>` audio files written beside it ([`filmcraft_export::image_sequence_path`],
-/// [`filmcraft_export::opatom_audio_paths`]). Paths are compared canonically.
-fn media_at(project: &Project, settings: &ExportSettings) -> Option<String> {
+/// [`filmcraft_export::opatom_audio_paths`]). Every frame of an imported image sequence is media,
+/// not only the first one the project stores. Paths are compared canonically, so a link the export
+/// would write through counts as the file it leads to.
+fn media_at(project: &Project, settings: &ExportSettings, services: &dyn crate::Services) -> Option<String> {
     let dest = Path::new(&settings.path);
     let dir = std::fs::canonicalize(dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).ok()?;
-    let target = std::fs::canonicalize(dest).ok();
     let stem = dest.file_stem()?.to_str()?;
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("png");
-    // A media file named like an output (a number, then `suffix`, any case) stands for the path the
-    // export gives that number; the two are compared canonically, so a case-insensitive file system
-    // matches `Shot001.png` to `shot001.png` and a case-sensitive one keeps them apart. The stem can
-    // end in digits itself (`Scene 12.png` writes `Scene 12000.png`), so the number is any tail of
-    // the trailing digits at least `min` long, not all of them.
-    let generated = |name: &str, file: &Path, infix: &str, suffix: &str, min: usize| {
-        let cut = name.len().saturating_sub(suffix.len());
-        let (Some(head), Some(tail)) = (name.get(..cut), name.get(cut..)) else { return false };
-        let digits = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-        tail.eq_ignore_ascii_case(suffix)
-            && (min..=digits).any(|len| {
-                let Some(n) = head.get(head.len().saturating_sub(len)..) else { return false };
-                std::fs::canonicalize(dir.join(format!("{stem}{infix}{n}{suffix}"))).is_ok_and(|c| c == file)
-            })
+    // The files the export writes that exist already, canonically: the destination, and the
+    // entries of its folder named like an output (`stem`, `infix`, a number of at least `min`
+    // digits, then `suffix`, any case). Each entry stands for the path the export gives its number,
+    // resolved on its own, so a case-insensitive file system matches `Shot001.png` to
+    // `shot001.png`, a case-sensitive one keeps them apart, and a link is followed to its target.
+    // The stem can end in digits itself (`Scene 12.png` writes `Scene 12000.png`).
+    let mut written: Vec<PathBuf> = std::fs::canonicalize(dest).into_iter().collect();
+    let numbered = match settings.format {
+        f if f.is_image_sequence() => Some(("", format!(".{ext}"), 3)),
+        Format::MxfOpAtom => Some(("_A", ".mxf".to_string(), 1)),
+        _ => None,
     };
-    let written = |file: &Path| {
-        if target.as_deref() == Some(file) {
-            return true;
+    if let Some((infix, suffix, min)) = numbered
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let head = format!("{stem}{infix}").to_lowercase();
+        let tail = suffix.to_lowercase();
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_lowercase) else { continue };
+            let Some(n) = name.strip_prefix(&head).and_then(|r| r.strip_suffix(&tail)) else { continue };
+            if n.len() >= min && n.bytes().all(|b| b.is_ascii_digit()) {
+                written.extend(std::fs::canonicalize(dir.join(format!("{stem}{infix}{n}{suffix}"))).ok());
+            }
         }
-        let Some(name) = file.file_name().and_then(|n| n.to_str()).filter(|_| file.parent() == Some(dir.as_path())) else { return false };
-        match settings.format {
-            f if f.is_image_sequence() => generated(name, file, "", &format!(".{ext}"), 3),
-            Format::MxfOpAtom => generated(name, file, "_A", ".mxf", 1),
-            _ => false,
-        }
-    };
+    }
+    if written.is_empty() {
+        return None;
+    }
     project.items.values().find_map(|item| {
         let ItemKind::Media(m) = &item.kind else { return None };
-        let mut files = std::iter::once(&m.media).chain(m.proxy.as_ref());
-        files.any(|f| matches!(f, MediaRef::File { path } if std::fs::canonicalize(path).is_ok_and(|p| written(&p)))).then(|| item.name.clone())
+        let mut paths: Vec<&str> = std::iter::once(&m.media)
+            .chain(m.proxy.as_ref())
+            .filter_map(|f| match f {
+                MediaRef::File { path } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        let frames = match &m.media {
+            MediaRef::File { path } if m.info.kind == filmcraft_media::MediaKind::ImageSequence => {
+                crate::media_pool::image_sequence_frames(path, services).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        paths.extend(frames.iter().flatten().map(String::as_str));
+        paths.into_iter().any(|f| std::fs::canonicalize(f).is_ok_and(|p| written.contains(&p))).then(|| item.name.clone())
     })
 }
 

@@ -145,10 +145,41 @@ fn an_export_over_the_projects_own_media_is_refused() {
     {
         std::os::unix::fs::symlink(&frame, dir.path("Take001.png")).unwrap();
         frames["path"] = json!(dir.path("Take.png"));
-        let e = s.execute("file.exportMedia", frames).unwrap_err().to_string();
+        let e = s.execute("file.exportMedia", frames.clone()).unwrap_err().to_string();
         assert!(e.contains("media of"), "{e}");
         assert!(std::fs::read(&frame).unwrap() == before, "the frame changed");
+        // the link leads to media in another folder, whose name has no number to match
+        std::fs::create_dir_all(dir.path("elsewhere")).unwrap();
+        let source = dir.path("elsewhere/source.wav");
+        s.execute("file.exportMedia", with_path(&source)).unwrap();
+        s.execute("file.import", json!({"paths": [source]})).unwrap();
+        let source_before = std::fs::read(&source).unwrap();
+        std::os::unix::fs::symlink(&source, dir.path("Link000.png")).unwrap();
+        frames["path"] = json!(dir.path("Link.png"));
+        let e = s.execute("file.exportMedia", frames).unwrap_err().to_string();
+        assert!(e.contains("media of “source.wav”"), "{e}");
+        assert!(std::fs::read(&source).unwrap() == source_before, "the linked media changed");
     }
+
+    // every frame of an imported image sequence is media, not only the first one the project
+    // stores; a name beside them that is no frame still exports
+    std::fs::create_dir_all(dir.path("stills")).unwrap();
+    let mut gif = range.clone();
+    gif["format"] = json!("gif");
+    gif["path"] = json!(dir.path("stills/still000.gif"));
+    s.execute("file.exportMedia", gif.clone()).unwrap();
+    for n in ["still001.gif", "still002.gif"] {
+        std::fs::copy(dir.path("stills/still000.gif"), dir.path(&format!("stills/{n}"))).unwrap();
+    }
+    s.execute("file.import", json!({"paths": [dir.path("stills/still000.gif")], "imageSequence": true})).unwrap();
+    let last = dir.path("stills/still002.gif");
+    let last_before = std::fs::read(&last).unwrap();
+    gif["path"] = json!(last);
+    let e = s.execute("file.exportMedia", gif.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&last).unwrap() == last_before, "a later frame of the sequence changed");
+    gif["path"] = json!(dir.path("stills/still.gif"));
+    s.execute("file.exportMedia", gif).unwrap();
 }
 
 /// An export reads its own copy of each file, not the source the monitors read: the two would
