@@ -179,7 +179,7 @@ the original copyright and permission notice in its header.
 These files are never in the repository or the app bundle. FilmCraft downloads them into the
 per-user data directory (`<data dir>/models/<id>/`) only after the user confirms a dialog that shows
 the size, the source URL and the licence. Every file is pinned to a revision and checked against its
-SHA-256 (`crates/speech/src/models.rs`, `docs/transcripts.md`).
+SHA-256 (craft-asr's `transcribe::models` in craft-libs, `docs/transcripts.md`).
 
 | Asset | Author | Source | Licence |
 |---|---|---|---|
