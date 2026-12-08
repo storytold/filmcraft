@@ -281,9 +281,10 @@ fn clear_range(tr: &mut CaptionTrack, a: Tick, b: Tick, min: Tick, ctx: &mut Edi
 
 /// Delete captions. With `ripple`, later captions on the same track move left to close each gap.
 ///
-/// Linear in the number of captions: ids are looked up in a set, and the ripple moves each
-/// remaining caption once, by the total length of the deleted captions that end at or before it
-/// (what closing the gaps one at a time from the last adds up to, captions never overlapping).
+/// Linear in the number of captions on a well-formed track: ids are looked up in a set, and the
+/// ripple moves each remaining caption once, by the total length of the deleted captions that end
+/// at or before it (what closing the gaps one at a time from the last adds up to when the captions
+/// don't overlap). A track with overlapping captions keeps the gap-by-gap ripple.
 pub fn delete_captions(seq: &mut Sequence, ids: &[ClipId], ripple: bool) -> Result<usize> {
     let wanted: HashSet<ClipId> = ids.iter().copied().collect();
     // Whether each id's track is locked, from the first track that holds it (as `owner` finds it).
@@ -309,17 +310,25 @@ pub fn delete_captions(seq: &mut Sequence, ids: &[ClipId], ripple: bool) -> Resu
         n += removed.len();
         tr.captions.retain(|c| !wanted.contains(&c.id));
         if ripple {
-            removed.sort_by_key(TimeRange::end);
-            // closed[k]: the total length of the first k deleted captions (by end)
-            let closed: Vec<Tick> = std::iter::once(Tick::ZERO)
-                .chain(removed.iter().scan(Tick::ZERO, |sum, r| {
-                    *sum += r.duration;
-                    Some(*sum)
-                }))
-                .collect();
-            for c in &mut tr.captions {
-                let k = removed.partition_point(|r| r.end() <= c.start);
-                c.start -= closed[k];
+            removed.sort_by_key(|r| r.start);
+            let apart = removed.windows(2).all(|w| w[0].end() <= w[1].start);
+            if apart && tr.captions.windows(2).all(|w| w[0].start <= w[1].start) {
+                // One pass: walk the remaining captions and the deleted ranges together, moving each
+                // caption left by the deleted length that ends at or before it.
+                let (mut next, mut closed) = (removed.iter().peekable(), Tick::ZERO);
+                for c in &mut tr.captions {
+                    while let Some(r) = next.next_if(|r| r.end() <= c.start) {
+                        closed += r.duration;
+                    }
+                    c.start -= closed;
+                }
+            } else {
+                // A track whose captions overlap (only from older files): close each gap from the
+                // last, as before, where the order changes the result.
+                removed.sort_by_key(|r| std::cmp::Reverse(r.start));
+                for r in removed {
+                    shift_from(tr, r.end(), -r.duration);
+                }
             }
         }
     }
@@ -522,6 +531,19 @@ mod tests {
         let (mut seq, tid) = seq_with(&refs);
         assert_eq!(delete_captions(&mut seq, &[ClipId(1001), ClipId(9)], true), Err(EditError::NoItem(ClipId(9))));
         assert_eq!(spans(&seq, tid).len(), 60);
+    }
+
+    #[test]
+    fn ripple_delete_on_a_track_with_overlapping_captions_moves_what_it_always_did() {
+        // overlapping captions don't pass `check`, but older files can hold them
+        let layout = [(100, 100, "a"), (150, 100, "b"), (260, 10, "c")];
+        let (mut both, tid) = seq_with(&layout);
+        delete_captions(&mut both, &[ClipId(1000), ClipId(1001)], true).unwrap();
+        let (mut one_by_one, _) = seq_with(&layout);
+        for id in [ClipId(1001), ClipId(1000)] {
+            delete_captions(&mut one_by_one, &[id], true).unwrap();
+        }
+        assert_eq!(spans(&both, tid), spans(&one_by_one, tid));
     }
 
     #[test]
