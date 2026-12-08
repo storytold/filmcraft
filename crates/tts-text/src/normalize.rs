@@ -752,9 +752,11 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let head_digits: String = head.chars().filter(char::is_ascii_digit).collect();
     // A number with thousands marks on either side is a quantity, never a phone-number or code
     // group: the hyphen starts a range, "1,000-2,000" → "one thousand to two thousand",
-    // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number keeps the
-    // digit-by-digit reading below.
+    // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number, and a right
+    // side that goes on as a fraction, decimal or time ("1,000-1/4", "1,000-2.5"), keep the
+    // readings below.
     if let Some((b, b_digits, b_used)) = grouped_integer(after)
+        && !continues_number(after.get(b_used..).unwrap_or(""))
         && (head.contains(',') || after.get(..b_used).is_some_and(|b| b.contains(',')))
         && !has_leading_zero_str(&head_digits)
         && !has_leading_zero_str(&b_digits)
@@ -769,10 +771,6 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
             end += suffix;
         }
         return Some((words.into_iter().map(Token::Word).collect(), end));
-    }
-    if head.contains(',') && !has_leading_zero_str(&head_digits) {
-        // "1,000-0500": a quantity, then something that is no number; the hyphen stays a mark.
-        return None;
     }
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -854,6 +852,17 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// Whether `s` (what follows a number) carries the number on: a digit, or a `,` `.` `/` `:`
+/// before a digit.
+fn continues_number(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some(',' | '.' | '/' | ':') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    }
 }
 
 /// An integer at the start of `s`, with optional valid thousands marks ("2,000"): its value, its
