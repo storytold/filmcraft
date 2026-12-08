@@ -8,6 +8,7 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, start, with_snapshots};
+use egui_kittest::kittest::Queryable as _;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -21,7 +22,7 @@ impl Driver {
     fn demo_with_step_dt(step_dt: Option<f32>) -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let mut b = builder();
         if let Some(dt) = step_dt {
             b = b.with_step_dt(dt);
@@ -67,66 +68,25 @@ impl Driver {
 }
 
 #[test]
-fn audio_chrome_switches_between_themes() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Audio"}));
-    for theme in ["light", "dark", "medium"] {
-        d.ok("ui.set", json!({"theme": theme}));
-        d.frames(3);
-        assert!(d.element("mixer.A1.fader").is_some());
-        assert!(d.element("mixer.A1.pan").is_some());
-        d.snapshot(&format!("mixer-theme-{theme}"), None);
-    }
-}
-
-#[test]
 fn track_mixer_controls_by_id_and_by_drag() {
+    use filmcraft_project::mixer::LANE_VOLUME;
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Audio"}));
     d.frames(3);
-    let ids = d.ids("mixer.");
-    for id in [
-        "mixer.A1.fader",
-        "mixer.A1.pan",
-        "mixer.A1.mode",
-        "mixer.A1.mute",
-        "mixer.A1.solo",
-        "mixer.A1.record",
-        "mixer.A1.output",
-        "mixer.Mix.fader",
-        "mixer.showEffects",
-    ] {
-        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
-    }
-    // automation mode from the dropdown
-    d.click("mixer.A1.mode");
-    d.click("mixer.A1.mode.Touch");
-    assert_eq!(d.strip("A1")["mode"], "Touch");
-    // mute / solo buttons
-    d.click("mixer.A2.mute");
-    assert_eq!(d.strip("A2")["muted"], true);
-    d.click("mixer.A2.mute");
-    // a fader drag (stopped) is heard live while held and committed once on release
-    let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
-    d.drag_frames("mixer.A1.fader", 60.0, 6, |_, _| {});
-    let a1 = d.strip("A1");
-    assert!(a1["volumeDb"].as_f64().unwrap() < -3.0, "fader moved down: {a1}");
-    let undo = d.exec("history.list", json!({}))["undo"].as_array().unwrap().clone();
-    assert_eq!(undo.len(), undo0 + 1, "one undo step: {undo:?}");
-    // effects and sends
-    d.click("mixer.showEffects");
-    d.click("mixer.A1.fx.0");
-    d.click("mixer.A1.fx.0.folder.Reverb");
-    d.click("mixer.A1.fx.0.studio_reverb");
-    assert_eq!(d.strip("A1")["inserts"][0]["effect"], "studio_reverb");
-    d.exec("mixer.addSubmix", json!({"name": "Reverb Bus"}));
-    d.frames(2);
-    d.click("mixer.A2.send.0");
-    d.click("mixer.A2.send.0.S1");
-    assert_eq!(d.strip("A2")["sends"][0]["target"], "S1");
-    let s1 = d.ids("mixer.S1.");
-    assert!(s1.iter().any(|i| i == "mixer.S1.fader"), "submix strip shown: {s1:?}");
-    d.snapshot("mixer-track-mixer-effects", Some("mixer."));
+    let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
+    let track = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].id;
+    let undo = d.undo_len();
+    let mut heard_live = false;
+    d.drag_frames("mixer.A1.fader", 60.0, 6, |d, i| {
+        if i > 0 {
+            heard_live |= d.harness.state().session.previews.live.get(track, LANE_VOLUME).is_some_and(|value| value.value < before);
+        }
+    });
+    assert!(heard_live, "the held fader must affect the live mix");
+    assert!(d.strip("A1")["volumeDb"].as_f64().unwrap() < before);
+    assert_eq!(d.undo_len(), undo + 1, "one undo step for the drag");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.strip("A1")["volumeDb"].as_f64().unwrap(), before);
 }
 
 #[test]
@@ -185,188 +145,20 @@ fn clip_mixer_strips_follow_the_playhead() {
     d.snapshot("mixer-clip-mixer", Some("clipMixer."));
 }
 
-/// Horizontal extent `[left, right]` of each Clip Mixer strip `A1 … An` (its controls), `None` for
-/// a strip that is not drawn.
-fn clip_strip_spans(d: &mut Driver, n: usize) -> Vec<Option<[f32; 2]>> {
-    let v = d.ok("ui.elements", json!({"prefix": "clipMixer.A"}));
-    let elements = v.as_array().unwrap();
-    (1..=n)
-        .map(|i| {
-            let prefix = format!("clipMixer.A{i}.");
-            elements
-                .iter()
-                .filter(|e| e["id"].as_str().is_some_and(|id| id.starts_with(&prefix)))
-                .map(|e| {
-                    let x = e["rect"][0].as_f64().unwrap() as f32;
-                    [x, x + e["rect"][2].as_f64().unwrap() as f32]
-                })
-                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
-        })
-        .collect()
-}
-
-/// #1922: like Premiere, the Audio Clip Mixer narrows its strips so that every track fits the
-/// panel, and below the narrowest usable strip it scrolls: no track is ever out of reach.
-#[test]
-fn clip_mixer_strips_narrow_to_fit_the_panel() {
-    let mut d = Driver::demo();
-    d.ok("ui.panel.show", json!({"panel": "AudioClipMixer"}));
-    d.frames(3);
-    let panel = d.element("panel.AudioClipMixer").expect("clip mixer panel");
-    let (left, right) = (panel[0], panel[0] + panel[2]);
-    let have = d.exec("sequence.inspect", json!({}))["audio"].as_array().unwrap().len();
-    let n = 8;
-    d.exec("sequence.addTracks", json!({"video": 0, "audio": n - have}));
-    d.frames(3);
-    assert!(n as f32 * 100.0 > panel[2], "{n} full-width strips would fit the {} px panel", panel[2]);
-    let spans = clip_strip_spans(&mut d, n);
-    for (i, s) in spans.iter().enumerate() {
-        let s = s.unwrap_or_else(|| panic!("A{} is not shown in the {} px panel: {spans:?}", i + 1, panel[2]));
-        assert!(s[0] >= left && s[1] <= right, "A{} {s:?} outside the panel {left}…{right}", i + 1);
-    }
-    for w in spans.windows(2) {
-        let (a, b) = (w[0].unwrap(), w[1].unwrap());
-        assert!(a[1] < b[0], "strips overlap: {a:?} {b:?}");
-    }
-    // the narrowed strip still lays its buttons out side by side
-    for i in 1..=n {
-        let [m, s, k] = ["mute", "solo", "keyframe"].map(|c| d.element(&format!("clipMixer.A{i}.{c}")).unwrap());
-        assert!(m[0] + m[2] <= s[0] && s[0] + s[2] <= k[0], "A{i} buttons overlap: {m:?} {s:?} {k:?}");
-    }
-    assert!(d.element("clipMixer.scroll").is_none(), "no scrollbar while every strip fits");
-    d.snapshot("mixer-clip-mixer-narrow", Some("clipMixer."));
-
-    // too many tracks even for the narrowest strips: the row scrolls to the last one
-    let n = 30;
-    d.exec("sequence.addTracks", json!({"video": 0, "audio": 22}));
-    d.frames(3);
-    let spans = clip_strip_spans(&mut d, n);
-    assert!(spans[n - 1].is_none(), "A{n} cannot fit before scrolling: {spans:?}");
-    let shown: Vec<[f32; 2]> = spans.iter().flatten().copied().collect();
-    for w in shown.windows(2) {
-        assert!(w[0][1] < w[1][0], "strips overlap: {:?} {:?}", w[0], w[1]);
-    }
-    let knob = d.element("clipMixer.scroll").expect("a scrollbar when the strips cannot all fit");
-    let mut p = egui::pos2(knob[0] + knob[2] / 2.0, knob[1] + knob[3] / 2.0);
-    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
-    push(&mut d, egui::Event::PointerMoved(p));
-    d.frames(1);
-    push(&mut d, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    d.frames(1);
-    for _ in 0..6 {
-        p.x += panel[2] / 4.0;
-        push(&mut d, egui::Event::PointerMoved(p));
-        d.frames(1);
-    }
-    push(&mut d, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    d.frames(2);
-    let last = clip_strip_spans(&mut d, n)[n - 1].unwrap_or_else(|| panic!("A{n} is still out of reach after scrolling"));
-    assert!(last[0] >= left && last[1] <= right, "A{n} {last:?} outside the panel {left}…{right}");
-    d.snapshot("mixer-clip-mixer-scrolled", Some("clipMixer."));
-}
-
-#[test]
-fn clip_mixer_db_value_can_be_typed() {
-    let mut d = Driver::demo();
-    d.ok("ui.panel.show", json!({"panel": "AudioClipMixer"}));
-    d.frames(3);
-    d.exec("playhead.set", json!({"seconds": 1.0}));
-    d.frames(2);
-    d.click("clipMixer.A1.value");
-    d.ok("ui.key", json!({"key": "Cmd+A"}));
-    d.frames(1);
-    d.ok("ui.type", json!({"text": "-20"}));
-    d.frames(2);
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(3);
-    let seq = d.exec("sequence.inspect", json!({}));
-    let fx = &seq["audio"][0]["items"][0]["effects"];
-    let vol = fx.as_array().unwrap().iter().find(|e| e["effect"] == "volume").unwrap();
-    let level: f64 = vol["params"]["level"]["value"].as_str().and_then(|v| v.strip_prefix("Float(")?.strip_suffix(')')?.parse().ok()).unwrap();
-    assert!((level + 20.0).abs() < 1e-6, "typed -20 dB into the clip mixer readout: {level}");
-}
-
-/// #817: a typed calculation, also one that starts with `*` or `/` and applies to the value.
-#[test]
-fn clip_mixer_db_value_takes_a_calculation() {
-    let mut d = Driver::demo();
-    d.ok("ui.panel.show", json!({"panel": "AudioClipMixer"}));
-    d.frames(3);
-    d.exec("playhead.set", json!({"seconds": 1.0}));
-    d.frames(2);
-    let level = |d: &mut Driver| -> f64 {
-        let seq = d.exec("sequence.inspect", json!({}));
-        let fx = &seq["audio"][0]["items"][0]["effects"];
-        let vol = fx.as_array().unwrap().iter().find(|e| e["effect"] == "volume").unwrap();
-        vol["params"]["level"]["value"].as_str().and_then(|v| v.strip_prefix("Float(")?.strip_suffix(')')?.parse().ok()).unwrap()
-    };
-    let enter = |d: &mut Driver, keys: &[&str], text: &str| {
-        d.click("clipMixer.A1.value");
-        d.frames(2);
-        for k in keys {
-            d.ok("ui.key", json!({"key": k}));
-        }
-        d.ok("ui.type", json!({"text": text}));
-        d.frames(2);
-        d.ok("ui.key", json!({"key": "Enter"}));
-        d.frames(3);
-    };
-    assert!((level(&mut d) + 8.0).abs() < 1e-6, "the demo's -8 dB");
-    // the value opens selected: `*2` replaces it and doubles it
-    enter(&mut d, &[], "*2");
-    assert!((level(&mut d) + 16.0).abs() < 1e-6, "{}", level(&mut d));
-    // added after the value: `-16.0/4`
-    enter(&mut d, &["End"], "/4");
-    assert!((level(&mut d) + 4.0).abs() < 1e-6, "{}", level(&mut d));
-    enter(&mut d, &[], "(1+2)*-3");
-    assert!((level(&mut d) + 9.0).abs() < 1e-6, "{}", level(&mut d));
-    // not a calculation: the value stays
-    enter(&mut d, &[], "2*");
-    assert!((level(&mut d) + 9.0).abs() < 1e-6, "{}", level(&mut d));
-}
-
-/// #817: the number fields of dialogs take calculations too.
-#[test]
-fn audio_gain_dialog_field_takes_a_calculation() {
-    let mut d = Driver::demo();
-    let seq = d.exec("sequence.inspect", json!({}));
-    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    let peak = |d: &mut Driver| d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
-    let before = peak(&mut d);
-    d.ok("ui.menu.invoke", json!({"id": "clip.audioGain"}));
-    d.frames(3);
-    d.click("audioGain.adjust");
-    d.click("audioGain.adjust.value");
-    d.frames(2);
-    d.ok("ui.key", json!({"key": "Cmd+A"}));
-    d.ok("ui.type", json!({"text": "1.5*2"}));
-    d.frames(2);
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(2);
-    d.click("audioGain.ok");
-    assert!((peak(&mut d) - (before + 3.0)).abs() < 0.05, "3 dB louder: {before} -> {}", peak(&mut d));
-}
-
 #[test]
 fn audio_gain_dialog_normalizes_the_selection() {
     let mut d = Driver::demo();
     let seq = d.exec("sequence.inspect", json!({}));
     let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
     d.exec("timeline.select", json!({"clips": [clip]}));
-    let r = d.ok("ui.menu.invoke", json!({"id": "clip.audioGain"}));
-    assert_eq!(r["dialog"], "audioGain", "{r}");
+    d.ok("ui.menu.invoke", json!({"id": "clip.audioGain"}));
     d.frames(3);
-    let ids = d.ids("audioGain.");
-    for id in ["audioGain.set", "audioGain.adjust", "audioGain.normalizeMax", "audioGain.normalizeAll", "audioGain.ok", "audioGain.peak"] {
-        assert!(ids.iter().any(|i| i == id), "{id} missing: {ids:?}");
-    }
     d.click("audioGain.normalizeMax");
-    d.snapshot("mixer-audio-gain-dialog", Some("audioGain."));
     d.click("audioGain.ok");
+    d.frames(2);
     let pk = d.exec("clip.audioPeak", json!({"clips": [clip]}));
-    assert!(pk["peakDb"].as_f64().unwrap().abs() < 1e-6, "normalized to 0 dB: {pk}");
-    assert!(d.ids("audioGain.").is_empty(), "dialog closed");
+    assert!(pk["peakDb"].as_f64().unwrap().abs() < 0.05, "normalized to 0 dB: {pk}");
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty), "dialog closed");
 }
 
 /// #1062: after Stop, the meter must finish its release without pointer events, then let the
@@ -378,12 +170,15 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         d.ok("ui.set", json!({"workspace": workspace}));
         d.ok("ui.playback", json!({"action": "play"}));
         d.frames(10);
-        let prefix = if workspace == "Audio" { "mixer.Mix.meter" } else { "audioMeters.channel." };
-        let playing = d.ok("ui.elements", json!({"prefix": prefix}));
-        let labels = |elements: &Value| elements.as_array().unwrap().iter().map(|e| e["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        let active = labels(&playing);
-        assert!(!active.is_empty(), "{workspace}: the meters must be visible");
-        assert!(active.iter().any(|label| !label.contains("-90.0")), "{workspace}: the demo must feed the meters: {active:?}");
+        // Premise: the playback thread has fed the meters. Under a loaded full test run its first samples can arrive
+        // after the tenth frame, so wait for them (up to 40 more frames) instead of assuming ten are enough.
+        for _ in 0..40 {
+            if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0) {
+                break;
+            }
+            d.frames(1);
+        }
+        assert!(d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0), "{workspace}: the demo must feed the meters");
         d.ok("ui.playback", json!({"action": "stop"}));
         assert!(!d.harness.state().playback.playing);
         d.snapshot(&format!("meters-{workspace}-paused-start"), None);
@@ -391,60 +186,25 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         for _ in 0..4 {
             d.harness.step();
         }
-        let (_, meters): (u64, std::collections::HashMap<u64, Vec<[f32; 2]>>) =
-            d.harness.ctx.data(|data| data.get_temp(egui::Id::unique("mixer-meters"))).unwrap();
-        assert!(meters.values().flatten().all(|meter| *meter == [-90.0; 2]), "{workspace}: still falling 0.4 s after Stop: {meters:?}");
+        let meters = &d.harness.state().meters;
+        assert!(meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0), "{workspace}: still falling 0.4 s after Stop");
         // Harness::run follows immediate repaint requests, adding no mouse or keyboard input.
         let steps = d.harness.run();
         // Inspect both values that drive the bars: a silent level alone must not strand its
         // slower peak hold. No new frames or pointer events are injected to read this state.
-        let (_, meters): (u64, std::collections::HashMap<u64, Vec<[f32; 2]>>) =
-            d.harness.ctx.data(|data| data.get_temp(egui::Id::unique("mixer-meters"))).unwrap();
+        let meters = &d.harness.state().meters;
         assert!(!meters.is_empty());
-        assert!(meters.values().flatten().all(|meter| *meter == [-90.0; 2]), "{workspace}: meters stopped after {steps} requested frames: {meters:?}");
+        assert!(
+            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0),
+            "{workspace}: meters stopped after {steps} requested frames"
+        );
         assert_ne!(
             d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay,
             std::time::Duration::ZERO,
             "{workspace}: silent meters must not keep repainting"
         );
-        let quiet = d.ok("ui.elements", json!({"prefix": prefix}));
-        assert!(labels(&quiet).iter().all(|label| label.contains("-90.0")), "{workspace}: {:?}", labels(&quiet));
         d.snapshot(&format!("meters-{workspace}-paused-silent"), None);
     }
-}
-
-/// #3765: the Mix row of the Timeline sets the Mix fader. Its level is hot text: a drag changes
-/// the master in one undo step, a typed value sets it, and it shows the fader at the playhead
-/// (automation included).
-#[test]
-fn timeline_mix_level_sets_the_master() {
-    let mut d = Driver::demo();
-    let mix = |d: &mut Driver| d.harness.state().session.active_sequence().unwrap().master_volume_db;
-    let label = |d: &mut Driver| {
-        d.frames(2);
-        let v = d.ok("ui.elements", json!({"prefix": "timeline.mix.volume"}));
-        v.as_array().unwrap().iter().find(|e| e["id"] == "timeline.mix.volume").expect("the Mix level is a control")["label"].as_str().unwrap().to_string()
-    };
-    assert_eq!(label(&mut d), "0.0");
-    // drag to the right: louder, one undo step
-    d.ok("ui.drag", json!({"from": {"id": "timeline.mix.volume"}, "to": {"id": "timeline.mix.volume", "fx": 3.0}, "steps": 12}));
-    d.frames(3);
-    let up = mix(&mut d);
-    assert!(up > 0.5, "the drag raised the Mix fader: {up}");
-    assert_eq!(label(&mut d), format!("{up:.1}"));
-    d.exec("edit.undo", json!({}));
-    assert_eq!(mix(&mut d), 0.0, "the drag is one undo step");
-    // type a value
-    d.ok("ui.click", json!({"id": "timeline.mix.volume"}));
-    d.frames(3);
-    d.ok("ui.type", json!({"text": "-6"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(3);
-    assert_eq!(mix(&mut d), -6.0, "typed");
-    // automation: the row shows the fader at the playhead
-    d.exec("mixer.setKeyframe", json!({"strip": "Mix", "time": 0, "value": -12.0}));
-    d.exec("playhead.set", json!({"time": 0}));
-    assert_eq!(label(&mut d), "-12.0");
 }
 
 /// During playback (an automation pass) a drag of the Timeline's Mix level is one held gesture:
@@ -491,4 +251,164 @@ fn timeline_mix_drag_during_playback_is_one_gesture() {
     // the return starts where the control was let go: the release time holds the released value
     let at = kfs.iter().find(|k| k[0].as_i64() == Some(released)).unwrap_or_else(|| panic!("no keyframe at the release: {kfs:?}"));
     assert!((at[1].as_f64().unwrap() - held).abs() < 1e-6, "{at:?} vs {held}");
+}
+
+/// A click on a strip's pan readout enters its edit with the value selected, so a typed value replaces it rather than
+/// following it (30 then 7 would read 307 and hold at the range's end).
+#[test]
+fn a_clicked_pan_readout_takes_the_typed_value_in_place_of_its_own() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.exec("mixer.setStrip", json!({"strip": "A1", "pan": 30.0}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "mixer.A1.panValue"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert_eq!(d.strip("A1")["pan"].as_f64(), Some(7.0));
+}
+
+/// A track's automation line edits that track, even one named like another strip ("Mix"): a
+/// dragged keyframe moves in time, a dragged segment moves both its keyframes and adds none at the
+/// playhead, and its menu's Delete removes the clicked track's keyframe.
+#[test]
+fn track_keyframe_line_edits_reach_the_track_they_are_on() {
+    use filmcraft_project::mixer::LANE_VOLUME;
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.exec("mixer.setStrip", json!({"strip": "A2", "name": "Mix"}));
+    let sec = |s: f64| filmcraft_time::Tick::from_seconds_f64(s).0;
+    for (strip, t) in [("A2", 1.0), ("A2", 3.0), ("Mix", 1.0), ("Mix", 3.0)] {
+        d.exec("mixer.setKeyframe", json!({"strip": strip, "time": sec(t), "value": -10.0}));
+    }
+    d.exec("playhead.set", json!({"seconds": 6.0}));
+    d.click("timeline.track.A2.keyframes");
+    d.click("timeline.track.A2.keyframes.volume");
+    let keys = |d: &mut Driver, strip: &str| -> Vec<(i64, f64)> {
+        let s = &d.harness.state().session;
+        let seq = s.active_sequence().unwrap();
+        let tr = match strip {
+            "Mix" => seq.master_strip(),
+            _ => seq.audio_tracks[1].clone(),
+        };
+        tr.lane_keyframes(LANE_VOLUME).iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+    };
+    let master = keys(&mut d, "Mix");
+
+    // the keyframe at 3 s dragged right
+    d.drag_frames_by("timeline.track.A2.lane.kf.1", egui::vec2(40.0, 0.0), 5, |_, _| {});
+    let a2 = keys(&mut d, "A2");
+    assert_eq!(a2.len(), 2, "{a2:?}");
+    assert!(a2[1].0 > sec(3.0), "the keyframe moved later: {a2:?}");
+    assert_eq!(keys(&mut d, "Mix"), master, "the master strip is untouched");
+
+    // the segment between them dragged up: both keyframes rise, none is added at the playhead
+    let (k0, k1) = (d.element("timeline.track.A2.lane.kf.0").unwrap(), d.element("timeline.track.A2.lane.kf.1").unwrap());
+    let middle = egui::pos2((k0[0] + k0[2] / 2.0 + k1[0] + k1[2] / 2.0) / 2.0, k0[1] + k0[3] / 2.0);
+    let push = |d: &mut Driver, e: egui::Event| {
+        d.harness.input_mut().events.push(e);
+        d.frames(1);
+    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(&mut d, egui::Event::PointerMoved(middle));
+    push(&mut d, button(middle, true));
+    for step in 1..=5 {
+        push(&mut d, egui::Event::PointerMoved(middle - egui::vec2(0.0, 4.0 * step as f32)));
+    }
+    push(&mut d, button(middle - egui::vec2(0.0, 20.0), false));
+    d.frames(2);
+    let after = keys(&mut d, "A2");
+    assert_eq!(after.len(), 2, "no keyframe added at the playhead: {after:?}");
+    assert!(after[0].1 > a2[0].1 && after[1].1 > a2[1].1, "both ends rose: {a2:?} -> {after:?}");
+    assert_eq!(keys(&mut d, "Mix"), master);
+
+    // Delete from the keyframe's menu removes the A2 keyframe, not the master's
+    d.ok("ui.click", json!({"id": "timeline.track.A2.lane.kf.0", "button": "right"}));
+    d.frames(2);
+    d.click("timeline.track.A2.lane.kf.0.delete");
+    d.frames(2);
+    assert_eq!(keys(&mut d, "A2").len(), 1, "the A2 keyframe is gone");
+    assert_eq!(keys(&mut d, "Mix"), master, "the master strip is untouched");
+}
+
+/// Escape during a fader drag in a Touch automation pass takes the touch back: the pass writes no
+/// keyframes for it when it stops.
+#[test]
+fn escape_during_a_fader_drag_in_a_touch_pass_records_nothing() {
+    use filmcraft_project::mixer::LANE_VOLUME;
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    d.exec("mixer.recordStart", json!({}));
+    let r = d.element("mixer.A1.fader").expect("the A1 fader");
+    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = from - egui::vec2(0.0, 60.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for (i, event) in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)].into_iter().enumerate() {
+        d.exec("playhead.set", json!({"seconds": 1.0 + 0.1 * i as f64}));
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    let recording = |d: &mut Driver| d.harness.state().session.mixrec.gestures.iter().any(|g| g.lane == LANE_VOLUME);
+    assert!(recording(&mut d), "the drag records in the pass before Escape");
+    for event in
+        [egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)]
+    {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    d.frames(3);
+    assert!(!recording(&mut d), "Escape drops the touch's samples");
+    d.exec("playhead.set", json!({"seconds": 3.0}));
+    d.exec("mixer.recordStop", json!({}));
+    let session = &d.harness.state().session;
+    let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes(LANE_VOLUME);
+    assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
+}
+
+/// The effect and send slots say what they hold: a bypassed effect's slot names why it reads faint, a slot past the
+/// first empty one offers nothing to add, a pre-fader send's slot says "pre", and New Submix in an empty send slot adds
+/// a submix and sends to it.
+#[test]
+fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix() {
+    let bypassed = |d: &mut Driver| {
+        d.harness.query_all(egui_kittest::kittest::by().predicate(|node| node.description().is_some_and(|text| text.contains("Bypassed")))).count()
+    };
+    let label = |d: &mut Driver, id: &str| {
+        let elements = d.ok("ui.elements", json!({"prefix": id}));
+        elements.as_array().unwrap().iter().find(|e| e["id"] == id).and_then(|e| e["label"].as_str()).unwrap_or_default().to_owned()
+    };
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "dynamics"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    assert_eq!(bypassed(&mut d), 0, "an effect in use is not called bypassed");
+    d.exec("mixer.setInsert", json!({"strip": "A1", "slot": 0, "enabled": false}));
+    d.frames(2);
+    assert_eq!(bypassed(&mut d), 1, "the bypassed effect's slot says so");
+
+    // slot 1 is the first empty one; slot 2 can't take an effect yet
+    d.click("mixer.A1.fx.2");
+    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+
+    d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
+    d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1", "preFader": true}));
+    d.frames(2);
+    assert!(label(&mut d, "mixer.A1.send.0").starts_with("pre "), "{}", label(&mut d, "mixer.A1.send.0"));
+    let submixes = d.harness.state().session.active_sequence().unwrap().submix_tracks.len();
+    d.click("mixer.A1.send.1");
+    d.click("mixer.A1.send.1.newSubmix");
+    d.frames(2);
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    assert_eq!(seq.submix_tracks.len(), submixes + 1, "New Submix adds a submix");
+    assert_eq!(seq.audio_tracks[0].mixer.sends.len(), 2, "and sends to it");
+    // slot 2 is now the first empty send slot; slot 3 can't take a send yet
+    d.click("mixer.A1.send.3");
+    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }

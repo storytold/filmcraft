@@ -340,7 +340,7 @@ impl MediaPool {
     /// load-time still migration) never pulls a decoded frame into the pool. `None`
     /// when the item is not a still, was made offline, or its file cannot be probed.
     /// Like [`Self::full_res_source`] this reads the original file, never a proxy,
-    /// follows the same path policy ([`Self::follow_media`]), and when random-access
+    /// follows the same path policy (`Self::follow_media`), and when random-access
     /// reads are available it reads only bounded header bytes (so files larger than
     /// [`PROBE_WHOLE_FILE_MAX`] still probe cleanly). Hosts without a random-access
     /// reader fall back to [`Services::read_file_bounded`] up to [`PROBE_WHOLE_FILE_MAX`].
