@@ -1,8 +1,8 @@
 //! Headless UI tests of the M3.11 menu long tail: Find, Create Search Bin (and its Project panel
 //! rows), Project Settings, Scene Edit Detection, Simplify Sequence, Automate to Sequence,
 //! Normalize Mix Track, Dynamic Audio Waveforms, Reveal Log Files and the System Compatibility
-//! Report, and Clip ▸ Source Settings… for camera raw footage, all driven by automation id through
-//! the control channel.
+//! Report, Clip ▸ Source Settings… for camera raw footage, and File ▸ New ▸ Project from Template…, all
+//! driven by automation id through the control channel.
 
 use std::sync::mpsc::channel;
 use std::{cell::RefCell, rc::Rc};
@@ -353,6 +353,95 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     d.exec("project.select", json!({"items": [seq]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "project.matteColor"}))["ok"], json!(false));
     assert!(!d.dialog_open());
+}
+
+/// A driver whose data folder (the returned temporary one) holds two project templates that differ: "Run" has a
+/// bin of its own. The current project, a new one without that bin, is saved there, so it starts clean.
+fn with_templates() -> (Driver, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    d.app().session.prefs_path = Some(tmp.path().join("preferences.json"));
+    d.exec("file.saveAsTemplate", json!({"name": "Blank"}));
+    d.exec("file.newBin", json!({"name": "Splits"}));
+    d.exec("file.saveAsTemplate", json!({"name": "Run"}));
+    d.exec("file.newProject", json!({"name": "Current"}));
+    d.exec("file.saveAs", json!({"path": tmp.path().join("current.fcproj").to_string_lossy()}));
+    assert!(!d.app().session.is_dirty());
+    (d, tmp)
+}
+
+fn template_path(tmp: &tempfile::TempDir, name: &str) -> String {
+    tmp.path().join("Templates").join(format!("{name}.fcproj")).to_string_lossy().into_owned()
+}
+
+fn has_root_bin(d: &mut Driver, name: &str) -> bool {
+    d.app().session.project.root.children.iter().any(|e| matches!(e, filmcraft_engine::project::BinEntry::Bin(b) if b.name == name))
+}
+
+/// #3578: File ▸ New ▸ Project from Template… lists the saved templates and starts an untitled project from the
+/// chosen one, leaving the template file as it was. With none saved it says how to make one and starts nothing.
+#[test]
+fn new_project_from_template_starts_from_the_chosen_template() {
+    let mut d = Driver::new();
+    let empty = tempfile::tempdir().unwrap();
+    d.app().session.prefs_path = Some(empty.path().join("preferences.json"));
+    let menus = d.ok("ui.menu.list", json!({}));
+    let entry = menus.as_array().unwrap().iter().find(|m| m["id"] == "file.newProjectFromTemplate").cloned().expect("a menu entry");
+    assert_eq!(entry["path"], json!(["File", "New"]));
+    assert_eq!(d.menu("file.newProjectFromTemplate")["dialog"], "newFromTemplate");
+    assert!(!d.has("newFromTemplate.template"), "no templates: nothing to pick");
+    let items = d.app().session.project.items.len();
+    d.click("newFromTemplate.ok");
+    assert!(d.dialog_open(), "OK is refused without a template");
+    assert_eq!(d.app().session.project.items.len(), items);
+    d.click("newFromTemplate.cancel");
+    assert!(!d.dialog_open());
+
+    let (mut d, tmp) = with_templates();
+    let run = template_path(&tmp, "Run");
+    let before = std::fs::read(&run).unwrap();
+    d.menu("file.newProjectFromTemplate");
+    assert!(d.has("newFromTemplate.template") && d.has("newFromTemplate.name"));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "template", "value": run}, {"field": "name", "value": "Run 12"}]}));
+    d.click("newFromTemplate.ok");
+    assert!(!d.dialog_open());
+    assert!(has_root_bin(&mut d, "Splits"), "the chosen template's contents");
+    let s = &d.app().session;
+    assert_eq!(s.project.name, "Run 12");
+    assert!(s.path.is_none() && !s.is_dirty(), "an untitled project, so Save asks where instead of writing the template");
+    assert_eq!(std::fs::read(&run).unwrap(), before);
+}
+
+/// #3578: with unsaved changes, starting from a template asks Save / Don't Save / Cancel first, as Open does.
+#[test]
+fn new_project_from_template_asks_before_replacing_unsaved_changes() {
+    let (mut d, tmp) = with_templates();
+    let choose = |d: &mut Driver, template: &str| {
+        d.menu("file.newProjectFromTemplate");
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "template", "value": template}));
+        d.click("newFromTemplate.ok");
+    };
+    let run = template_path(&tmp, "Run");
+    // Cancel keeps the project and its changes
+    d.exec("file.newBin", json!({"name": "Unsaved"}));
+    choose(&mut d, &run);
+    assert!(d.has("templateProject.save") && d.has("templateProject.dontSave"));
+    d.click("templateProject.cancel");
+    assert!(has_root_bin(&mut d, "Unsaved") && !has_root_bin(&mut d, "Splits"));
+    assert!(d.app().session.is_dirty());
+    // Save writes the changes, then the template replaces the project
+    let current = tmp.path().join("current.fcproj");
+    choose(&mut d, &run);
+    d.click("templateProject.save");
+    assert!(std::fs::read_to_string(&current).unwrap().contains("Unsaved"), "the changes were saved");
+    assert!(has_root_bin(&mut d, "Splits") && !has_root_bin(&mut d, "Unsaved"));
+    assert!(d.app().session.path.is_none() && !d.app().session.is_dirty());
+    // Don't Save drops the changes for the template
+    d.exec("file.newBin", json!({"name": "Dropped"}));
+    choose(&mut d, &template_path(&tmp, "Blank"));
+    d.click("templateProject.dontSave");
+    assert!(!has_root_bin(&mut d, "Dropped") && !has_root_bin(&mut d, "Splits"));
+    assert!(!d.app().session.is_dirty());
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
