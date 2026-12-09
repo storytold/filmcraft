@@ -412,7 +412,7 @@ mod preview_tests {
 
     #[test]
     fn export_preview_commands_are_rejected_outside_export_mode() {
-        for mode in [Mode::Edit, Mode::Import] {
+        for mode in [Mode::Edit, Mode::Import, Mode::Home] {
             let mut app = app();
             app.ui.mode = mode;
             let ctx = egui::Context::default();

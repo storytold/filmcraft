@@ -49,9 +49,13 @@ impl FilmcraftApp {
 
     /// The document's title: the held title of a capture first, else the project name, marked
     /// "Edited" while it has unsaved changes. The header and the window title show the same text.
-    pub(crate) fn document_title(&self) -> String {
+    pub fn document_title(&self) -> String {
         if let Some(title) = &self.holds.title_override {
             return title.clone();
+        }
+        // With no project open the window is the app's (FilmCraft Nightly in the nightly build).
+        if !self.project_open() {
+            return crate::os_window::name().into();
         }
         if self.session.is_dirty() { tlf!("{name} - Edited", name = self.session.project.name) } else { self.session.project.name.clone() }
     }
@@ -63,6 +67,7 @@ impl FilmcraftApp {
             crate::injected_fault("injected UI fault");
         }
         let ctx = ui.ctx().clone();
+        self.settle_project_open();
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);
@@ -133,6 +138,7 @@ impl FilmcraftApp {
                     dropped = files.map(|files| files.files.clone()).unwrap_or_default();
                     match app.ui.mode {
                         state::Mode::Edit => app.dock_area(ui, rect),
+                        state::Mode::Home => panels::home::show(app, ui),
                         state::Mode::Import => panels::import_mode::show(app, ui),
                         state::Mode::Export => panels::export_mode::show(app, ui),
                     }
@@ -225,6 +231,10 @@ impl FilmcraftApp {
 
     /// Contextual hint for the status bar (Premiere shows tool/gesture hints here).
     fn hint_text(&self) -> String {
+        // Home has no tool: its cards and list say what they do.
+        if self.ui.mode == state::Mode::Home {
+            return String::new();
+        }
         let mac = cfg!(target_os = "macos");
         match self.ui.tool {
             state::Tool::Selection if mac => {

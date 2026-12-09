@@ -55,6 +55,7 @@ impl FilmcraftApp {
             pending_relink: None,
             relink_pick: None,
             pending_import: Vec::new(),
+            no_project: None,
             offer_recovery,
             control: None,
             resizes: Vec::new(),
@@ -153,6 +154,37 @@ impl FilmcraftApp {
             workspace_restored: false,
             unrestored_layout,
             workspaces,
+        }
+    }
+
+    /// Shows Home with no project open: the session's project is the empty one it holds in a project's place until New
+    /// Project, Open, the demo or media added to it opens one.
+    pub fn show_home_without_project(&mut self) {
+        self.no_project = Some(self.session.document_epoch);
+        self.ui.mode = state::Mode::Home;
+    }
+
+    /// Whether a project is open: false while the session holds only the empty project of the launch screen or of a
+    /// closed project, unchanged. Any change to it (media, a bin, a sequence) makes it a project.
+    pub fn project_open(&self) -> bool {
+        self.no_project.is_none_or(|epoch| {
+            epoch != self.session.document_epoch || !self.session.project.items.is_empty() || self.session.is_dirty() || self.session.path.is_some()
+        })
+    }
+
+    /// Whether a background job (an export, a render, a media job) is still running.
+    pub(crate) fn background_job_running(&self) -> bool {
+        self.session.jobs.iter().any(|job| !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Notes a project that opened since the last pass while none was open, however it opened (a Home card, a menu,
+    /// a dropped file, the automation interface): from Home, the editor shows it.
+    pub(crate) fn settle_project_open(&mut self) {
+        if self.no_project.is_some() && self.project_open() {
+            self.no_project = None;
+            if self.ui.mode == state::Mode::Home {
+                self.ui.mode = state::Mode::Edit;
+            }
         }
     }
 

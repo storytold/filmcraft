@@ -234,8 +234,8 @@ to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
-the chosen project opens after Save or Don't Save. File ▸ Open Recent and the Recent list on Home
-ask the same way.
+the chosen project opens after Save or Don't Save. File ▸ Open Recent, and Home's Recent list and its
+New Project and Demo project cards, ask the same way.
 
 ## Auto Save
 
