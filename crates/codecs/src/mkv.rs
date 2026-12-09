@@ -9,7 +9,8 @@
 //! read; random access decodes `SeekPreRoll` (at least [`crate::audio::OPUS_PRE_ROLL`]) of preceding
 //! packets before the target. Packet starts are accumulated from TOC durations (see [`opus_starts`]).
 //!
-//! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, which millisecond
+//! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, a PCM block lasts its
+//! size in sample frames and a FLAC frame the block size in its header, which millisecond
 //! timestamps can't express: their packets run on from one another (see [`audio_starts`]).
 
 use std::collections::HashMap;
@@ -75,15 +76,54 @@ pub struct MkvSource {
 /// tick: a 1024-sample AAC frame at 48 kHz lasts 21.33 ms. Packets that all decode to the same
 /// length (AAC, MPEG audio, AC-3, E-AC-3) therefore run on from one another, resynchronising to the
 /// timestamp only across gaps of more than half a packet (and more than two ticks); see
-/// [`crate::audio::contiguous_starts`]. Opus packets: [`opus_starts`]. Other codecs start at their
-/// timestamps. Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
-fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64) -> Vec<i64> {
+/// [`crate::audio::contiguous_starts`]. PCM blocks last their size in sample frames, and FLAC frames
+/// the block size in their header (RFC 9639 §9.1); they run on the same way, resynchronising across
+/// gaps of more than two ticks (ffmpeg writes PCM and FLAC in blocks of 1024 samples, stamped 0, 21,
+/// 43… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their timestamps.
+/// Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
+///
+/// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
+///
+/// Fails only while a FLAC frame header is still being fetched (a `WouldBlock` read, see
+/// [`filmcraft_media::pending`]), so that opening fails and is retried.
+fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channels: u32) -> crate::Result<Vec<i64>> {
     use crate::audio::{FixedFrames, PacketTime, contiguous_starts, fixed_packet_samples};
-    let Some(t) = file.tracks.get(ti) else { return Vec::new() };
+    let Some(t) = file.tracks.get(ti) else { return Ok(Vec::new()) };
     if let Some(h) = opus_head(&t.codec) {
-        return opus_starts(file, bytes, ti, &h, rate);
+        return Ok(opus_starts(file, bytes, ti, &h, rate));
     }
     let at = stamp_to_samples(t, rate, codec_delay_samples(t, rate));
+    if let Codec::Pcm { bits, .. } = t.codec {
+        // whole sample frames, as `decode_pcm` reads them; zero bits leave every block at its stamp
+        let frame_bytes = u64::from(bits.div_ceil(8)) * u64::from(channels.max(1));
+        let packets = t.samples.iter().enumerate().map(|(i, s)| PacketTime {
+            stamp: at(s.pts),
+            stamped: own_stamp(s),
+            samples: t.sample_size(i).and_then(|n| n.checked_div(frame_bytes)).and_then(|k| i64::try_from(k).ok()),
+        });
+        return Ok(contiguous_starts(packets, stamp_tolerance(t, rate)));
+    }
+    if let Codec::Flac { .. } = t.codec {
+        // only the frame headers are read. A frame whose header does not read has no known length: like
+        // any frame it starts where the frame before it ends (FLAC frames follow one another), and the
+        // frame after it starts at its stamp. Every frame of a track without a STREAMINFO at `rate`
+        // starts at its stamp. A header still being fetched (`WouldBlock`) fails the open instead, so
+        // that it is opened again once the bytes are there.
+        let flac = craft_audio::TrackDecoder::new(&t.codec_params(), &[]).ok();
+        let flac = flac.filter(|d| d.flac_stream_info().is_some_and(|s| i64::from(s.sample_rate) == rate));
+        let frames = |i: usize| {
+            let Some(d) = &flac else { return Ok(None) };
+            match sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES) {
+                Ok(head) => Ok(head.and_then(|h| d.flac_packet_frames(&h))),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
+                Err(_) => Ok(None),
+            }
+        };
+        let packets = t.samples.iter().enumerate().map(|(i, s)| -> crate::Result<PacketTime> {
+            Ok(PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: frames(i)?.and_then(|k| i64::try_from(k).ok()) })
+        });
+        return Ok(contiguous_starts(packets.collect::<crate::Result<Vec<_>>>()?, stamp_tolerance(t, rate)));
+    }
     let first = || file.read_sample(bytes, ti, 0).unwrap_or_default();
     let out_rate = u32::try_from(rate).unwrap_or(0);
     let frame = match &t.codec {
@@ -94,10 +134,10 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64) -> Vec
         _ => None,
     };
     let Some(frame) = frame else {
-        return t.samples.iter().map(|s| at(s.pts)).collect();
+        return Ok(t.samples.iter().map(|s| at(s.pts)).collect());
     };
     let packets = t.samples.iter().map(|s| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: Some(frame) });
-    contiguous_starts(packets, (frame / 2).max(stamp_tolerance(t, rate)))
+    Ok(contiguous_starts(packets, (frame / 2).max(stamp_tolerance(t, rate))))
 }
 
 /// Sample-exact Opus packet start positions (48 kHz frames, pre-skip removed).
@@ -206,6 +246,26 @@ fn stamp_tolerance(t: &filmcraft_matroska::Track, rate: i64) -> i64 {
 /// duration repeat the block's timestamp.
 fn own_stamp(s: &filmcraft_matroska::Sample) -> bool {
     s.lace == 0 || s.duration > 0
+}
+
+/// The longest FLAC frame header with its CRC-8 (RFC 9639 §9.1): four fixed bytes, a coded number
+/// of up to seven, an uncommon block size and an uncommon sample rate of up to two each, and the CRC.
+const FLAC_HEADER_BYTES: usize = 16;
+
+/// The first `n` bytes of sample `i` of track `ti` as [`MkvFile::read_sample`] returns it (all of
+/// it when it is shorter), without reading the rest; `None` when there is no such sample or its
+/// frames can't be read in place, the reader's error when the read fails.
+fn sample_head(file: &MkvFile, bytes: &crate::Src, ti: usize, i: usize, n: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let Some(t) = file.tracks.get(ti) else { return Ok(None) };
+    let Some(s) = t.samples.get(i) else { return Ok(None) };
+    if !t.frames_readable() {
+        return Ok(None);
+    }
+    let mut head = t.frame_prefix(u64::from(s.size));
+    let at = head.len();
+    head.resize(at + n.saturating_sub(at).min(s.size as usize), 0);
+    bytes.0.read_at(s.offset, &mut head[at..])?;
+    Ok(Some(head))
 }
 
 /// The parsed `OpusHead` of an `A_OPUS` track.
@@ -460,7 +520,11 @@ impl MkvSource {
             .filter_map(|(&i, ainfo)| {
                 let t = file.tracks.get(i)?;
                 let rate = ainfo.sample_rate as i64;
-                let starts = audio_starts(&file, &bytes, i, rate);
+                // a FLAC frame header still being fetched fails the open, to be retried
+                let starts = match audio_starts(&file, &bytes, i, rate, ainfo.channels) {
+                    Ok(starts) => starts,
+                    Err(e) => return Some(Err(e)),
+                };
                 let preroll = match t.codec {
                     Codec::Opus { .. } => {
                         let container = (t.seek_pre_roll_ns as u128 * rate as u128).div_ceil(1_000_000_000) as i64;
@@ -469,9 +533,9 @@ impl MkvSource {
                     _ => 0,
                 };
                 let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
-                Some(MkvAudio { track: i, state, starts, preroll })
+                Some(Ok(MkvAudio { track: i, state, starts, preroll }))
             })
-            .collect();
+            .collect::<crate::Result<_>>()?;
         // WebM transparency: VP8 / VP9 alpha in each block's BlockAdditional (ID 1)
         let alpha = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| {
             matches!(t.codec, Codec::Vp8 | Codec::Vp9 { .. })

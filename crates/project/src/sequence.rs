@@ -213,6 +213,14 @@ impl Sequence {
         let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
         media.max(self.caption_tracks.iter().map(CaptionTrack::end).max().unwrap_or(Tick::ZERO))
     }
+    /// Where an export from `start` with no Out point ends: the last video or audio item, so
+    /// captions running past the media don't add black frames (#1543). When no media ends after
+    /// `start` (a sequence of only captions, or an In point in the captions past the media), it
+    /// ends with the captions instead.
+    pub fn export_end(&self, start: Tick) -> Tick {
+        let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
+        if media > start { media } else { self.duration() }
+    }
     pub fn caption_track(&self, id: TrackId) -> Option<&CaptionTrack> {
         self.caption_tracks.iter().find(|t| t.id == id)
     }
