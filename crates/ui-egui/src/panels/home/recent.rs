@@ -2,7 +2,7 @@
 //!
 //! The rows are File ▸ Open Recent's list (`file.recentProjects` gives the same details to the automation interface).
 //! A click or Enter opens a project, Delete takes it off the list, and the row menu also shows it in its folder or
-//! clears the list. The open project's row says so, and its menu closes it (File ▸ Close Project). The files' details are read from the host at most every [`REFRESH`], not on every pass.
+//! clears the list. The open project's row says so, and its menu closes it (File ▸ Close Project). The files' details are read from the host off the UI thread, at most every [`REFRESH`].
 
 use std::time::Duration;
 
@@ -42,28 +42,68 @@ pub(super) enum RecentAction {
     Close,
 }
 
-/// The rows of the last read and when they were read, kept in the context's memory.
-#[derive(Clone)]
+/// The last read of the files' details, kept in the context's memory and filled by a background read.
+#[derive(Default)]
 struct Read {
+    /// The list the rows were read for.
     paths: Vec<String>,
-    at: web_time::Instant,
+    /// When that read started; `None` before any.
+    at: Option<web_time::Instant>,
     rows: Vec<RecentProject>,
+    /// A read is running.
+    busy: bool,
 }
 
-/// The recent projects with their details, read again when the list changed or the last read is older than
-/// [`REFRESH`].
-pub(super) fn rows(ctx: &egui::Context, paths: &[String], services: &dyn filmcraft_engine::Services) -> Vec<RecentProject> {
+/// The recent projects with their details. The details are read off the UI thread when the list changed or the last
+/// read is older than [`REFRESH`]: a project on a network share that stopped answering can take a long time to look
+/// at, and the page keeps drawing meanwhile. Until a read lands, a changed list shows its names with the details
+/// unknown.
+pub(super) fn rows(ctx: &egui::Context, paths: &[String], services: &std::sync::Arc<dyn filmcraft_engine::Services>) -> Vec<RecentProject> {
+    use std::sync::{Arc, Mutex};
     let id = egui::Id::unique("filmcraft.home.recentProjects");
+    let state = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Read>>>(id).clone());
+    let Ok(mut read) = state.lock() else { return names_only(paths) };
     let now = web_time::Instant::now();
-    if let Some(read) = ctx.data(|d| d.get_temp::<Read>(id))
-        && read.paths == paths
-        && now.duration_since(read.at) < REFRESH
-    {
-        return read.rows;
+    let stale = read.paths != paths || read.at.is_none_or(|at| now.duration_since(at) >= REFRESH);
+    if stale && !read.busy {
+        read.busy = true;
+        read.at = Some(now);
+        let (list, services, shared, ctx) = (paths.to_vec(), services.clone(), state.clone(), ctx.clone());
+        let work = move || {
+            let rows = filmcraft_engine::recent_projects::recent_projects(&list, &*services);
+            if let Ok(mut read) = shared.lock() {
+                (read.paths, read.rows, read.busy) = (list, rows, false);
+            }
+            ctx.request_repaint();
+        };
+        // The web has no threads, and its host cannot look at a file's details (`Services::file_entry`), so the
+        // read there returns at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::thread::Builder::new().name("filmcraft-recent-projects".into()).spawn(work).is_err() {
+            read.busy = false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            drop(read);
+            work();
+            return state.lock().map_or_else(|_| names_only(paths), |read| read.rows.clone());
+        }
     }
-    let rows = filmcraft_engine::recent_projects::recent_projects(paths, services);
-    ctx.data_mut(|d| d.insert_temp(id, Read { paths: paths.to_vec(), at: now, rows: rows.clone() }));
-    rows
+    if read.paths == paths { read.rows.clone() } else { names_only(paths) }
+}
+
+/// The rows of `paths` with no file details: what a changed list shows until its read lands.
+fn names_only(paths: &[String]) -> Vec<RecentProject> {
+    struct Blind;
+    impl filmcraft_engine::Services for Blind {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, path.to_string()))
+        }
+        fn write_file(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, path.to_string()))
+        }
+    }
+    filmcraft_engine::recent_projects::recent_projects(paths, &Blind)
 }
 
 struct Rows<'a>(&'a [RecentProject]);

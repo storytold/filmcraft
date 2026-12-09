@@ -73,8 +73,9 @@ fn discord_pill(tokens: &Tokens) -> VariantLook {
 /// quick actions at the end. A move band and the window's caption buttons are the title bar's.
 ///
 /// With no project open (the launch screen) the bar keeps every control, Progress only while a job runs: Discord,
-/// the workspaces, Appearance Mode and Full screen work, and the mode tabs, Quick Export, Search and Volume, which act
-/// on a project, show disabled with a tooltip that says to open or create one. On Home no mode tab is the shown one.
+/// switching workspaces (their Reset, Save and Edit commands act on a project's layout), Appearance Mode and Full
+/// screen work, and the mode tabs, Quick Export, Search and Volume, which act on a project, show disabled with a
+/// tooltip that says to open or create one. On Home no mode tab is the shown one.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     let title = Title::new(app.document_title());
     let project_open = app.project_open();

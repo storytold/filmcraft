@@ -161,7 +161,13 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     let last = d.expect_rect("home.recent.2");
     let discord = d.expect_rect("home.link.discord");
     assert!(discord[1] >= last[1] + last[3], "the footer {discord:?} is under the last row {last:?}");
-    // The columns: the type, the size, the folder, and a missing file said in words.
+    // The columns: the type, the size, the folder, and a missing file said in words. The files' details are read off
+    // the UI thread, so they land a few passes after the names.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !d.texts().contains("Missing") && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        d.frames(1);
+    }
     let texts = d.texts();
     assert!(texts.contains("FilmCraft Project"), "the type column: {texts}");
     assert!(texts.contains(&dir.to_string_lossy().into_owned()), "the location column");

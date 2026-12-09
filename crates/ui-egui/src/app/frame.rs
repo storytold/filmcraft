@@ -53,9 +53,9 @@ impl FilmcraftApp {
         if let Some(title) = &self.holds.title_override {
             return title.clone();
         }
-        // With no project open the window is the app's.
+        // With no project open the window is the app's (FilmCraft Nightly in the nightly build).
         if !self.project_open() {
-            return "FilmCraft".into();
+            return crate::os_window::name().into();
         }
         if self.session.is_dirty() { tlf!("{name} - Edited", name = self.session.project.name) } else { self.session.project.name.clone() }
     }

@@ -191,7 +191,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let demo_open = open && app.session.demo_open();
     let open_path = if open { app.session.path.clone() } else { None };
     let mut close_action = false;
-    let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &*app.session.services);
+    let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &app.session.services);
     // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
     // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
     let cards = [("file.newProject", tl!("New Project"), "new_file"), (OPEN, tl!("Open Project…"), "folder"), (DEMO, tl!("Demo project"), "sequence")];
@@ -313,12 +313,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         open_project(app, &ctx);
     } else if let Some(cmd) = card_action {
         // The open demo's card goes back into it, as it stands; the other cards start their project.
-        if !(cmd == DEMO && demo_open)
-            && let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({}))
-        {
-            app.status(e);
+        let started = if cmd == DEMO && demo_open { Ok(serde_json::Value::Null) } else { crate::menus::invoke(app, &ctx, cmd, json!({})) };
+        match started {
+            // A prompt the command opened answers first; the page stays until a project opens.
+            Ok(reply) if reply.get("dialog").is_some() => {}
+            Ok(_) => app.ui.mode = crate::state::Mode::Edit,
+            Err(e) => app.status(e),
         }
-        app.ui.mode = crate::state::Mode::Edit;
     }
     if let Some(url) = link_action {
         crate::links::open(app, &ctx, url);

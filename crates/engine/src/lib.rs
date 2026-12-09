@@ -224,13 +224,13 @@ pub trait Services: Send + Sync {
     fn export_in_memory(&self) -> bool {
         false
     }
-    /// Entries of a directory with their kind, size and date (the Media Browser). The default
-    /// derives them from [`Services::list_dir`] (every name a file).
     /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
     /// cannot tell without reading the file, so the details stay unknown.
     fn file_entry(&self, _path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
         None
     }
+    /// Entries of a directory with their kind, size and date (the Media Browser). The default
+    /// derives them from [`Services::list_dir`] (every name a file).
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
         self.list_dir(dir).map(|r| r.map(|names| names.into_iter().map(|name| media_browser::DirEntry { name, ..Default::default() }).collect()))
     }
