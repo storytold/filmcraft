@@ -123,6 +123,40 @@ fn check_image_sequence_with_missing_frames(prefix: &str) {
 }
 
 #[test]
+fn image_sequence_import_rate_is_per_clip_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "png");
+    let mut s = demo();
+    s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": "25"})).unwrap();
+    let first = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let second = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0], "fps": 59.94})).unwrap());
+    let third = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+
+    let project = dir.path().join("rates.fcproj");
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project})).unwrap();
+    for (id, rate) in [(first, FrameRate::FPS_30), (second, FrameRate::from_f64(59.94)), (third, FrameRate::FPS_25)] {
+        let media = reopened.project.item(id).unwrap().as_media().unwrap();
+        assert_eq!(media.info.frame_rate(), rate);
+        assert_eq!(media.info.duration, rate.tick_of(3));
+        let source = reopened.media.source_for(&reopened.project, id, &*reopened.services).unwrap();
+        let image = source.video_frame(FrameRequest::full(rate.tick_of(1))).unwrap();
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &image.data else { panic!("expected RGBA sequence frame") };
+        assert_eq!(pixels[0], 20);
+    }
+}
+
+#[test]
+fn invalid_image_sequence_rate_fails_before_replace() {
+    let mut s = demo();
+    let before = s.project.items.len();
+    let fail = s.execute("file.import", json!({"paths": ["frame0001.png"], "imageSequence": true, "fps": 0, "replace": true}));
+    assert!(fail.unwrap_err().to_string().contains("positive frame rate"));
+    assert_eq!(s.project.items.len(), before, "invalid import cannot discard the current project");
+}
+
+#[test]
 fn import_numbered_webp_sequence_keeps_frames_and_alpha() {
     let dir = tmp_dir("webp-sequence-import");
     let mut paths = Vec::new();
@@ -241,6 +275,42 @@ fn import_cinemadng_folder_as_one_clip() {
     assert_eq!(still.info.kind, MediaKind::Still);
     assert_eq!(still.info.video.as_ref().unwrap().codec, "DNG");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cinemadng_import_rate_overrides_the_tag_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("shot_0000.dng");
+    std::fs::write(&first, cinemadng_frame(0.1, 0)).unwrap();
+    std::fs::write(dir.path().join("shot_0001.dng"), cinemadng_frame(0.4, 1)).unwrap();
+
+    let mut s = demo();
+    s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": "25"})).unwrap();
+    let overridden = item_of(&s.execute("file.importImageSequence", json!({"path": first, "fps": 30})).unwrap());
+    let embedded = item_of(&s.execute("file.import", json!({"paths": [first], "imageSequence": true})).unwrap());
+    let check = |session: &Session, override_level| {
+        for (id, rate, level) in [(overridden, FrameRate::FPS_30, override_level), (embedded, FrameRate::FPS_23_976, 0.4)] {
+            let clip = session.project.item(id).unwrap().as_media().unwrap();
+            let source = session.media.source_for(&session.project, id, &*session.services).unwrap();
+            for info in [&clip.info, source.info()] {
+                assert_eq!(info.frame_rate(), rate);
+                assert_eq!(info.duration, rate.tick_of(2));
+                assert_eq!(info.start_timecode, Some(3600 * rate.timecode_base()));
+            }
+            let frame = source.video_frame(FrameRequest::full(rate.tick_of(1))).unwrap();
+            let filmcraft_frame::PixelData::RgbaF32(pixels) = &frame.data else { panic!("expected a linear CinemaDNG frame") };
+            assert!((pixels[(8 * 24 + 8) * 4 + 1] - level).abs() < 2e-3);
+        }
+    };
+    check(&s, 0.4);
+    s.execute("clip.sourceSettings", json!({"items": [overridden.0], "exposure": -1.0})).unwrap();
+    check(&s, 0.2);
+
+    let project = dir.path().join("timing.fcproj");
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project})).unwrap();
+    check(&reopened, 0.2);
 }
 
 #[test]

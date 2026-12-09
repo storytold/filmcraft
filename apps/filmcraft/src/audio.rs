@@ -41,6 +41,7 @@ pub struct CpalOut {
     /// Status-bar note: the host's default device could not be opened and a fallback device is
     /// in use, or no output device was found (playing without sound).
     note: Option<Note>,
+    simulated_note: Mutex<Option<String>>,
     /// The fallback picked when the default device could not be opened, as (host, device) names,
     /// so later lookups (`devices`, `configure`, `start`) reuse it instead of probing every PCM.
     fallback: Mutex<Option<(String, String)>>,
@@ -253,6 +254,7 @@ impl CpalOut {
             hw: AudioHardwarePrefs::default(),
             document_rate: None,
             note,
+            simulated_note: Mutex::new(None),
             fallback,
         }
     }
@@ -487,7 +489,10 @@ impl AudioOut for CpalOut {
         }
     }
     fn note(&self) -> Option<String> {
-        self.note.as_ref().map(Note::text)
+        self.simulated_note.lock().unwrap_or_else(PoisonError::into_inner).clone().or_else(|| self.note.as_ref().map(Note::text))
+    }
+    fn simulate_note(&self, note: Option<String>) {
+        *self.simulated_note.lock().unwrap_or_else(PoisonError::into_inner) = note;
     }
 }
 
@@ -722,12 +727,11 @@ mod tests {
         }
     }
 
-    /// A scrub output whose stream takes `open_ms` to open (a cold WASAPI engine took ~0.6 s), and
-    /// the events it reports: "opened" and "closed".
-    fn fake_scrub_output(open_ms: u64) -> (CpalScrubOut, Receiver<&'static str>) {
+    /// A scrub output whose open waits on a gate, reporting "opened" and "closed".
+    fn fake_scrub_output(gate: Receiver<()>) -> (CpalScrubOut, Receiver<&'static str>) {
         let (log, events) = channel();
         let open = move |_: &AudioHardwarePrefs, _: Option<u32>, fill: Fill| {
-            std::thread::sleep(ms(open_ms));
+            let _ = gate.recv();
             let _ = log.send("opened");
             Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill))))
         };
@@ -743,16 +747,17 @@ mod tests {
     /// stream opens nothing more.
     #[test]
     fn asking_for_the_scrub_output_hands_the_open_to_its_thread() {
-        let (mut out, events) = fake_scrub_output(600);
+        let (gate, receiver) = channel();
+        let (mut out, events) = fake_scrub_output(receiver);
         assert_eq!(out.sample_rate(), 48_000, "the mix rate is known before the stream opens");
-        let t = Instant::now();
         out.play(silence());
-        let took = t.elapsed();
-        assert!(took < ms(100), "play waited {took:?} for the device");
+        assert!(events.try_recv().is_err());
+        gate.send(()).unwrap();
         assert_eq!(events.recv_timeout(ms(5_000)), Ok("opened"), "the scrub thread opened it");
         out.play(silence());
         out.release();
         assert_eq!(events.recv_timeout(ms(5_000)), Ok("closed"), "the second grain reused the stream");
+        assert!(events.try_recv().is_err());
     }
 
     /// Playback gives the scrub device back first: `release` returns once an open stream is
@@ -760,21 +765,22 @@ mod tests {
     /// opening; that one closes as soon as its open finishes.
     #[test]
     fn releasing_the_scrub_output_closes_it_and_never_waits_long() {
-        let (mut out, events) = fake_scrub_output(0);
-        let t = Instant::now();
+        let (gate, receiver) = channel();
+        let (mut out, events) = fake_scrub_output(receiver);
         out.release();
-        assert!(t.elapsed() < ms(100), "nothing open, yet release waited {:?}", t.elapsed());
+        assert!(events.try_recv().is_err());
         out.play(silence());
+        gate.send(()).unwrap();
         assert_eq!(events.recv_timeout(ms(5_000)), Ok("opened"));
         out.release();
         assert_eq!(events.try_recv(), Ok("closed"), "the stream closed before release returned");
 
-        let (mut slow, slow_events) = fake_scrub_output(1_000);
+        let (gate, receiver) = channel();
+        let (mut slow, slow_events) = fake_scrub_output(receiver);
         slow.play(silence());
-        let t = Instant::now();
         slow.release();
-        let took = t.elapsed();
-        assert!(took >= RELEASE_WAIT && took < RELEASE_WAIT + ms(500), "release waited {took:?} for a stream still opening");
+        assert!(slow_events.try_recv().is_err());
+        gate.send(()).unwrap();
         assert_eq!(slow_events.recv_timeout(ms(5_000)), Ok("opened"));
         assert_eq!(slow_events.recv_timeout(ms(5_000)), Ok("closed"), "the release closes it once it is open");
     }

@@ -75,8 +75,17 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
                     (ffi::cudaVideoCodec_AV1, "NVDEC AV1")
                 }
             };
-            let geometry = Geometry { crop: (0, 0, frame.size.0, frame.size.1), bits, color: frame.color.unwrap_or_default(), par: (1, 1) };
-            Ok((codec_id, frame.size, geometry, 0, name))
+            // `frame.size` is the visible picture. NVDEC decodes a coded extent, which the driver
+            // rounds up to its own alignment from at least the even size it requires; its sequence
+            // callback reports that extent and readback follows it. The visible rectangle stays
+            // the display crop applied when the picture is read back.
+            let visible = frame.size;
+            let coded = (
+                visible.0.checked_add(visible.0 % 2).ok_or("NVDEC picture width overflows")?,
+                visible.1.checked_add(visible.1 % 2).ok_or("NVDEC picture height overflows")?,
+            );
+            let geometry = Geometry { crop: (0, 0, visible.0, visible.1), bits, color: frame.color.unwrap_or_default(), par: (1, 1) };
+            Ok((codec_id, coded, geometry, 0, name))
         }
     }
 }
@@ -364,6 +373,29 @@ mod tests {
         let StreamInfo::Frame(mut mono) = frame(FrameCodec::Av1, 0, 8, (1, 1)) else { unreachable!() };
         mono.mono = true;
         assert!(select_codec(&StreamInfo::Frame(mono)).is_err());
+    }
+
+    #[test]
+    fn frame_streams_keep_the_coded_extent_separate_from_the_display_crop() {
+        // An odd visible size: NVDEC's coded extent is the even size above it, while the picture
+        // read back is the visible rectangle.
+        let StreamInfo::Frame(mut odd) = frame(FrameCodec::Vp9, 0, 8, (1, 1)) else { unreachable!() };
+        odd.size = (1921, 1081);
+        let (_, coded, geometry, _, _) = select_codec(&StreamInfo::Frame(odd)).unwrap();
+        assert_eq!(coded, (1922, 1082));
+        assert_eq!(geometry.crop, (0, 0, 1921, 1081));
+
+        // An even visible size needs no rounding, and the crop is still the visible rectangle.
+        let StreamInfo::Frame(mut even) = frame(FrameCodec::Av1, 0, 8, (1, 1)) else { unreachable!() };
+        even.size = (1920, 1080);
+        let (_, coded, geometry, _, _) = select_codec(&StreamInfo::Frame(even)).unwrap();
+        assert_eq!(coded, (1920, 1080));
+        assert_eq!(geometry.crop, (0, 0, 1920, 1080));
+
+        // Rounding an unrepresentable size up is an error, not an overflow.
+        let StreamInfo::Frame(mut huge) = frame(FrameCodec::Vp9, 0, 8, (1, 1)) else { unreachable!() };
+        huge.size = (u32::MAX, 1080);
+        assert!(select_codec(&StreamInfo::Frame(huge)).is_err());
     }
 
     #[test]

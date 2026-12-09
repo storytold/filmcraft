@@ -1,16 +1,13 @@
 //! FilmCraft's panels and workspaces. craft-ui's docking owns the frame tree, the tab strips,
 //! floating windows and gestures (`dock_ui.rs` draws it); this module names the
-//! panels, builds the built-in workspaces and draws the Timeline's sequence tabs.
+//! panels and builds the built-in workspaces.
 
-use egui::{Align2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use craft_behavior::dock::SplitSize;
-use craft_behavior::dock::{Action, Floating, Node};
-use craft_behavior::flow::Axis;
-
-use crate::icons::{self, Icon};
-use crate::theme::Tokens;
+use craft::behavior::dock::SplitSize;
+use craft::behavior::dock::{Action, Floating, NamedWorkspace, Node, WorkspaceDeletes, WorkspaceEdits, WorkspaceOrder, WorkspaceSet};
+use craft::behavior::flow::Axis;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PanelKind {
@@ -43,6 +40,9 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    /// An extra bin panel opened from the Project panel, numbered by the panel's own counter; it
+    /// is not in `ALL`.
+    Bin(u32),
 }
 
 impl PanelKind {
@@ -112,12 +112,19 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::Bin(_) => "Bin",
         }
     }
     pub fn id(self) -> String {
-        format!("{self:?}")
+        match self {
+            PanelKind::Bin(n) => format!("bin.{n}"),
+            _ => format!("{self:?}"),
+        }
     }
     pub fn from_name(s: &str) -> Option<PanelKind> {
+        if let Some(n) = s.strip_prefix("bin.").and_then(|n| n.parse().ok()) {
+            return Some(PanelKind::Bin(n));
+        }
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
         if n == "colorgrade" || n == "lumetricolor" {
             return Some(PanelKind::LumetriColor);
@@ -145,9 +152,9 @@ impl PanelKind {
 }
 
 /// A FilmCraft panel arrangement: craft-ui's frame tree and floating windows.
-pub type Layout = craft_behavior::dock::Layout<PanelKind>;
+pub type Layout = craft::behavior::dock::Layout<PanelKind>;
 /// What a saved workspace stores: its layout, closed panels and lock.
-pub type Workspace = craft_behavior::dock::Workspace<PanelKind>;
+pub type Workspace = craft::behavior::dock::Workspace<PanelKind>;
 
 /// The rect saved as `[x, y, width, height]`.
 pub fn rect_of([x, y, width, height]: [f32; 4]) -> Rect {
@@ -171,10 +178,7 @@ fn vsplit(size: SplitSize, a: Node<PanelKind>, b: Node<PanelKind>) -> Node<Panel
 
 /// Display label for a panel or shortcut context.
 pub fn display_name(name: &str) -> &str {
-    match name {
-        "Script" => "Lined Script",
-        other => other,
-    }
+    filmcraft_engine::shortcuts::panel_label(name)
 }
 
 pub const WORKSPACES: [&str; 11] =
@@ -182,6 +186,14 @@ pub const WORKSPACES: [&str; 11] =
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
+
+/// Where a bin panel first floats, as `[x, y, width, height]`: the one rule for its window.
+pub const BIN_WINDOW: [f32; 4] = [120.0, 120.0, 520.0, 360.0];
+
+/// The size a bin panel floats at ([`BIN_WINDOW`]'s).
+pub fn bin_float_size() -> egui::Vec2 {
+    egui::vec2(BIN_WINDOW[2], BIN_WINDOW[3])
+}
 
 /// Window ▸ Workspaces: the user's own workspaces and saved changes to the built-in ones, and the
 /// workspace in use (reopened at launch).
@@ -240,6 +252,60 @@ impl SavedWorkspace {
 
 impl WorkspacePrefs {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+    /// The saved file as a `WorkspaceSet` over `builtin` that keeps edits only until saved and lists its workspaces
+    /// by name, as production's Window ▸ Workspaces and Edit Workspaces did: saved
+    /// entries named like a built-in become its `overrides`, and `last` becomes the current
+    /// workspace's edit. An entry that does not read back is left out.
+    pub fn into_set(self, builtin: &[NamedWorkspace<PanelKind>]) -> WorkspaceSet<PanelKind> {
+        let mut set = WorkspaceSet::new(builtin.to_vec()).edits(WorkspaceEdits::UntilSaved).order(WorkspaceOrder::ByName).deletes(WorkspaceDeletes::Current);
+        for entry in &self.saved {
+            let Some(workspace) = read_saved(entry) else { continue };
+            if let Some(own) = set.builtin.iter().find(|w| w.name == entry.name) {
+                let id = own.id.clone();
+                set.overrides.insert(id, workspace);
+            } else if !set.saved.iter().any(|w| w.name == entry.name) {
+                let id = free_id(&set, &entry.name);
+                set.saved.push(NamedWorkspace::new(id, entry.name.clone(), workspace));
+            }
+        }
+        if let Some(id) = saved_name_id(&set, &self.current) {
+            set.current = id;
+        } else if !self.current.is_empty() {
+            // a name that is no workspace stays as written, so closing does not erase it
+            set.current = self.current.clone();
+        }
+        if let Some(last) = &self.last
+            && let Some(workspace) = read_saved(last)
+            && let Some(id) = saved_name_id(&set, &last.name)
+            && id == set.current
+        {
+            set.edited.insert(id, workspace);
+        }
+        set
+    }
+
+    /// The set as the saved file: saved workspaces, then the built-ins' overrides, the current
+    /// workspace's name and its edit as `last`. `Bin(_)` panels are not saved.
+    pub fn from_set(set: &WorkspaceSet<PanelKind>) -> WorkspacePrefs {
+        let entry = |name: &str, workspace: &Workspace| SavedWorkspace::new(name, &without_bins(workspace.layout())).ok();
+        let mut saved: Vec<SavedWorkspace> = set.saved.iter().filter_map(|w| entry(&w.name, &w.layout)).collect();
+        saved.extend(set.builtin.iter().filter_map(|b| set.overrides.get(&b.id).and_then(|w| entry(&b.name, w))));
+        let current = set.current();
+        let last = current.and_then(|c| set.edited.get(&c.id).and_then(|w| entry(&c.name, w)));
+        // the set holds the built-in Lined Script, so a saved one is changes to it
+        WorkspacePrefs { saved, current: current.map_or_else(|| set.current.clone(), |c| c.name.clone()), last, lined_script_builtin: true }
+    }
+
+    /// Carries the entries of `on_disk` (the file as it is before this one replaces it) that this version cannot
+    /// read and that no entry of `self` replaces: a workspace a newer version saved stays in the file, as the live
+    /// set never held it to write back.
+    pub fn keep_unreadable(&mut self, on_disk: &WorkspacePrefs) {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let kept: Vec<SavedWorkspace> =
+            on_disk.saved.iter().filter(|entry| read_saved(entry).is_none() && !self.saved.iter().any(|own| same(&own.name, &entry.name))).cloned().collect();
+        self.saved.extend(kept);
+    }
 
     pub fn load(path: &std::path::Path) -> Self {
         use std::io::Read as _;
@@ -318,23 +384,76 @@ pub fn is_builtin(name: &str) -> bool {
     WORKSPACES.contains(&name)
 }
 
+/// The id the workspace set gives a workspace named `name`: lower-case alphanumeric words joined
+/// by dashes, as `WorkspaceSet::save` does.
+fn id_slug(name: &str) -> String {
+    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    if words.is_empty() { name.to_string() } else { words.join("-") }
+}
+
+/// An id no workspace of `set` has, for a workspace named `name`.
+fn free_id(set: &WorkspaceSet<PanelKind>, name: &str) -> String {
+    let base = id_slug(name);
+    let taken = |id: &str| set.find(id).is_some();
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).unwrap_or_default()
+}
+
+/// The built-in workspaces as the set's built-ins, in [`WORKSPACES`] order, each titled in the interface language.
+/// The English name stays the workspace's name: saved files and lookups (`app.ui.workspace`, [`names`]) use it.
+pub fn builtin_set() -> Vec<NamedWorkspace<PanelKind>> {
+    WORKSPACES.iter().map(|name| NamedWorkspace::new(id_slug(name), *name, Workspace::new(workspace(name))).titled(crate::i18n::t(name))).collect()
+}
+
+/// Titles the built-ins of `set` in the interface language, after it changes; a user's workspace keeps its name.
+pub fn retitle(set: &mut WorkspaceSet<PanelKind>) {
+    for builtin in &mut set.builtin {
+        let title = crate::i18n::t(&builtin.name).to_owned();
+        builtin.set_title(title);
+    }
+}
+
+/// `layout` without its `Bin(_)` panels, which are never saved.
+fn without_bins(layout: &Layout) -> Layout {
+    let mut layout = layout.clone();
+    let bins: Vec<PanelKind> = layout.panels().into_iter().copied().filter(|p| matches!(p, PanelKind::Bin(_))).collect();
+    for bin in bins {
+        let _ = layout.apply(Action::close(bin));
+    }
+    layout
+}
+
 /// Every workspace, built-in and the user's own, in one alphabetical list (Premiere's Window ▸
 /// Workspaces).
-pub fn names(prefs: &WorkspacePrefs) -> Vec<String> {
-    let mut v: Vec<String> = WORKSPACES.iter().map(|s| s.to_string()).collect();
-    for s in &prefs.saved {
-        if !v.contains(&s.name) {
-            v.push(s.name.clone());
+pub fn names(set: &WorkspaceSet<PanelKind>) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for w in set.builtin.iter().chain(&set.saved) {
+        if !v.contains(&w.name) {
+            v.push(w.name.clone());
         }
     }
     v.sort_by_key(|n| n.to_lowercase());
     v
 }
 
-/// The workspace called `query` (any case, spaces optional).
-pub fn find(prefs: &WorkspacePrefs, query: &str) -> Option<String> {
-    let key = slug(query);
-    names(prefs).into_iter().find(|n| slug(n) == key)
+/// The id of the workspace called `query` (its id, or its name in any case with spaces optional).
+pub fn workspace_id(set: &WorkspaceSet<PanelKind>, query: &str) -> Option<String> {
+    set.builtin.iter().chain(&set.saved).find(|w| w.id == query || slug(&w.name) == slug(query)).map(|w| w.id.clone())
+}
+
+/// The id of the workspace a saved file names `name` (its `current` and `last.name`): the workspace of
+/// that very name first, then one whose name matches it in any case with spaces optional. A saved name is
+/// never an id, so a workspace named like another's id (`captions-and-graphics`) stays itself.
+fn saved_name_id(set: &WorkspaceSet<PanelKind>, name: &str) -> Option<String> {
+    let all = || set.builtin.iter().chain(&set.saved);
+    all().find(|w| w.name == name).or_else(|| all().find(|w| slug(&w.name) == slug(name))).map(|w| w.id.clone())
+}
+
+/// The name of the workspace called `query` (see [`workspace_id`]).
+pub fn find(set: &WorkspaceSet<PanelKind>, query: &str) -> Option<String> {
+    workspace_id(set, query).and_then(|id| set.find(&id)).map(|w| w.name.clone())
 }
 
 /// A workspace as saved: the user's saved version, else the built-in default. An entry that
@@ -713,11 +832,8 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             tabs(&[EssentialSound, TextToSpeech], 0),
         ),
-        // 0.78, not production's 0.79: next's group frame takes about 13 pt more of the right column,
-        // and the Essential Graphics Style row (130 pt of label, six 26 pt buttons) only fits beside
-        // the scroll bar at the old column width
         "Captions and Graphics" => hsplit(
-            Ratio(0.78),
+            Ratio(0.79),
             vsplit(
                 Ratio(0.5),
                 hsplit(Ratio(0.4), tabs(&[Text, Source, EffectControls], 0), tabs(&[Program], 0)),
@@ -787,7 +903,7 @@ pub trait LayoutExt {
 
 impl LayoutExt for Layout {
     fn is_visible(&self, panel: PanelKind) -> bool {
-        self.panel_state(&panel) == craft_behavior::dock::PanelState::Front
+        self.panel_state(&panel) == craft::behavior::dock::PanelState::Front
     }
 
     fn is_docked(&self, panel: PanelKind) -> bool {
@@ -825,273 +941,10 @@ impl LayoutExt for Layout {
             .into_iter()
             .find(|candidate| docked.contains(candidate))
             .or_else(|| docked.panels().first().map(|first| **first));
+        // The panel takes the last tab of its anchor's group, after the tabs already there, as production's dock opened
+        // it (Text to Speech after Properties, Essential Graphics and Text): an anchored Open is a tab placed before none.
         let _ = self.apply(Action::open(panel, anchor));
     }
-}
-
-/// The sequences open in the Timeline panel, in tab order: `(project item id, name)`.
-#[derive(Debug, Clone, Default)]
-pub struct SeqTabs {
-    pub open: Vec<(u64, String)>,
-    pub active: Option<u64>,
-}
-
-impl SeqTabs {
-    /// The Timeline panel's tab label: its active sequence.
-    pub fn label(&self) -> String {
-        let name = self.open.iter().find(|(id, _)| self.active == Some(*id)).map(|(_, n)| n.clone());
-        name.unwrap_or_else(|| tl!("Timeline: (no sequences)").into())
-    }
-}
-
-/// What the sequence tabs ask for.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SeqAction {
-    Open(u64),
-    Close(u64),
-    /// A sequence tab was dragged past a neighbour: its new place among the sequence tabs.
-    Move(u64, usize),
-    /// A right click: show that sequence and open the Timeline's panel menu there.
-    Menu(u64, egui::Pos2),
-}
-
-/// The shared appearance of document tabs in Timeline and Lined Script.
-pub(crate) struct DocumentTab {
-    label: std::sync::Arc<egui::Galley>,
-    selected: bool,
-    show_close: bool,
-}
-
-impl DocumentTab {
-    pub(crate) const STRIP_INSET: f32 = 12.0;
-    pub(crate) const GAP: f32 = 8.0;
-
-    pub(crate) fn new(painter: &egui::Painter, name: &str, selected: bool, closable: bool) -> Self {
-        let label = painter.layout_no_wrap(name.to_owned(), Tokens::ui(12.0), egui::Color32::WHITE);
-        Self { label, selected, show_close: selected && closable }
-    }
-
-    fn label_offset(&self) -> f32 {
-        8.0 + if self.show_close { 16.0 } else { 0.0 }
-    }
-
-    pub(crate) fn width(&self) -> f32 {
-        self.label_offset() + self.label.size().x + 8.0
-    }
-
-    /// Draw inside the caller's tab hit target. The caller handles document-specific actions.
-    pub(crate) fn show(self, ui: &mut egui::Ui, painter: &egui::Painter, tab: &egui::Response, close_id: egui::Id, t: &Tokens) -> Option<egui::Response> {
-        tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, tab.enabled(), self.selected, self.label.text()));
-        ui.ctx().accesskit_node_builder(tab.id, |node| {
-            node.set_role(egui::accesskit::Role::Tab);
-            node.set_selected(self.selected);
-        });
-        paint_widget_focus(painter, tab, t);
-        let rect = tab.rect;
-        let label_x = rect.left() + self.label_offset();
-        let label_right = (label_x + self.label.size().x).min(rect.right() - 8.0);
-        let col = if self.selected || tab.hovered() { t.tab_text_active } else { t.tab_text };
-        let text = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 8.0, rect.bottom())));
-        text.galley_with_override_text_color(pos2(label_x, rect.center().y - self.label.size().y / 2.0), self.label, col);
-        if self.selected && label_right > label_x {
-            let y = rect.bottom() - 2.0;
-            painter.line_segment([pos2(label_x, y), pos2(label_right, y)], Stroke::new(1.0, t.tab_text_active));
-        }
-        if !self.show_close {
-            return None;
-        }
-        let cross = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(8.0, 8.0));
-        let close = ui.interact(cross.expand(4.0), close_id, Sense::click());
-        let stroke = Stroke::new(1.2, if close.hovered() { t.tab_text_active } else { t.tab_text });
-        painter.line_segment([cross.left_top(), cross.right_bottom()], stroke);
-        painter.line_segment([cross.right_top(), cross.left_bottom()], stroke);
-        paint_widget_focus(painter, &close, t);
-        Some(close)
-    }
-}
-
-/// Return a move in the full document order. Timeline may render a slice starting at `first`.
-pub(crate) fn document_tab_drag(tabs: &[egui::Response], first: usize) -> Option<(usize, usize)> {
-    for (i, tab) in tabs.iter().enumerate() {
-        let index = first + i;
-        let home = tab.id.with("drag-origin");
-        let dragging = tab.dragged_by(egui::PointerButton::Primary);
-        if !dragging && !tab.drag_stopped() {
-            continue;
-        }
-        if tab.drag_started_by(egui::PointerButton::Primary) {
-            tab.ctx.data_mut(|d| d.insert_temp(home, index));
-        }
-        let cancelled = crate::framework::escape_pressed(&tab.ctx) || crate::framework::escape_arrived(&tab.ctx);
-        if cancelled || tab.drag_stopped() {
-            let origin = tab.ctx.data_mut(|d| d.remove_temp::<usize>(home));
-            if cancelled && let Some(origin) = origin {
-                if dragging {
-                    tab.ctx.stop_dragging();
-                }
-                return Some((index, origin));
-            }
-            continue;
-        }
-        if let Some(pointer) = tab.interact_pointer_pos() {
-            if i.checked_sub(1).and_then(|prev| tabs.get(prev)).is_some_and(|prev| pointer.x < prev.rect.center().x) {
-                return Some((index, index - 1));
-            }
-            if tabs.get(i + 1).is_some_and(|next| pointer.x > next.rect.center().x) {
-                return Some((index, index + 1));
-            }
-        }
-    }
-    None
-}
-
-fn sequence_widths(ui: &egui::Ui, seqs: &SeqTabs) -> Vec<f32> {
-    seqs.open.iter().map(|(id, name)| DocumentTab::new(ui.painter(), name, seqs.active == Some(*id), true).width()).collect()
-}
-
-/// The width [`sequence_tabs`] needs to show every open sequence.
-pub fn sequence_tabs_width(ui: &egui::Ui, seqs: &SeqTabs) -> f32 {
-    sequence_widths(ui, seqs).iter().map(|w| w + DocumentTab::GAP).sum::<f32>() + DocumentTab::STRIP_INSET
-}
-
-/// Draw the Timeline panel's sequence tabs in `strip`: one tab per open sequence, × on the active
-/// one, drag to reorder, middle-click to close, the wheel to step through them, and a » list
-/// when they don't fit.
-pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens, reg: &mut crate::automation::Registry) -> Vec<SeqAction> {
-    let mut actions = Vec::new();
-    let painter = ui.painter_at(strip);
-    let active_at = seqs.open.iter().position(|(id, _)| seqs.active == Some(*id)).unwrap_or(0);
-    // Which tabs fit. The active tab is always shown: tabs before it are left out until it
-    // fits, then as many after it as there is room for. The » list reaches the rest.
-    let widths = sequence_widths(ui, seqs);
-    let span = |from: usize, to: usize| widths.get(from..=to).map_or(0.0, |w| w.iter().sum::<f32>() + DocumentTab::GAP * w.len() as f32);
-    let room = strip.width() - DocumentTab::STRIP_INSET;
-    let all_fit = span(0, seqs.open.len().saturating_sub(1)) <= room;
-    let room = if all_fit { room } else { room - 24.0 };
-    let mut first = 0;
-    while first < active_at && span(first, active_at) > room {
-        first += 1;
-    }
-    let mut last = active_at.max(first);
-    while last + 1 < seqs.open.len() && span(first, last + 1) <= room {
-        last += 1;
-    }
-    let list_id = egui::Id::unique("timeline-tab-list");
-    let more = (!all_fit).then(|| Rect::from_min_size(pos2(strip.max.x - 22.0, strip.center().y - 10.0), vec2(18.0, 20.0)));
-    let mut list_opened = false;
-    if let Some(r) = more {
-        let resp = ui.interact(r, egui::Id::unique("timeline-tab-overflow"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), "more tabs"));
-        reg.add_response("timeline.tabs.more", &resp, "more tabs");
-        let c = if resp.hovered() { t.tab_text_active } else { t.tab_text };
-        icons::paint(&painter, r.shrink(4.0).translate(vec2(-2.0, 0.0)), Icon::ChevronRight, c);
-        icons::paint(&painter, r.shrink(4.0).translate(vec2(2.0, 0.0)), Icon::ChevronRight, c);
-        paint_widget_focus(&painter, &resp, t);
-        if resp.clicked() {
-            let open = ui.ctx().data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
-            ui.ctx().data_mut(|d| d.insert_temp(list_id, !open));
-            list_opened = !open;
-        }
-    }
-    // The wheel over the strip steps through the tabs: down = next, up = previous, one tab per
-    // notch (trackpad scrolling adds up to a notch first), stopping at the ends.
-    let wheel_id = egui::Id::unique("timeline-tab-wheel");
-    if ui.rect_contains_pointer(strip) && !seqs.open.is_empty() {
-        const NOTCH: f32 = 40.0;
-        let total = ui.ctx().data(|d| d.get_temp::<f32>(wheel_id)).unwrap_or(0.0) + crate::panels::timeline::wheel_input(ui.ctx()).delta.y;
-        let steps = (total / NOTCH).trunc();
-        ui.ctx().data_mut(|d| d.insert_temp(wheel_id, total - steps * NOTCH));
-        let to = (active_at as i64).saturating_sub(steps as i64).clamp(0, seqs.open.len() as i64 - 1) as usize;
-        if let Some((id, _)) = seqs.open.get(to).filter(|_| to != active_at) {
-            actions.push(SeqAction::Open(*id));
-        }
-    } else {
-        ui.ctx().data_mut(|d| d.remove::<f32>(wheel_id));
-    }
-    let mut x = strip.min.x + DocumentTab::STRIP_INSET;
-    let mut tab_responses = Vec::new();
-    for (i, (id, name)) in seqs.open.iter().enumerate().take(last + 1).skip(first) {
-        let is_active = seqs.active == Some(*id);
-        let tab = DocumentTab::new(&painter, name, is_active, true);
-        let w = widths.get(i).copied().unwrap_or(0.0);
-        let tab_rect = Rect::from_min_size(pos2(x, strip.min.y), vec2(w, strip.height()));
-        // a sequence tab keeps its identity when the tabs are reordered under the pointer
-        let resp = ui.interact(tab_rect, egui::Id::unique(("tab-seq", *id)), Sense::click_and_drag());
-        reg.add_response(&format!("timeline.tab.{id}"), &resp, name);
-        let mut closed = false;
-        if let Some(close) = tab.show(ui, &painter, &resp, egui::Id::unique(("tab-close", *id)), t) {
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, close.enabled(), tl!("close sequence")));
-            reg.add_response(&format!("timeline.tab.{id}.close"), &close, tl!("close sequence"));
-            if close.clicked() {
-                actions.push(SeqAction::Close(*id));
-                closed = true;
-            }
-        }
-        if (resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary)) && !closed && !is_active {
-            actions.push(SeqAction::Open(*id));
-        }
-        if resp.middle_clicked() {
-            actions.push(SeqAction::Close(*id));
-        }
-        if resp.secondary_clicked() {
-            // The menu opens on the first whole pixel below the pointer. egui paints an area on
-            // whole pixels but tests clicks against the position it was given, so a menu opened at
-            // the pointer itself took the clicks on the tab row above its painted edge: a second
-            // right-click on a neighbouring tab, at the same height, reached the menu.
-            let at = resp.interact_pointer_pos().unwrap_or(tab_rect.left_bottom());
-            let ppp = ui.ctx().pixels_per_point().max(1e-3);
-            actions.push(SeqAction::Menu(*id, pos2((at.x * ppp).round() / ppp, ((at.y * ppp).floor() + 1.0) / ppp)));
-        }
-        tab_responses.push(resp);
-        x += w + DocumentTab::GAP;
-    }
-    if let Some((from, to)) = document_tab_drag(&tab_responses, first)
-        && let Some((id, _)) = seqs.open.get(from)
-    {
-        actions.push(SeqAction::Move(*id, to));
-    }
-    // the » list: every open sequence, the shown one ticked
-    let list_open = ui.ctx().data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
-    if let Some(r) = more.filter(|_| list_open) {
-        let mut picked = None;
-        let area =
-            egui::Area::new(list_id.with("area")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(r.right_bottom()).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(160.0);
-                    // many open sequences: the list scrolls instead of leaving the window
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for (id, name) in &seqs.open {
-                            let label = if seqs.active == Some(*id) { format!("✓ {name}") } else { name.clone() };
-                            let resp = ui.button(label);
-                            reg.add_response(&format!("timeline.tabs.list.{id}"), &resp, name);
-                            if resp.clicked() {
-                                picked = Some(*id);
-                            }
-                        }
-                    });
-                });
-            });
-        if let Some(id) = picked {
-            actions.push(SeqAction::Open(id));
-        }
-        if picked.is_some() || (!list_opened && area.response.clicked_elsewhere()) {
-            ui.ctx().data_mut(|d| d.remove::<bool>(list_id));
-        }
-    } else if list_open {
-        ui.ctx().data_mut(|d| d.remove::<bool>(list_id));
-    }
-    actions
-}
-
-pub(crate) fn paint_widget_focus(painter: &egui::Painter, response: &egui::Response, tokens: &Tokens) {
-    if response.has_focus() {
-        painter.rect_stroke(response.rect.shrink(2.0), 2.0, Stroke::new(1.5, tokens.focus), StrokeKind::Inside);
-    }
-}
-
-/// Placeholder body for panels that are not implemented yet.
-pub fn placeholder(ui: &mut egui::Ui, rect: Rect, t: &Tokens, text: &str) {
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, Tokens::ui(12.0), t.text_faint);
 }
 
 #[cfg(test)]
@@ -1103,6 +956,30 @@ mod tests {
         // #1822: Program alone on the right of the root split, spanning the window's height
         let Some(Node::Split { axis: Axis::X, second, .. }) = workspace("Vertical").root else { panic!("a side-by-side root split") };
         assert!(matches!(*second, Node::Tabs { ref panels, .. } if panels == &[PanelKind::Program]), "{second:?}");
+    }
+
+    /// A panel opened beside one already docked takes the last tab of that panel's group, after the tabs already there,
+    /// as production's dock opened it.
+    #[test]
+    fn a_panel_opened_near_another_takes_the_last_tab_of_its_group() {
+        fn group_of(node: &Node<PanelKind>, panel: PanelKind) -> Option<Vec<PanelKind>> {
+            match node {
+                Node::Tabs { panels, .. } if panels.contains(&panel) => Some(panels.clone()),
+                Node::Split { first, second, .. } => group_of(first, panel).or_else(|| group_of(second, panel)),
+                _ => None,
+            }
+        }
+        for w in WORKSPACES {
+            let mut d = workspace(w);
+            if !d.contains(&PanelKind::Properties) || d.contains(&PanelKind::TextToSpeech) {
+                continue;
+            }
+            let before = d.root.as_ref().and_then(|root| group_of(root, PanelKind::Properties)).expect("Properties is docked");
+            d.open_near(PanelKind::TextToSpeech, PanelKind::Properties);
+            let after = d.root.as_ref().and_then(|root| group_of(root, PanelKind::TextToSpeech)).expect("the panel opened in a group");
+            assert_eq!(after[..after.len() - 1], before[..], "{w}: the group's tabs keep their order");
+            assert_eq!(after.last(), Some(&PanelKind::TextToSpeech), "{w}: the opened panel is the group's last tab");
+        }
     }
 
     #[test]
@@ -1184,6 +1061,15 @@ mod tests {
         d.open_near(PanelKind::Info, PanelKind::Source);
         assert!(d.is_visible(PanelKind::Info));
         assert_eq!(d.root, Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Effects, PanelKind::Info], 1), tabs(&[PanelKind::Markers], 0))));
+    }
+
+    /// A panel opened beside an anchor joins the anchor's group after every tab it holds, so the tabs already there
+    /// keep their places.
+    #[test]
+    fn open_near_adds_the_panel_after_the_groups_tabs() {
+        let mut d = Layout::new(Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info], 0)), Vec::new());
+        d.open_near(PanelKind::Events, PanelKind::Project);
+        assert_eq!(d.root, Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info, PanelKind::Events], 3)));
     }
 
     /// A workspace file written before FilmCraft saved craft-ui workspaces still opens, and a

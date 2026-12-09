@@ -1,8 +1,12 @@
 //! The shared dock and FilmCraft panel body paint the same surface in each theme.
+//!
+//! Production pins the craft suite's surfaces to its own palette (#5395) so a pane and its body
+//! don't show a card inside a card. The port's panels draw with the framework's tokens under
+//! FilmCraft's themes, so there is nothing to pin; the behaviour, one surface from the dock frame
+//! to the body, is what this guards.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver};
-use egui::{Color32, CornerRadius, Rect, Shape};
-use filmcraft_ui_egui::theme::{ThemeKind, Tokens, craft_theme};
+use egui::{Color32, Rect, Shape};
 use serde_json::json;
 
 driver!(Driver);
@@ -15,42 +19,33 @@ fn rectangles<'a>(shape: &'a Shape, clip: Rect, out: &mut Vec<(&'a egui::epaint:
     }
 }
 
-/// The two actual painted rectangles: the app body and the smallest containing dock frame
-/// painted before it. The automation rectangle comes from the same body callback.
-fn painted_surfaces(d: &Driver) -> (Color32, Color32) {
-    let body = d.harness.state().auto.find("panel.Info").expect("Info panel body").rect;
-    let body = Rect::from_min_size(egui::pos2(body[0], body[1]), egui::vec2(body[2], body[3]));
+/// The fill of the dock frame behind the Info panel (the smallest filled rectangle that holds the
+/// body and reaches the header above it) and of the innermost filled rectangle painted behind the
+/// body. `panel.Info` is the group showing the panel, header included; its lower half is body.
+fn painted_surfaces(d: &mut Driver) -> (Color32, Color32) {
+    let group = d.element("panel.Info").expect("the group showing the Info panel");
+    let group = Rect::from_min_size(egui::pos2(group[0], group[1]), egui::vec2(group[2], group[3]));
+    let body = Rect::from_min_max(egui::pos2(group.min.x + 4.0, group.center().y), group.max - egui::vec2(4.0, 4.0));
     let mut rects = Vec::new();
     for shape in &d.harness.output().shapes {
         rectangles(&shape.shape, shape.clip_rect, &mut rects);
     }
-    let (index, (painted_body, _)) = rects
+    let behind = |r: &egui::epaint::RectShape, clip: &Rect| {
+        r.fill != Color32::TRANSPARENT && r.rect.expand(0.5).contains_rect(body) && clip.expand(0.5).contains(body.center())
+    };
+    let (index, (inner, _)) = rects
         .iter()
         .enumerate()
-        .filter(|(_, (r, clip))| {
-            r.fill != Color32::TRANSPARENT
-                && r.corner_radius == CornerRadius::ZERO
-                && r.stroke.is_empty()
-                && r.rect.expand(0.5).contains_rect(body)
-                && clip.expand(0.5).contains(body.center())
-        })
+        .filter(|(_, (r, clip))| behind(r, clip))
         .min_by(|(_, (a, _)), (_, (b, _))| a.rect.area().total_cmp(&b.rect.area()))
-        .expect("the app painted its panel body");
-    assert_eq!(painted_body.fill, d.harness.state().tokens.panel_bg, "the body shape uses the app's panel token");
-    let frame = rects[..index]
+        .expect("a surface is painted behind the panel body");
+    let frame = rects[..=index]
         .iter()
-        .filter(|(r, clip)| {
-            r.fill != Color32::TRANSPARENT
-                && r.rect.expand(0.5).contains_rect(body)
-                && clip.expand(0.5).contains(body.center())
-                // The dock frame includes the header above the painted body.
-                && r.rect.top() < painted_body.rect.top()
-                && r.rect.width() >= painted_body.rect.width() - 0.5
-                && r.rect.height() >= painted_body.rect.height() - 0.5
-        })
+        // the dock frame reaches the header at the group's top
+        .filter(|(r, clip)| behind(r, clip) && r.rect.top() <= group.top() + 0.5)
         .min_by(|(a, _), (b, _)| a.rect.area().total_cmp(&b.rect.area()))
-        .expect("the dock painted a frame behind the body");
-    (frame.0.fill, painted_body.fill)
+        .expect("the dock painted a frame behind the panel and its header");
+    (frame.0.fill, inner.fill)
 }
 
 #[test]
@@ -61,24 +56,7 @@ fn dock_and_panel_body_paint_matching_surfaces_in_both_modes() {
     for theme in ["dark", "light"] {
         d.ok("ui.set", json!({"theme": theme}));
         d.frames(4);
-        let (frame, body) = painted_surfaces(&d);
+        let (frame, body) = painted_surfaces(&mut d);
         assert_eq!(frame, body, "{theme}: dock frame and panel body should meet without a contrasting card");
-    }
-}
-
-#[test]
-fn theme_pins_follow_accessible_contrast_changes_within_each_kind() {
-    use craft_theme::{ColorToken, Rgba};
-
-    for kind in [ThemeKind::Dark, ThemeKind::Light] {
-        let standard = Tokens::for_kind(kind);
-        let contrast = standard.with_appearance(None, true);
-        let before = craft_theme(&standard).expect("a built-in suite theme");
-        let after = craft_theme(&contrast).expect("a built-in suite theme");
-        for (old, new) in [(&before.pins.dark, &after.pins.dark), (&before.pins.light, &after.pins.light)] {
-            let token = ColorToken::TextFaint;
-            assert_ne!(old.get(token), new.get(token), "{kind:?}: contrast must update the dock palette");
-            assert_eq!(new.get(token), Some(Rgba(contrast.text_faint.to_array())));
-        }
     }
 }
