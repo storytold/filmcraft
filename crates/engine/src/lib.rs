@@ -858,7 +858,7 @@ impl Session {
     /// settings name the folders agents may use, so only the person changes them, in the dialog.
     /// A save that fails leaves the settings as they were, so the dialog's next OK still sees the
     /// change and tries again.
-    pub fn set_agent_settings(&mut self, agents: craft::control::agents::AgentSettings) -> std::io::Result<()> {
+    pub fn set_agent_settings(&mut self, agents: autosave::Integrations) -> std::io::Result<()> {
         let before = self.prefs.integrations.clone();
         let mut next = self.prefs.clone();
         next.integrations = agents;

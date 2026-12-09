@@ -98,6 +98,20 @@ fn interface_language_persists_and_rejects_hostile_values() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hindi is stored as `hi`. A region tag or a different case is not a preference value.
+#[test]
+fn hindi_interface_language_persists_as_the_bare_code() {
+    let dir = tmp_dir("interface-language-hi");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    for value in [json!("hi-IN"), json!("HI")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("hi"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "hi");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new installation follows the operating system's language (#218); a saved choice is kept.
 #[test]
 fn interface_language_defaults_to_the_system_language() {
@@ -970,6 +984,19 @@ fn appearance_defaults_and_legacy_theme_migrate() {
     std::fs::write(&path, r#"{"appearance":{"colorTheme":"darkest","appearanceMode":"auto","lightTheme":"light","darkTheme":"dark"}}"#).unwrap();
     let a = Preferences::load(&path).appearance;
     assert_eq!((a.appearance_mode.as_str(), a.shown_theme(Some(true)), a.shown_theme(Some(false)), a.shown_theme(None)), ("auto", "light", "dark", "dark"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Agents connect only when the person said so: a file saved before `connectAgents` existed loads
+/// with it off, even with a Control Port saved; one that turned it on keeps it on.
+#[test]
+fn agents_stay_off_unless_the_file_turns_them_on() {
+    let dir = tmp_dir("prefs-connect-agents");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886}}"#).unwrap();
+    assert!(!Preferences::load(&path).integrations.connect_agents, "a saved Control Port alone is no consent");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886,"connectAgents":true}}"#).unwrap();
+    assert!(Preferences::load(&path).integrations.connect_agents);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

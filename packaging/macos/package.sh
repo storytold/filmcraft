@@ -66,11 +66,30 @@ fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
+case "$ARCH" in
+  universal) want_archs="arm64 x86_64" ;;
+  aarch64)   want_archs="arm64" ;;
+  x86_64)    want_archs="x86_64" ;;
+esac
 for bin in filmcraft filmcraft-cli; do
   inputs=()
   for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
-  lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
-  lipo -info "$WORK/bin/$bin"
+  if [[ "${#inputs[@]}" -eq 1 ]]; then
+    cp "${inputs[0]}" "$WORK/bin/$bin"
+  else
+    lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  fi
+  lipo_info="$(lipo -info "$WORK/bin/$bin")"
+  echo "$lipo_info"
+  have_archs="$(lipo -archs "$WORK/bin/$bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+  if [[ "$have_archs" != "$want_archs" ]]; then
+    echo "error: $bin architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+    exit 1
+  fi
+  if [[ "$ARCH" != universal && "$lipo_info" != "Non-fat file:"* ]]; then
+    echo "error: $bin must be a thin Mach-O for $ARCH, got: $lipo_info" >&2
+    exit 1
+  fi
 done
 
 # ---- signing helpers ---------------------------------------------------------------------------
@@ -194,8 +213,9 @@ if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 
 # Smoke-test both signed copies: the one inside the app and the standalone one. Each runs where
 # this host can: natively when the build's architecture matches (or is universal), through Rosetta
-# for an Intel build on Apple silicon, and otherwise it is skipped with a warning (the guard #5593
-# adds for the single copy), so a cross-architecture build doesn't fail after it is packaged.
+# for an Intel build on Apple silicon, and otherwise it is skipped with a warning, so a
+# cross-architecture build doesn't fail after it is packaged. The slice check above has already
+# verified each binary's architectures, whether or not it can run here.
 smoke_cli() {
   local cli="$1" host
   host="$(uname -m)"

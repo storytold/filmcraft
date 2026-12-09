@@ -212,3 +212,7 @@ licence texts are reproduced in NOTICE; checksums are pinned in Cargo.lock.
 | brotli-decompressor | 6.4.2 | [rust-brotli-decompressor](https://github.com/dropbox/rust-brotli-decompressor/tree/e41b4179f5c500f1d7d4df8c38ac8d6d616fab4e) | BSD-3-Clause/MIT (upstream metadata) |
 | alloc-no-stdlib | 3.0.0 | [rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib/tree/c87781251c135aa8d099da54b60287f4ff0ccf1c) | BSD-3-Clause |
 | alloc-stdlib | 0.3.0 | [rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib/tree/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/alloc-stdlib) | BSD-3-Clause |
+
+## FreeBSD audio
+
+Every build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/46a1628163deed5c3304e042897cf061df6e6ab1) (Apache-2.0; the licence text is `LICENSE-APACHE`). The FreeBSD build adds the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT), whose licence is in `NOTICE`.
