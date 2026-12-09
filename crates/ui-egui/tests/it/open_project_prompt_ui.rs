@@ -293,7 +293,7 @@ fn open_project_save_waits_for_a_save_dialog_answered_later() {
     d.menu("file.open");
     d.answer(Picked::Paths(vec![other.into()]));
     d.confirm("save");
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     d.answer(Picked::Saved { path: late.clone().into(), file_type: None });
     assert!(!std::path::Path::new(&late).exists());
@@ -328,7 +328,7 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     d.edit();
     d.open_project(&other);
     assert!(d.prompt());
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     assert!(!d.prompt());
     assert_eq!(d.path(), None);
@@ -336,7 +336,7 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     // Close Project
     d.menu("file.closeProject");
     assert!(d.prompt_keyed("closeProject"));
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     assert!(!d.prompt_keyed("closeProject"));
     assert!(d.app().session.is_dirty());
@@ -344,7 +344,7 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     d.frames(3);
     assert!(d.prompt_keyed("quit"));
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     assert!(!d.prompt_keyed("quit"));
     assert!(!d.app().quit_confirmed);

@@ -475,7 +475,7 @@ fn replacing_the_project_drops_pending_tracking_jobs() {
     s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
     let job = s.execute("masks.track", json!({"direction": "forward"})).unwrap()["job"].clone();
     assert_eq!(s.mask_jobs.len(), 1);
-    s.execute("file.newProject", json!({"name": "Fresh"})).unwrap();
+    s.execute("file.newProject", json!({"name": "Fresh", "force": true})).unwrap();
     assert!(s.mask_jobs.is_empty(), "stale job survived file.newProject");
     for _ in 0..20 {
         s.poll_persistence();
@@ -509,7 +509,7 @@ fn every_project_replacing_path_drops_pending_tracking_jobs() {
         assert_eq!(s.mask_jobs.len(), 1);
         match path {
             "recover" => crate::commands::install_project(&mut s, filmcraft_project::Project::new("Recovered"), None, false),
-            "demo" => drop(s.execute("file.openDemoProject", json!({})).unwrap()),
+            "demo" => drop(s.execute("file.openDemoProject", json!({"force": true})).unwrap()),
             "close" => drop(s.execute("file.closeProject", json!({"force": true})).unwrap()),
             _ => drop(s.execute("file.newProjectFromTemplate", json!({"template": tpl, "force": true})).unwrap()),
         }
