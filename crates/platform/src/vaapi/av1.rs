@@ -1006,6 +1006,10 @@ pub struct Front<A: Accel> {
     ref_order_hint: [u32; NUM_REFS],
     /// Cross-frame header state per reference slot (segmentation, loop filter, global motion).
     header: [Option<HeaderState>; NUM_REFS],
+    /// The pts of the picture held in each reference slot (what a flush outputs it with).
+    slot_pts: [i64; NUM_REFS],
+    /// Whether the slot holds a showable picture that has not been shown yet: a flush outputs it.
+    slot_pending: [bool; NUM_REFS],
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -1077,28 +1081,34 @@ fn leb128_u64(data: &[u8]) -> Result<(u64, usize)> {
 
 impl<A: Accel> Front<A> {
     /// A front end for samples whose sequence header declares `profile`, `size` and `bits`,
-    /// decoding into `accel`'s surfaces.
+    /// decoding into `accel`'s surfaces. The configuration OBUs must carry a sequence header
+    /// matching them.
     pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, parameter_sets: &[Vec<u8>]) -> Result<Self> {
         let mut seq = None;
         for ps in parameter_sets {
-            if let Ok(obus) = split_obus(ps)
-                && let Some(obu) = obus.iter().find(|o| o.ty == 1)
-            {
-                seq = Some(parse_sequence_header(obu.payload)?);
-                break;
+            let obus = split_obus(ps)?;
+            let Some(obu) = obus.iter().find(|o| o.ty == 1) else { continue };
+            let s = parse_sequence_header(obu.payload)?;
+            if s.profile != profile || u32::from(s.color.bit_depth) != bits || (s.max_frame_width, s.max_frame_height) != size {
+                return Err(unsupported("AV1 sequence header format change"));
             }
+            seq = Some(s);
+            break;
         }
+        let seq = seq.ok_or_else(|| decode_err("the AV1 configuration has no sequence header"))?;
         Ok(Self {
             accel,
             profile,
             size,
             bits,
-            seq,
+            seq: Some(seq),
             refs: [ffi::VA_INVALID_SURFACE; NUM_REFS],
             slot_surfaces: [None; NUM_REFS],
             slot_is_key: [false; NUM_REFS],
             ref_order_hint: [0; NUM_REFS],
             header: std::array::from_fn(|_| None),
+            slot_pts: [0; NUM_REFS],
+            slot_pending: [false; NUM_REFS],
         })
     }
 
@@ -1148,11 +1158,20 @@ impl<A: Accel> Front<A> {
             };
             let frame = self.accel.read(surface).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
+            // This picture is shown now: a flush must not output it again (it may sit in
+            // several slots at once).
+            for s in 0..NUM_REFS {
+                if self.slot_surfaces[s] == Some(surface) {
+                    self.slot_pending[s] = false;
+                }
+            }
             if self.slot_is_key[slot] {
                 self.refs = [self.refs[slot]; NUM_REFS];
                 self.slot_surfaces = [Some(surface); NUM_REFS];
                 self.slot_is_key = [true; NUM_REFS];
                 self.ref_order_hint = [self.ref_order_hint[slot]; NUM_REFS];
+                self.slot_pts = [self.slot_pts[slot]; NUM_REFS];
+                self.slot_pending = [false; NUM_REFS];
                 // The reference loading process restores the shown frame's state and the
                 // update process saves it into every slot.
                 let state = self.header[slot].clone();
@@ -1259,12 +1278,17 @@ impl<A: Accel> Front<A> {
         self.accel.decode_av1(target, &pic, &slices).map_err(decode_err)?;
 
         // Update reference slots based on refresh_frame_flags.
+        // A hidden showable picture waits in its slots for a later show_existing_frame; a shown
+        // one was already output, and a hidden non-showable one (an alt-ref) never is.
+        let pending = !frame_info.show_frame && frame_info.showable_frame;
         for slot in 0..8 {
             if frame_info.refresh_frame_flags & (1 << slot) != 0 {
                 self.refs[slot] = self.accel.surfaces()[target];
                 self.slot_surfaces[slot] = Some(target);
                 self.slot_is_key[slot] = frame_info.frame_type == 0;
                 self.ref_order_hint[slot] = frame_info.order_hint;
+                self.slot_pts[slot] = pts;
+                self.slot_pending[slot] = pending;
             }
         }
 
@@ -1277,9 +1301,33 @@ impl<A: Accel> Front<A> {
         Ok(frames)
     }
 
-    /// Output every picture still held for reordering.
+    /// Output every showable picture still held for a later show_existing_frame, in display
+    /// order; references stay for what follows.
     pub fn flush(&mut self) -> Result<Vec<DecodedFrame>> {
-        Ok(Vec::new())
+        // One entry per surface: a picture may sit in several reference slots.
+        let mut held: Vec<(u32, usize, i64)> = Vec::new();
+        for slot in 0..NUM_REFS {
+            if !self.slot_pending[slot] {
+                continue;
+            }
+            let Some(surface) = self.slot_surfaces[slot] else { continue };
+            if held.iter().any(|&(_, s, _)| s == surface) {
+                continue;
+            }
+            held.push((self.ref_order_hint[slot], surface, self.slot_pts[slot]));
+        }
+        // Order hints are modulo the sequence's width; relative_dist orders one display window.
+        if let Some(seq) = &self.seq {
+            let pivot = held.first().map_or(0, |&(hint, ..)| hint);
+            held.sort_by_key(|&(hint, ..)| relative_dist(seq, hint, pivot));
+        }
+        let mut frames = Vec::with_capacity(held.len());
+        for (_, surface, pts) in held {
+            let frame = self.accel.read(surface).map_err(decode_err)?;
+            frames.push(DecodedFrame { pts, frame, draft: false });
+        }
+        self.slot_pending = [false; NUM_REFS];
+        Ok(frames)
     }
 
     /// Forget every picture (after a seek).
@@ -1288,6 +1336,8 @@ impl<A: Accel> Front<A> {
         self.slot_surfaces = [None; NUM_REFS];
         self.slot_is_key = [false; NUM_REFS];
         self.ref_order_hint = [0; NUM_REFS];
+        self.slot_pts = [0; NUM_REFS];
+        self.slot_pending = [false; NUM_REFS];
         // The next run starts at a key frame, whose setup_past_independence resets these anyway.
         self.header = std::array::from_fn(|_| None);
     }
@@ -1479,6 +1529,146 @@ mod tests {
     fn av1_decoder_state_is_send() {
         fn is_send<T: Send>() {}
         is_send::<super::Front<Recorder>>();
+    }
+
+    /// LEB128, as an OBU size field is coded.
+    fn leb128(mut v: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                return out;
+            }
+        }
+    }
+
+    /// Wrap `payload` as an OBU of type `ty` with a size field.
+    fn obu(ty: u8, mut payload: Vec<u8>) -> Vec<u8> {
+        let mut out = vec![(ty << 3) | 2];
+        out.extend(leb128(payload.len()));
+        out.append(&mut payload);
+        out
+    }
+
+    /// A minimal 4:2:0 8-bit profile 0 sequence header OBU of `w` x `h` (no order hint, CDEF or
+    /// restoration), as an `av1C` carries it.
+    fn sequence_header_obu(w: u32, h: u32) -> Vec<u8> {
+        let mut b = filmcraft_bitstream::BitWriter::new();
+        b.write_bits(0, 3); // seq_profile
+        b.write_bit(false); // still_picture
+        b.write_bit(false); // reduced_still_picture_header
+        b.write_bit(false); // timing_info_present_flag
+        b.write_bit(false); // initial_display_delay_present_flag
+        b.write_bits(0, 5); // operating_points_cnt_minus_1
+        b.write_bits(0, 12); // operating_point_idc[0]
+        b.write_bits(0, 5); // seq_level_idx[0]
+        b.write_bits(15, 4); // frame_width_bits_minus_1
+        b.write_bits(15, 4); // frame_height_bits_minus_1
+        b.write_bits(w - 1, 16);
+        b.write_bits(h - 1, 16);
+        b.write_bit(false); // frame_id_numbers_present_flag
+        b.write_bit(false); // use_128x128_superblock
+        b.write_bit(false); // enable_filter_intra
+        b.write_bit(false); // enable_intra_edge_filter
+        b.write_bit(false); // enable_interintra_compound
+        b.write_bit(false); // enable_masked_compound
+        b.write_bit(false); // enable_warped_motion
+        b.write_bit(false); // enable_dual_filter
+        b.write_bit(false); // enable_order_hint
+        b.write_bit(false); // seq_force_screen_content_tools: not forced
+        b.write_bit(false); // ...and 0
+        b.write_bit(false); // enable_superres
+        b.write_bit(false); // enable_cdef
+        b.write_bit(false); // enable_restoration
+        b.write_bit(false); // high_bitdepth (8-bit)
+        b.write_bit(false); // mono_chrome
+        b.write_bit(false); // color_description_present_flag
+        b.write_bit(false); // color_range
+        b.write_bits(0, 2); // chroma_sample_position
+        b.write_bit(false); // separate_uv_delta_q
+        b.write_bit(false); // film_grain_params_present
+        obu(1, b.finish())
+    }
+
+    /// A front for a 320x184 8-bit session, primed with its sequence header.
+    fn test_front() -> Front<Recorder> {
+        Front::new(Recorder::new(10), 0, (320, 184), 8, &[sequence_header_obu(320, 184)]).unwrap()
+    }
+
+    #[test]
+    fn av1_front_requires_a_matching_sequence_header_in_the_config() {
+        // No configuration OBUs at all.
+        assert!(Front::new(Recorder::new(4), 0, (320, 184), 8, &[]).is_err());
+        // OBUs that cannot be split: the sequence header claims more bytes than are present.
+        assert!(Front::new(Recorder::new(4), 0, (320, 184), 8, &[vec![0x0a, 0x05, 0x00]]).is_err());
+        // Well-formed OBUs without a sequence header (a temporal delimiter).
+        assert!(Front::new(Recorder::new(4), 0, (320, 184), 8, &[vec![0x12, 0x00]]).is_err());
+        // A sequence header that does not match the session's parameters.
+        let config = sequence_header_obu(320, 184);
+        assert!(Front::new(Recorder::new(4), 0, (640, 360), 8, std::slice::from_ref(&config)).is_err(), "another size");
+        assert!(Front::new(Recorder::new(4), 0, (320, 184), 10, std::slice::from_ref(&config)).is_err(), "another bit depth");
+        assert!(Front::new(Recorder::new(4), 1, (320, 184), 8, std::slice::from_ref(&config)).is_err(), "another profile");
+        assert!(Front::new(Recorder::new(4), 0, (320, 184), 8, &[sequence_header_obu(320, 184)]).is_ok());
+    }
+
+    /// An OBU_FRAME of a hidden key frame (show_frame = 0) refreshing slots 0 and 1, with
+    /// `showable_frame` as given and one tile of dummy data.
+    fn hidden_key_frame_sample(showable: bool) -> Vec<u8> {
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(u32::from(KEY_FRAME), 2);
+        w.write_bit(false); // show_frame
+        w.write_bit(showable); // showable_frame
+        w.write_bit(true); // error_resilient_mode
+        w.write_bit(true); // disable_cdf_update
+        w.write_bit(false); // frame_size_override_flag
+        w.write_bits(0x03, 8); // refresh_frame_flags: slots 0 and 1
+        w.write_bit(false); // render_size
+        w.write_bit(true); // uniform_tile_spacing_flag
+        w.write_bit(false); // no extra tile columns
+        w.write_bit(false); // no extra tile rows
+        w.write_bits(0, 8); // base_q_idx = 0 (lossless)
+        w.write_bit(false); // y_dc_delta_q
+        w.write_bit(false); // u_dc_delta_q
+        w.write_bit(false); // u_ac_delta_q
+        w.write_bit(false); // using_qmatrix
+        w.write_bit(false); // segmentation enabled
+        w.write_bit(false); // reduced_tx_set
+        let mut payload = w.finish();
+        payload.push(0x00); // one tile of dummy data
+        obu(6, payload) // OBU_FRAME
+    }
+
+    #[test]
+    fn av1_flush_outputs_showable_pictures_held_in_reference_slots() {
+        let mut front = test_front();
+        assert!(front.decode(&hidden_key_frame_sample(true), 7).unwrap().is_empty(), "a hidden frame is not shown yet");
+        // The picture sits in two slots but is output once.
+        let out = front.flush().unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [7]);
+        assert!(front.flush().unwrap().is_empty(), "output once");
+    }
+
+    #[test]
+    fn av1_flush_leaves_hidden_not_showable_pictures_alone() {
+        let mut front = test_front();
+        front.decode(&hidden_key_frame_sample(false), 7).unwrap();
+        assert!(front.flush().unwrap().is_empty());
+    }
+
+    #[test]
+    fn av1_show_existing_frame_outputs_once_and_clears_the_pending_picture() {
+        let mut front = test_front();
+        front.decode(&hidden_key_frame_sample(true), 7).unwrap();
+        // OBU_FRAME_HEADER: show_existing_frame = 1, frame_to_show_map_idx = 0.
+        let out = front.decode(&[0x1a, 0x01, 0x80], 9).unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [9]);
+        assert!(front.flush().unwrap().is_empty(), "the shown picture is not output again");
     }
 
     #[test]
@@ -1740,7 +1930,7 @@ mod tests {
 
     #[test]
     fn av1_multi_frame_temporal_unit_is_rejected() {
-        let mut front = Front::new(Recorder::new(10), 0, (320, 184), 8, &[]).unwrap();
+        let mut front = test_front();
         // Two OBU_FRAME_HEADER OBUs (type 3 -> header byte 0x1a, size 1, payload 0xB0)
         let tu = [0x1a, 0x01, 0xB0, 0x1a, 0x01, 0xB0];
         assert!(front.decode(&tu, 0).is_err());
@@ -1806,5 +1996,13 @@ mod tests {
         assert_eq!(fields & 3, 0, "frame_type should be 0 for key frame");
         let intra = FrameInfo { allow_intrabc: true, ..FrameInfo::default() };
         assert_eq!((pack_av1_pic_fields(&intra) >> 8) & 1, 1, "allow_intrabc at bit 8");
+        // An inter frame that is shown later: frame_type, showable_frame and error_resilient
+        // each reach their own bit.
+        let inter = FrameInfo { frame_type: 1, show_frame: false, showable_frame: true, error_resilient_mode: true, ..FrameInfo::default() };
+        let fields = pack_av1_pic_fields(&inter);
+        assert_eq!(fields & 3, 1, "frame_type 1 (INTER) at bits 0-1");
+        assert_eq!((fields >> 2) & 1, 0, "show_frame at bit 2");
+        assert_eq!((fields >> 3) & 1, 1, "showable_frame at bit 3");
+        assert_eq!((fields >> 4) & 1, 1, "error_resilient_mode at bit 4");
     }
 }
