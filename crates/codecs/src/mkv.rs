@@ -85,7 +85,8 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64) -> cra
     }
     let at = stamp_to_samples(t, rate, codec_delay_samples(t, rate));
     // An empty track has no first sample: no frame size to read from it. A failed read is not
-    // hidden: the caller decides whether to open without this stream.
+    // hidden: an I/O error fails the whole open (the caller cannot open without this stream),
+    // while an empty or unsupported track falls back to its timestamps.
     let first = || -> crate::Result<Vec<u8>> {
         match file.read_sample(bytes, ti, 0) {
             Ok(v) => Ok(v),

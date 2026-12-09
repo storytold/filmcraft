@@ -346,6 +346,70 @@ fn effects_and_keyframes() {
     assert!(it.effect("motion").unwrap().params["scale"].is_animated());
 }
 
+fn motion_scale_keys(s: &Session, clip: u64) -> &[filmcraft_project::Keyframe] {
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1;
+    &it.effect("motion").unwrap().params["scale"].keyframes
+}
+
+#[test]
+fn add_keyframe_accepts_interpolation_and_still_toggles() {
+    use filmcraft_project::{Interpolation, ParamValue};
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let later = Tick::from_seconds_f64(1.0).0;
+    let first = json!({"clip":c,"param":"scale","time":0,"value":75.0,"interp":"hold"});
+    assert_eq!(s.execute("effects.addKeyframe", first.clone()).unwrap()["added"], json!(true));
+    s.execute("effects.addKeyframe", json!({"clip":c,"param":"scale","time":later})).unwrap();
+
+    let keys = motion_scale_keys(&s, c);
+    assert_eq!(keys[0].interp, Interpolation::Hold);
+    assert_eq!(keys[0].value, ParamValue::Float(75.0));
+    assert_eq!(keys[1].interp, Interpolation::Linear, "a plain add still uses linear");
+    assert_eq!(s.execute("effects.addKeyframe", first).unwrap()["added"], json!(false));
+    assert_eq!(motion_scale_keys(&s, c).len(), 1);
+}
+
+#[test]
+fn set_param_applies_explicit_interpolation_to_new_keys_only() {
+    use filmcraft_project::{Interpolation, ParamValue};
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let second = Tick::from_seconds_f64(1.0).0;
+    let third = Tick::from_seconds_f64(2.0).0;
+    let fourth = Tick::from_seconds_f64(3.0).0;
+    let static_edit = s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"interp":"bezier"})).unwrap();
+    assert_eq!(static_edit["keyframes"], json!(0));
+
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"keyframe":true,"time":0,"interp":"hold"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":25.0,"time":second,"interp":"easeOut"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":35.0,"time":third})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":45.0,"keyframe":true,"time":fourth})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":60.0,"keyframe":true,"time":0,"interp":"linear"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":50.0,"time":second,"interp":"linear"})).unwrap();
+
+    let keys = motion_scale_keys(&s, c);
+    assert_eq!(keys.iter().map(|k| k.interp).collect::<Vec<_>>(), [Interpolation::Hold, Interpolation::EaseOut, Interpolation::EaseOut, Interpolation::Linear]);
+    assert_eq!(keys[0].value, ParamValue::Float(60.0));
+    assert_eq!(keys[1].value, ParamValue::Float(50.0));
+}
+
+#[test]
+fn toggle_animation_seeds_a_key_with_explicit_interpolation() {
+    use filmcraft_project::Interpolation;
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let explicit = json!({"clip":c,"param":"scale","interp":"AutoBezier"});
+    s.execute("effects.toggleAnimation", explicit.clone()).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::AutoBezier);
+    s.execute("effects.toggleAnimation", explicit).unwrap();
+    assert!(motion_scale_keys(&s, c).is_empty());
+    s.execute("effects.toggleAnimation", json!({"clip":c,"param":"scale"})).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::Linear);
+}
+
 /// `effects.addKeyframe` is the keyframe diamond of Effect Controls and Properties: it adds a
 /// keyframe at the playhead or removes the one there, and the value then follows the keyframes
 /// that are left (Premiere's Add/Remove Keyframe), unlike the stopwatch, which drops them all.
@@ -850,7 +914,7 @@ fn every_video_transition_applies_via_command() {
     s.execute("playhead.set", json!({"time": cut.0})).unwrap();
     let defs: Vec<_> =
         filmcraft_project::effect_defs().iter().filter(|d| d.kind == filmcraft_project::EffectKind::VideoTransition && d.category[0] != "Obsolete").collect();
-    assert_eq!(defs.len(), 84 + 21);
+    assert_eq!(defs.len(), 85 + 21);
     for (i, d) in defs.iter().enumerate() {
         // alternate id and display-name lookups
         let name = if i % 2 == 0 { d.id } else { d.name };
@@ -914,7 +978,7 @@ fn effects_list_reports_transition_folders() {
     assert!(all.iter().all(|e| e["kind"] == "VideoTransition" && e["folder"].is_string()));
     let wipes = s.execute("effects.list", json!({"folder": "Video Transitions/Wipe", "detail": true})).unwrap();
     let wipes = wipes.as_array().unwrap();
-    assert_eq!(wipes.len(), 9);
+    assert_eq!(wipes.len(), 10);
     let lw = wipes.iter().find(|e| e["id"] == "linear_wipe").unwrap();
     assert_eq!(lw["folder"], "Wipe");
     assert_eq!(lw["path"], "Video Transitions/Wipe");
@@ -1020,6 +1084,39 @@ fn ripple_trim_to_playhead_q_w() {
     assert_eq!(c2.2, end2 - rate.tick_of(6), "its head (6 frames) was removed");
     assert_eq!(s.active_sequence().unwrap().duration(), d1 - rate.tick_of(6));
     assert_eq!(s.playhead(), start2, "playhead parks on the new edit");
+}
+
+/// The active sequence's markers named in `names`, as (name, start), in time order.
+fn marker_times(s: &Session, names: &[&str]) -> Vec<(String, Tick)> {
+    s.active_sequence().unwrap().markers.iter().filter(|m| names.contains(&m.name.as_str())).map(|m| (m.name.clone(), m.start)).collect()
+}
+
+/// With Ripple Sequence Markers on, Q and W move later markers back with the clips, as Extract
+/// does, and the markers in the removed range go with it.
+#[test]
+fn ripple_trim_to_playhead_ripples_sequence_markers() {
+    for next in [true, false] {
+        let mut s = demo_unlocked();
+        s.state.ripple_sequence_markers = true;
+        let rate = s.sequence_rate();
+        let (_, start, end) = v1(&s)[1];
+        let ph = start + rate.tick_of(6);
+        // the removed range touches the playhead: it starts there (W) or ends there (Q), and lies
+        // within the clip, so these three are before it, inside it and after it
+        let inside = if next { ph } else { ph - rate.tick_of(1) };
+        for (name, t) in [("before", start - rate.tick_of(1)), ("inside", inside), ("after", end + rate.tick_of(5))] {
+            s.execute("markers.add", json!({"time": t.0, "name": name})).unwrap();
+        }
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        let r = s.execute(if next { "trim.rippleNext" } else { "trim.ripplePrevious" }, json!({})).unwrap();
+        let removed = Tick(r["range"][1].as_i64().unwrap()) - Tick(r["range"][0].as_i64().unwrap());
+        assert!(removed > Tick::ZERO, "next = {next}: something was removed");
+        assert_eq!(
+            marker_times(&s, &["before", "inside", "after"]),
+            vec![("before".to_string(), start - rate.tick_of(1)), ("after".to_string(), end + rate.tick_of(5) - removed)],
+            "next = {next}: the later marker moves back by the removed length and the one inside it goes"
+        );
+    }
 }
 
 #[test]
@@ -1159,6 +1256,34 @@ fn empty_items_do_not_panic_keyframe_commands() {
     assert!(result.is_ok(), "an empty clip must not supply reversed clamp bounds");
     let error = result.unwrap().unwrap_err();
     assert!(error.to_string().contains("non-positive duration"), "expected the ordinary invariant error, got: {error}");
+}
+
+/// A gesture's own merge key keeps two drags of the same keyframes apart even without `begin`
+/// (the Timeline's Volume line sends no command when a drag starts): each drag is one undo step.
+#[test]
+fn two_keyframe_drags_with_their_own_keys_are_two_undo_steps() {
+    let mut s = demo();
+    let c = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let level = |s: &Session| -> Vec<(i64, f64)> {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+        it.effect("volume").unwrap().params["level"].keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+    };
+    s.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
+    s.execute("effects.addKeyframe", json!({"clip": c, "effect": "volume", "param": "level"})).unwrap();
+    let [(t0, _)] = level(&s)[..] else { panic!("one keyframe: {:?}", level(&s)) };
+    let drag = |s: &mut Session, gesture: &str, values: &[f64]| {
+        for v in values {
+            let p = json!({"clip": c, "effect": "volume", "param": "level", "mediaTime": t0, "value": v, "merge": gesture});
+            s.execute("effects.setKeyframe", p).unwrap();
+        }
+    };
+    let before = s.history.undo.len();
+    drag(&mut s, "line:clip:1:GestureId(1)", &[-1.0, -2.0]);
+    let after_first = level(&s);
+    drag(&mut s, "line:clip:1:GestureId(2)", &[-3.0, -4.0]);
+    assert_eq!(s.history.undo.len(), before + 2, "one undo step per drag");
+    s.undo();
+    assert_eq!(level(&s), after_first, "undo takes back only the second drag");
 }
 
 /// #201: a drag of an effect parameter (`merge`, starting with `begin`) is one undo step, and the

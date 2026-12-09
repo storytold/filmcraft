@@ -136,6 +136,18 @@ fn file_type_filter() {
     assert_eq!(s.prefs.media_browser.columns, ["Name", "Size", "Frame Rate"]);
 }
 
+/// A file the new filter hides leaves the selection: Import does not bring in a file the listing no longer shows.
+#[test]
+fn a_file_type_change_drops_hidden_files_from_the_selection() {
+    let mut s = session();
+    s.execute("mediaBrowser.navigate", json!({"path": "/home/me/Movies"})).unwrap();
+    s.execute("mediaBrowser.select", json!({"paths": ["/home/me/Movies/b-roll.wav", "/home/me/Movies/clip.mov", "/home/me/Movies/Selects"]})).unwrap();
+    s.execute("mediaBrowser.settings", json!({"fileTypes": "audio"})).unwrap();
+    assert_eq!(s.browser.selection, ["/home/me/Movies/b-roll.wav", "/home/me/Movies/Selects"], "the movie is hidden; folders always show");
+    s.execute("mediaBrowser.settings", json!({"view": "list"})).unwrap();
+    assert_eq!(s.browser.selection.len(), 2, "other settings leave the selection alone");
+}
+
 #[test]
 fn column_widths_persist_clamped() {
     let mut s = session();
@@ -392,6 +404,52 @@ fn repeated_deferral_backs_off_instead_of_retrying_every_repaint() {
     assert_eq!(info.audio().map(|a| a.channels), Some(2));
     assert!(s.browser.pending_probes.is_empty());
     assert!(s.browser.probes.get(path).is_some_and(Option::is_some));
+}
+
+/// The pending flag is shared by every read on the thread: a probe puts back a flag another
+/// operation left set, whether it defers, succeeds, or retries an already-pending path.
+#[test]
+fn an_unrelated_pending_flag_survives_a_probe() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    let host = Arc::new(Deferring::new(wav, 1));
+    let mut s = Session::new(host);
+    let path = "/files/voice.wav";
+    let t0 = Instant::now();
+    filmcraft_media::pending::mark();
+    assert!(media_browser::probe_at(&mut s, path, t0).is_none(), "the first read defers");
+    assert!(filmcraft_media::pending::is_set(), "a deferring probe puts the other operation's flag back");
+    // The deferral consumed its own flag, so the one still set belongs to another operation.
+    assert!(media_browser::probe_at(&mut s, path, t0 + Duration::from_secs(5)).is_some());
+    assert!(filmcraft_media::pending::is_set(), "a retry of the pending path puts it back too");
+    assert!(filmcraft_media::pending::take(), "clean up");
+}
+
+/// A probe that never becomes readable is dropped after the retry bound instead of being
+/// tracked for the rest of the session; asking again starts over and still recovers.
+#[test]
+fn a_probe_that_never_becomes_readable_is_eventually_dropped() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    let host = Arc::new(Deferring::new(wav, usize::MAX));
+    let mut s = Session::new(host.clone());
+    let path = "/files/still-loading.wav";
+    let mut now = Instant::now();
+    let mut dropped = false;
+    for _ in 0..100 {
+        assert!(media_browser::probe_at(&mut s, path, now).is_none());
+        if s.browser.pending_probes.is_empty() {
+            dropped = true;
+            break;
+        }
+        now += Duration::from_secs(3);
+    }
+    assert!(dropped, "an entry that never becomes readable is dropped");
+    assert!(media_browser::probe_at(&mut s, path, now).is_none());
+    assert_eq!(s.browser.pending_probes.get(path).map(|p| p.attempts), Some(1), "asking again starts over");
+    host.data_arrived();
+    assert!(media_browser::probe_at(&mut s, path, now + Duration::from_secs(5)).is_some());
+    assert!(s.browser.pending_probes.is_empty());
 }
 
 #[test]

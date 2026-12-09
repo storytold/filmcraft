@@ -118,7 +118,7 @@ impl Default for MediaBrowserPrefs {
             column_widths: BTreeMap::new(),
             import_as_image_sequence: false,
             hover_scrub: true,
-            thumbnail_size: 120.0,
+            thumbnail_size: THUMBNAIL_SIZE_DEFAULT,
         }
     }
 }
@@ -127,6 +127,10 @@ impl Default for MediaBrowserPrefs {
 /// delay doubles per deferral, so a web Media Browser does not retry a loading file every repaint.
 const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
 const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
+/// Deferrals before a pending probe is dropped: at the capped backoff, about a minute. A file
+/// still unreadable then is probed from scratch when it is asked for again, so
+/// [`BrowserState::pending_probes`] cannot grow without bound over a session.
+const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
 
 /// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
 /// result is not cached as a miss, and it is tried again once the backoff has passed.
@@ -154,6 +158,15 @@ impl PendingProbe {
         self.retry_at.is_none_or(|t| now >= t)
     }
 }
+
+/// The least Thumbnails view tile size (`thumbnailSize`, points).
+pub const THUMBNAIL_SIZE_MIN: f32 = 60.0;
+/// The largest Thumbnails view tile size.
+pub const THUMBNAIL_SIZE_MAX: f32 = 320.0;
+/// The default tile size: the size the UI shows at zoom 1, the card side.
+pub const THUMBNAIL_SIZE_DEFAULT: f32 = 120.0;
+/// The tile size change per key press on the size slider.
+pub const THUMBNAIL_SIZE_STEP: f32 = 1.0;
 
 /// Session state of the Media Browser.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -428,12 +441,14 @@ fn favorite(s: &mut Session, p: &Value) -> Result<Value> {
 fn settings(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs.clone();
     let mb = &mut prefs.media_browser;
+    let mut filter = None;
     if let Some(v) = str_p(p, "fileTypes") {
         let v = v.trim().trim_start_matches('.').to_ascii_lowercase();
         if !FILE_TYPES.iter().any(|f| f.0 == v) && !extensions().contains(&v.as_str()) {
             return Err(bad("mediaBrowser.settings", format!("unknown file type `{v}`")));
         }
-        mb.file_types = v;
+        mb.file_types.clone_from(&v);
+        filter = Some(v);
     }
     if let Some(v) = str_p(p, "view") {
         mb.view = match v.to_ascii_lowercase().as_str() {
@@ -452,6 +467,9 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         }
         mb.columns = cols;
     }
+    if bool_p(p, "resetColumnWidths").unwrap_or(false) {
+        mb.column_widths.clear();
+    }
     if let Some(o) = p.get("columnWidths").and_then(Value::as_object) {
         for (c, w) in o {
             let c = ALL_COLUMNS.iter().find(|x| x.eq_ignore_ascii_case(c)).ok_or_else(|| bad("mediaBrowser.settings", format!("unknown column `{c}`")))?;
@@ -466,9 +484,17 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         mb.hover_scrub = v;
     }
     if let Some(v) = f64_p(p, "thumbnailSize") {
-        mb.thumbnail_size = (v as f32).clamp(60.0, 320.0);
+        mb.thumbnail_size = (v as f32).clamp(THUMBNAIL_SIZE_MIN, THUMBNAIL_SIZE_MAX);
     }
     save_prefs(s, prefs)?;
+    // Files the new filter hides leave the selection, so Import and Open In Source act only on files the listing shows
+    // (folders always show).
+    if let Some(filter) = filter {
+        s.browser.selection.retain(|path| {
+            let name = base_name(path);
+            kind_of(&name).is_none_or(|kind| passes(&filter, kind, &name))
+        });
+    }
     Ok(serde_json::to_value(&s.prefs.media_browser).unwrap_or_default())
 }
 
@@ -681,9 +707,10 @@ fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": item.0}))
 }
 
-/// Media properties of a file (cached per path). Only the container's index is read; a format
-/// without a streaming reader is read whole only when small (see [`MediaPool::probe_file`]), so
-/// browsing a folder of large AVI or WAV files doesn't read all of them (#157).
+/// Media properties of a file (cached per path, except a probe the host deferred). Only the
+/// container's index is read; a format without a streaming reader is read whole only when small
+/// (see [`MediaPool::probe_file`]), so browsing a folder of large AVI or WAV files doesn't read
+/// all of them (#157).
 ///
 /// A probe the host defers (the web's `Blob` reads are asynchronous) is not cached as a miss: it
 /// is kept in [`BrowserState::pending_probes`] and retried with a backoff, so the web Media
@@ -704,8 +731,8 @@ pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<Medi
         return None;
     }
     // The pending flag is shared by every read on this thread: take it so only this probe's
-    // reads are attributed to it, and put back a flag left by another operation's.
-    let own_pending = s.browser.pending_probes.contains_key(path);
+    // reads are attributed to it, and put back a flag left by another operation's on every
+    // return path.
     let stale = filmcraft_media::pending::take();
     let info = if kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         s.media.probe_file(path, &*s.services).ok().map(|src| src.info().clone())
@@ -714,13 +741,25 @@ pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<Medi
     };
     if filmcraft_media::pending::is_set() {
         // Still fetching: no answer yet, so nothing is cached as a miss; the next attempt is
-        // scheduled after the backoff. The deferral is tracked here, so the thread's flag is
-        // consumed instead of being left for unrelated work to trip over.
+        // scheduled after the backoff. This probe's flag is consumed, and a flag taken from
+        // another operation is put back.
         let _ = filmcraft_media::pending::take();
-        s.browser.pending_probes.entry(path.to_string()).or_default().defer(now);
+        if stale {
+            filmcraft_media::pending::mark();
+        }
+        let attempts = {
+            let p = s.browser.pending_probes.entry(path.to_string()).or_default();
+            p.defer(now);
+            p.attempts
+        };
+        if attempts >= PROBE_RETRY_ATTEMPTS_MAX {
+            // Retried long enough: drop it rather than keep an entry that never becomes
+            // readable for the rest of the session. Asking for it again starts over.
+            s.browser.pending_probes.remove(path);
+        }
         return None;
     }
-    if stale && !own_pending {
+    if stale {
         filmcraft_media::pending::mark();
     }
     s.browser.pending_probes.remove(path);
@@ -730,7 +769,9 @@ pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<Medi
 
 /// How long until the next retry of a deferred probe, when one is waiting: the web Media Browser
 /// asks for a repaint then instead of polling, and arriving data repaints as well, so the retry
-/// runs once it is due. `None` when no probe is deferred.
+/// runs once it is due. `None` when no probe is deferred, and also when every deferred probe is
+/// already due (there is nothing to wait for: the next probe call retries them, or they are not
+/// shown).
 pub fn probe_retry_in(s: &Session) -> Option<Duration> {
     let now = Instant::now();
     // A due probe is either retried this pass or not shown; leaving it out keeps a stale entry
@@ -889,7 +930,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c(
             "mediaBrowser.settings",
             "Media Browser Settings",
-            r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
+            r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"resetColumnWidths":bool?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
             settings,
         ),
         c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true}"#, import),

@@ -71,8 +71,8 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `captions.list` | (query) | `track` — tracks, styles and captions with timecodes (a `track` that names no caption track is an error) |
 
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
-captions and a one-frame minimum. Sync-locked caption tracks follow insert and extract edits on
-the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
+captions and a one-frame minimum. Sync-locked caption tracks follow insert, extract, ripple delete and ripple trim
+edits on the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
 also splits captions.
 
 ## Timeline and Text panel
@@ -84,8 +84,7 @@ also splits captions.
   `timeline.captionTrack.C1[.locked|.enabled]`.
 - **Text panel ▸ Captions**: search, track picker (also creates tracks of each format), add /
   split / merge / delete / export buttons, the list of segments with editable in/out timecodes
-  and text (committed when the field loses focus; Arabic and Hebrew show in reading order and are
-  edited in logical order while the field has focus), and the track style strip (font, font style, size, colour, box,
+  and text (committed when the field loses focus), and the track style strip (font, font style, size, colour, box,
   alignment, position). The list keeps the caption under the playhead in view (centred as the
   playhead reaches it, not while a field is being edited). Automation ids: `text.tab.Captions`, `text.captions.add|split|merge|delete|export|search|track`,
   `text.captions.<id>.in|out|text|goto|row`, `text.captions.style.*`.
@@ -98,3 +97,8 @@ Captions are set in the track's font and font style (Inter SemiBold by default, 
 kerning, bidi); italics/bold markup is not yet drawn differently. The captions of a nested sequence
 are part of the nest's picture: they are drawn wherever the nest is shown, in the Program monitor
 and in every export, whether or not the outer sequence shows or burns in its own.
+Without an Out point (and for Entire Sequence), an export ends with the last video or audio
+clip: captions that run past it are cut there instead of adding black frames, and a caption
+sidecar stops at the same point. Where no clip is left after the export's start (a sequence with
+only captions, or an In point placed in the captions past the last clip), it ends with the
+captions. An Out point or a custom range exports whatever it covers.
