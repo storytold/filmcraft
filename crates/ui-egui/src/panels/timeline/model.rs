@@ -210,13 +210,7 @@ impl<'a> SequenceModel<'a> {
 
     /// The whole media under `it`, on the timeline, when it is shown at `start`.
     fn media_span(&self, it: &TrackItem, start: Tick) -> Option<TimeRange> {
-        let media = self.app.session.project.item(it.item)?.duration();
-        let speed = it.speed.abs();
-        if !(speed.is_finite() && speed > 0.0) {
-            return None;
-        }
-        let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
-        Some(TimeRange::new(start - scale(it.source_in), scale(media)))
+        media_span(it, self.app.session.project.item(it.item)?.duration(), start)
     }
 
     /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
@@ -531,5 +525,77 @@ impl ct::TimelineModel for SequenceModel<'_> {
             }
             _ => true,
         }
+    }
+}
+
+/// The whole media (`media` long) under `it`, on the timeline, when it is shown at `start`. The media before the clip's
+/// first frame is its head: the media before `source_in`, or for a reversed clip, which plays from its source out
+/// down to its source in, the media after `source_out`.
+fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
+    let speed = it.speed.abs();
+    if !(speed.is_finite() && speed > 0.0) {
+        return None;
+    }
+    let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
+    let head = if it.reverse { Tick(media.0.saturating_sub(it.source_out().0)) } else { it.source_in };
+    Some(TimeRange::new(Tick(start.0.saturating_sub(scale(head).0)), scale(media)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{ItemId, Label};
+
+    fn clip(speed: f64, reverse: bool) -> TrackItem {
+        TrackItem {
+            custom_label_color: None,
+            id: ClipId(1),
+            item: ItemId(1),
+            name: String::new(),
+            label: Label::Iris,
+            start: Tick(10_000),
+            duration: Tick(4_000),
+            source_in: Tick(1_000),
+            speed,
+            reverse,
+            enabled: true,
+            link: None,
+            group: None,
+            effects: Vec::new(),
+            markers: Vec::new(),
+            gain_db: 0.0,
+            frame_hold: None,
+            scale_to_frame: false,
+            essential: None,
+            multicam: None,
+            time_interpolation: Default::default(),
+            maintain_pitch: false,
+            hold_filters: false,
+            field_options: None,
+            source_channels: Vec::new(),
+            audio_stream: 0,
+            graphic: None,
+        }
+    }
+
+    /// The media span's head is the media the clip's first frame is preceded by: before `source_in` forward, after
+    /// `source_out` reversed (a reversed clip plays its source out first).
+    #[test]
+    fn media_span_head_follows_the_play_direction() {
+        let media = Tick(20_000);
+        // Forward at 100 %: 1 000 of media before the clip (source 1 000..5 000).
+        let forward = media_span(&clip(1.0, false), media, Tick(10_000)).unwrap();
+        assert_eq!((forward.start, forward.duration), (Tick(9_000), Tick(20_000)));
+        // Reversed: the clip starts on source out (5 000), so the 15 000 after it come first.
+        let reversed = media_span(&clip(1.0, true), media, Tick(10_000)).unwrap();
+        assert_eq!((reversed.start, reversed.duration), (Tick(-5_000), Tick(20_000)));
+        // At 200 % the clip uses 8 000 of media (source 1 000..9 000) and the media is half as long on the timeline.
+        let fast = media_span(&clip(2.0, true), media, Tick(10_000)).unwrap();
+        assert_eq!((fast.start, fast.duration), (Tick(4_500), Tick(10_000)));
+        // Either way the clip lies inside its media.
+        for span in [forward, reversed, fast] {
+            assert!(span.start <= Tick(10_000) && span.start + span.duration >= Tick(14_000));
+        }
+        assert!(media_span(&clip(f64::NAN, true), media, Tick(10_000)).is_none());
     }
 }

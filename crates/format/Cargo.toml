@@ -28,5 +28,5 @@ craft-docpath = { workspace = true }
 sha2 = "0.10"
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["filmcraft-project/wingman"]

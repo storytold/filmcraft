@@ -104,5 +104,5 @@ toml = "1"
 craft = { workspace = true, features = ["update", "dialogs", "automation-agents"] }
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["filmcraft-captions/wingman", "filmcraft-edit/wingman", "filmcraft-engine/wingman", "filmcraft-export/wingman", "filmcraft-gpu/wingman", "filmcraft-project/wingman", "filmcraft-render/wingman"]

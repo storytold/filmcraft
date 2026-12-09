@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+wingman = ["filmcraft-project/wingman"]
 default = []
 # Whisper inference on the CPU via candle (pure Rust). Off by default (and in wasm builds).
 whisper = ["dep:candle-core", "dep:candle-nn"]

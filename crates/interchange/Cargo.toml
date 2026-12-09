@@ -25,3 +25,6 @@ thiserror = { workspace = true }
 roxmltree = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
+
+[features]
+wingman = ["filmcraft-project/wingman"]

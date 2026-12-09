@@ -259,9 +259,11 @@ fn a_transcript_of_the_offline_slate_is_not_cached_when_the_file_returns() {
     assert!(s.source(item).is_some());
     assert!(s.media.offline_status(item).is_some(), "the pool opened the slate");
     std::fs::rename(&away, &file).unwrap();
-    let r = generate(&mut s, item, json!({}));
-    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])));
-    assert!(s.project.transcripts.contains_key(&item), "the project keeps its transcript");
+    // The slate's silence is refused, not transcribed: the item is offline until it is refreshed.
+    let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err();
+    assert!(e.to_string().contains("offline"), "{e}");
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 0);
+    assert!(!s.project.transcripts.contains_key(&item));
     assert!(entries(&cache).is_empty(), "the slate's silence was cached under the file's identity");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -283,8 +285,9 @@ impl filmcraft_media::MediaSource for Deferred {
     }
 }
 
-/// Audio read while the host was still fetching the file is not stored, and the deferral stays
-/// flagged for the caller that retries; the same file read in full is stored.
+/// Audio read while the host was still fetching the file is refused (it may be incomplete) and not
+/// stored, and the deferral stays flagged for the caller that retries; the same file read in full
+/// is stored.
 #[test]
 fn a_transcript_of_a_deferred_read_is_not_cached() {
     let dir = tmp_dir("transcript-cache-deferred");
@@ -294,9 +297,11 @@ fn a_transcript_of_a_deferred_read_is_not_cached() {
     let item = import(&mut s, &file);
     let src = s.source(item).unwrap();
     s.media.insert_keyed(item, String::new(), Arc::new(Deferred(src)));
-    generate(&mut s, item, json!({}));
+    let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err();
+    assert!(e.to_string().contains("still loading"), "{e}");
     assert!(filmcraft_media::pending::take(), "the deferral is still flagged for the caller");
-    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 0);
+    assert!(!s.project.transcripts.contains_key(&item));
     assert!(entries(&cache).is_empty(), "a deferred read's transcript was cached");
     s.media.remove(item);
     generate(&mut s, item, json!({}));
