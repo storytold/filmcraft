@@ -119,10 +119,8 @@ impl FilmcraftApp {
                                 };
                                 (format!("{verb}…"), Some(job.progress.fraction().clamp(0.0, 1.0)), eta)
                             };
-                            let progress = StatusProgress::new(label, fraction)
-                                .remaining(remaining)
-                                .cancel(tl!("Cancel").to_string())
-                                .automation_key("status.job");
+                            let progress =
+                                StatusProgress::new(label, fraction).remaining(remaining).cancel(tl!("Cancel").to_string()).automation_key("status.job");
                             cancel_job |= progress.show(ui).cancelled;
                         })
                         .show(ui, |ui, _| {
