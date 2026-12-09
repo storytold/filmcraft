@@ -46,6 +46,10 @@ fn preset_tree(presets: &[EffectPreset], filter: &str) -> PresetNode {
     root
 }
 
+fn has_builtin(node: &PresetNode, presets: &[EffectPreset]) -> bool {
+    node.presets.iter().any(|&i| presets.get(i).is_some_and(|p| p.builtin)) || node.folders.values().any(|child| has_builtin(child, presets))
+}
+
 /// Visible rows below the Presets folder, in tree order.
 pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effects::Row> {
     use super::effects::{Row, RowKind};
@@ -54,7 +58,9 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
             let path = if prefix.is_empty() { name.clone() } else { format!("{prefix} ▸ {name}") };
             let key = format!("Presets/{path}");
             let open = super::effects::is_open(app, &key, filter);
-            rows.push(Row::folder(key, name.clone(), depth, open, true));
+            let mut row = Row::folder(key, name.clone(), depth, open, true);
+            row.translate = has_builtin(child, presets);
+            rows.push(row);
             if open {
                 append(rows, child, presets, app, filter, &path, depth + 1);
             }
@@ -66,6 +72,7 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
                 let mut row = Row::leaf(RowKind::Preset(preset.name.clone()), shown.to_owned(), depth);
                 row.tip = Some(if preset.description.is_empty() { preset.name.clone() } else { preset.description.clone() });
                 row.accent = !preset.builtin;
+                row.translate = preset.builtin;
                 rows.push(row);
             }
         }
