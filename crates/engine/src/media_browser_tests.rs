@@ -406,6 +406,88 @@ fn repeated_deferral_backs_off_instead_of_retrying_every_repaint() {
     assert!(s.browser.probes.get(path).is_some_and(Option::is_some));
 }
 
+/// A host whose reader is still fetching the file range by range (the web `BlobReader`): a read
+/// past the fetched prefix fetches `step` more bytes and defers, reporting the bytes available;
+/// every fetch succeeds.
+struct Loading {
+    bytes: Arc<[u8]>,
+    available: Arc<std::sync::atomic::AtomicUsize>,
+    step: usize,
+}
+
+impl Loading {
+    fn new(bytes: Vec<u8>, step: usize) -> Self {
+        Loading { bytes: bytes.into(), available: Default::default(), step }
+    }
+}
+
+struct LoadingReader {
+    bytes: Arc<[u8]>,
+    available: Arc<std::sync::atomic::AtomicUsize>,
+    step: usize,
+}
+
+impl filmcraft_media::ByteReader for LoadingReader {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let Some(end) = start.checked_add(buf.len()).filter(|e| *e <= self.bytes.len()) else {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "read past end"));
+        };
+        let available = self.available.load(Ordering::Relaxed);
+        if end > available {
+            // The requested range is still being fetched; `step` more bytes just arrived.
+            let next = available.saturating_add(self.step).min(self.bytes.len());
+            self.available.store(next, Ordering::Relaxed);
+            return Err(filmcraft_media::pending::would_block_with(u64::try_from(next).unwrap_or(u64::MAX)));
+        }
+        buf.copy_from_slice(&self.bytes[start..end]);
+        Ok(())
+    }
+}
+
+impl Services for Loading {
+    fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+        Ok(self.bytes.to_vec())
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        Some(Ok(Arc::new(LoadingReader { bytes: self.bytes.clone(), available: self.available.clone(), step: self.step })))
+    }
+}
+
+/// A probe whose file keeps reaching new bytes must not give up: only deferrals without progress
+/// count towards the retry cap (#5582). Every fetch here succeeds, one 256-byte range per
+/// deferred read, so loading the file needs more deferrals than the cap.
+#[test]
+fn a_slowly_loading_probe_recovers_instead_of_exhausting() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    let host = Arc::new(Loading::new(wav, 256));
+    let mut s = Session::new(host);
+    let path = "/files/slow.wav";
+    let mut now = Instant::now();
+    let mut deferrals = 0;
+    let info = loop {
+        if let Some(info) = media_browser::probe_at(&mut s, path, now) {
+            break info;
+        }
+        assert!(s.browser.pending_probes.get(path).is_none_or(|p| !p.exhausted), "a probe that keeps reaching new bytes is not exhausted");
+        deferrals += 1;
+        assert!(deferrals < 500, "the file finishes loading");
+        now += Duration::from_secs(3);
+    };
+    assert!(deferrals > 30, "the regression needs more deferrals than the retry cap: {deferrals}");
+    assert_eq!(info.audio().map(|a| a.channels), Some(2));
+    assert!(s.browser.pending_probes.is_empty(), "the recovered probe is no longer pending");
+    assert!(s.browser.probes.get(path).is_some_and(Option::is_some), "the result is cached");
+}
+
 /// The pending flag is shared by every read on the thread: a probe puts back a flag another
 /// operation left set, whether it defers, succeeds, or retries an already-pending path.
 #[test]

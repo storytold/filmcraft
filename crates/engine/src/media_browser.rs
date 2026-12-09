@@ -127,27 +127,39 @@ impl Default for MediaBrowserPrefs {
 /// delay doubles per deferral, so a web Media Browser does not retry a loading file every repaint.
 const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
 const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
-/// Deferrals before a pending probe is marked exhausted: at the capped backoff, about a minute.
-/// An exhausted probe is not retried again until Refresh clears the probe caches, so a file that
-/// never becomes readable does not restart its retry cycle on every repaint.
+/// Deferrals without progress before a pending probe is marked exhausted: at the capped
+/// backoff, about a minute. A deferral that reached new bytes resets the count, so a slowly
+/// loading file keeps retrying; a source that never progresses does not restart its retry cycle
+/// on every repaint. An exhausted probe is not retried again until Refresh clears the probe
+/// caches.
 const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
 
 /// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
 /// result is not cached as a miss, and it is tried again once the backoff has passed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PendingProbe {
-    /// Deferrals so far: each doubles the wait, up to [`PROBE_RETRY_MAX`].
+    /// Deferrals without progress so far: each doubles the wait, up to [`PROBE_RETRY_MAX`].
     pub attempts: u32,
     /// Earliest time of the next attempt (`None` = now, or no attempt when exhausted).
     pub retry_at: Option<Instant>,
     /// The retry cap was reached: no attempt until Refresh clears the probe caches.
     pub exhausted: bool,
+    /// Bytes the reader had available at the last deferral that counted them: a later deferral
+    /// with more is progress (the file is loading), not a stall.
+    last_available: Option<u64>,
 }
 
 impl PendingProbe {
-    /// Record one more deferral and schedule the next attempt.
-    fn defer(&mut self, now: Instant) {
-        self.attempts = self.attempts.saturating_add(1);
+    /// Record one more deferral and schedule the next attempt. A deferral that reached new bytes
+    /// (`available` grew) is progress: it retries promptly and does not count towards the retry
+    /// cap, so a slowly loading file is not given up on. Only deferrals without progress count,
+    /// which bounds a source that never becomes readable.
+    fn defer(&mut self, now: Instant, available: Option<u64>) {
+        let progressed = matches!((available, self.last_available), (Some(a), Some(b)) if a > b);
+        if available.is_some() {
+            self.last_available = available;
+        }
+        self.attempts = if progressed { 0 } else { self.attempts.saturating_add(1) };
         // capped, so a file that takes long is retried at PROBE_RETRY_MAX intervals for as long
         // as the data takes to arrive, and never on every repaint
         let doublings = self.attempts.saturating_sub(1).min(8);
@@ -759,14 +771,16 @@ pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<Medi
     if filmcraft_media::pending::is_set() {
         // Still fetching: no answer yet, so nothing is cached as a miss; the next attempt is
         // scheduled after the backoff. This probe's flag is consumed, and a flag taken from
-        // another operation is put back.
+        // another operation is put back. The available byte count (when the reader reports one)
+        // tells a loading source from a stalled one.
+        let available = filmcraft_media::pending::available_bytes();
         let _ = filmcraft_media::pending::take();
         if stale {
             filmcraft_media::pending::mark();
         }
         let attempts = {
             let p = s.browser.pending_probes.entry(path.to_string()).or_default();
-            p.defer(now);
+            p.defer(now, available);
             p.attempts
         };
         if attempts >= PROBE_RETRY_ATTEMPTS_MAX {
