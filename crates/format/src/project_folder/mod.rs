@@ -18,7 +18,7 @@ mod recovery;
 mod revisions;
 
 pub use recovery::{history, rescue, restore_copy};
-pub use revisions::{checkout, save, save_with};
+pub use revisions::{checkout, publish, save, save_records, save_with};
 
 /// The manifest file inside a project folder. Publishing it commits a conversion or revision.
 pub const ROOT: &str = "project.fcmod";

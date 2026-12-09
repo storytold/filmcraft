@@ -198,5 +198,5 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     let bin_id = project.root.parent_of(ItemId(sequence)).unwrap_or(project.root.id);
     let bin = live.bins.get_mut(&bin_id.0).ok_or_else(|| invalid("missing destination bin"))?;
     bin["children"].as_array_mut().ok_or_else(|| invalid("missing bin children"))?.push(json!({"Item":id}));
-    Ok((id, revisions::save_with(folder, expected, live, revisions::publish)?))
+    Ok((id, revisions::save_records(folder, expected, live)?))
 }

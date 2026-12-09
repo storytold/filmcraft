@@ -67,17 +67,32 @@ pub fn checkout(folder: &Path, destination: &Path) -> io::Result<String> {
     Ok(digest(&bytes))
 }
 
-pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Publish one file of a project folder: replace [`ROOT`] atomically, and create any other member,
+/// failing if it exists. The writer [`save`] and [`save_records`] use.
+pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.file_name().is_some_and(|name| name == ROOT) { crate::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
 }
 
 /// Save the edited standard project at `source` as the next revision, if the live revision is
 /// still `expected`. Returns the new revision digest, or `expected` when nothing changed.
 pub fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> {
-    save_with(folder, expected, records_from(source, folder)?, publish)
+    save_records(folder, expected, records_from(source, folder)?)
 }
 
-/// [`save`] for records already in memory, publishing each member through `write`.
+/// [`save`] for records already in memory.
+pub fn save_records(folder: &Path, expected: &str, records: ProjectRecords) -> io::Result<String> {
+    save_with(folder, expected, records, publish)
+}
+
+/// [`save_records`] with `write` in place of [`publish`], to watch or interrupt each publication.
+///
+/// `write` gets the path and bytes of each new member, then of the archived manifest, then of
+/// [`ROOT`], which commits the revision. It must do what [`publish`] does, best by calling it:
+/// - [`ROOT`] already exists, and is the live manifest until the new one is in place. Replace it
+///   atomically (write a temporary file, sync, rename): a write that fails halfway over it leaves
+///   the folder without a readable live manifest.
+/// - Any other path is an immutable member named by its digest. Create it whole, or fail if it
+///   exists.
 pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {
     let _guard = writer(folder)?;
     let root = folder.join(ROOT);
