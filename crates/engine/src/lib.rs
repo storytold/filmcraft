@@ -455,9 +455,14 @@ pub struct EditorState {
     pub selected_mask: Option<masks::MaskSel>,
     /// The effect selected in Effect Controls (its header or one of its properties): Motion and
     /// Transform show their handles on the Program monitor. Selecting a mask clears it, and
-    /// selecting an effect clears the mask selection.
+    /// selecting an effect clears the mask selection. Also serves as the anchor for Shift-click
+    /// range selection.
     #[serde(default)]
     pub selected_effect: Option<EffectSel>,
+    /// All effects selected in Effect Controls (Cmd/Ctrl-click toggles, Shift-click selects a
+    /// range). Kept consistent with [`Self::selected_effect`].
+    #[serde(default)]
+    pub selected_effects: Vec<EffectSel>,
     /// Multi-Camera Audio Follows Video: switching a multi-camera clip's angle switches its linked
     /// audio clips too.
     #[serde(default)]
@@ -508,6 +513,35 @@ pub struct EditorState {
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,
+}
+
+impl EditorState {
+    /// All effects currently selected in Effect Controls. Empty whenever `selected_effect` is
+    /// `None` so callers that clear `selected_effect` directly still clear the selection.
+    pub fn effect_selection(&self) -> Vec<EffectSel> {
+        if self.selected_effect.is_none() {
+            return Vec::new();
+        }
+        if !self.selected_effects.is_empty() { self.selected_effects.clone() } else { self.selected_effect.iter().cloned().collect() }
+    }
+
+    /// Whether `effects[idx]` of `clip` is part of the current Effect Controls selection.
+    pub fn is_effect_selected(&self, clip: ClipId, effects: &[filmcraft_project::EffectInstance], idx: usize) -> bool {
+        if self.selected_effect.is_none() {
+            return false;
+        }
+        if !self.selected_effects.is_empty() {
+            self.selected_effects.iter().any(|s| s.clip == clip && s.index(effects) == Some(idx))
+        } else {
+            self.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(effects) == Some(idx))
+        }
+    }
+
+    /// Clear both primary and multi-effect selections in Effect Controls.
+    pub fn clear_effect_selection(&mut self) {
+        self.selected_effect = None;
+        self.selected_effects.clear();
+    }
 }
 
 /// Events for frontends (drained each frame).
@@ -1231,10 +1265,12 @@ impl Session {
                 self.state.selected_mask = None;
             }
         }
+        let seq = self.state.active_sequence.and_then(|s| p.sequence(s));
+        self.state.selected_effects.retain(|e| seq.and_then(|q| q.find_item(e.clip)).and_then(|(_, it)| e.index(&it.effects)).is_some());
         if let Some(e) = &self.state.selected_effect
-            && self.active_sequence().and_then(|q| q.find_item(e.clip)).and_then(|(_, it)| e.index(&it.effects)).is_none()
+            && seq.and_then(|q| q.find_item(e.clip)).and_then(|(_, it)| e.index(&it.effects)).is_none()
         {
-            self.state.selected_effect = None;
+            self.state.selected_effect = self.state.selected_effects.last().cloned();
         }
         if let Some(s) = self.state.active_sequence
             && p.sequence(s).is_none()

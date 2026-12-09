@@ -173,17 +173,30 @@ impl FilmcraftApp {
                 // the clips the panel shows: the selected video clip and its linked audio clip, so a
                 // selection on any row the panel displays is removable
                 let shown = crate::panels::effect_controls::selected_clips(self);
-                let remove = match (&self.session.state.selected_effect, &self.session.state.selected_mask) {
-                    (Some(e), _) if shown.iter().any(|(c, _, _)| *c == e.clip) => self.session.active_sequence().and_then(|s| {
-                        let (_, it) = s.find_item(e.clip)?;
-                        let idx = e.index(&it.effects)?;
-                        if it.effects.get(idx)?.def().is_some_and(|d| d.intrinsic) {
-                            None
-                        } else {
-                            Some(("effects.remove", json!({"clip": e.clip.0, "index": idx})))
+                let selected_fx = crate::panels::effect_controls::selected_effect_items(self, &shown);
+                if !selected_fx.is_empty() {
+                    let mut removable: Vec<(filmcraft_project::ClipId, usize)> = selected_fx
+                        .into_iter()
+                        .filter(|&(c, idx)| {
+                            shown
+                                .iter()
+                                .find(|(cid, ..)| *cid == c)
+                                .and_then(|(_, it, _)| it.effects.get(idx))
+                                .and_then(|e| e.def())
+                                .is_some_and(|d| !d.intrinsic)
+                        })
+                        .collect();
+                    // Remove higher indices first so earlier removals don't shift later indices.
+                    removable.sort_by_key(|a| std::cmp::Reverse(a.1));
+                    for (c, idx) in removable {
+                        if let Err(e) = menus::invoke(self, ctx, "effects.remove", json!({"clip": c.0, "index": idx})) {
+                            self.ui.status = e;
                         }
-                    }),
-                    (None, Some(m)) if shown.iter().any(|(c, _, _)| *c == m.clip) => {
+                    }
+                    continue;
+                }
+                let remove = match &self.session.state.selected_mask {
+                    Some(m) if shown.iter().any(|(c, _, _)| *c == m.clip) => {
                         Some(("masks.remove", json!({"clip": m.clip.0, "effect": m.effect, "mask": m.mask})))
                     }
                     _ => None,

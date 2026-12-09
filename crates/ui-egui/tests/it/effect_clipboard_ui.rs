@@ -22,6 +22,28 @@ impl Driver {
         self.frames(2);
     }
 
+    fn rect(&mut self, id: &str) -> egui::Rect {
+        self.frames(2);
+        let v = self.ok("ui.elements", json!({"prefix": id}));
+        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element {id}"));
+        let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+    }
+
+    /// Click the center of a named UI element while holding `modifiers`.
+    fn click_with(&mut self, id: &str, modifiers: egui::Modifiers) {
+        let pos = self.rect(id).center();
+        let btn = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+        self.harness.input_mut().events.extend([egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pos)]);
+        self.frames(1);
+        self.harness.input_mut().events.push(btn(true));
+        self.frames(1);
+        self.harness.input_mut().events.push(btn(false));
+        self.frames(1);
+        self.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        self.frames(2);
+    }
+
     fn clip(&mut self, id: ClipId) -> TrackItem {
         self.harness.state_mut().session.active_sequence().unwrap().find_item(id).unwrap().1.clone()
     }
@@ -187,4 +209,116 @@ fn a_direct_effects_copy_wins_over_files_lingering_on_the_os_clipboard() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(d.all_clips(), clips, "the lingering file is not placed");
     assert!(has(&d.clip(layer), "lumetri"), "the copied effect is pasted");
+}
+
+fn float_val(it: &TrackItem, effect: &str, param: &str) -> f64 {
+    match it.effect(effect).and_then(|e| e.param(param)).map(|p| &p.value) {
+        Some(filmcraft_project::ParamValue::Float(v)) => *v,
+        other => panic!("{effect}.{param}: {other:?}"),
+    }
+}
+
+/// Cmd-click Motion, Color Grading (Lumetri), and Transform in Effect Controls, Cmd+C, select
+/// another clip in the Timeline, Cmd+V: all three effects paste onto the target clip.
+#[test]
+fn cmd_click_multiple_effects_copy_and_paste_onto_another_clip() {
+    let mut d = Driver::demo();
+    let v1: Vec<ClipId> = d.harness.state_mut().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id).collect();
+    let (a, b) = (v1[0], v1[1]);
+    d.exec("effects.setParam", json!({"clip": a.0, "effect": "motion", "param": "scale", "value": 61.6}));
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "lumetri"}));
+    d.exec("effects.setParam", json!({"clip": a.0, "effect": "lumetri", "param": "exposure", "value": 1.5}));
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "transform"}));
+    d.exec("effects.setParam", json!({"clip": a.0, "effect": "transform", "param": "scale_height", "value": 125.0}));
+    d.exec("timeline.select", json!({"clips": [a.0]}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    // Collapse intrinsic sections so all five effect headers sit inside the viewport
+    for fx in ["motion", "opacity", "time_remap", "lumetri"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+    }
+    d.frames(2);
+    // Click Motion, then Cmd-click Lumetri and Transform
+    d.click_with("effectControls.effect.motion", egui::Modifiers::NONE);
+    d.click_with("effectControls.effect.lumetri", CMD);
+    d.click_with("effectControls.effect.transform", CMD);
+    assert_eq!(d.harness.state_mut().session.state.effect_selection().len(), 3);
+
+    let clips = d.all_clips();
+    d.press(egui::Key::C, CMD);
+    d.exec("timeline.select", json!({"clips": [b.0]}));
+    d.focus("Timeline");
+    d.frames(4);
+    d.press(egui::Key::V, CMD);
+
+    assert_eq!(d.all_clips(), clips, "no clip is pasted");
+    let pasted = d.clip(b);
+    assert!((float_val(&pasted, "motion", "scale") - 61.6).abs() < 1e-6);
+    assert_eq!(pasted.effects.iter().filter(|e| e.effect == "motion").count(), 1, "Motion replaced, not duplicated");
+    assert!((float_val(&pasted, "lumetri", "exposure") - 1.5).abs() < 1e-6);
+    assert!((float_val(&pasted, "transform", "scale_height") - 125.0).abs() < 1e-6);
+}
+
+/// Shift-click selects a contiguous range of effects in Effect Controls and copies/pastes them all.
+#[test]
+fn shift_click_range_of_effects_copy_and_paste() {
+    let mut d = Driver::demo();
+    let v1: Vec<ClipId> = d.harness.state_mut().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id).collect();
+    let (a, b) = (v1[0], v1[1]);
+    d.exec("effects.setParam", json!({"clip": a.0, "effect": "opacity", "param": "opacity", "value": 55.0}));
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "lumetri"}));
+    d.exec("effects.setParam", json!({"clip": a.0, "effect": "lumetri", "param": "exposure", "value": 1.25}));
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "transform"}));
+    d.exec("effects.setParam", json!({"clip": a.0, "effect": "transform", "param": "scale_height", "value": 80.0}));
+    d.exec("timeline.select", json!({"clips": [a.0]}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    for fx in ["motion", "opacity", "time_remap", "lumetri"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+    }
+    d.frames(2);
+    // Click Opacity, then Shift-click Transform -> selects Opacity, Time Remapping, Lumetri, Transform
+    d.click_with("effectControls.effect.opacity", egui::Modifiers::NONE);
+    d.click_with("effectControls.effect.transform", egui::Modifiers::SHIFT);
+    assert_eq!(d.harness.state_mut().session.state.effect_selection().len(), 4);
+
+    let clips = d.all_clips();
+    d.press(egui::Key::C, CMD);
+    d.exec("timeline.select", json!({"clips": [b.0]}));
+    d.focus("Timeline");
+    d.frames(4);
+    d.press(egui::Key::V, CMD);
+
+    assert_eq!(d.all_clips(), clips);
+    let pasted = d.clip(b);
+    assert!((float_val(&pasted, "opacity", "opacity") - 55.0).abs() < 1e-6);
+    assert!((float_val(&pasted, "lumetri", "exposure") - 1.25).abs() < 1e-6);
+    assert!((float_val(&pasted, "transform", "scale_height") - 80.0).abs() < 1e-6);
+}
+
+/// Deleting with multiple effects selected in Effect Controls removes all non-intrinsic ones.
+#[test]
+fn delete_with_multiple_effects_selected_removes_all_non_intrinsic() {
+    let mut d = Driver::demo();
+    let a = d.harness.state_mut().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "lumetri"}));
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "transform"}));
+    d.exec("timeline.select", json!({"clips": [a.0]}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    for fx in ["motion", "opacity", "time_remap", "lumetri"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+    }
+    d.frames(2);
+    d.click_with("effectControls.effect.motion", egui::Modifiers::NONE);
+    d.click_with("effectControls.effect.lumetri", CMD);
+    d.click_with("effectControls.effect.transform", CMD);
+
+    let clips = d.all_clips();
+    d.press(egui::Key::Backspace, egui::Modifiers::NONE);
+
+    assert_eq!(d.all_clips(), clips, "clip stays");
+    let after = d.clip(a);
+    assert!(has(&after, "motion"), "Motion stays");
+    assert!(!has(&after, "lumetri") && !has(&after, "transform"), "both added effects removed");
 }

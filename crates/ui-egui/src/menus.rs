@@ -1007,7 +1007,7 @@ fn clipboard_media_key(media: &crate::ClipboardMedia) -> String {
 /// clip names there, like other editors put their own data on the clipboard, so Ctrl+V pastes the
 /// clips right after a copy. Copied effects put their names there for the same reason.
 fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
-    let effects = app.session.state.effect_clipboard.iter().flat_map(|c| c.effects.iter()).map(|e| e.def().map_or(e.effect.as_str(), |d| d.name));
+    let effects = app.session.state.effect_clipboard.iter().flat_map(|c| c.effects()).map(|e| e.def().map_or(e.effect.as_str(), |d| d.name));
     let names: Vec<&str> = app.session.state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).chain(effects).collect();
     if names.is_empty() {
         return;

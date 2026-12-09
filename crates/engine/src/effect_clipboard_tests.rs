@@ -206,7 +206,14 @@ fn malformed_explicit_targets_are_refused_and_leave_the_selection_alone() {
     let mut s = demo();
     let a = graded(&mut s);
     let before = clip(&s, a).effects.len();
-    for p in [json!({"clip": null, "effect": null}), json!({"clip": null}), json!({"effect": "lumetri"}), json!({"clip": "x", "effect": 0})] {
+    for p in [
+        json!({"clip": null, "effect": null}),
+        json!({"clip": null}),
+        json!({"effect": "lumetri"}),
+        json!({"clip": "x", "effect": 0}),
+        json!({"items": null}),
+        json!({"items": []}),
+    ] {
         assert!(s.execute("effects.cut", p.clone()).is_err(), "cut with {p}");
         assert_eq!(clip(&s, a).effects.len(), before, "cut with {p} removed the selected effect");
     }
@@ -218,4 +225,121 @@ fn malformed_explicit_targets_are_refused_and_leave_the_selection_alone() {
         assert!(s.execute("effects.paste", p.clone()).is_err(), "paste with {p}");
         assert_eq!(clip(&s, b).effects.len(), on_b, "paste with {p} fell back to the selection");
     }
+}
+
+#[test]
+fn copy_and_paste_multiple_effects_replaces_intrinsic_and_adds_standard_in_order() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id, v1(&s)[1].id);
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "motion", "param": "scale", "value": 61.6})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "lumetri", "param": "exposure", "value": 1.5})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "transform"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "transform", "param": "scale_height", "value": 125.0})).unwrap();
+
+    // Select Motion, Cmd-click Lumetri and Transform (and verify toggle off/on)
+    s.execute("effects.select", json!({"clip": a.0, "effect": "motion"})).unwrap();
+    s.execute("effects.select", json!({"clip": a.0, "effect": "lumetri", "toggle": true})).unwrap();
+    s.execute("effects.select", json!({"clip": a.0, "effect": "transform", "toggle": true})).unwrap();
+    assert_eq!(s.state.effect_selection().len(), 3);
+    s.execute("effects.select", json!({"clip": a.0, "effect": "lumetri", "toggle": true})).unwrap();
+    assert_eq!(s.state.effect_selection().len(), 2);
+    s.execute("effects.select", json!({"clip": a.0, "effect": "lumetri", "toggle": true})).unwrap();
+    assert_eq!(s.state.effect_selection().len(), 3);
+
+    let r = s.execute("effects.copy", json!({})).unwrap();
+    assert_eq!(r["copied"], 3);
+    assert_eq!(r["removed"], false);
+
+    s.execute("timeline.select", json!({"clips": [b.0]})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+
+    let pasted = clip(&s, b);
+    assert!((float(&pasted, "motion", "scale") - 61.6).abs() < 1e-6);
+    assert_eq!(pasted.effects.iter().filter(|e| e.effect == "motion").count(), 1, "Motion replaced, not duplicated");
+    assert!((float(&pasted, "lumetri", "exposure") - 1.5).abs() < 1e-6);
+    assert!((float(&pasted, "transform", "scale_height") - 125.0).abs() < 1e-6);
+    let transform_pos = pasted.effects.iter().position(|e| e.effect == "transform").unwrap();
+    let lumetri_pos = pasted.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    let motion_pos = pasted.effects.iter().position(|e| e.effect == "motion").unwrap();
+    // Selected order was Motion, Transform, Lumetri (after toggling Lumetri back on): Transform then Lumetri before Motion
+    assert!(transform_pos < lumetri_pos && lumetri_pos < motion_pos);
+
+    // One undo step reverts all three effects on B
+    s.execute("edit.undo", json!({})).unwrap();
+    let reverted = clip(&s, b);
+    assert!(!has(&reverted, "lumetri") && !has(&reverted, "transform"));
+    assert!((float(&reverted, "motion", "scale") - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn cut_multiple_effects_removes_non_intrinsic_in_one_undo_step_and_keeps_motion() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id, v1(&s)[1].id);
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "motion", "param": "scale", "value": 75.0})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "lumetri"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "transform"})).unwrap();
+
+    // Shift-click range shape: items + anchor
+    let ai = clip(&s, a);
+    let m_idx = ai.effects.iter().position(|e| e.effect == "motion").unwrap();
+    let l_idx = ai.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    let t_idx = ai.effects.iter().position(|e| e.effect == "transform").unwrap();
+    s.execute(
+        "effects.select",
+        json!({
+            "items": [
+                {"clip": a.0, "effect": m_idx},
+                {"clip": a.0, "effect": l_idx},
+                {"clip": a.0, "effect": t_idx}
+            ],
+            "anchor": {"clip": a.0, "effect": m_idx}
+        }),
+    )
+    .unwrap();
+
+    let r = s.execute("effects.cut", json!({})).unwrap();
+    assert_eq!(r["copied"], 3);
+    assert_eq!(r["removed"], true);
+    let after_cut = clip(&s, a);
+    assert!(!has(&after_cut, "lumetri") && !has(&after_cut, "transform"));
+    assert!((float(&after_cut, "motion", "scale") - 75.0).abs() < 1e-6, "Motion stays on clip A");
+    assert_eq!(s.state.effect_selection().len(), 1, "Motion remains selected");
+
+    // Paste all three onto B
+    s.execute("timeline.select", json!({"clips": [b.0]})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let pasted = clip(&s, b);
+    assert!(has(&pasted, "lumetri") && has(&pasted, "transform"));
+    assert!((float(&pasted, "motion", "scale") - 75.0).abs() < 1e-6);
+
+    // Undo paste, then one undo brings back both Lumetri and Transform on A
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let restored = clip(&s, a);
+    assert!(has(&restored, "lumetri") && has(&restored, "transform"));
+}
+
+#[test]
+fn copy_mixed_video_and_audio_effects_pastes_each_onto_linked_clips() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id, v1(&s)[1].id);
+    let a_audio = crate::commands::with_links(&s, &[a]).into_iter().find(|&id| id != a).expect("linked audio on A");
+    let b_audio = crate::commands::with_links(&s, &[b]).into_iter().find(|&id| id != b).expect("linked audio on B");
+
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "lumetri", "param": "exposure", "value": 1.25})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a_audio.0, "effect": "volume", "param": "level", "value": -6.0})).unwrap();
+
+    s.execute("effects.select", json!({"clip": a.0, "effect": "lumetri"})).unwrap();
+    s.execute("effects.select", json!({"clip": a_audio.0, "effect": "volume", "toggle": true})).unwrap();
+
+    let r = s.execute("effects.copy", json!({})).unwrap();
+    assert_eq!(r["copied"], 2);
+
+    s.execute("timeline.select", json!({"clips": [b.0]})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+
+    assert!((float(&clip(&s, b), "lumetri", "exposure") - 1.25).abs() < 1e-6);
+    assert!((float(&clip(&s, b_audio), "volume", "level") - -6.0).abs() < 1e-6);
 }

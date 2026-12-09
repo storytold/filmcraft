@@ -196,9 +196,62 @@ fn drop_effect(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(
     crate::panels::clear_drag(ui);
 }
 
-/// Edit ▸ Cut / Copy with Effect Controls focused act on the effect selected there, as in Premiere,
-/// never on the Timeline clip. With none selected they do nothing and say so. Paste needs no
-/// routing: `edit.paste` puts copied effects on the selected clips wherever focus is. Calls with
+/// Visual row order of effects displayed in Effect Controls: fixed/intrinsic effects first, then
+/// added effects, for each shown clip in order.
+fn visual_effect_order(clips: &[(ClipId, TrackItem, TrackKind)]) -> Vec<(ClipId, usize)> {
+    let mut rows = Vec::new();
+    for (clip, it, _) in clips {
+        let mut order: Vec<usize> = (0..it.effects.len()).filter(|&i| it.effects[i].def().is_some()).collect();
+        order.sort_by_key(|i| !it.effects[*i].def().is_some_and(|d| d.intrinsic));
+        for idx in order {
+            rows.push((*clip, idx));
+        }
+    }
+    rows
+}
+
+/// Selected `(clip, effect index)` pairs among `shown` clips, in visual display order.
+pub(crate) fn selected_effect_items(app: &FilmcraftApp, shown: &[(ClipId, TrackItem, TrackKind)]) -> Vec<(ClipId, usize)> {
+    visual_effect_order(shown)
+        .into_iter()
+        .filter(|&(clip, idx)| shown.iter().find(|(c, ..)| *c == clip).is_some_and(|(_, it, _)| app.session.state.is_effect_selected(clip, &it.effects, idx)))
+        .collect()
+}
+
+/// Build the `effects.select` payload for clicking an effect header (plain, Cmd/Ctrl-toggle, or Shift-range).
+fn select_effect_click(
+    app: &FilmcraftApp,
+    clips: &[(ClipId, TrackItem, TrackKind)],
+    visual_rows: &[(ClipId, usize)],
+    selected_rows: &[(ClipId, usize)],
+    clip: ClipId,
+    idx: usize,
+    mods: egui::Modifiers,
+) -> Value {
+    if mods.shift {
+        let anchor = app.session.state.selected_effect.as_ref().and_then(|a| {
+            let (_, a_it, _) = clips.iter().find(|(c, ..)| *c == a.clip)?;
+            Some((a.clip, a.index(&a_it.effects)?))
+        });
+        if let Some(anchor) = anchor
+            && let Some(a_pos) = visual_rows.iter().position(|x| *x == anchor)
+            && let Some(c_pos) = visual_rows.iter().position(|x| *x == (clip, idx))
+        {
+            let (lo, hi) = if a_pos <= c_pos { (a_pos, c_pos) } else { (c_pos, a_pos) };
+            let items: Vec<Value> = visual_rows[lo..=hi].iter().map(|&(c, i)| json!({"clip": c.0, "effect": i})).collect();
+            return json!({"items": items, "anchor": {"clip": anchor.0.0, "effect": anchor.1}});
+        }
+        return json!({"clip": clip.0, "effect": idx});
+    }
+    if mods.command && !selected_rows.is_empty() {
+        return json!({"clip": clip.0, "effect": idx, "toggle": true});
+    }
+    json!({"clip": clip.0, "effect": idx})
+}
+
+/// Edit ▸ Cut / Copy with Effect Controls focused act on the effect(s) selected there, as in
+/// Premiere, never on the Timeline clip. With none selected they do nothing and say so. Paste needs
+/// no routing: `edit.paste` puts copied effects on the selected clips wherever focus is. Calls with
 /// parameters (agents naming their targets) are left alone, and so is a panel showing a transition.
 pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if app.ui.focused != crate::dock::PanelKind::EffectControls || !matches!(id, "edit.cut" | "edit.copy") || !params.as_object().is_none_or(|m| m.is_empty()) {
@@ -208,14 +261,12 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     if shown.is_empty() && crate::panels::transition_controls::selected(app).is_some() {
         return None;
     }
-    let selected = app.session.state.selected_effect.clone();
-    let target = selected.and_then(|e| {
-        let (clip, it, _) = shown.iter().find(|(c, ..)| *c == e.clip)?;
-        Some(json!({"clip": clip.0, "effect": e.index(&it.effects)?}))
-    });
-    let r = match target {
-        Some(target) => app.session.execute(if id == "edit.cut" { "effects.cut" } else { "effects.copy" }, target).map_err(|e| e.to_string()),
-        None => Err("select an effect in Effect Controls first".into()),
+    let items: Vec<Value> = selected_effect_items(app, &shown).into_iter().map(|(c, i)| json!({"clip": c.0, "effect": i})).collect();
+    let r = if !items.is_empty() {
+        let cmd = if id == "edit.cut" { "effects.cut" } else { "effects.copy" };
+        app.session.execute(cmd, json!({"items": items})).map_err(|e| e.to_string())
+    } else {
+        Err("select an effect in Effect Controls first".into())
     };
     if let Err(e) = &r {
         app.ui.status = e.clone();
@@ -288,6 +339,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(body.min, pos2(lane.max.x, body.max.y))).id_salt("ec-body"));
     bui.set_clip_rect(Rect::from_min_max(body.min, pos2(rect.max.x, body.max.y)));
     let scroll_out = egui::ScrollArea::vertical().id_salt("ec-scroll").auto_shrink([false, false]).show(&mut bui, |bui| {
+        let visual_rows = visual_effect_order(&clips);
+        let selected_rows = selected_effect_items(app, &clips);
         for (clip, it, kind) in &clips {
             let clip = *clip;
             let (hr, _) = bui.allocate_exact_size(vec2(body.width(), 18.0), Sense::hover());
@@ -328,7 +381,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 };
                 let key = format!("{}:{}", clip.0, idx);
                 let open = !app.ui.collapsed_fx.contains(&key);
-                let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
+                let selected = app.session.state.is_effect_selected(clip, &it.effects, idx);
                 let (r, resp) = bui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click());
                 if selected {
                     bui.painter().rect_filled(crate::panels::effect_controls::row_fill(r), 0.0, t.row_selected);
@@ -374,24 +427,53 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         app.ui.collapsed_fx.retain(|k| *k != key);
                     }
                 } else if resp.clicked() && !fxresp.clicked() && !rresp.clicked() {
-                    actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": idx})));
+                    let mods = bui.input(|i| i.modifiers);
+                    actions.push(("effects.select".into(), select_effect_click(app, &clips, &visual_rows, &selected_rows, clip, idx, mods)));
                 }
                 let mut save_preset = false;
                 let fx_id = e.effect.clone();
+                let menu_targets: Vec<(ClipId, usize)> = if selected && selected_rows.len() > 1 { selected_rows.clone() } else { vec![(clip, idx)] };
+                let menu_items: Vec<Value> = menu_targets.iter().map(|&(c, i)| json!({"clip": c.0, "effect": i})).collect();
+                let same_clip_indices: Vec<usize> = menu_targets.iter().filter(|&&(c, _)| c == clip).map(|&(_, i)| i).collect();
+                let removable_targets: Vec<(ClipId, usize)> = menu_targets
+                    .iter()
+                    .copied()
+                    .filter(|&(c, i)| {
+                        clips
+                            .iter()
+                            .find(|(cid, ..)| *cid == c)
+                            .and_then(|(_, cit, _)| cit.effects.get(i))
+                            .and_then(|fx| fx.def())
+                            .is_some_and(|d| !d.intrinsic)
+                    })
+                    .collect();
                 resp.context_menu(|ui| {
+                    if ui.button(tl!("Copy")).clicked() {
+                        actions.push(("effects.copy".into(), json!({"items": menu_items})));
+                        ui.close();
+                    }
+                    if ui.button(tl!("Cut")).clicked() {
+                        actions.push(("effects.cut".into(), json!({"items": menu_items})));
+                        ui.close();
+                    }
+                    ui.separator();
                     let sp = ui.button(tl!("Save Preset…"));
                     app.auto.add(&format!("effectControls.effect.{fx_id}.savePreset"), sp.rect, "Save Preset…");
                     if sp.clicked() {
                         save_preset = true;
                         ui.close();
                     }
-                    if !def.intrinsic && ui.button(tl!("Clear")).clicked() {
-                        actions.push(("effects.remove".into(), json!({"clip": clip.0, "index": idx})));
+                    if !removable_targets.is_empty() && ui.button(tl!("Clear")).clicked() {
+                        let mut sorted = removable_targets.clone();
+                        sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
+                        for (c, i) in sorted {
+                            actions.push(("effects.remove".into(), json!({"clip": c.0, "index": i})));
+                        }
                         ui.close();
                     }
                 });
                 if save_preset {
-                    crate::panels::presets::open_save(app, clip.0, vec![idx], def.name);
+                    crate::panels::presets::open_save(app, clip.0, same_clip_indices, def.name);
                 }
                 if !open {
                     continue;
