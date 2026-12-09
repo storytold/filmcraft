@@ -218,7 +218,8 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let request = PickRequest::save("project").file_name(format!("{}.fcproj", app.session.project.name)).filter(tl!("FilmCraft Project"), &["fcproj"]);
             let context = ctx.clone();
             app.save_prompt = Some(prompt);
-            app.pick_ui(request, move |app, picked| {
+            // In a browser, which picks no save path, this saves at once, as File ▸ Save As does.
+            let asked = app.pick_save(ctx, request, "/projects", move |app, picked| {
                 // A late answer finishes the newest prompt of the document it was asked for, whichever prompt asked.
                 if app.session.document_epoch != epoch || !app.save_prompt.as_ref().is_some_and(|p| p.guard.current() == Some(&epoch)) {
                     return;
@@ -244,6 +245,9 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             });
+            if let Err(e) = asked {
+                app.ui.status = e;
+            }
         }
         GuardStep::Save(_) => match app.session.execute("file.save", json!({})) {
             Ok(_) if !app.session.is_dirty() => {
