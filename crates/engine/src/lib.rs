@@ -329,6 +329,9 @@ pub struct History {
     /// Key of the last [`Session::edit_merged`] step: a continuous gesture (a fader drag) with the
     /// same key folds into that one undo step.
     pub merge_key: Option<String>,
+    /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
+    /// first edit after them adds a step, and every later one folds into it.
+    one_step_from: Option<usize>,
 }
 
 impl History {
@@ -1144,9 +1147,12 @@ impl Session {
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let old = std::mem::replace(&mut self.project, Arc::new(p));
-        self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
-        if self.history.undo.len() > self.history.limit {
-            self.history.undo.remove(0);
+        // in `one_undo_step`, only the project from before its first edit is kept
+        if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
+            self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
+            if self.history.undo.len() > self.history.limit {
+                self.history.undo.remove(0);
+            }
         }
         self.history.redo.clear();
         self.history.merge_key = None;
@@ -1216,6 +1222,28 @@ impl Session {
                 std::panic::resume_unwind(panic)
             }
         }
+    }
+
+    /// Run any number of undoable edits as one undo step labelled `label`, for work that can make
+    /// thousands of them (an import). Unlike [`Session::edit_group`] it keeps one copy of the
+    /// project, not one per edit, and takes nothing back when part of `f` fails. `f` must not undo
+    /// or revert its own edits: the steps between them don't exist.
+    pub(crate) fn one_undo_step<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (undo, limit, outer) = (self.history.undo.len(), self.history.limit, self.history.one_step_from);
+        // a full history must not drop a step, and so move the new one, while `f` runs
+        self.history.limit = usize::MAX;
+        self.history.one_step_from = outer.or(Some(undo));
+        // a panic must not leave the history in this mode: restore, then let it go on
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        self.history.limit = limit;
+        self.history.one_step_from = outer;
+        if let Some(step) = self.history.undo.get_mut(undo) {
+            step.0 = label.to_string();
+        }
+        if self.history.undo.len() > limit {
+            self.history.undo.remove(0);
+        }
+        r.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
