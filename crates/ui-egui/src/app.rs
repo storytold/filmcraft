@@ -43,7 +43,12 @@ impl FilmcraftApp {
         let language = i18n::code(i18n::pref_lang(&session.prefs.general.interface_language, &HostHooks::default())).to_owned();
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
-        let follow = appearance::open_follow(&session.prefs.appearance, session.prefs_path.as_ref().is_some_and(|path| path.exists()), ctx, session.prefs_path.is_none());
+        let follow = appearance::open_follow(
+            &session.prefs.appearance,
+            session.prefs_path.as_ref().is_some_and(|path| path.exists()),
+            ctx,
+            session.prefs_path.is_none(),
+        );
         Self {
             session,
             script_practice: None,
