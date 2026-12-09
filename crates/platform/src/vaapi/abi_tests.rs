@@ -364,6 +364,17 @@ fn vapictureparameterbufferav1_layout_matches_the_header() {
         assert_eq!(offset_of!(VADecPictureParameterBufferAV1, frame_width_minus1), 32, "AV1 frame_width_minus1");
         assert_eq!(offset_of!(VADecPictureParameterBufferAV1, ref_frame_map), 40, "AV1 ref_frame_map");
         assert_eq!(offset_of!(VADecPictureParameterBufferAV1, seg_info), 84, "AV1 seg_info");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, film_grain_info), 240, "AV1 film_grain_info");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, width_in_sbs_minus_1), 418, "AV1 width_in_sbs_minus_1");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, pic_info_fields), 676, "AV1 pic_info_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, loop_filter_info_fields), 686, "AV1 loop_filter_info_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, qmatrix_fields), 704, "AV1 qmatrix_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, mode_control_fields), 708, "AV1 mode_control_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, cdef_damping_minus_3), 712, "AV1 cdef_damping_minus_3");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, loop_restoration_fields), 730, "AV1 loop_restoration_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, wm), 732, "AV1 wm");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, va_reserved), 1124, "AV1 va_reserved");
+        assert_eq!((size_of::<VADecPictureParameterBufferAV1>(), align_of::<VADecPictureParameterBufferAV1>()), (1160, 8), "VADecPictureParameterBufferAV1");
     }
     assert_eq!(size_of::<VASegmentationStructAV1>(), 156, "VASegmentationStructAV1");
     assert_eq!(size_of::<VAFilmGrainStructAV1>(), 176, "VAFilmGrainStructAV1");

@@ -275,8 +275,8 @@ fn decode_signed_subexp_with_ref(r: &mut BitReader, low: i32, high: i32, rr: i32
 
 /// Parse an AV1 frame header OBU (spec 5.9.2). Returns the fields VA-API needs.
 /// `temporal_id` / `spatial_id` come from the OBU extension header and select the buffer removal
-/// times to skip; `state` is the cross-frame header state (segmentation, loop filter, global
-/// motion) and `ref_order_hint` the order hints of the eight reference slots.
+/// times to skip; `slots` is the per-reference-slot cross-frame header state (segmentation,
+/// loop filter, global motion) and `ref_order_hint` the order hints of the eight reference slots.
 fn parse_frame_header(
     data: &[u8],
     seq: &SequenceHeader,
@@ -504,16 +504,9 @@ fn parse_frame_tail(
         }
     }
 
-    // The qindex is lossless everywhere when it and every delta are zero.
-    let mut coded_lossless =
-        info.base_q_idx == 0 && info.y_dc_delta_q == 0 && info.u_dc_delta_q == 0 && info.u_ac_delta_q == 0 && info.v_dc_delta_q == 0 && info.v_ac_delta_q == 0;
-    if coded_lossless && info.seg_enabled {
-        for s in 0..MAX_SEGMENTS {
-            if info.seg_feature_enabled[s][0] && info.seg_feature_data[s][0] != 0 {
-                coded_lossless = false;
-            }
-        }
-    }
+    // CodedLossless (spec 5.9.2): every segment's qindex, after its alternate quantizer is
+    // applied and clamped, is zero, and every delta is zero.
+    let coded_lossless = coded_lossless(info);
 
     read_loop_filter(r, seq, state, info, coded_lossless)?;
     read_cdef(r, seq, info, coded_lossless)?;
@@ -703,6 +696,23 @@ fn read_skip_mode(r: &mut BitReader, seq: &SequenceHeader, info: &mut FrameInfo,
         info.skip_mode_present = flag(r)?;
     }
     Ok(())
+}
+
+/// CodedLossless (spec 5.9.2): every segment's qindex is zero after its alternate quantizer is
+/// applied and clamped, and every quantizer delta is zero.
+fn coded_lossless(info: &FrameInfo) -> bool {
+    let deltas_zero = info.y_dc_delta_q == 0 && info.u_dc_delta_q == 0 && info.u_ac_delta_q == 0 && info.v_dc_delta_q == 0 && info.v_ac_delta_q == 0;
+    deltas_zero && (0..MAX_SEGMENTS).all(|s| segment_qindex(info, s) == 0)
+}
+
+/// `get_qindex( true, segment )`: the segment's qindex with its alternate quantizer applied and
+/// clamped (spec 5.9.2).
+fn segment_qindex(info: &FrameInfo, segment: usize) -> i32 {
+    if info.seg_enabled && info.seg_feature_enabled[segment][0] {
+        (i32::from(info.base_q_idx) + info.seg_feature_data[segment][0]).clamp(0, 255)
+    } else {
+        i32::from(info.base_q_idx)
+    }
 }
 
 /// quantization_params( )'s `read_delta_q( )`.
@@ -987,8 +997,7 @@ fn set_frame_refs(seq: &SequenceHeader, ref_frame_idx: &mut [u8; REFS_PER_FRAME]
 /// Parses each temporal unit's sequence header (profile, size, bit depth) and frame header
 /// (reference slots, tile groups, show_existing_frame), fills the VA-API picture / slice buffers
 /// and hands them to an [`Accel`]. What the hardware path does not take is an error, so the
-/// hybrid decoder replays the run in software: show_existing_frame, resolution changes,
-/// damaged packets.
+/// hybrid decoder replays the run in software: resolution changes, damaged packets.
 pub struct Front<A: Accel> {
     accel: A,
     /// AV1 profile (0..=2) from the sequence header.
@@ -1270,8 +1279,13 @@ impl<A: Accel> Front<A> {
                 (payload.get(frame_info.header_bytes..).ok_or_else(|| decode_err("AV1 frame shorter than its header"))?, frame_info.header_bytes)
             };
             for mut s in parse_tile_group_slices(tg_data, num_tiles, frame_info.tile_cols, tile_bits, frame_info.tile_size_bytes)? {
-                s.slice_data_offset = s.slice_data_offset.saturating_add(base as u32);
-                slices.push((s, payload));
+                // The slice buffer holds this tile only, so the driver copies each tile once
+                // instead of the whole OBU per tile: slice_data_offset is then zero.
+                let start = base.checked_add(s.slice_data_offset as usize).ok_or_else(|| decode_err("AV1 tile offset overflow"))?;
+                let end = start.checked_add(s.slice_data_size as usize).ok_or_else(|| decode_err("AV1 tile size overflow"))?;
+                let tile = payload.get(start..end).ok_or_else(|| decode_err("AV1 tile data out of bounds"))?;
+                s.slice_data_offset = 0;
+                slices.push((s, tile));
             }
         }
 
@@ -1431,7 +1445,6 @@ fn pack_av1_seq_fields(seq: Option<&SequenceHeader>) -> u32 {
         (u32::from(s.color.subsampling_y), 1),
         (0, 1), // chroma_sample_position (deprecated 1-bit field in va_dec_av1.h)
         (u32::from(s.film_grain_params_present), 1),
-        (u32::from(s.enable_restoration), 1),
     ])
 }
 
@@ -1916,16 +1929,52 @@ mod tests {
         assert_eq!(ffi::pack_bits(&[(1, 1), (2, 2), (3, 3)]), 0b11101);
         assert_eq!(ffi::pack_bits(&[(0, 1), (0, 1), (0, 1)]), 0);
         assert_eq!(ffi::pack_bits(&[(1, 32)]), 1);
+        // A zero-width field after an exact 32-bit fill is skipped, not shifted by 32.
+        assert_eq!(ffi::pack_bits(&[(1, 32), (0, 0)]), 1);
+        // An oversized width is dropped instead of overflowing the position.
+        assert_eq!(ffi::pack_bits(&[(1, 1), (1, u32::MAX)]), 1);
     }
 
     #[test]
     fn av1_pack_av1_seq_fields_sets_exact_libva_bits() {
-        let seq = SequenceHeader { still_picture: true, enable_order_hint: true, enable_cdef: true, film_grain_params_present: true, ..Default::default() };
+        let seq = SequenceHeader {
+            still_picture: true,
+            enable_order_hint: true,
+            enable_cdef: true,
+            enable_restoration: true,
+            film_grain_params_present: true,
+            ..Default::default()
+        };
         let fields = pack_av1_seq_fields(Some(&seq));
         assert_eq!(fields & (1 << 0), 1 << 0, "still_picture at bit 0");
         assert_eq!(fields & (1 << 7), 1 << 7, "enable_order_hint at bit 7");
         assert_eq!(fields & (1 << 9), 1 << 9, "enable_cdef at bit 9");
         assert_eq!(fields & (1 << 15), 1 << 15, "film_grain_params_present at bit 15");
+        assert_eq!(fields & (1 << 16), 0, "bit 16 is reserved in va_dec_av1.h and must stay zero");
+    }
+
+    #[test]
+    fn av1_coded_lossless_follows_the_clamped_segment_qindex() {
+        // A segment whose alternate quantizer clamps to 0 is lossless, though its data is not 0.
+        let mut info = FrameInfo { seg_enabled: true, ..FrameInfo::default() };
+        info.seg_feature_enabled[3][0] = true;
+        info.seg_feature_data[3][0] = -5;
+        assert!(coded_lossless(&info), "base 0 plus -5 clamps to 0");
+        // Every segment clamped to zero from a non-zero base is lossless too.
+        let mut info = FrameInfo { base_q_idx: 5, seg_enabled: true, ..FrameInfo::default() };
+        for s in 0..MAX_SEGMENTS {
+            info.seg_feature_enabled[s][0] = true;
+            info.seg_feature_data[s][0] = -5;
+        }
+        assert!(coded_lossless(&info));
+        // A positive alternate quantizer is not.
+        let mut info = FrameInfo { seg_enabled: true, ..FrameInfo::default() };
+        info.seg_feature_enabled[0][0] = true;
+        info.seg_feature_data[0][0] = 5;
+        assert!(!coded_lossless(&info));
+        // Nor is any non-zero delta.
+        let info = FrameInfo { y_dc_delta_q: 1, ..FrameInfo::default() };
+        assert!(!coded_lossless(&info));
     }
 
     #[test]
