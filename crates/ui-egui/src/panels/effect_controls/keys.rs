@@ -104,8 +104,7 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
         .keyframe_selection
         .iter()
         .filter(|k| {
-            clips.contains(&ClipId(k.clip))
-                && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(seq, it, k, ph))
+            clips.contains(&ClipId(k.clip)) && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(seq, it, k, ph))
         })
         .cloned()
         .collect();
