@@ -46,6 +46,11 @@ use serde::Serialize;
 /// Bump when the hash layout or the preview format changes (invalidates every preview).
 pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 
+/// Mixed into the hash of any video content that holds Thai text, so a preview rendered before Thai
+/// text broke lines between words is not taken for a render of today's layout. Bump when Thai text
+/// layout changes again.
+const THAI_LAYOUT: &str = "thai-text-layout-v1";
+
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
 /// display duration and still keep up.
@@ -313,7 +318,11 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
-    h.json(&c);
+    if kind == TrackKind::Video {
+        h.json_text(&c);
+    } else {
+        h.json(&c);
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -364,7 +373,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
                 return;
             }
             // a nested sequence's captions are drawn into its picture
-            h.json(&("captions", &s.caption_tracks));
+            h.json_text(&("captions", &s.caption_tracks));
             for (ti, tr) in s.video_tracks.iter().enumerate() {
                 h.json(&("track", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
@@ -553,6 +562,18 @@ impl Fnv128 {
         self.0 ^= 0xff; // value separator
         self.0 = self.0.wrapping_mul(Self::PRIME);
     }
+    /// Like [`json`](Self::json) for values that may hold text drawn into the picture: one with
+    /// Thai letters also hashes [`THAI_LAYOUT`].
+    fn json_text<T: Serialize + ?Sized>(&mut self, v: &T) {
+        let Ok(bytes) = serde_json::to_vec(v) else { return self.json(v) };
+        let thai = String::from_utf8_lossy(&bytes).chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
+        let _ = std::io::Write::write_all(self, &bytes);
+        self.0 ^= 0xff;
+        self.0 = self.0.wrapping_mul(Self::PRIME);
+        if thai {
+            self.json(&THAI_LAYOUT);
+        }
+    }
     fn hex(&self) -> String {
         format!("{:032x}", self.0)
     }
@@ -568,5 +589,26 @@ impl std::io::Write for Fnv128 {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod thai_layout_tests {
+    use super::*;
+
+    /// Content with Thai text hashes the layout revision, so previews rendered before Thai lines
+    /// broke between words are not reused; everything else keeps its hash and its previews.
+    #[test]
+    fn only_thai_text_hashes_the_layout_revision() {
+        let hash = |f: &dyn Fn(&mut Fnv128)| {
+            let mut h = Fnv128::new();
+            f(&mut h);
+            h.hex()
+        };
+        let thai = ("text", "สวัสดีครับ");
+        let latin = ("text", "hello");
+        assert_ne!(hash(&|h| h.json_text(&thai)), hash(&|h| h.json(&thai)));
+        assert_eq!(hash(&|h| h.json_text(&latin)), hash(&|h| h.json(&latin)));
+        assert_ne!(hash(&|h| h.json_text(&thai)), hash(&|h| h.json_text(&("text", "สวัสดี"))));
     }
 }

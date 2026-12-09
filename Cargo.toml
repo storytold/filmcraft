@@ -67,6 +67,8 @@ craft-dpx = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 craft-fcproj-format = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "316c7d8abdb642a56796ce5c4c12c2845b31f874" }
 craft-font-catalog = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "316c7d8abdb642a56796ce5c4c12c2845b31f874", default-features = false }
 craft-y4m = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "316c7d8abdb642a56796ce5c4c12c2845b31f874" }
+# Line-break opportunities with Thai words found by ICU4X's dictionary (filmcraft-text).
+craft-text = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "316c7d8abdb642a56796ce5c4c12c2845b31f874", default-features = false, features = ["thai"] }
 # Shared lossless JPEG decoding for DNG.
 craft-raw = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "316c7d8abdb642a56796ce5c4c12c2845b31f874", default-features = false }
 # Shared Radiance HDR reader with bounded direct RGBA output.

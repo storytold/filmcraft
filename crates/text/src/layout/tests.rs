@@ -409,3 +409,19 @@ fn a_click_on_the_lower_half_of_a_vertical_cell_puts_the_caret_after_it() {
     assert!(l.hit(x, middle + 2.0) > l.hit(x, middle - 2.0));
     assert_eq!(l.hit(x, middle + 2.0), line.range.end);
 }
+
+#[test]
+fn thai_breaks_between_words() {
+    // Thai is written without spaces: the breaks fall between its words, none before a vowel or
+    // tone mark.
+    let text = "ภาษาไทยเป็นภาษาที่สวย";
+    let breaks = break_offsets(text);
+    assert_eq!(breaks.last(), Some(&text.len()));
+    assert!(breaks.len() > 2 && breaks.contains(&"ภาษาไทย".len()), "{breaks:?}");
+    for b in &breaks[..breaks.len() - 1] {
+        let next = text[*b..].chars().next().unwrap();
+        assert!(!matches!(u32::from(next), 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E), "break before a mark at {b}");
+    }
+    // Latin breaks after spaces, as before.
+    assert_eq!(break_offsets("one two"), [4, 7]);
+}
