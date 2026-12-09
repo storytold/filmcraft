@@ -601,16 +601,17 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 files.push(path);
             }
         } else if seq {
-            // an image sequence: the folder's frames, not a document beside them
+            // an image sequence: the folder's frames, not a document or an unnumbered image beside them
             match list(&*s.services, &path, "all") {
                 Ok(entries) => {
                     let skipped = entries.iter().filter(|e| !e.is_dir && skipped_in_folder(&e.path)).count();
                     if skipped > 0 {
                         walk_errors.push(skipped_message(&path, skipped));
                     }
-                    let frames: Vec<String> = entries.into_iter().filter(|e| !e.is_dir && kind_of(&e.path) == Some("image")).map(|e| e.path).collect();
+                    let numbered = |e: &Entry| !e.is_dir && filmcraft_media::sequence::Numbered::parse(&e.path).is_some();
+                    let frames: Vec<String> = entries.into_iter().filter(numbered).map(|e| e.path).collect();
                     if frames.is_empty() {
-                        walk_errors.push(format!("{path}: no images"));
+                        walk_errors.push(format!("{path}: no numbered images"));
                     }
                     files.extend(frames);
                 }

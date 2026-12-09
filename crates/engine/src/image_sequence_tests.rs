@@ -374,8 +374,9 @@ fn documents_import_as_themselves_when_image_sequences_are_asked_for() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A folder imported as an image sequence gives its frames: a document beside them doesn't import,
-/// and the Premiere projects left out are reported.
+/// A folder imported as an image sequence gives its frames: an unnumbered image that sorts before
+/// them doesn't start the sequence, a document beside them doesn't import, and the Premiere projects
+/// left out are reported.
 #[test]
 fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     let dir = tmp_dir("imgseq-folder");
@@ -383,10 +384,11 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     for name in ["a.prproj", "b.PRPROJ", "a.edl", "a.mov"] {
         std::fs::write(dir.join(name), b"x").unwrap();
     }
+    image::RgbaImage::new(4, 4).save(dir.join("cover.png")).unwrap();
     let mut s = Session::default();
     let import = |s: &mut Session| s.execute("mediaBrowser.import", json!({"paths": [folder], "imageSequence": true}));
     let e = import(&mut s).unwrap_err().to_string();
-    assert!(e.contains("2 Premiere projects") && e.contains("no images"), "{e}");
+    assert!(e.contains("2 Premiere projects") && e.contains("no numbered images"), "{e}");
     write_frames(&dir, "shot_", &[1, 2, 3], "png");
     let r = import(&mut s).unwrap();
     assert_eq!(r["imageSequences"][0]["frames"], 3, "{r}");
