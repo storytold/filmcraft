@@ -127,9 +127,9 @@ impl Default for MediaBrowserPrefs {
 /// delay doubles per deferral, so a web Media Browser does not retry a loading file every repaint.
 const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
 const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
-/// Deferrals before a pending probe is dropped: at the capped backoff, about a minute. A file
-/// still unreadable then is probed from scratch when it is asked for again, so
-/// [`BrowserState::pending_probes`] cannot grow without bound over a session.
+/// Deferrals before a pending probe is marked exhausted: at the capped backoff, about a minute.
+/// An exhausted probe is not retried again until Refresh clears the probe caches, so a file that
+/// never becomes readable does not restart its retry cycle on every repaint.
 const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
 
 /// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
@@ -138,8 +138,10 @@ const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
 pub struct PendingProbe {
     /// Deferrals so far: each doubles the wait, up to [`PROBE_RETRY_MAX`].
     pub attempts: u32,
-    /// Earliest time of the next attempt (`None` = now).
+    /// Earliest time of the next attempt (`None` = now, or no attempt when exhausted).
     pub retry_at: Option<Instant>,
+    /// The retry cap was reached: no attempt until Refresh clears the probe caches.
+    pub exhausted: bool,
 }
 
 impl PendingProbe {
@@ -180,7 +182,8 @@ pub struct BrowserState {
     /// Probed media properties by path (None = not a readable media file).
     #[serde(skip)]
     pub probes: BTreeMap<String, Option<MediaInfo>>,
-    /// Probes the host deferred, by path: not in [`Self::probes`] yet, retried with backoff.
+    /// Probes the host deferred, by path: not in [`Self::probes`] yet, retried with backoff, and
+    /// kept as exhausted once the retry cap is reached.
     #[serde(skip)]
     pub pending_probes: BTreeMap<String, PendingProbe>,
     /// Paths [`probe_background`] is probing, and the results its threads hand back.
@@ -188,6 +191,14 @@ pub struct BrowserState {
     pub probing: BTreeSet<String>,
     #[serde(skip)]
     pub probe_results: Arc<Mutex<Vec<(String, Option<MediaInfo>)>>>,
+}
+
+impl BrowserState {
+    /// Refresh: drop every cached and deferred probe, so paths given up on are tried again.
+    pub fn clear_probes(&mut self) {
+        self.probes.clear();
+        self.pending_probes.clear();
+    }
 }
 
 /// A listed entry with what the browser shows about it.
@@ -714,7 +725,8 @@ fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
 ///
 /// A probe the host defers (the web's `Blob` reads are asynchronous) is not cached as a miss: it
 /// is kept in [`BrowserState::pending_probes`] and retried with a backoff, so the web Media
-/// Browser does not re-probe a loading file on every repaint.
+/// Browser does not re-probe a loading file on every repaint. Once the retry cap is reached it is
+/// kept as exhausted (a definitive no answer) until Refresh clears the probe caches.
 ///
 /// [`MediaPool::probe_file`]: crate::media_pool::MediaPool::probe_file
 pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
@@ -722,13 +734,18 @@ pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
 }
 
 /// [`probe`] at `now`: a deferred probe waits out its backoff instead of being retried on every
-/// call (the web Media Browser probes on every repaint).
+/// call (the web Media Browser probes on every repaint), and one that reached the retry cap is
+/// not read again until Refresh.
 pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<MediaInfo> {
     if let Some(v) = s.browser.probes.get(path) {
         return v.clone();
     }
-    if s.browser.pending_probes.get(path).is_some_and(|p| !p.due(now)) {
-        return None;
+    if let Some(p) = s.browser.pending_probes.get(path) {
+        // Exhausted is a definitive no answer, given up; otherwise it is not due before its
+        // backoff. Neither reads the file again.
+        if p.exhausted || !p.due(now) {
+            return None;
+        }
     }
     // The pending flag is shared by every read on this thread: take it so only this probe's
     // reads are attributed to it, and put back a flag left by another operation's on every
@@ -753,9 +770,12 @@ pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<Medi
             p.attempts
         };
         if attempts >= PROBE_RETRY_ATTEMPTS_MAX {
-            // Retried long enough: drop it rather than keep an entry that never becomes
-            // readable for the rest of the session. Asking for it again starts over.
-            s.browser.pending_probes.remove(path);
+            // Retried long enough: keep the path marked exhausted instead of dropping it, so
+            // the next repaint does not restart the retry cycle. Refresh clears the caches.
+            if let Some(p) = s.browser.pending_probes.get_mut(path) {
+                p.exhausted = true;
+                p.retry_at = None;
+            }
         }
         return None;
     }
@@ -776,7 +796,14 @@ pub fn probe_retry_in(s: &Session) -> Option<Duration> {
     let now = Instant::now();
     // A due probe is either retried this pass or not shown; leaving it out keeps a stale entry
     // from asking for an immediate repaint over and over.
-    s.browser.pending_probes.values().filter_map(|p| p.retry_at).map(|t| t.saturating_duration_since(now)).filter(|d| !d.is_zero()).min()
+    s.browser
+        .pending_probes
+        .values()
+        .filter(|p| !p.exhausted)
+        .filter_map(|p| p.retry_at)
+        .map(|t| t.saturating_duration_since(now))
+        .filter(|d| !d.is_zero())
+        .min()
 }
 
 /// At most this many [`probe_background`] threads at once.
@@ -795,8 +822,13 @@ pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>
     }
     if cfg!(target_arch = "wasm32") {
         let info = probe(s, path);
-        // a deferred read has no answer yet: None asks the caller to come back later
-        return if s.browser.pending_probes.contains_key(path) { None } else { Some(info) };
+        // A deferred read has no answer yet: None asks the caller to come back later. An
+        // exhausted probe has given up, so it answers now (no info) and the caller stops
+        // scheduling retries for it.
+        return match s.browser.pending_probes.get(path) {
+            Some(p) if !p.exhausted => None,
+            _ => Some(info),
+        };
     }
     if !kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         return Some(probe(s, path));
@@ -888,8 +920,10 @@ pub fn format_date(secs: u64) -> String {
 fn probe_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("mediaBrowser.probe", "need `path`"))?.to_string();
     let info = probe(s, &path);
-    let pending = s.browser.pending_probes.contains_key(&path);
-    Ok(json!({"path": path, "media": info.is_some(), "pending": pending, "info": info}))
+    let state = s.browser.pending_probes.get(&path);
+    let pending = state.is_some_and(|p| !p.exhausted);
+    let exhausted = state.is_some_and(|p| p.exhausted);
+    Ok(json!({"path": path, "media": info.is_some(), "pending": pending, "exhausted": exhausted, "info": info}))
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {

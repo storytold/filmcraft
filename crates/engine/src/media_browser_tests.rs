@@ -425,30 +425,39 @@ fn an_unrelated_pending_flag_survives_a_probe() {
     assert!(filmcraft_media::pending::take(), "clean up");
 }
 
-/// A probe that never becomes readable is dropped after the retry bound instead of being
-/// tracked for the rest of the session; asking again starts over and still recovers.
+/// A probe that never becomes readable is retried up to the cap, then kept as exhausted: later
+/// calls neither read the file again nor restart the retry cycle, and no repaint is asked for.
+/// Refresh clears the probe caches, so the path is tried again and recovers once readable.
 #[test]
-fn a_probe_that_never_becomes_readable_is_eventually_dropped() {
+fn an_exhausted_probe_is_not_retried_until_refresh() {
     use std::time::{Duration, Instant};
     let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
     let host = Arc::new(Deferring::new(wav, usize::MAX));
     let mut s = Session::new(host.clone());
     let path = "/files/still-loading.wav";
     let mut now = Instant::now();
-    let mut dropped = false;
+    let mut exhausted = false;
     for _ in 0..100 {
         assert!(media_browser::probe_at(&mut s, path, now).is_none());
-        if s.browser.pending_probes.is_empty() {
-            dropped = true;
+        if s.browser.pending_probes.get(path).is_some_and(|p| p.exhausted) {
+            exhausted = true;
             break;
         }
         now += Duration::from_secs(3);
     }
-    assert!(dropped, "an entry that never becomes readable is dropped");
-    assert!(media_browser::probe_at(&mut s, path, now).is_none());
-    assert_eq!(s.browser.pending_probes.get(path).map(|p| p.attempts), Some(1), "asking again starts over");
+    assert!(exhausted, "the retry cap is reached and recorded");
+    assert!(media_browser::probe_retry_in(&s).is_none(), "an exhausted probe asks for no repaint");
+    let reads = host.reads();
+    for _ in 0..100 {
+        assert!(media_browser::probe_at(&mut s, path, now).is_none(), "an exhausted probe has no answer");
+        now += Duration::from_secs(3);
+    }
+    assert_eq!(host.reads(), reads, "an exhausted probe is not read again, however often it is asked");
+    // Refresh drops the probe caches: the path is retried, and recovers once readable.
+    s.browser.clear_probes();
     host.data_arrived();
-    assert!(media_browser::probe_at(&mut s, path, now + Duration::from_secs(5)).is_some());
+    let info = media_browser::probe_at(&mut s, path, now).expect("after Refresh the wav probes");
+    assert_eq!(info.audio().map(|a| a.channels), Some(2));
     assert!(s.browser.pending_probes.is_empty());
 }
 
