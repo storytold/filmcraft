@@ -1516,3 +1516,77 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+/// Unaligned clips clamp implicit keying to their first reachable sequence frame, and a sub-frame
+/// clip between two frame boundaries refuses implicit playhead keying instead of creating a
+/// keyframe that `playhead.set` cannot reach.
+#[test]
+fn implicit_keying_handles_unaligned_starts_and_rejects_frameless_clips() {
+    let mut s = demo_unlocked();
+    let rate = s.sequence_rate();
+    let fd = rate.frame_duration();
+    let c1 = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let offset = Tick(fd.0 / 3);
+    s.execute("timeline.move", json!({"moves": [{"clip": c1, "track": "V1", "time": offset.0}], "linked": false})).unwrap();
+
+    // Case 1: unaligned start with reachable frames clamps a playhead before the clip to frame 1
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": c1, "effect": "motion", "param": "scale"})).unwrap();
+    {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c1)).unwrap().1;
+        let keys: Vec<Tick> = it.effect("motion").unwrap().params["scale"].keyframes.iter().map(|k| k.time).collect();
+        assert_eq!(keys, vec![it.effect_time_at(rate.tick_of(1))], "key sits on reachable frame 1, not off-grid start");
+    }
+    s.execute("effects.toggleAnimation", json!({"clip": c1, "effect": "motion", "param": "scale"})).unwrap();
+
+    // Case 2: overwrite the tail starting at frame 1, leaving [fd/3, fd) with no sequence-frame start
+    let c2 = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    s.execute("timeline.move", json!({"moves": [{"clip": c2, "track": "V1", "time": rate.tick_of(1).0}], "linked": false})).unwrap();
+    let clip_start = {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c1)).unwrap().1;
+        assert_eq!((it.start, it.end()), (offset, rate.tick_of(1)));
+        it.start
+    };
+
+    for frame in [0, 1] {
+        s.execute("playhead.set", json!({"frame": frame})).unwrap();
+        let before = s.project.clone();
+        for (cmd, params) in [
+            ("effects.toggleAnimation", json!({"clip": c1, "effect": "motion", "param": "scale"})),
+            ("effects.addKeyframe", json!({"clip": c1, "effect": "motion", "param": "scale"})),
+            ("effects.setParam", json!({"clip": c1, "effect": "motion", "param": "scale", "value": 120.0, "keyframe": true})),
+        ] {
+            let err = s.execute(cmd, params).expect_err(cmd);
+            assert!(matches!(err, EngineError::BadParams { .. }), "{cmd}: {err:?}");
+            assert_eq!(*s.project, *before);
+        }
+    }
+
+    // Static parameter edits without animation still succeed
+    s.execute("effects.setParam", json!({"clip": c1, "effect": "motion", "param": "scale", "value": 120.0})).unwrap();
+    {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c1)).unwrap().1;
+        let p = &it.effect("motion").unwrap().params["scale"];
+        assert!(!p.is_animated());
+        assert_eq!(p.value.as_f64(), Some(120.0));
+    }
+
+    // Explicit `time` still works on a frameless clip, and while animated implicit keying/reset fails
+    s.execute("effects.addKeyframe", json!({"clip": c1, "effect": "motion", "param": "scale", "time": clip_start.0})).unwrap();
+    let before_anim = s.project.clone();
+    for (cmd, params) in [
+        ("effects.setParam", json!({"clip": c1, "effect": "motion", "param": "scale", "value": 80.0})),
+        ("effects.resetParam", json!({"clip": c1, "effect": "motion", "param": "scale"})),
+        ("effects.reset", json!({"clip": c1, "index": 0})),
+        ("effects.setInterpolation", json!({"clip": c1, "effect": "motion", "param": "scale", "interpolation": "bezier"})),
+    ] {
+        let err = s.execute(cmd, params).expect_err(cmd);
+        assert!(matches!(err, EngineError::BadParams { .. }), "{cmd}: {err:?}");
+        assert_eq!(*s.project, *before_anim);
+    }
+
+    // Turning animation off succeeds and leaves the parameter unkeyed
+    s.execute("effects.toggleAnimation", json!({"clip": c1, "effect": "motion", "param": "scale"})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c1)).unwrap().1;
+    assert!(!it.effect("motion").unwrap().params["scale"].is_animated());
+}

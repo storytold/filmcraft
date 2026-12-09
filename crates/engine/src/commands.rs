@@ -3820,7 +3820,7 @@ fn build() -> Vec<CommandSpec> {
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let rate = q.settings.frame_rate;
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                    let mt = it.effect_time_at(at.unwrap_or_else(|| it.playhead_frame_in(ph, rate)));
+                    let mt = at.map(|t| it.effect_time_at(t)).or_else(|| implicit_effect_time(it, ph, rate));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -3864,11 +3864,16 @@ fn build() -> Vec<CommandSpec> {
                         }
                         let keyframes = if keyframe {
                             // the stopwatch and the value in one step
+                            let mt = mt.ok_or_else(|| bad("effects.setParam", "clip has no reachable sequence frame; pass `time` explicitly"))?;
                             prm.put_keyframe(mt, v.clone());
                             prm.keyframes.len()
-                        } else {
+                        } else if prm.is_animated() {
+                            let mt = mt.ok_or_else(|| bad("effects.setParam", "clip has no reachable sequence frame; pass `time` explicitly"))?;
                             prm.set_at(mt, v.clone());
                             prm.keyframes.len()
+                        } else {
+                            prm.value = v.clone();
+                            0
                         };
                         (keyframes, v)
                     };
@@ -3902,7 +3907,8 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Toggle Animation", |q, _, _| {
                 let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(it.playhead_frame_in(ph, rate));
+                let mt = implicit_effect_time(it, ph, rate);
+                let fallback = it.effect_time_at(it.start);
                 let e = match &eff {
                     Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                     Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -3917,7 +3923,13 @@ fn build() -> Vec<CommandSpec> {
                 {
                     e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                 }
-                crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?.toggle_animation(mt);
+                let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                let mt = if prm.is_animated() {
+                    mt.unwrap_or(fallback)
+                } else {
+                    mt.ok_or_else(|| bad("effects.toggleAnimation", "clip has no reachable sequence frame"))?
+                };
+                prm.toggle_animation(mt);
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -3943,9 +3955,9 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Reset Effect", |q, _, _| {
                 let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(it.playhead_frame_in(ph, rate));
+                let mt = implicit_effect_time(it, ph, rate);
                 if let Some(e) = it.effects.get_mut(idx) {
-                    reset_params(e, None, frame, source, mt);
+                    reset_params(e, None, frame, source, mt, "effects.reset")?;
                 }
                 Ok(())
             })?;
@@ -3961,14 +3973,14 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Reset Parameter", |q, _, _| {
                 let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(it.playhead_frame_in(ph, rate));
+                let mt = implicit_effect_time(it, ph, rate);
                 let e = match &eff {
                     Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                     Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
-                if !reset_params(e, Some(&pid), frame, source, mt) {
+                if !reset_params(e, Some(&pid), frame, source, mt, "effects.resetParam")? {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
                 }
                 Ok(())
@@ -4243,13 +4255,26 @@ fn build() -> Vec<CommandSpec> {
     v
 }
 
+/// Media time at the playhead held on one of the clip's sequence frames (`None` when a valid
+/// clip has no sequence-frame start). Non-positive durations are left to `Sequence::check()`.
+fn implicit_effect_time(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    if it.duration <= Tick::ZERO { Some(it.effect_time_at(it.start)) } else { it.playhead_frame_in(ph, rate).map(|t| it.effect_time_at(t)) }
+}
+
 /// Put `e`'s parameters (all of them, or only `only`) back to their defaults, as Premiere's reset
 /// buttons do: a parameter that is not animated gets its default as its static value, and an
 /// animated one keeps its keyframes and gets the default as a keyframe at media time `mt`.
 /// Masks are left alone. Returns whether any parameter was reset. "Auto" points are centred as
 /// when the effect was added: a standard effect's in the clip's `source` picture it runs on.
-fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
-    let Some(d) = e.def() else { return false };
+fn reset_params(
+    e: &mut filmcraft_project::EffectInstance,
+    only: Option<&str>,
+    frame: (u32, u32),
+    source: (u32, u32),
+    mt: Option<Tick>,
+    cmd: &str,
+) -> Result<bool> {
+    let Some(d) = e.def() else { return Ok(false) };
     let mut fresh = d.instance();
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
@@ -4259,13 +4284,16 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
         }
         any = true;
         match e.params.get_mut(&id) {
-            Some(old) if old.is_animated() => old.set_at(mt, prm.value),
+            Some(old) if old.is_animated() => {
+                let mt = mt.ok_or_else(|| bad(cmd, "clip has no reachable sequence frame"))?;
+                old.set_at(mt, prm.value);
+            }
             _ => {
                 e.params.insert(id, prm);
             }
         }
     }
-    any
+    Ok(any)
 }
 
 /// The `interpolation` parameter; a missing or unknown name is linear.
@@ -4311,7 +4339,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         let mut reply = Value::Null;
         let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-        let mt_now = it.effect_time_at(at.unwrap_or_else(|| it.playhead_frame_in(playhead, rate)));
+        let mt_now = at.map(|t| it.effect_time_at(t)).or_else(|| implicit_effect_time(it, playhead, rate));
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4321,6 +4349,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
+                let mt_now = mt_now.ok_or_else(|| bad("keyframe", "clip has no reachable sequence frame; pass `time` explicitly"))?;
                 // toggle: remove if a keyframe sits at the playhead, else add
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
@@ -4360,7 +4389,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 }
             }
             _ => {
-                let at = mtime.unwrap_or(mt_now);
+                let at = mtime.or(mt_now).ok_or_else(|| bad("keyframe", "clip has no reachable sequence frame; pass `mediaTime` or `time` explicitly"))?;
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
                 k.interp = interp;
             }

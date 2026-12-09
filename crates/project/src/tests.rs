@@ -83,16 +83,64 @@ fn playhead_frame_in_holds_the_playhead_on_a_frame_of_the_clip() {
     let mut ti = p.make_track_item(clip, TrackKind::Video, rate.tick_of(10), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
     // inside the clip the playhead stays where it is
     for f in 10..34 {
-        assert_eq!(ti.playhead_frame_in(rate.tick_of(f), rate), rate.tick_of(f));
+        assert_eq!(ti.playhead_frame_in(rate.tick_of(f), rate), Some(rate.tick_of(f)));
     }
-    assert_eq!(ti.playhead_frame_in(Tick::ZERO, rate), rate.tick_of(10), "before the clip: its first frame");
-    assert_eq!(ti.playhead_frame_in(rate.tick_of(34), rate), rate.tick_of(33), "on the out point: the last frame");
-    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), rate.tick_of(33));
-    // a clip shorter than a frame, or empty, keeps its start
+    assert_eq!(ti.playhead_frame_in(Tick::ZERO, rate), Some(rate.tick_of(10)), "before the clip: its first frame");
+    assert_eq!(ti.playhead_frame_in(rate.tick_of(34), rate), Some(rate.tick_of(33)), "on the out point: the last frame");
+    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), Some(rate.tick_of(33)));
+    // a clip shorter than a frame starting on a frame boundary keeps its start; an empty clip has none
     ti.duration = Tick(1);
-    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), ti.start);
+    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), Some(ti.start));
     ti.duration = Tick::ZERO;
-    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), ti.start);
+    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), None);
+}
+
+/// Unaligned starts clamp to the first sequence frame inside the clip, and a sub-frame piece
+/// sitting strictly between two frame boundaries has no reachable sequence frame.
+#[test]
+fn playhead_frame_in_handles_unaligned_starts_and_frameless_clips() {
+    let (mut p, clip, seq) = demo_project();
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let fd = rate.frame_duration();
+    // [fd/3, 3*fd): contains frame 1 and frame 2
+    let mut ti = p.make_track_item(clip, TrackKind::Video, Tick(fd.0 / 3), TimeRange::new(Tick::ZERO, rate.tick_of(3)), rate).unwrap();
+    ti.duration = rate.tick_of(3) - ti.start;
+    assert_eq!(ti.playhead_frame_in(Tick::ZERO, rate), Some(rate.tick_of(1)), "before the clip: first reachable frame");
+    assert_eq!(ti.playhead_frame_in(rate.tick_of(1), rate), Some(rate.tick_of(1)));
+    assert_eq!(ti.playhead_frame_in(rate.tick_of(1) + Tick(fd.0 / 2), rate), Some(rate.tick_of(1)));
+    assert_eq!(ti.playhead_frame_in(rate.tick_of(2), rate), Some(rate.tick_of(2)));
+    assert_eq!(ti.playhead_frame_in(rate.tick_of(3), rate), Some(rate.tick_of(2)));
+    assert_eq!(ti.playhead_frame_in(Tick::MAX, rate), Some(rate.tick_of(2)));
+
+    // [fd/3, fd): strictly after frame 0 and ending at frame 1, so no sequence frame starts inside it
+    ti.duration = rate.tick_of(1) - ti.start;
+    for ph in [Tick::ZERO, rate.tick_of(1), Tick::MAX] {
+        assert_eq!(ti.playhead_frame_in(ph, rate), None);
+    }
+
+    // interior sub-frame piece [5*fd + fd/3, 5*fd + 2*fd/3)
+    ti.start = rate.tick_of(5) + Tick(fd.0 / 3);
+    ti.duration = Tick(fd.0 / 3);
+    for ph in [Tick::ZERO, rate.tick_of(5), rate.tick_of(6), Tick::MAX] {
+        assert_eq!(ti.playhead_frame_in(ph, rate), None);
+    }
+
+    // NTSC drop/non-integer rate and hostile boundaries do not panic
+    let ntsc = FrameRate::FPS_29_97;
+    let nfd = ntsc.frame_duration();
+    ti.start = Tick(nfd.0 / 3);
+    ti.duration = ntsc.tick_of(1) - ti.start;
+    assert_eq!(ti.playhead_frame_in(Tick::ZERO, ntsc), None);
+    ti.duration = ntsc.tick_of(2) - ti.start;
+    assert_eq!(ti.playhead_frame_in(Tick::ZERO, ntsc), Some(ntsc.tick_of(1)));
+
+    for (start, duration) in [(Tick(i64::MAX), Tick(1)), (Tick(i64::MIN), Tick(1)), (Tick(-10), Tick(5))] {
+        ti.start = start;
+        ti.duration = duration;
+        for ph in [Tick(i64::MIN), Tick::ZERO, Tick(i64::MAX)] {
+            assert_eq!(ti.playhead_frame_in(ph, rate), None);
+        }
+    }
 }
 
 #[test]

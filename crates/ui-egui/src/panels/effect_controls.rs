@@ -65,9 +65,10 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
 }
 
 /// The clip's media time the panel shows its values at: the playhead's, held on one of the clip's
-/// frames, where the stopwatch and the keyframe buttons key (#4840).
+/// frames, where the stopwatch and the keyframe buttons key (#4840). Falls back to the clip's
+/// start when the clip contains no sequence-frame start.
 fn effect_time_now(it: &TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
-    it.effect_time_at(it.playhead_frame_in(ph, rate))
+    it.effect_time_at(it.playhead_frame_in(ph, rate).unwrap_or(it.start))
 }
 
 /// Whether `k` sits on a row the panel draws disabled at the playhead `ph` (Scale Width while

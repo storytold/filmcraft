@@ -197,13 +197,51 @@ impl TrackItem {
         }
         self.moving_source_time_at(t)
     }
-    /// The playhead `ph` held on one of the clip's frames, where an edit at the playhead keys its
-    /// effects: past the out point that is the start of the clip's last frame. The tick before the
-    /// out point lies between two frames, where the playhead never stops, so a keyframe there
-    /// could not be reached by the keyframe navigator (#4840).
-    pub fn playhead_frame_in(&self, ph: Tick, rate: super::FrameRate) -> Tick {
-        let last = rate.snap(self.end() - Tick(1)).max(self.start);
-        ph.clamp(self.start, last)
+    /// The playhead `ph` held on one of the clip's sequence frames, where an edit at the playhead
+    /// keys its effects: before the clip that is the start of its first sequence frame, and past
+    /// the out point that is the start of its last sequence frame. Returns `None` when `[start, end)`
+    /// contains no reachable sequence-frame start (for example, a sub-frame piece between two frame
+    /// boundaries, or an empty clip). The tick before the out point lies between two frames, where
+    /// the playhead never stops, so a keyframe there could not be reached by the keyframe navigator
+    /// (#4840).
+    pub fn playhead_frame_in(&self, ph: Tick, rate: super::FrameRate) -> Option<Tick> {
+        if self.duration <= Tick::ZERO {
+            return None;
+        }
+        let end = self.start.0.checked_add(self.duration.0)?;
+        let end_minus_one = end.checked_sub(1)?;
+        if end_minus_one < 0 {
+            return None;
+        }
+        let start = self.start.max(Tick::ZERO);
+        if start.0 > end_minus_one {
+            return None;
+        }
+        let last = rate.snap(Tick(end_minus_one));
+        if last < start || last.0 > end_minus_one {
+            return None;
+        }
+        let snapped_start = rate.snap(start);
+        let first = if snapped_start >= start {
+            snapped_start
+        } else {
+            let next_frame = rate.frame_at(start).checked_add(1)?;
+            let next_tick = rate.tick_of(next_frame);
+            if next_tick < start || rate.snap(next_tick) != next_tick {
+                return None;
+            }
+            next_tick
+        };
+        if first > last {
+            return None;
+        }
+        if ph <= first {
+            Some(first)
+        } else if ph >= last {
+            Some(last)
+        } else {
+            Some(rate.snap(ph).clamp(first, last))
+        }
     }
     /// Media time at which effects and intrinsic attributes are evaluated at timeline time `t`: a
     /// frame hold freezes them only with Hold Filters on; otherwise they animate through the hold.

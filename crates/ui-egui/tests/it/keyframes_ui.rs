@@ -910,3 +910,37 @@ fn stopwatch_at_the_clip_end_keys_a_frame_the_arrows_reach() {
     assert_eq!(ph, last.0, "▶ goes to the keyframe");
     assert_eq!(media(&mut d, ph), keys[0], "the playhead is on the keyframe, so ▶ has nowhere further to go");
 }
+
+/// An unaligned clip clamps stopwatch keying to its first reachable sequence frame, and a sub-frame
+/// clip between two frame boundaries refuses stopwatch keying and reports the error in status.
+#[test]
+fn stopwatch_on_unaligned_clip_keys_reachable_frame_and_rejects_frameless_clip() {
+    let (mut d, clip) = Driver::demo();
+    let rate = d.harness.state().session.sequence_rate();
+    let fd = rate.frame_duration();
+    let offset = Tick(fd.0 / 3);
+    d.exec("timeline.move", json!({"moves": [{"clip": clip.id, "track": "V1", "time": offset.0}], "linked": false}));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.exec("timeline.select", json!({"clips": [clip.id]}));
+    d.click("effectControls.motion.scale.stopwatch");
+    let keys: Vec<i64> = d.parameter(&clip, "motion", "scale").keyframes.iter().map(|k| k.time.0).collect();
+    let media_f1 = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.effect_time_at(rate.tick_of(1)).0;
+    assert_eq!(keys, vec![media_f1], "stopwatch clamps to frame 1 instead of off-grid start");
+
+    // Turn animation off, then overwrite the tail at frame 1 so the clip sits strictly inside (0, 1)
+    d.click("effectControls.motion.scale.stopwatch");
+    assert!(d.parameter(&clip, "motion", "scale").keyframes.is_empty());
+    let second_clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][1]["clip"].as_u64().unwrap();
+    d.exec("timeline.move", json!({"moves": [{"clip": second_clip, "track": "V1", "time": rate.tick_of(1).0}], "linked": false}));
+    let (start, end) = {
+        let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+        (it.start, it.end())
+    };
+    assert_eq!((start, end), (offset, rate.tick_of(1)));
+
+    d.exec("timeline.select", json!({"clips": [clip.id]}));
+    d.harness.state_mut().ui.status.clear();
+    d.click("effectControls.motion.scale.stopwatch");
+    assert!(d.parameter(&clip, "motion", "scale").keyframes.is_empty(), "frameless clip must not get an off-grid keyframe");
+    assert!(!d.harness.state().ui.status.is_empty(), "the UI status reports the refused edit");
+}
