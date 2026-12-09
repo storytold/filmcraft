@@ -226,12 +226,19 @@ pub struct FilmcraftApp {
     pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
-    /// The relink command and its params of a web Locate pick; never saved.
+    /// The relink command and its params of a web Locate pick while it is open; never saved.
     pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    /// The relink of a web Locate pick that was answered, with the handle key of the file that answered it: only that
+    /// file relinks on its way through the intake, so a drop meanwhile still imports; never saved.
+    pub(crate) relink_pick: Option<(u64, String, serde_json::Value)>,
     /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
     /// the bin each goes into: they are imported, a project into the current one, where a dropped
     /// file in the same or another batch opens; never saved.
     pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
+    /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
+    /// [`FilmcraftApp::project_open`].
+    pub(crate) no_project: Option<u64>,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves.

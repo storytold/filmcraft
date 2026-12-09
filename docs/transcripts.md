@@ -65,22 +65,25 @@ the control channel and MCP agents can do the same.
 
 ## Speech recognition
 
-Recognition goes through the `Transcriber` trait (`crates/speech`). The built-in recogniser is
+Recognition goes through the `Transcriber` trait of [craft-asr](https://github.com/storytold/craft-libs/tree/main/crates/asr)
+(`craft_asr::transcribe`, shared with the other Craft apps; the engine converts each result to the
+project's `Transcript`, which has the same fields). The built-in recogniser is
 OpenAI's Whisper, run in pure Rust on [candle](https://github.com/huggingface/candle) on the CPU,
 with timestamp decoding, language detection and word times from cross-attention alignment (see the
-`filmcraft_speech::whisper` module docs). The alignment makes words contiguous (each word ends where
+`craft_asr::transcribe::whisper` module docs). The alignment makes words contiguous (each word ends where
 the next starts) and places a start that follows a pause late, so the word bounds are then measured
-against the audio (`filmcraft_speech::vad`): a pause of 0.2 s or more inside a word's span ends
+against the audio (`craft_asr::transcribe::vad`): a pause of 0.2 s or more inside a word's span ends
 the word and starts the next one after the pause, and silence at the edges is trimmed. That is
 what `transcript.removePauses` and the extract / lift cuts see. Speakers are labelled by
-clustering per-chunk MFCC statistics (`filmcraft_speech::diarize`); no model is involved.
+clustering per-chunk MFCC statistics (`craft_asr::transcribe::diarize`); no model is involved.
 
 Both are **optional features**, off by default and never built for the web:
 
-- `whisper` (on `filmcraft-speech`, `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli`
-  apps, where it also enables downloads): candle inference.
-- `download` (`speech-download` on the engine): HTTPS downloads with rustls + RustCrypto and the
-  operating system's certificate verifier.
+- `whisper` (on `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli` apps, where it also
+  enables downloads; craft-asr's `candle`): candle inference.
+- `speech-download` (on the engine; craft-asr's `download`): HTTPS model downloads through
+  craft-asr's consent-gated downloader. Running `transcript.downloadModel` is the user's consent:
+  hosts show the size, source and licence first.
 
 Without `whisper`, and with no recogniser installed, `transcript.generate` and Transcribe Sequence
 are disabled, with "speech-to-text is not available in this build" as the reason (`describe`,
@@ -113,8 +116,8 @@ revision of OpenAI's Hugging Face repositories and checked against its SHA-256:
 ### Testing
 
 Unit and engine tests use a fake `Transcriber` (`FixedTranscriber`), so CI needs no model. The
-end-to-end test `crates/speech/tests/whisper_model.rs` (feature `whisper`) runs only when weights are
-in `target/models/<id>/` (or `$FILMCRAFT_MODELS_DIR`) and speech samples (mono 16 kHz f32 with a
+end-to-end test is craft-asr's `tests/it/whisper_model.rs` (feature `candle`, in craft-libs); it runs only when weights are
+in `target/models/<id>/` (or `$CRAFT_ASR_MODELS_DIR`) and speech samples (mono 16 kHz f32 with a
 reference `.txt`) are in `target/fixtures/speech/`; it reports the word error rate and otherwise
 prints SKIPPED. Measured on 2026-10-01: `whisper-tiny`, English, 12.2 % WER over 797 words of
 the local speech samples (LibriSpeech read speech and dialogue clips) (about 9.5 minutes for the run in a release build on an
