@@ -822,7 +822,7 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             return;
         }
     }
-    let fixed = audio_only || s.format.is_mxf();
+    let fixed = audio_only || s.format.is_mxf() || s.format == Format::Vp8;
     let cur = match s.audio_codec() {
         AudioCodec::Aac => "AAC",
         AudioCodec::Mp3 => "MP3",
@@ -848,22 +848,33 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
+        // WebM writes Opus at 48 kHz (the export path resamples to it).
+        if s.format == Format::Vp8 {
+            s.audio.sample_rate = Some(48_000);
+        }
         let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
         let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
-        let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
+        let offered: &[Option<u32>] = if s.format == Format::Vp8 { &rates[3..4] } else { &rates };
+        let labels: Vec<(String, bool)> = offered.iter().map(|r| (lab(r), true)).collect();
         if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
-            s.audio.sample_rate = rates[i];
+            s.audio.sample_rate = offered[i];
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
+        // WebM's Opus encoder writes mono or stereo only.
+        let webm = s.format == Format::Vp8;
+        if webm && s.audio.channels > 2 {
+            s.audio.channels = 2;
+        }
         let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
+        let choices: &[u32] = if webm { &[1, 2] } else { &[1, 2, 6] };
         let cur = match s.audio.channels {
             1 => names[0],
             6 => names[2],
             _ => names[1],
         };
-        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names), |_| None) {
-            s.audio.channels = [1, 2, 6][i.min(2)];
+        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names[..choices.len()]), |_| None) {
+            s.audio.channels = choices[i.min(choices.len() - 1)];
         }
     });
     if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus) {

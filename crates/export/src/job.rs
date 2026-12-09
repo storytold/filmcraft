@@ -869,6 +869,10 @@ impl Exporter {
         if self.opus_encoder.is_none() {
             return Ok(());
         }
+        if self.opus_sample_pos == 0 && self.opus_pcm_leftover.is_empty() {
+            // No audio was written at all (an empty range): there is no tail to push out.
+            return Ok(());
+        }
         let ch = self.audio.as_ref().map_or(1, |a| a.channels);
         let pre_skip = match self.opus_encoder.as_ref() {
             Some(enc) => usize::from(enc.pre_skip()) * ch,
@@ -877,8 +881,15 @@ impl Exporter {
         self.opus_pcm_leftover.resize(self.opus_pcm_leftover.len() + pre_skip, 0.0);
         self.encode_opus_frames()?;
         if !self.opus_pcm_leftover.is_empty() {
+            // The last frame is padded with silence: its block duration says how much of it is
+            // real audio, the only end-padding signal MkvWriter carries (it writes no
+            // DiscardPadding).
+            let real = self.opus_pcm_leftover.len() / ch;
             self.opus_pcm_leftover.resize(OPUS_FRAME_SAMPLES * ch, 0.0);
             self.encode_opus_frames()?;
+            if let Some(last) = self.webm_queue.last_mut() {
+                last.duration_ns = Some(real as u64 * 1_000_000_000 / u64::from(OPUS_RATE));
+            }
         }
         Ok(())
     }
@@ -1142,6 +1153,7 @@ mod tests {
         let delay_ticks = (audio.codec_delay_ns as i64 + 500_000) / 1_000_000;
         assert_eq!(audio.samples.first().map(|s| s.pts), Some(-delay_ticks), "the first Opus packet starts at 0");
         assert!(audio.samples.windows(2).all(|w| w[0].pts < w[1].pts), "audio timestamps increase");
+        assert!(audio.samples.last().is_some_and(|s| s.duration < 20), "the padded tail block says how much of it is real audio");
         let clusters: Vec<u64> = mkv.clusters.iter().map(|c| c.timestamp).collect();
         assert!(clusters.windows(2).all(|w| w[0] <= w[1]), "clusters go backwards: {clusters:?}");
 
