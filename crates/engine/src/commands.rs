@@ -1172,7 +1172,8 @@ fn import_paths(
             }
             continue;
         }
-        if as_sequence || (detect && detect_image_sequence(s, &path)) {
+        // So does a timeline document or a caption file: neither is a frame.
+        if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
             let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
             match imported {
                 Ok((id, frames, missing)) => {
@@ -4390,6 +4391,8 @@ fn build() -> Vec<CommandSpec> {
     crate::clip_ops::apply_layout(&mut v);
     // Search Bin, Find, Project Settings, Scene Edit Detection, Normalize Mix Track… (M3.11)
     crate::project_tools::apply_layout(&mut v);
+    // Markers ▸ Add Colored Marker ▸ <color>, after the Add Marker commands
+    crate::marker_color_commands::insert(&mut v);
     v.shrink_to_fit();
     v
 }

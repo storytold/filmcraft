@@ -16,7 +16,7 @@ const MARKER_RGB: [u8; 3] = [0xe9, 0x6f, 0x24];
 /// media) and an orange marker at 2 s, in Premiere's uncompressed project XML. The same document
 /// as craft-prproj's `linked_av_xml` mapping test (storytold/craft-libs#6573) with its media path a
 /// parameter, plus a marker record in the shape of craft-prproj's `marker_fixture`.
-fn linked_av_project(media: &str) -> String {
+pub(crate) fn linked_av_project(media: &str) -> String {
     let t = TICKS_PER_SECOND;
     let (start, end) = (3 * t, 5 * t);
     let [r, g, b] = MARKER_RGB.map(u32::from);
