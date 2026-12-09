@@ -14,6 +14,15 @@ const MAX_WORDS: usize = 1_000_000;
 /// The longest query, in bytes.
 pub const MAX_QUERY_BYTES: usize = 1024;
 const MAX_ITEMS: usize = 100_000;
+/// Longer words are not searched, so a hostile transcript cannot make one huge string be normalized.
+const MAX_WORD_BYTES: usize = 8192;
+/// Each this many bytes of a word cost one more word of a [`Scan::step`]'s budget, so a transcript
+/// of very long words takes more steps and not longer ones. Real words are shorter and cost one.
+const BUDGET_BYTES: usize = 64;
+/// About how many bytes of text a result carries in each of its strings.
+const EXCERPT_BYTES: usize = 1024;
+/// The words of context a result shows on each side of the match.
+const CONTEXT_WORDS: usize = 3;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Hit {
@@ -84,12 +93,47 @@ fn excerpt(words: &[filmcraft_project::Word]) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        out.extend(word.text.chars().take(128));
-        if out.len() >= 1024 {
+        out.extend(clipped(word));
+        if out.len() >= EXCERPT_BYTES {
             break;
         }
     }
     out
+}
+
+fn clipped(word: &filmcraft_project::Word) -> impl Iterator<Item = char> + '_ {
+    word.text.chars().take(128)
+}
+
+/// The match `words[from..=to]` with the words around it, nearest first until there is no room, so
+/// very long neighbours never push the match itself out.
+fn context(words: &[filmcraft_project::Word], from: usize, to: usize) -> String {
+    let mut out = excerpt(&words[from..=to]);
+    let mut before = words[..from].iter().rev();
+    let mut after = words[to + 1..].iter();
+    for _ in 0..CONTEXT_WORDS {
+        if out.len() < EXCERPT_BYTES
+            && let Some(word) = before.next()
+        {
+            out = clipped(word).chain(std::iter::once(' ')).chain(out.chars()).collect();
+        }
+        if out.len() < EXCERPT_BYTES
+            && let Some(word) = after.next()
+        {
+            out.push(' ');
+            out.extend(clipped(word));
+        }
+    }
+    out
+}
+
+/// What reading `word` costs of a [`Scan::step`]'s budget.
+fn cost(word: &filmcraft_project::Word) -> usize {
+    match word.text.len() {
+        // skipped unread
+        len if len > MAX_WORD_BYTES => 1,
+        len => 1 + len / BUDGET_BYTES,
+    }
 }
 
 /// Literal word phrases, Unicode lowercase, ignoring punctuation at word edges (as the transcript
@@ -154,8 +198,8 @@ impl Scan {
         }
     }
 
-    /// Read up to about `budget` words (each item also counts one); true once the search is finished
-    /// and every source counted.
+    /// Read up to about `budget` words (each item also counts one, and each [`BUDGET_BYTES`] of a
+    /// long word one more); true once the search is finished and every source counted.
     pub fn step(&mut self, project: &Project, budget: usize) -> bool {
         let mut spent = 0;
         while !self.done {
@@ -184,8 +228,8 @@ impl Scan {
                         self.searching = false;
                         break;
                     }
-                    spent += 1;
                     let index = self.word;
+                    spent += cost(&transcript.words[index]);
                     self.word += 1;
                     if !self.read(item, media, transcript, index) {
                         self.searching = false;
@@ -221,7 +265,7 @@ impl Scan {
         let word = &transcript.words[index];
         report.scanned_words += 1;
         // Do not normalize unbounded hostile strings.
-        if word.text.len() > 8192 {
+        if word.text.len() > MAX_WORD_BYTES {
             self.window.clear();
             report.skipped_words += 1;
             return true;
@@ -245,7 +289,6 @@ impl Scan {
             return false;
         }
         let matched = &transcript.words[from..=index];
-        let context = &transcript.words[from.saturating_sub(3)..index.saturating_add(4).min(transcript.words.len())];
         report.matches.push(Hit {
             item: item.id,
             name: item.name.chars().take(256).collect(),
@@ -254,7 +297,7 @@ impl Scan {
             start: first.start,
             end: word.end,
             text: excerpt(matched),
-            context: excerpt(context),
+            context: context(&transcript.words, from, index),
         });
         true
     }
@@ -380,6 +423,64 @@ mod tests {
             assert_eq!(key(&stepped), key(&whole), "budget {budget}");
             assert_eq!(stepped.scanned_words, whole.scanned_words);
         }
+    }
+
+    /// The words of `texts`, as the only transcript of the project.
+    fn transcribed(texts: &[String]) -> Session {
+        let (mut s, a, b) = session();
+        s.execute("transcript.delete", json!({"items": [b.0]})).unwrap();
+        let words: Vec<_> = texts.iter().enumerate().map(|(i, w)| json!({"text": w, "start": i as i64 * 100, "end": i as i64 * 100 + 90})).collect();
+        s.execute("transcript.set", json!({"item": a.0, "transcript": {"words": words}})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_step_reads_a_bounded_amount_of_long_words() {
+        let mut texts = vec!["x".repeat(MAX_WORD_BYTES); 200];
+        texts.push("needle".into());
+        let s = transcribed(&texts);
+        let budget = 1000;
+        let mut scan = Scan::new(&s.project, "needle", 10).unwrap();
+        let (mut steps, mut read) = (0, 0);
+        loop {
+            let done = scan.step(&s.project, budget);
+            let bytes = (scan.report.scanned_words - read) * MAX_WORD_BYTES;
+            assert!(bytes <= budget * BUDGET_BYTES + MAX_WORD_BYTES, "one step read {bytes} bytes");
+            read = scan.report.scanned_words;
+            steps += 1;
+            assert!(steps < 10_000, "a scan always finishes");
+            if done {
+                break;
+            }
+        }
+        let report = scan.into_report();
+        assert_eq!((report.matches.len(), report.scanned_words, report.skipped_words), (1, texts.len(), 0));
+        // ordinary words still cost one each
+        let s = transcribed(&vec!["internationalization".to_string(); 2 * budget]);
+        let mut scan = Scan::new(&s.project, "needle", 10).unwrap();
+        while scan.report.scanned_words == 0 {
+            assert!(!scan.step(&s.project, budget));
+        }
+        assert!(scan.report.scanned_words > budget * 9 / 10, "{} words in a step", scan.report.scanned_words);
+    }
+
+    #[test]
+    fn the_context_of_a_match_always_shows_the_match() {
+        let context = |texts: &[&str], query: &str| {
+            let s = transcribed(&texts.iter().map(ToString::to_string).collect::<Vec<_>>());
+            search(&s.project, query, 1, || true).unwrap().matches.remove(0).context
+        };
+        assert_eq!(
+            context(&["one", "two", "three", "four", "a", "needle", "six", "seven", "eight", "nine"], "a needle"),
+            "two three four a needle six seven eight"
+        );
+        assert_eq!(context(&["needle"], "needle"), "needle");
+        // neighbours too long to show in full, as any script may have
+        let long = "\u{754c}".repeat(128);
+        let shown = context(&[&long, &long, &long, "needle", &long, &long, &long], "needle");
+        assert_eq!(shown, format!("{long} {long} needle {long}"), "the words nearest the match, as many as fit");
+        let shown = context(&[&long.repeat(20), "needle"], "needle");
+        assert_eq!(shown, format!("{long} needle"), "each is cut short");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //!
 //! The search runs on a snapshot of the project, never as one long read on the UI thread. On the
 //! desktop it runs in a cancellable worker thread. The web build has no worker thread yet, so it
-//! reads a bounded number of words in each frame ([`STEP_WORDS`]). A newer query or project drops
+//! reads a bounded amount of them in each frame ([`STEP_WORDS`]). A newer query or project drops
 //! an unfinished search, so only the latest query's results are shown.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +55,8 @@ struct Worker {
     rx: mpsc::Receiver<Answer>,
 }
 
-/// Words read per frame when searching on the UI thread: about a millisecond of work.
+/// Words read per frame when searching on the UI thread: about a millisecond of work. Very long
+/// words cost more of it ([`transcript_search::Scan::step`]).
 const STEP_WORDS: usize = 20_000;
 
 /// A search spread over frames on the UI thread, with the project snapshot it reads.
