@@ -1,12 +1,4 @@
-#[path = "../../examples/project_folder/converter.rs"]
-mod converter;
-
-use converter::{
-    ROOT, pack, records_from,
-    recovery::{history, rescue, restore_copy},
-    revisions::{checkout, save, save_with},
-    unpack,
-};
+use filmcraft_format::project_folder::{ROOT, checkout, history, pack, records_from, rescue, restore_copy, save, save_with, unpack};
 use filmcraft_format::{SCHEMA_VERSION, atomic_write_new};
 use filmcraft_project::{ItemId, ItemKind, ProjectItem, Sequence};
 use serde_json::Value;

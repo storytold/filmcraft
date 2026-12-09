@@ -1,8 +1,8 @@
 //! Local writer serialization and optimistic revision checks. The manifest rename is the
 //! commit point. Older manifests and payloads stay available by digest.
 use super::{MANIFEST_LIMIT, Manifest, ROOT, assemble, digest, invalid, is_digest, materialize, read_member, records_from};
+use crate::atomic_write_new;
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::atomic_write_new;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,7 +58,9 @@ fn writer(folder: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(in super::super) fn checkout(folder: &Path, destination: &Path) -> io::Result<String> {
+/// Write the current snapshot to the new standard project file `destination` and return its
+/// revision digest.
+pub fn checkout(folder: &Path, destination: &Path) -> io::Result<String> {
     let bytes = read_member(&folder.join(ROOT), MANIFEST_LIMIT)?;
     let manifest = serde_json::from_slice(&bytes)?;
     atomic_write_new(destination, &assemble(folder, &manifest, destination)?)?;
@@ -66,19 +68,17 @@ pub(in super::super) fn checkout(folder: &Path, destination: &Path) -> io::Resul
 }
 
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.file_name().is_some_and(|name| name == ROOT) { filmcraft_format::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
+    if path.file_name().is_some_and(|name| name == ROOT) { crate::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
 }
 
-pub(in super::super) fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> {
+/// Save the edited standard project at `source` as the next revision, if the live revision is
+/// still `expected`. Returns the new revision digest, or `expected` when nothing changed.
+pub fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> {
     save_with(folder, expected, records_from(source, folder)?, publish)
 }
 
-pub(in super::super) fn save_with(
-    folder: &Path,
-    expected: &str,
-    records: ProjectRecords,
-    mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
-) -> io::Result<String> {
+/// [`save`] for records already in memory, publishing each member through `write`.
+pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {
     let _guard = writer(folder)?;
     let root = folder.join(ROOT);
     let previous_bytes = read_member(&root, MANIFEST_LIMIT)?;
