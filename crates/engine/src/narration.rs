@@ -249,8 +249,8 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     n.speech_duration = dur;
     let range = TimeRange::new(at, dur);
     let track = placement(s, p, range)?;
-    let n0 = s.history.undo.len();
-    let result = (|| -> Result<Value> {
+    let mark = s.undo_mark();
+    let result = s.one_undo_step("New Narration", |s| -> Result<Value> {
         let track = match track {
             Some(t) => t,
             None => {
@@ -290,12 +290,10 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
             "path": path,
             "sampleRate": rate,
         }))
-    })();
-    crate::clip_ops::collapse_history(s, n0, "New Narration");
-    if result.is_err() && s.history.undo.len() > n0 {
-        // a step failed after the track was added or the file imported: roll back to before
-        let _ = s.undo();
-        s.history.redo.clear();
+    });
+    if result.is_err() {
+        // it may have failed after the track was added or the file imported
+        s.revert_to(mark);
     }
     result
 }
@@ -341,8 +339,8 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         samples.resize(needed, 0.0);
     }
     let file_len = samples.len();
-    let n0 = s.history.undo.len();
-    let result = (|| -> Result<Value> {
+    let mark = s.undo_mark();
+    let result = s.one_undo_step("Edit Narration", |s| -> Result<Value> {
         let (item, path) = write_and_import(s, p, &samples, rate, Some(old_item))?;
         let name = s.project.items.get(&item).map(|i| i.name.clone()).unwrap_or_default();
         let narration = n.clone();
@@ -366,11 +364,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             "path": path,
             "sampleRate": rate,
         }))
-    })();
-    crate::clip_ops::collapse_history(s, n0, "Edit Narration");
-    if result.is_err() && s.history.undo.len() > n0 {
-        let _ = s.undo();
-        s.history.redo.clear();
+    });
+    if result.is_err() {
+        s.revert_to(mark);
     }
     result
 }
