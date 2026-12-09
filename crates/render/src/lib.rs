@@ -687,15 +687,20 @@ fn media_frame(
 /// one lies before it. When the previous frame blends two source pictures (Frame Blending /
 /// Optical Flow), the later of the two: the decoder must not keep it back while it decodes on
 /// towards `t`, as that frame's request for it may come after.
+///
+/// `None` too when the clip does not run forward through its media there: a reversed clip shows
+/// a later picture before `t`, and the pictures before that one are the ones it shows next.
 pub(crate) fn previous_shown_media(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<Tick> {
     let (now, prev) = filmcraft_media::cancel::playback_previous()?;
-    if now != t || prev >= t {
+    if now != t || prev >= t || item.reverse {
         return None;
     }
-    Some(match media_interpolation(item, prev, src, seq_rate) {
+    let rate = src.info().frame_rate();
+    let shown = match media_interpolation(item, prev, src, seq_rate) {
         Some((next, _)) => next,
-        None => video_source_time(item, prev, src.info().frame_rate()),
-    })
+        None => video_source_time(item, prev, rate),
+    };
+    (shown <= video_source_time(item, t, rate)).then_some(shown)
 }
 
 /// Run `f`, which renders the nested sequence of `item` at its time for timeline `t`, with the
