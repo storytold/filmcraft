@@ -190,6 +190,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | Language table: Hindi catalog (#5745), whole interface, native review welcome |
 | 2026-12-07 | minor | Item 3 (G3): HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); only H.264 High 10 / 4:2:2 is left, 15–25 h (the ~500–850 h total is not re-summed) |
 | 2026-10-22 | minor | ProRes alpha: write the final singleton run code; 4444/XQ HD clips that failed native macOS decoding now decode, with syntax regression tests (EffectCraft #293) |
 | 2026-10-19 | minor | Language table: Czech (#1156, 100%) |

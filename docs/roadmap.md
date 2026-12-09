@@ -98,6 +98,7 @@ the web app shell ([G20](gaps.md#g20-the-web-app-shell)).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | G14: Hindi (hi) interface catalog (#5745); the L10N row lists Hindi among the whole-interface languages and leaves Arabic and Vietnamese missing |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); item 3, the alpha-gate row, B3 and M9 updated, G3 estimate 30–50 h to 15–25 h (B3's 50–90 h total not re-summed) |
 | 2026-10-30 | minor | E-AC-3 (#788), AVI (#650), Russian (#610), French (#804), Indonesian (#878), pt-BR (#866) and German (#630) moved from open to done in the Alpha gate row, B3, M9 and L10N; hour estimates and statuses not re-measured |
 | 2026-10-10 | minor | Alpha gate table added (core-workflow gate): six core workflows, all pass on macOS; stage stays alpha |
