@@ -92,7 +92,9 @@ deliberately, in every job at once.
   `packaging/macos/import-cert.sh`.
 - **Notarization:** the app is sent with `xcrun notarytool submit`, then the ticket is stapled
   and checked with `stapler validate`. The app goes on a DMG (`hdiutil makehybrid`), which is
-  signed and notarized too. The universal `filmcraft-cli` is signed the same way, zipped, and the zip is notarized.
+  signed and notarized too. The universal `filmcraft-cli` is signed the same way (without the app's
+  entitlements) twice: inside the app at `Contents/MacOS/filmcraft-cli`, before the bundle is signed,
+  and on its own, zipped, with the zip notarized.
   Its Finder window (background, icon size and positions) comes from
   [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `FilmCraft`
   without the version, which the window's background needs; the DMG file name keeps the version.
@@ -167,8 +169,8 @@ GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 15.1-STA
 `ubuntu-latest`. `packaging/freebsd/package.sh` builds both programs and packs a
 `/usr/local`-style tree as `filmcraft-<v>-freebsd-x86_64.tar.gz`; install it with
 `tar -xzf filmcraft-<v>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local`. The build needs
-the packages listed in the job (winit/wgpu, GTK 3 for the file dialogs, fontconfig, and
-`alsa-lib` for audio through cpal). `.github/workflows/freebsd.yml` builds and packages the same
+the packages listed in the job, including GTK 3 for the file dialogs and fontconfig. Playback and
+recording use CPAL and require a running PulseAudio-compatible server. `.github/workflows/freebsd.yml` builds and packages the same
 way nightly, so a FreeBSD break shows up before a release. `package.sh --dry-run` checks the
 tree's layout with stub binaries on any OS (packaging-lint runs it).
 
