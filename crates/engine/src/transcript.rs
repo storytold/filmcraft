@@ -257,6 +257,25 @@ fn in_out_clips(s: &Session, seq: TimeRange) -> Vec<(ItemId, TimeRange, &filmcra
         .collect()
 }
 
+/// Items to transcribe over `span`: `transcript.generate`'s, and so the ones `transcript.plan` plans.
+fn span_targets(s: &Session, p: &Value, span: Span) -> Vec<ItemId> {
+    let explicit = p.get("items").is_some() || p.get("item").is_some();
+    match span {
+        // In to Out reads the sequence, so without `items` it takes the media of the clips there
+        // rather than the Project panel selection.
+        Span::InOut(seq) if !explicit => {
+            let mut v: Vec<ItemId> = Vec::new();
+            for (m, _, _) in in_out_clips(s, seq) {
+                if !v.contains(&m) {
+                    v.push(m);
+                }
+            }
+            v
+        }
+        _ => targets(s, p),
+    }
+}
+
 /// Sorted, merged media ranges of `item` to transcribe for `span` (empty: nothing to transcribe).
 fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
     let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Vec::new() };
@@ -564,7 +583,7 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = options(s, p);
     let part_seconds = requested_part_seconds(p, "transcript.plan")?;
     let available = available_memory(s);
-    let items = targets(s, p);
+    let items = span_targets(s, p, span);
     let selected_item_count = items.len();
     let mut reports = Vec::new();
     let mut errors = Vec::new();
@@ -688,21 +707,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let available = available_memory(s);
     crate::transcript_long::cleanup_old();
     let merge = bool_p(p, "merge").unwrap_or(false);
-    let explicit = p.get("items").is_some() || p.get("item").is_some();
-    let items = match span {
-        // In to Out reads the sequence, so without `items` it takes the media of the clips there
-        // rather than the Project panel selection.
-        Span::InOut(seq) if !explicit => {
-            let mut v: Vec<ItemId> = Vec::new();
-            for (m, _, _) in in_out_clips(s, seq) {
-                if !v.contains(&m) {
-                    v.push(m);
-                }
-            }
-            v
-        }
-        _ => targets(s, p),
-    };
+    let items = span_targets(s, p, span);
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
@@ -1150,7 +1155,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.plan",
             "Plan Transcription",
             &[],
-            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"partSeconds":0|600?}"#,
+            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"partSeconds":0|600?}"#,
             can_transcribe,
             plan_cmd,
             false,
