@@ -162,14 +162,14 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // saved, or the user chose to discard the changes: either way nothing is left to keep
+        // Saved, or the user chose to discard the changes: either way `force`, for nothing is left to keep.
         After::Open { path, edit_after_open } => match app.session.execute("file.open", json!({"path": path, "force": true})) {
             Ok(_) if edit_after_open => app.ui.mode = Mode::Edit,
             Ok(_) => {}
             Err(e) => app.ui.status = e.to_string(),
         },
         After::Revert => {}
-        After::Start(command) => match app.session.execute(command, json!({})) {
+        After::Start(command) => match app.session.execute(command, json!({"force": true})) {
             // From Home, the editor shows the project.
             Ok(_) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
             Ok(_) => {}
