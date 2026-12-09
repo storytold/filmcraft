@@ -54,9 +54,14 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 ## G2. Premiere's `.prproj` cannot be opened
 
-- **Missing:** import of Premiere project files. `grep -ri prproj crates apps` finds nothing.
-  Today an editor must export FCP7 XML, AAF or OTIO from Premiere first, losing bins, effects and
-  most metadata; there is no "Selection as Premiere Project" export either.
+- **Have:** import through File ▸ Import, the Media Browser and `file.import`, on craft-libs'
+  `craft-prproj`: sequences, bins, media, subclips, clips with speed and links, nested sequences,
+  transitions, markers with their colours, Motion, audio levels and basic Color Grading. What an
+  import leaves out, it reports.
+  A folder import leaves Premiere projects out, so a job's auto-saves don't all import.
+- **Missing:** File ▸ Open; captions, graphics' layers, Opacity and blend modes, and effects
+  `craft-prproj` doesn't read; saving a `.prproj` ("Selection as Premiere Project"); measurement
+  against real projects (G6).
 - **Impact:** the beta bar requires opening the target's main format; every switching editor's
   existing work is behind this.
 - **Approach:** `.prproj` is gzip-compressed XML. Clean-room from projects we author ourselves in
@@ -387,6 +392,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |
 | 2026-10-12 | minor | Removed shipped items: AVI import (#598), FLAC in MP4 (#603), multicam paging, deselect on empty space (#683), Project marquee (#578), image-sequence downloads in Chrome (#378), slow interchange import (#461) |

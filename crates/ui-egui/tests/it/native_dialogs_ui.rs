@@ -377,7 +377,7 @@ fn attach_proxies_answered_after_the_project_changed_attaches_nothing() {
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
     d.frames(2);
     // the pick is still open when another project replaces this one, with the same clips in it
-    d.exec("file.newProject", json!({"name": "Other"}));
+    d.exec("file.newProject", json!({"name": "Other", "force": true}));
     let after = import(&mut d);
     d.answer(Picked::Paths(proxies.clone()));
     assert_eq!(d.app().ui.status, "Nothing attached: another project opened meanwhile", "the dropped pick says why");
@@ -390,7 +390,7 @@ fn attach_proxies_answered_after_the_project_changed_attaches_nothing() {
     d.exec("project.select", json!({"items": [after[0]]}));
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
     d.frames(2);
-    d.exec("file.newProject", json!({"name": "Third"}));
+    d.exec("file.newProject", json!({"name": "Third", "force": true}));
     d.answer(Picked::Paths(proxies[..1].to_vec()));
     assert_eq!(d.app().ui.status, "Nothing attached: another project opened meanwhile");
 }

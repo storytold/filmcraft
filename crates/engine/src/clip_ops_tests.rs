@@ -1396,7 +1396,8 @@ fn document_epoch_changes_with_the_project_not_with_edits() {
     s.execute("file.newBin", serde_json::json!({"name": "B"})).unwrap();
     assert_eq!(g(&s), last, "an edit");
     for (cmd, p) in [
-        ("file.openDemoProject", serde_json::json!({})),
+        // the bin above is an unsaved change, with nowhere to keep a copy
+        ("file.openDemoProject", serde_json::json!({"force": true})),
         ("file.newProject", serde_json::json!({"name": "N"})),
         ("file.closeProject", serde_json::json!({"force": true})),
     ] {

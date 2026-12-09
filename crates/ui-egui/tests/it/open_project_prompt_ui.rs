@@ -293,7 +293,7 @@ fn open_project_save_waits_for_a_save_dialog_answered_later() {
     d.menu("file.open");
     d.answer(Picked::Paths(vec![other.into()]));
     d.confirm("save");
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     d.answer(Picked::Saved { path: late.clone().into(), file_type: None });
     assert!(!std::path::Path::new(&late).exists());
@@ -328,7 +328,7 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     d.edit();
     d.open_project(&other);
     assert!(d.prompt());
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     assert!(!d.prompt());
     assert_eq!(d.path(), None);
@@ -336,7 +336,7 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     // Close Project
     d.menu("file.closeProject");
     assert!(d.prompt_keyed("closeProject"));
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     assert!(!d.prompt_keyed("closeProject"));
     assert!(d.app().session.is_dirty());
@@ -344,7 +344,7 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     d.frames(3);
     assert!(d.prompt_keyed("quit"));
-    d.exec("file.newProject", json!({"name": "New"}));
+    d.exec("file.newProject", json!({"name": "New", "force": true}));
     d.exec("file.newBin", json!({"name": "Changed"}));
     assert!(!d.prompt_keyed("quit"));
     assert!(!d.app().quit_confirmed);
@@ -468,6 +468,7 @@ fn home_s_new_project_and_demo_cards_ask_to_save_first() {
         assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
         assert!(!d.app().session.is_dirty());
         assert_eq!(std::fs::read(&current).unwrap(), saved, "the file is as it was");
+        assert!(!d.app().ui.status.contains("Kept the unsaved changes"), "no word of the copy kept as a precaution");
         // With nothing to save, nothing asks.
         d.exec("file.open", json!({"path": current}));
         let epoch = d.app().session.document_epoch;
@@ -503,4 +504,28 @@ fn a_never_saved_project_is_saved_before_home_starts_a_new_one() {
     d.exec("file.open", json!({"path": saved.to_string_lossy()}));
     assert_eq!(d.label(clip), Label::Yellow);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn home_s_don_t_save_goes_on_when_no_copy_of_the_changes_can_be_kept() {
+    for command in ["newProject", "openDemoProject"] {
+        let mut d = Driver::demo();
+        // Never saved, with no auto-save folder: the engine refuses to replace it unless told to discard its changes.
+        assert!(d.app().session.path.is_none() && d.app().session.persistence.is_none());
+        d.exec("file.newProject", json!({"name": "Unsaved"}));
+        d.exec("file.newBin", json!({"name": "Edited"}));
+        let epoch = d.app().session.document_epoch;
+        let refused = d.app().session.execute(&format!("file.{command}"), json!({})).unwrap_err().to_string();
+        assert!(refused.contains("unsaved changes"), "{refused}");
+        d.click("header.home");
+        d.click(&format!("home.file.{command}"));
+        assert!(d.prompt_keyed(command));
+        assert_eq!(d.app().session.document_epoch, epoch, "nothing is replaced before an answer");
+        d.confirm("dontSave");
+        assert!(!d.prompt_keyed(command));
+        let status = d.app().ui.status.clone();
+        assert_ne!(d.app().session.document_epoch, epoch, "{command}: {status}");
+        assert_eq!(d.app().ui.mode, Mode::Edit);
+        assert!(!d.app().session.is_dirty());
+    }
 }
