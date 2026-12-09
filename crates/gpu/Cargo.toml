@@ -23,6 +23,8 @@ pollster = "1"
 rayon = { workspace = true }
 
 [dev-dependencies]
+# The HLG → SDR reference values the shader is checked against.
+craft-color-transform = { workspace = true }
 pollster = "1"
 tempfile = "3"
 filmcraft-export = { workspace = true }
