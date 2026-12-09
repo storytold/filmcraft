@@ -544,7 +544,7 @@ fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
         assert_eq!(d.label("info.item"), name);
         assert!(d.harness.query_all_by_label(duration.as_str()).next().is_some(), "{name}: duration {duration}");
         for (row, value) in &media_rows {
-            assert!(d.harness.query_all_by_label(*row).next().is_some(), "{name}: {row} row");
+            assert!(d.harness.query_all_by_label(row).next().is_some(), "{name}: {row} row");
             assert!(d.harness.query_all_by_label(value.as_str()).next().is_some(), "{name}: {row} value {value}");
         }
     }
