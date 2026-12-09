@@ -483,8 +483,7 @@ fn transcriber(s: &Session, model: &str) -> Result<TranscriberSource> {
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     // by size only, following links as loading does: loading checks every file's SHA-256 in the job
-    let d = asr::models::model_dir(&dir, info);
-    if !info.files.iter().all(|f| std::fs::metadata(d.join(f.name)).is_ok_and(|md| md.is_file() && md.len() == f.size)) {
+    if !files_at_size(&dir, info) {
         return Err(EngineError::Other(load_err(SpeechError::NotInstalled(model.into()))));
     }
     Ok(TranscriberSource::Model { dir, id: model.to_string() })
