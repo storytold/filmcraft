@@ -256,11 +256,17 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     }
 }
 
-/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
-/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
-/// always adds, so scripts and agents get the marker they ask for.
+/// Add Marker (or an Add Colored Marker command) from a key, a button or a menu, on a marker's
+/// frame, opens that marker's Edit Marker dialog instead of stacking a second marker there.
+/// `markers.add` sent through `engine.execute` always adds, so scripts and agents get the marker
+/// they ask for.
 fn open_marker_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Value> {
-    if id != "markers.add" {
+    let color_command = filmcraft_engine::marker_color_commands::color_of(id).is_some();
+    if id != "markers.add" && !color_command {
+        return None;
+    }
+    // a color command refuses a `color` of its own: let the engine say so
+    if color_command && params.get("color").is_some_and(|c| !c.is_null()) {
         return None;
     }
     let mut params = params.clone();
