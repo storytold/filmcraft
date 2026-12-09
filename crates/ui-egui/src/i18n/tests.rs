@@ -598,6 +598,7 @@ fn system_language_preference_uses_the_host_languages() {
         "tr" => "tr_TR.UTF-8",
         "ru" => "ru-RU",
         "uk" => "uk-UA",
+        "hi" => "hi_IN.UTF-8",
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
         "ko" => "ko-KR",
@@ -737,7 +738,11 @@ fn failed_hindi_preference_write_keeps_its_status() {
 
     let result = crate::menus::invoke(&mut app, &ctx, "app.language.hindi", serde_json::json!({})).unwrap();
     assert_eq!(result, serde_json::json!("hi"));
-    assert!(app.ui.status.starts_with("The language changed but could not be saved:"), "{}", app.ui.status);
+    // The status is drawn in Hindi now: compare with the translated template's text before `{e}`.
+    let template = "The language changed but could not be saved: {e}";
+    let saved_prefix = t(template).split("{e}").next().unwrap_or_default();
+    assert_ne!(t(template), template, "the failed-save status has a Hindi translation");
+    assert!(app.ui.status.starts_with(saved_prefix), "{}", app.ui.status);
 }
 
 /// Japanese is refused, and the interface stays English, while no installed face draws it (no
