@@ -10,7 +10,12 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-craft-exr = { workspace = true, features = ["zlib-inflate"] }
+craft-exr = { workspace = true, features = ["decode"] }
+# To switch on the `exr` crate's parallel block decompression for `craft-exr`'s decoder, which is
+# several times faster on 4K frames than one thread (where threads cannot start, wasm32, it decodes
+# on the calling thread), and to read a part's block size from its header, which `craft-exr`'s
+# part list does not give, to bound the blocks decompressed at once.
+exr = { workspace = true }
 craft-hdr = { workspace = true }
 craft-psd = { workspace = true }
 craft-tiff-ycbcr = { workspace = true }
@@ -22,7 +27,7 @@ filmcraft-frame = { workspace = true }
 craft-audio = { workspace = true, features = ["pcm-encode"] }
 craft-media = { workspace = true }
 craft-media-source = { workspace = true }
-filmcraft-dng = { workspace = true }
+filmcraft-dng = { workspace = true, features = ["serde"] }
 craft-dpx = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
@@ -31,6 +36,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
-filmcraft-dng = { workspace = true, features = ["writer"] }
+filmcraft-dng = { workspace = true, features = ["writer", "serde"] }
+serde_json = { workspace = true }
 # APNG fixtures for the animated-image tests (the image crate does not encode APNG)
 png = "0.18"
