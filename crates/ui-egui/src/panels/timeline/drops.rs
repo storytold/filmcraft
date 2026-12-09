@@ -245,10 +245,96 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
-            DragPayload::Files(paths) if !paths.is_empty() => Some(files_placeholder(seq, &spot, paths.len())),
+            DragPayload::Files(paths) if !paths.is_empty() => {
+                let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+                Some(files_preview(app, seq, &spot, &paths))
+            }
             _ => None,
         }
     }
+}
+
+/// Start non-blocking media probes for OS files currently hovering over the window so the Timeline
+/// drop preview knows their video/audio streams and durations without stalling the UI thread.
+pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if !app.session.prefs.timeline.drop_import_to_timeline {
+        return;
+    }
+    let paths: Vec<String> = ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().into_owned())).collect());
+    let mut pending = false;
+    for path in paths {
+        if project_media_info(app, &path).is_some() {
+            continue;
+        }
+        if filmcraft_engine::media_browser::probe_background(&mut app.session, &path).is_none() {
+            pending = true;
+        }
+    }
+    if pending {
+        ctx.request_repaint();
+    }
+}
+
+fn project_media_info<'a>(app: &'a FilmcraftApp, path: &str) -> Option<&'a filmcraft_media::MediaInfo> {
+    app.session.project.items.values().find_map(|item| {
+        let m = item.as_media()?;
+        match &m.media {
+            filmcraft_project::MediaRef::File { path: p } if p == path => Some(&m.info),
+            _ => None,
+        }
+    })
+}
+
+fn files_dest(seq: &Sequence, spot: &Spot) -> Option<Dest> {
+    let track = spot.track.and_then(|id| seq.track(TrackId(id.0))).or_else(|| seq.video_tracks.first())?;
+    let index = seq.tracks(track.kind).iter().position(|t| t.id == track.id)?;
+    Some(Dest::Row { kind: track.kind, index, id: track.id.0 })
+}
+
+fn file_lanes_and_duration(app: &FilmcraftApp, path: &str, rate: filmcraft_time::FrameRate) -> Option<((usize, usize), Tick)> {
+    let still = app.session.prefs.timeline.still_duration(rate);
+    let from_info = |info: &filmcraft_media::MediaInfo| {
+        let vlanes = usize::from(info.video.is_some() || info.kind == filmcraft_media::MediaKind::Still);
+        let alanes = info.audio_streams.len().min(filmcraft_media::MAX_AUDIO_STREAMS);
+        if vlanes == 0 && alanes == 0 {
+            return None;
+        }
+        let dur = if info.kind == filmcraft_media::MediaKind::Still || info.duration.0 <= 0 { still } else { info.duration };
+        Some(((vlanes, alanes), dur))
+    };
+    if let Some(info) = project_media_info(app, path) {
+        return from_info(info);
+    }
+    if let Some(probed) = app.session.browser.probes.get(path) {
+        return probed.as_ref().and_then(from_info);
+    }
+    match filmcraft_engine::media_browser::kind_of(path) {
+        Some("video") => Some(((1, 1), still)),
+        Some("audio") => Some(((0, 1), still)),
+        Some("image") => Some(((1, 0), still)),
+        _ => None,
+    }
+}
+
+/// Preview every video and audio track each hovered file will fill, sized to its probed duration
+/// and laid out end to end as `timeline.place` places them; falls back to a placeholder for
+/// folders or unrecognized files.
+fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[String]) -> DropPreview {
+    let Some(dest) = files_dest(seq, spot) else {
+        return files_placeholder(seq, spot, paths.len());
+    };
+    let rate = seq.settings.frame_rate;
+    let mut cursor = spot.at;
+    let mut all_bands = Vec::new();
+    for path in paths {
+        let Some((lanes, dur)) = file_lanes_and_duration(app, path, rate) else {
+            continue;
+        };
+        let range = TimeRange::new(cursor, dur);
+        cursor += dur;
+        all_bands.extend(bands(seq, &dest, lanes, range, spot.cmd && all_bands.is_empty()));
+    }
+    if all_bands.is_empty() { files_placeholder(seq, spot, paths.len()) } else { DropPreview::Bands(all_bands) }
 }
 
 /// A placeholder where `count` dropped files would start: on the hovered row, else the first
@@ -264,15 +350,19 @@ fn paths_of(files: &OsFiles) -> Vec<String> {
     files.files.iter().filter_map(|f| f.path.as_ref()).map(|p| p.to_string_lossy().to_string()).collect()
 }
 
-/// The preview rule of OS files over the Timeline: a placeholder where they would start, only while
-/// dropping imports to the Timeline and at least one file has a path.
+/// The preview rule of OS files over the Timeline: previews every video and audio track they will
+/// fill, only while dropping imports to the Timeline and at least one file has a path.
 pub(crate) fn files_rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, OsFiles>) -> Option<DropPreview> + '_ {
     move |hover| {
-        if !app.session.prefs.timeline.drop_import_to_timeline || paths_of(hover.payload).is_empty() {
+        if !app.session.prefs.timeline.drop_import_to_timeline {
+            return None;
+        }
+        let paths = paths_of(hover.payload);
+        if paths.is_empty() {
             return None;
         }
         let seq = app.session.active_sequence()?;
-        Some(files_placeholder(seq, &Spot::of_hover(hover), hover.payload.files.len()))
+        Some(files_preview(app, seq, &Spot::of_hover(hover), &paths))
     }
 }
 

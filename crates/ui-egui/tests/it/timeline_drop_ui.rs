@@ -102,6 +102,34 @@ fn still(name: &str) -> PathBuf {
     p
 }
 
+/// A 0.5 s mono 48 kHz 16-bit WAV tone (audio only).
+fn tone(name: &str) -> PathBuf {
+    let p = fixture(name);
+    let rate = 48_000u32;
+    let n = rate / 2;
+    let mut data = Vec::with_capacity(n as usize * 2);
+    for i in 0..n {
+        let s = (f32::sin(2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32) * 0.5 * i16::MAX as f32) as i16;
+        data.extend_from_slice(&s.to_le_bytes());
+    }
+    let mut wav = Vec::with_capacity(44 + data.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&data);
+    std::fs::write(&p, wav).unwrap();
+    p
+}
+
 #[test]
 fn still_dropped_on_empty_timeline_creates_a_sequence() {
     let mut d = Driver::empty();
@@ -263,4 +291,80 @@ fn os_files_dropped_under_an_interface_zoom_land_at_the_desktop_pointer() {
     let counts: Vec<usize> = q.video_tracks.iter().map(|t| t.items.len()).collect();
     assert_eq!(counts.get(1), Some(&1), "the still is on V2, the row under the cursor: {counts:?}, status: {status}");
     assert_eq!(counts.iter().sum::<usize>(), 1, "{counts:?}");
+}
+
+#[test]
+fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let a1 = d.point_on_row("timeline.track.A1.target");
+
+    let av_path = fixture("preview_av_upstream.mp4");
+    let av_info = filmcraft_media::MediaInfo {
+        name: "preview_av_upstream.mp4".into(),
+        kind: filmcraft_media::MediaKind::Movie,
+        duration: filmcraft_time::Tick::from_seconds_f64(4.0),
+        video: Some(filmcraft_media::VideoStreamInfo {
+            width: 1920,
+            height: 1080,
+            frame_rate: filmcraft_time::FrameRate::FPS_24,
+            par: (1, 1),
+            codec: "h264".into(),
+            pixel_format: "yuv420p".into(),
+            color: Default::default(),
+            has_alpha: false,
+            bitrate: None,
+            hdr: None,
+            color_assumed: None,
+        }),
+        audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "aac".into(), bits_per_sample: None }],
+        container: "mp4".into(),
+        start_timecode: None,
+        file_size: None,
+    };
+    d.app().session.browser.probes.insert(av_path.to_string_lossy().to_string(), Some(av_info));
+
+    let hover_tracks = |d: &mut Driver, pos: egui::Pos2, path: &Path| -> Vec<(String, [f64; 4])> {
+        d.pointer_to(pos);
+        d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(path.to_path_buf()), mime: String::new() }];
+        for _ in 0..8 {
+            d.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let elements = d.ok("ui.elements", json!({"prefix": "timeline.dropPreview."}));
+        let found = elements
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let id = e["id"].as_str()?.to_string();
+                let r = e["rect"].as_array()?;
+                Some((id, [r[0].as_f64()?, r[1].as_f64()?, r[2].as_f64()?, r[3].as_f64()?]))
+            })
+            .collect();
+        d.harness.input_mut().hovered_files.clear();
+        d.frames(1);
+        found
+    };
+
+    for pos in [v1, a1] {
+        let previews = hover_tracks(&mut d, pos, &av_path);
+        let ids: std::collections::BTreeSet<&str> = previews.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, std::collections::BTreeSet::from(["timeline.dropPreview.V1", "timeline.dropPreview.A1"]), "both V1 and A1 previewed: {previews:?}");
+        for (_, r) in &previews {
+            assert!((r[2] - 200.0).abs() < 4.0, "preview width matches 4s clip at 50 pps: {r:?}");
+        }
+    }
+
+    let still_path = still("preview_still_upstream.png");
+    let still_previews = hover_tracks(&mut d, v1, &still_path);
+    let still_ids: std::collections::BTreeSet<&str> = still_previews.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(still_ids, std::collections::BTreeSet::from(["timeline.dropPreview.V1"]), "still previews V1 only: {still_previews:?}");
+
+    let wav_path = tone("preview_wav_upstream.wav");
+    let wav_previews = hover_tracks(&mut d, v1, &wav_path);
+    let wav_ids: std::collections::BTreeSet<&str> = wav_previews.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(wav_ids, std::collections::BTreeSet::from(["timeline.dropPreview.A1"]), "wav previews A1 only: {wav_previews:?}");
 }

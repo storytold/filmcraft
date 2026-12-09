@@ -150,6 +150,7 @@ fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     clips::pump(app, &ctx);
+    drops::pump_probes(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
     app.tl.preview.keep_for(app.session.state.active_sequence);
