@@ -163,6 +163,7 @@ fn a_webm_export_writes_vp9_video_and_opus_audio_tracks() {
     // A range that ends inside a frame still decodes to the last source samples.
     let decoded = decode_webm_audio(&bytes);
     assert!(decoded[0].len() >= total_samples, "the last source samples are missing: {} < {total_samples}", decoded[0].len());
+    assert!(decoded[0].len() <= total_samples + 960, "at most one padded Opus frame follows the source: {} > {}", decoded[0].len(), total_samples + 960);
     assert_source_tail(&decoded[0][total_samples - 960..total_samples], total_samples - 960);
 }
 
@@ -179,6 +180,12 @@ fn a_webm_export_keeps_the_audio_tail_on_an_exact_frame_multiple() {
     let decoded = decode_webm_audio(&bytes);
     for (ch, samples) in decoded.iter().enumerate() {
         assert!(samples.len() >= total_samples, "channel {ch}: the last source samples are still inside the encoder: {} < {total_samples}", samples.len());
+        assert!(
+            samples.len() <= total_samples + 960,
+            "channel {ch}: at most one padded Opus frame follows the source: {} > {}",
+            samples.len(),
+            total_samples + 960
+        );
         assert_source_tail(&samples[total_samples - 960..total_samples], total_samples - 960);
     }
 }
