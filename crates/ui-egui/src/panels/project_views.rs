@@ -236,17 +236,13 @@ pub struct Badge {
     pub proxy_on: bool,
 }
 
-/// An item's badges in the Project panel, read from its media (a subclip reads its parent's):
-/// offline, with the word the badge shows and, for an Unreadable file, the error the media pool
-/// recorded; then whether a proxy is attached and whether proxies are on.
+/// An item's badges in the Project panel, read from its media (a subclip reads the media its chain
+/// of subclips ends in, and the offline state recorded for that media item): offline, with the
+/// word the badge shows and, for an Unreadable file, the error the media pool recorded; then
+/// whether a proxy is attached and whether proxies are on.
 pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Badge {
     let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false };
-    let target = match &it.kind {
-        ItemKind::Subclip { parent, .. } => app.session.project.item(*parent),
-        _ => Some(it),
-    };
-    let Some(m) = target.and_then(|t| t.as_media()) else { return b };
-    let id = target.map(|t| t.id).unwrap_or(it.id);
+    let Some((id, m, _)) = app.session.project.resolve_media(it.id) else { return b };
     if m.offline {
         b.offline = true;
     } else if app.session.offline.missing.contains(&id) {
@@ -667,5 +663,36 @@ mod search_bin_tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results.get(&id).map(|r| r.len()), Some(2));
         assert_eq!(query.find(&app.session.project), vec![a, b]);
+    }
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::*;
+    use filmcraft_project::Label;
+    use filmcraft_time::TimeRange;
+
+    /// Every subclip in a chain over missing media shows the badge its media shows: the badge reads
+    /// the media the chain ends in, and the missing state recorded for that media item.
+    #[test]
+    fn a_subclip_of_a_subclip_of_missing_media_shows_its_media_badge() {
+        let mut session = filmcraft_engine::Session::default();
+        let media = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        let range = TimeRange::new(Tick::ZERO, project.item(media).unwrap().duration());
+        let subclip = project.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: true }, None);
+        let nested = project.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: subclip, range, restrict_trims: true }, None);
+        session.offline.missing.push(media);
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let model = FilmBins::new(&app, app.session.project.root.id, true, true);
+        let status = |id: ItemId| {
+            let mut row = BinItem::default();
+            model.item(&ProjectKey::Item(id.0), &mut row);
+            row.status
+        };
+        assert!(matches!(status(media), TileStatus::Offline(Some(_))), "the missing media shows its badge: {:?}", status(media));
+        for id in [subclip, nested] {
+            assert_eq!(format!("{:?}", status(id)), format!("{:?}", status(media)), "subclip {id:?}");
+        }
     }
 }

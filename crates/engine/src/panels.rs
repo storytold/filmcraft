@@ -188,15 +188,10 @@ fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
 /// Every Metadata panel row of an item (Clip section, then File section).
 pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     let Some(it) = p.item(id) else { return Vec::new() };
-    let media = match &it.kind {
-        ItemKind::Media(m) => Some(m.as_ref()),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    };
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
+    // A subclip has no media of its own: it shows the media its chain of subclips ends in, and that
+    // media's timecode, as the Info panel and the Source monitor do.
+    let media = p.resolve_media(id).map(|(_, m, _)| m);
+    let rate = p.item_rate(id);
     let mut out = Vec::new();
     let mut add = |section, name: &str, value: String, editable| out.push(Field { section, name: name.to_string(), id: name.to_string(), value, editable });
     add("Clip", "Name", it.name.clone(), true);

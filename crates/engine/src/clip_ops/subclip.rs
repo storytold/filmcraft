@@ -1,4 +1,4 @@
-use super::common::{item_rate, items_p, media_root};
+use super::common::{items_p, media_root};
 use super::enabled::{selected_audio_clips, subclip_source};
 use super::{
     AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
@@ -38,7 +38,7 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
 /// The Make Subclip dialog's defaults: `{name, startFrame, endFrame, fps}` (media frames).
 pub fn subclip_defaults(s: &Session, p: &Value) -> Option<Value> {
     let (parent, range, base, _) = subclip_plan(s, p).ok()?;
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()), "fps": rate.as_f64()}))
 }
 
@@ -50,7 +50,7 @@ pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {
         item_p(p, "item").or_else(|| subclip_source(s)).and_then(|id| s.project.item(id)).and_then(|it| it.custom_label_color)
     };
 
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     let a = p
         .get("start")
         .and_then(Value::as_i64)
@@ -95,7 +95,7 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(ItemKind::Subclip { parent, range, restrict_trims }) = s.project.item(item).map(|i| i.kind.clone()) else {
         return Err(bad("clip.editSubclip", "not a subclip"));
     };
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     let a = p
         .get("start")
         .and_then(Value::as_i64)

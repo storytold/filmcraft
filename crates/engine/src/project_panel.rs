@@ -330,12 +330,10 @@ pub enum SortKey {
     Text(String),
 }
 
-fn media_of<'a>(p: &'a Project, it: &'a ProjectItem) -> Option<&'a filmcraft_project::MediaClip> {
-    match &it.kind {
-        ItemKind::Media(m) => Some(m),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    }
+/// The media an item shows: a media item its own, a subclip the media its chain of subclips ends
+/// in, as the Info and Metadata panels read it; other items have none.
+fn media_of<'a>(p: &'a Project, it: &ProjectItem) -> Option<&'a filmcraft_project::MediaClip> {
+    p.resolve_media(it.id).map(|(_, m, _)| m)
 }
 
 /// How often an item is used in the project's sequences: (video uses, audio uses).
@@ -361,10 +359,7 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         return (value, sort);
     }
     let media = media_of(p, it);
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
+    let rate = p.item_rate(it.id);
     let tc = |t: Tick| format_time(t, rate, false, TimeDisplay::Timecode, 48000);
     let time = |t: Option<Tick>| match t {
         Some(t) => (tc(t), SortKey::Num(t.0 as f64)),

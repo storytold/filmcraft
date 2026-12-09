@@ -17,7 +17,12 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
 
 /// Shows the selected item's metadata, sequence and UI statistics.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let item = super::metadata::target(app).and_then(|id| app.session.project.item(id)).cloned();
+    let target = super::metadata::target(app);
+    let item = target.and_then(|id| app.session.project.item(id)).cloned();
+    // A subclip has no media of its own: its rows describe the media its chain of subclips ends in, as the Metadata
+    // panel's do. Its Duration reads at that media's rate too; a subclip item's own rate is the default.
+    let media = target.and_then(|id| app.session.project.resolve_media(id)).map(|(_, media, _)| media);
+    let rate = target.map(|id| app.session.project.item_rate(id)).unwrap_or_default();
     let sequence = app.session.active_sequence();
     Stack::new().fill().pad(Pad::Regular).scroll(Scroll::vertical()).show(ui, |ui, _| {
         // One group holds every block, so their captions share one column, and the values stand in a column of their
@@ -34,7 +39,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     if let Some(item) = &item {
                         Text::new(item.name.clone()).elide(Elide::End).automation_key("info.item").show(ui);
                         line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
-                        if let Some(media) = item.as_media() {
+                        if let Some(media) = media {
                             if let Some(video) = &media.info.video {
                                 line(
                                     ui,
@@ -53,7 +58,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                             }
                         }
-                        line(ui, tl!("Duration"), format_time(item.duration(), item.frame_rate(), false, TimeDisplay::Timecode, 48000));
+                        line(ui, tl!("Duration"), format_time(item.duration(), rate, false, TimeDisplay::Timecode, 48000));
                     }
                     if let Some(seq) = sequence {
                         if item.is_some() {
