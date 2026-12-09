@@ -71,17 +71,19 @@ impl FilmcraftApp {
         self.program_shown
     }
 
-    /// Get a thumbnail texture for an item at a media time (requested at low priority).
-    /// Cache revision of a project item's own frames: media changes only when its file does
-    /// (relink, Make Offline, proxies on/off), so its frames survive unrelated edits, and a subclip
-    /// shows the frames of the media its chain of subclips ends in; other items (sequences) follow
-    /// the project revision.
+    /// Cache revision of a project item's own frames. Media, and a subclip through the chain of
+    /// subclips it ends in, changes only when the media's file does (relink, Make Offline, proxies
+    /// on/off) or its colour interpretation does, so its frames survive unrelated edits. Other
+    /// items (sequences) follow the project revision.
     pub fn item_revision(&self, item: filmcraft_project::ItemId) -> u64 {
         match self.session.project.resolve_media(item) {
             Some((_, m, _)) => {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 filmcraft_engine::media_pool::media_key(m).hash(&mut h);
+                // Not in the media key: the renderer applies it to the decoded frames, so a change
+                // keeps the open file. Pixel aspect stays out: monitors apply it as they draw.
+                m.interpret.color_space.hash(&mut h);
                 (m.proxy.is_some() && self.session.media.use_proxies()).hash(&mut h);
                 h.finish()
             }
@@ -89,6 +91,7 @@ impl FilmcraftApp {
         }
     }
 
+    /// Get a thumbnail texture for an item at a media time (requested at low priority).
     pub fn thumbnail(&mut self, ctx: &egui::Context, item: filmcraft_project::ItemId, t: Tick, width: u32) -> Option<(egui::TextureId, egui::Vec2)> {
         self.thumbnail_in(ctx, self.session.project.clone(), item, t, width, self.item_revision(item))
     }
@@ -148,5 +151,33 @@ impl FilmcraftApp {
     /// The number of thumbnail textures held (tests, diagnostics).
     pub fn thumbnail_textures(&self) -> usize {
         self.textures.keys().filter(|n| n.starts_with("thumb-")).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The renderer applies the media's colour interpretation to its decoded frames, so a
+    /// change of it has to reach the cache revision of every item that shows the media, the
+    /// media and each subclip of a chain over it, or their cached pictures keep the old
+    /// colours. An edit elsewhere keeps their pictures.
+    #[test]
+    fn a_colour_interpretation_change_reaches_the_frames_of_media_and_every_subclip_over_it() {
+        let (session, media, subclip, nested) = crate::panels::project_views::subclip_tests::subclip_chain();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let items = [media, subclip, nested];
+        let revisions = |app: &FilmcraftApp| items.map(|i| app.item_revision(i));
+
+        let (before, project_before) = (revisions(&app), app.session.revision);
+        app.session.execute("file.newBin", json!({"name": "Elsewhere"})).unwrap();
+        assert_ne!(app.session.revision, project_before, "the unrelated edit is an edit");
+        assert_eq!(revisions(&app), before, "an unrelated edit keeps the cached pictures of [media, subclip, nested]");
+
+        app.session.execute("clip.interpretFootage", json!({"items": [media.0], "colorSpace": "slog3-sgamut3cine"})).unwrap();
+        let after = revisions(&app);
+        let kept: Vec<_> = items.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| b == a).map(|(i, _)| *i).collect();
+        assert!(kept.is_empty(), "items whose cached pictures keep the old colours: {kept:?} (media {media:?}, subclip {subclip:?}, nested {nested:?})");
     }
 }
