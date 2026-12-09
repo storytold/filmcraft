@@ -583,6 +583,47 @@ mod tests {
         }
     }
 
+    /// #5686: the Timeline says how far the cut under each transition in view may roll, on every pass. A pass reads the
+    /// sequence's cuts once for all of them. Reading them (or copying the sequence) for each transition made a sequence
+    /// with 154 transitions run at 6 fps.
+    #[test]
+    fn a_pass_reads_the_cuts_once_for_all_its_transitions() {
+        use ct::TimelineModel as _;
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Transitions", "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        for n in 0..5 {
+            s.execute("timeline.place", json!({"item": item.0, "frame": 48 * n, "sourceIn": rate.tick_of(24).0, "duration": rate.tick_of(48).0})).unwrap();
+        }
+        let seq = s.active_sequence().unwrap();
+        let second_on = |track: &Track| track.items[1..].iter().map(|it| it.id.0).collect::<Vec<_>>();
+        let (pictures, sounds) = (second_on(&seq.video_tracks[0]), second_on(&seq.audio_tracks[0]));
+        for (clips, effect) in [(pictures, "cross_dissolve"), (sounds, "constant_power")] {
+            for clip in clips {
+                s.execute("effects.apply", json!({"effect": effect, "clip": clip, "edge": "in"})).unwrap();
+            }
+        }
+        let app = FilmcraftApp::new(s, &egui::Context::default());
+        let seq = app.session.active_sequence().unwrap();
+        let storage = Storage::new(&app, seq);
+        let all = TimeRange::new(Tick::ZERO, seq.duration());
+
+        // what one pass of the Timeline does: a model, asked for the transitions of each track
+        let before = RollLimits::reads();
+        let model = SequenceModel::new(&app, seq, &storage);
+        let shown: Vec<_> = model.tracks().iter().flat_map(|track| model.transitions(track.id, all)).collect();
+        assert_eq!(RollLimits::reads() - before, 1, "one read for the {} transitions of the pass", shown.len());
+
+        for kind in [TransitionKind::Video, TransitionKind::Audio] {
+            let of_kind: Vec<_> = shown.iter().filter(|t| t.kind == kind).collect();
+            assert_eq!(of_kind.len(), 4, "a transition on every cut: {of_kind:?}");
+            assert!(of_kind.iter().all(|t| t.roll.start < t.cut && t.cut < t.roll.end()), "every cut has room to roll: {of_kind:?}");
+        }
+    }
+
     /// The media span's head is the media the clip's first frame is preceded by: before `source_in` forward, after
     /// `source_out` reversed (a reversed clip plays its source out first).
     #[test]

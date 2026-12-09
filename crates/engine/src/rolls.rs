@@ -1,5 +1,6 @@
 //! How far the cuts of a sequence may roll.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use filmcraft_edit::{EditCtx, EditError, roll_limit};
@@ -10,6 +11,11 @@ use crate::{EngineError, Result, Session};
 
 /// Two clips that meet at a cut: the outgoing and the incoming one.
 pub type Cut = (ClipId, ClipId);
+
+thread_local! {
+    /// How many times this thread has read a sequence's cuts ([`RollLimits::reads`]).
+    static READS: Cell<u64> = const { Cell::new(0) };
+}
 
 /// The cuts of a sequence, read in one walk of it, so that asking about every cut costs one walk and not one per cut:
 /// the Timeline asks about each transition in view on every pass.
@@ -24,6 +30,7 @@ pub struct RollLimits<'a> {
 impl<'a> RollLimits<'a> {
     /// The cuts of `seq`; a cut takes its linked cuts with it when `follow_links` is on.
     pub fn new(seq: &'a Sequence, follow_links: bool) -> Self {
+        READS.set(READS.get() + 1);
         let mut limits =
             RollLimits { clips: HashMap::new(), transitions: HashMap::new(), linked: HashMap::new(), min_duration: seq.settings.frame_rate.frame_duration() };
         for track in seq.all_tracks() {
@@ -48,6 +55,13 @@ impl<'a> RollLimits<'a> {
             }
         }
         limits
+    }
+
+    /// How many times this thread has read a sequence's cuts. Tests check with it that asking about many cuts reads the
+    /// sequence once.
+    #[doc(hidden)]
+    pub fn reads() -> u64 {
+        READS.get()
     }
 
     /// The cuts that roll with the cut between `left` and `right`, as [`crate::commands::linked_roll_pairs`] lists them.
