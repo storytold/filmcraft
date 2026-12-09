@@ -556,6 +556,7 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
                 Err(e) => log::error!("recovery failed: {e}"),
             }
         }
+        session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
