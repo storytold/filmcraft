@@ -1,7 +1,7 @@
 //! What differs between the codecs the Windows decoder takes: which streams the GPU's DXVA decoders
 //! can do, how the decoder MFT is asked for them, and how a container sample becomes the MFT's
 //! input. H.264 / HEVC (`avcC` / `hvcC`) go in as Annex B; VP9 frames and AV1 temporal units go in
-//! as they are in the container. Safe code, with the unit tests of what is declined.
+//! as they are in the container. VP8 is declined. Safe code, with the unit tests of what is declined.
 
 use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
 use windows::Win32::Graphics::Direct3D11::{
@@ -24,7 +24,7 @@ pub const MAX_SIDE: u32 = 8192;
 pub enum Stream {
     /// H.264 / HEVC.
     Nal(NalStreamInfo),
-    /// VP9 / AV1.
+    /// VP9 / AV1 (VP8 is declined).
     Frame(FrameStreamInfo),
 }
 
@@ -85,8 +85,9 @@ pub fn plan_nal(info: &NalStreamInfo) -> Result<Plan, String> {
     Ok(Plan { format, profile, size: info.coded })
 }
 
-/// What the decoder needs for a VP9 / AV1 stream, or why it is declined: 4:2:0 only, 8-bit
-/// (NV12) or 10-bit (P010), the profiles DXVA lists (VP9 profile 0 and 2, AV1 main profile).
+/// What the decoder needs for a VP9 / AV1 stream, or why it is declined (VP8 among them): 4:2:0
+/// only, 8-bit (NV12) or 10-bit (P010), the profiles DXVA lists (VP9 profile 0 and 2, AV1 main
+/// profile).
 pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
     let (w, h) = info.size;
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {

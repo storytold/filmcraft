@@ -51,10 +51,15 @@ const MAX_OUTPUTS_PER_CALL: usize = 4096;
 /// The stream description of a sample entry this backend could take (`avcC` / `hvcC` / `vpcC` /
 /// `av1C`), or `None` for other codecs and unreadable configuration records.
 pub fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
-    use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo};
+    use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalStreamInfo};
     match NalStreamInfo::from_entry(entry) {
         Some(r) => r.ok().map(StreamInfo::Nal),
-        None => FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame),
+        // The frame parser reads VP8 for NVDEC, but Media Foundation has no VP8 decoder: the
+        // backend is not a candidate for it, so it is not a declined hardware decode either.
+        None => match FrameStreamInfo::from_entry(entry)?.ok()? {
+            f if f.codec == FrameCodec::Vp8 => None,
+            f => Some(StreamInfo::Frame(f)),
+        },
     }
 }
 

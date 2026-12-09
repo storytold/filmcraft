@@ -1,8 +1,9 @@
-//! What a hardware decoder needs to know about a VP9 or AV1 stream so that it behaves exactly like
-//! our software decoder for it (the frame-coded counterpart of [`crate::hw::NalStreamInfo`]):
-//! codec profile, bit depth and chroma format from the container's `vpcC` / `av1C`, the picture
-//! size and colour as the software decoder reports them (read from the bitstream the same way),
-//! random-access samples, and in-band changes of the stream's parameters.
+//! What a hardware decoder needs to know about a VP8, VP9 or AV1 stream so that it behaves exactly
+//! like our software decoder for it (the frame-coded counterpart of [`crate::hw::NalStreamInfo`]):
+//! codec profile, bit depth and chroma format from the container's `vpcC` / `av1C` (VP8 has no
+//! configuration record), the picture size and colour as the software decoder reports them (read
+//! from the bitstream the same way), random-access samples, and in-band changes of the stream's
+//! parameters.
 
 use filmcraft_color::{ColorInfo, Primaries, Transfer};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
@@ -32,7 +33,7 @@ pub struct PictureParams {
     pub color: ColorInfo,
 }
 
-/// A VP9 or AV1 stream, from its sample entry.
+/// A VP8, VP9 or AV1 stream, from its sample entry.
 #[derive(Clone, Debug)]
 pub struct FrameStreamInfo {
     pub codec: FrameCodec,
@@ -140,7 +141,8 @@ pub(crate) fn av1_color(width: u32, height: u32, matrix_coefficients: u8, transf
 }
 
 impl FrameStreamInfo {
-    /// The stream info of a `vpcC` / `av1C` sample entry (`None` for other codecs).
+    /// The stream info of a `vpcC` / `av1C` sample entry, or of a `vp08` one (VP8 has no
+    /// configuration record; `None` for other codecs).
     pub fn from_entry(e: &SampleEntry) -> Option<Result<Self>> {
         let size = e.video.as_ref().map_or((0, 0), |v| (u32::from(v.width), u32::from(v.height)));
         match &e.codec {
@@ -231,8 +233,8 @@ impl FrameStreamInfo {
         }
     }
 
-    /// Whether decoding can start at `sample` (a VP9 key frame / an AV1 temporal unit whose first
-    /// frame is a shown key frame): the software decoders' own test.
+    /// Whether decoding can start at `sample` (a VP8 / VP9 key frame / an AV1 temporal unit whose
+    /// first frame is a shown key frame): the software decoders' own test.
     pub fn is_random_access(&self, sample: &[u8]) -> bool {
         match self.codec {
             FrameCodec::Vp8 => craft_video::vp8::is_keyframe(sample),
@@ -241,20 +243,14 @@ impl FrameStreamInfo {
         }
     }
 
-    /// The picture parameters a random-access `sample` declares (a VP9 key frame header; an AV1
-    /// sample carrying a sequence header), or `None`.
+    /// The picture parameters a random-access `sample` declares (a VP8 or VP9 key frame header; an
+    /// AV1 sample carrying a sequence header), or `None`.
     pub fn picture_params(&self, sample: &[u8]) -> Option<PictureParams> {
         match self.codec {
             FrameCodec::Vp8 => {
-                if !craft_video::vp8::is_keyframe(sample) || sample.len() < 10 || sample[3..6] != [0x9d, 0x01, 0x2a] {
-                    return None;
-                }
-                let w = u32::from(u16::from_le_bytes([sample[6], sample[7]]) & 0x3fff);
-                let h = u32::from(u16::from_le_bytes([sample[8], sample[9]]) & 0x3fff);
-                if w == 0 || h == 0 {
-                    return None;
-                }
-                Some(PictureParams { size: (w, h), bit_depth: 8, subsampling: (1, 1), color: VP8_COLOR })
+                // the shared parser checks the start code and rejects zero dimensions
+                let k = craft_video::vp8::keyframe_info(sample)?;
+                Some(PictureParams { size: (k.width, k.height), bit_depth: 8, subsampling: (1, 1), color: VP8_COLOR })
             }
             FrameCodec::Vp9 => {
                 let k = craft_video::vp9::decode::keyframe_info(sample)?;
@@ -279,8 +275,8 @@ impl FrameStreamInfo {
 
     /// Whether `sample` declares parameters the hardware session was not set up for: an AV1
     /// sequence header whose picture format (profile, size, colour configuration) differs from
-    /// `av1C`'s, a VP9 key frame of another size, bit depth or chroma format. The decoder then
-    /// hands the stream to our software decoder.
+    /// `av1C`'s, a VP8 or VP9 key frame of another size, bit depth or chroma format. The decoder
+    /// then hands the stream to our software decoder.
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
         match self.codec {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
