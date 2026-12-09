@@ -83,10 +83,12 @@ pub(super) fn at(folder: &Path, requested: &str) -> io::Result<Manifest> {
 
 /// Check that `sequence` can be rescued from `manifest`.
 pub(super) fn verify_cut(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<()> {
-    encode_at(folder, extract(folder, manifest, sequence)?, &folder.join(ROOT)).map(|_| ())
+    encode_at(folder, extract(folder, manifest, sequence)?.0, &folder.join(ROOT)).map(|_| ())
 }
 
-fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<ProjectRecords> {
+/// The sequence `sequence` of `manifest` with its transitive sources, and the sources it names
+/// that were already deleted.
+fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<(ProjectRecords, BTreeSet<u64>)> {
     let mut budget = MAX_PROJECT_BYTES;
     let mut envelope = load_payload(folder, &manifest.envelope, &mut budget)?;
     let project = envelope.get_mut("project").and_then(Value::as_object_mut).ok_or_else(|| invalid("missing project metadata"))?;
@@ -101,11 +103,15 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
     if hashes.len() != manifest.items.len() {
         return Err(invalid("duplicate item in manifest"));
     }
-    let mut items = BTreeMap::new();
+    let (mut items, mut deleted) = (BTreeMap::new(), BTreeSet::new());
     let mut pending = vec![sequence];
     while let Some(id) = pending.pop() {
+        if items.contains_key(&id) {
+            continue;
+        }
         // A clip can outlive its item. The project saved it like that, so the cut recovers like that.
-        if items.contains_key(&id) || (id != sequence && !inventory.contains(&id) && !hashes.contains_key(&id)) {
+        if id != sequence && !inventory.contains(&id) && !hashes.contains_key(&id) {
+            deleted.insert(id);
             continue;
         }
         let hash = hashes.get(&id).filter(|_| inventory.contains(&id)).ok_or_else(|| invalid(format!("missing item {id}")))?;
@@ -134,13 +140,13 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
     envelope["view"] = json!({"open_sequences":[sequence], "active_sequence":sequence});
     let entries: Vec<_> = ids.iter().map(|id| json!({"Item":id})).collect();
     let bin = json!({"id":root,"name":"Recovered","children":entries});
-    Ok(ProjectRecords { envelope, bins: BTreeMap::from([(root, bin)]), items })
+    Ok((ProjectRecords { envelope, bins: BTreeMap::from([(root, bin)]), items }, deleted))
 }
 
 /// Write the sequence `sequence` from revision `revision`, with its transitive sources and a
 /// fresh root bin, to the new standard project file `output`.
 pub fn rescue(folder: &Path, revision: &str, sequence: u64, output: &Path) -> io::Result<()> {
-    let records = extract(folder, &at(folder, revision)?, sequence)?;
+    let (records, _) = extract(folder, &at(folder, revision)?, sequence)?;
     atomic_write_new(output, &encode_at(folder, records, output)?)
 }
 
@@ -176,12 +182,16 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     // standard reader repairs. The writer checks its locked base again before publishing.
     let copy = ProjectRecords { envelope: live.envelope.clone(), bins: live.bins.clone(), items: live.items.clone() };
     let project = decode_at(folder, copy, &root)?.1.project;
-    let mut recovered = extract(folder, &at(folder, historical)?, sequence)?;
+    let (mut recovered, deleted) = extract(folder, &at(folder, historical)?, sequence)?;
     let past = &recovered.envelope["project"];
     let present = live.envelope.get_mut("project").filter(|value| value.is_object()).ok_or_else(|| invalid("missing current project metadata"))?;
     let luts = |project: &Value| read::<Vec<ProjectLut>>(project.get("luts")).map(Option::unwrap_or_default);
     if luts(past)? != luts(present)? {
         return Err(invalid("project LUT library changed; use rescue to export the historical sequence"));
+    }
+    // The cut was offline there, and would play an item that has come back since.
+    if let Some(id) = deleted.iter().find(|id| live.items.contains_key(id)) {
+        return Err(invalid(format!("dependency item {id} wasn't there and is now; use rescue to export the historical sequence")));
     }
     for (&id, value) in &recovered.items {
         if id == sequence {

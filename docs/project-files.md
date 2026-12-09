@@ -195,8 +195,10 @@ commands that write a standard file still need a destination that isn't exFAT on
 `filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
 every record. `save` takes the project as last saved and as it is now, and writes only the
 records that differ, so an editor can save or discard one bin's changes on their own. A
-record's unknown fields stay unless the edit replaces what holds them. `while_current` runs a
-step with other writers locked out, if the folder is still at the revision the editor has.
+record's unknown fields stay unless the edit replaces what holds them. A changed list is replaced
+whole unless each of its elements has an ID of its own, so editing one of a clip's effects also
+drops the unknown fields of the others. `while_current` runs a step with other writers locked out,
+if the folder is still at the revision the editor has.
 The first edit to a folder in an older schema rewrites all of its records in the current one.
 
 `save_transfers` saves one side of a sequence moved between bins:
@@ -220,8 +222,8 @@ to add the old cut alongside the current one. The result prints the new project 
 and revision. The copy goes into the current cut's bin, or the root if the original
 was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
 one cut never changes the other. Existing media and nested sequences keep their IDs. If a
-required source is missing or changed, its attached data changed, or the project LUT
-library differs, use `rescue` to export the historical cut as a separate project. Sources
+required source is missing or changed, one deleted before that revision is back, its attached data
+changed, or the project LUT library differs, use `rescue` to export the historical cut as a separate project. Sources
 saved again by the editor without changes still count as unchanged.
 
 `project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes

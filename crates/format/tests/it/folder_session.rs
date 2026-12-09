@@ -185,7 +185,9 @@ fn records_in_an_older_schema_are_all_brought_up_by_the_first_edit_saved() {
     let (_tmp, folder) = packed(&current());
     // As an older build packed it.
     let mut old = manifest(&folder);
-    let mut envelope = read_json(&folder.join(old["envelope"].as_str().unwrap()));
+    let current = folder.join(old["envelope"].as_str().unwrap());
+    let mut envelope = read_json(&current);
+    fs::remove_file(current).unwrap();
     envelope["schema_version"] = json!(SCHEMA_VERSION - 1);
     let bytes = serde_json::to_vec(&envelope).unwrap();
     let name = format!("{:x}", Sha256::digest(&bytes));
@@ -196,8 +198,9 @@ fn records_in_an_older_schema_are_all_brought_up_by_the_first_edit_saved() {
     let (mut session, loaded) = open(&folder);
     assert_eq!(loaded.schema_version, SCHEMA_VERSION - 1);
     let (project, view) = (loaded.project, loaded.view.unwrap());
-    session.save(&project, &view, &project, &view).unwrap();
-    assert_eq!(manifest(&folder), old, "no edit, no save");
+    let before = members(&folder);
+    assert_eq!(session.save(&project, &view, &project, &view).unwrap().bytes, 0);
+    assert_eq!((manifest(&folder), members(&folder)), (old.clone(), before), "no edit, no save");
     let mut edited = project.clone();
     edited.sequence_mut(ItemId(73)).unwrap().start_timecode = 24;
     session.save(&project, &view, &edited, &view).unwrap();
@@ -209,45 +212,130 @@ fn records_in_an_older_schema_are_all_brought_up_by_the_first_edit_saved() {
     assert_eq!(edits.keys().collect::<Vec<_>>(), ["73"]);
 }
 
-#[test]
-fn media_paths_stay_relative_and_a_relinked_item_drops_its_fallback() {
+fn set_file(reference: &mut MediaRef, path: &Path) {
+    *reference = MediaRef::File { path: path.to_str().unwrap().to_owned() };
+}
+
+/// A folder whose media 5 and 74, with proxies, are stored by relative paths beside their absolute
+/// ones, open in an editor: it holds resolved paths, and took the absolute ones out.
+fn with_fallbacks() -> (TempDir, PathBuf, FolderSnapshot, Project) {
     let mut doc = current();
+    let file = |folder: &str, id: &str| json!({"File": {"path": format!("{folder}/{id}.mov")}});
     for id in ["5", "74"] {
-        doc["project"]["items"][id]["kind"]["Media"]["media"] = json!({"File": {"path": format!("media/{id}.mov")}});
-        doc["project"]["saved_media_paths"][id] = json!({"media": format!("/old/{id}.mov")});
+        let media = &mut doc["project"]["items"][id]["kind"]["Media"];
+        (media["media"], media["proxy"]) = (file("media", id), file("proxy", id));
+        doc["project"]["saved_media_paths"][id] = json!({"media": format!("/old/media/{id}.mov"), "proxy": format!("/old/proxy/{id}.mov")});
     }
     let (tmp, folder) = packed(&doc);
-    let (mut session, loaded) = open(&folder);
-    // An editor holds resolved paths, and takes the fallbacks out.
-    let mut project = loaded.project;
+    let (session, Loaded { mut project, .. }) = open(&folder);
     assert_eq!(std::mem::take(&mut project.saved_media_paths).len(), 2);
-    let path = |project: &mut Project, id, to: &Path| {
-        project.item_mut(ItemId(id)).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: to.to_str().unwrap().to_owned() };
-    };
     for id in [5, 74] {
-        path(&mut project, id, &tmp.path().join(format!("media/{id}.mov")));
+        let media = project.item_mut(ItemId(id)).unwrap().as_media_mut().unwrap();
+        set_file(&mut media.media, &tmp.path().join(format!("media/{id}.mov")));
+        set_file(media.proxy.as_mut().unwrap(), &tmp.path().join(format!("proxy/{id}.mov")));
     }
+    (tmp, folder, session, project)
+}
+
+/// Each item's fallback paths, as (id, whether its media has one, whether its proxy has).
+fn fallbacks(project: &Project) -> Vec<(u64, bool, bool)> {
+    project.saved_media_paths.iter().map(|(id, saved)| (id.0, saved.media.is_some(), saved.proxy.is_some())).collect()
+}
+
+#[test]
+fn media_paths_stay_relative_and_only_a_relinked_file_drops_its_fallback() {
+    let (_tmp, folder, mut session, project) = with_fallbacks();
     let view = ProjectView::default();
     let stored = |id: u64| read_json(&folder.join(hash(&manifest(&folder), "items", id)))["kind"]["Media"]["media"]["File"]["path"].clone();
     let before = (stored(5), stored(74));
     let mut edited = project.clone();
     edited.sequence_mut(ItemId(73)).unwrap().start_timecode = 24;
     session.save(&project, &view, &edited, &view).unwrap();
-    assert_eq!(opened(&folder).saved_media_paths.len(), 2);
+    assert_eq!(fallbacks(&opened(&folder)), [(5, true, true), (74, true, true)]);
 
     let mut relinked = edited.clone();
     relinked.notes = "Relinked".into();
-    path(&mut relinked, 5, Path::new("/new/5.mov"));
+    let media = |project: &mut Project, id| project.item_mut(ItemId(id)).unwrap().as_media_mut().unwrap().clone();
+    let mut five = media(&mut relinked, 5);
+    set_file(&mut five.media, Path::new("/new/5.mov"));
+    set_file(five.proxy.as_mut().unwrap(), Path::new("/new/5-proxy.mov"));
+    *relinked.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap() = five;
     session.save(&edited, &view, &relinked, &view).unwrap();
-    assert_eq!((stored(5), stored(74)), (json!("/new/5.mov"), before.1));
-    let saved = opened(&folder).saved_media_paths;
-    assert_eq!(saved.keys().collect::<Vec<_>>(), [&ItemId(74)]);
+    assert_eq!((stored(5), stored(74)), (json!("/new/5.mov"), before.1.clone()));
+    assert_eq!(fallbacks(&opened(&folder)), [(74, true, true)]);
 
+    // A rename leaves the files where they were, and what the relink dropped stays dropped.
     let mut renamed = relinked.clone();
-    renamed.item_mut(ItemId(74)).unwrap().name = "Renamed".into();
+    for id in [5, 74] {
+        renamed.item_mut(ItemId(id)).unwrap().name = "Renamed".into();
+    }
     session.save(&relinked, &view, &renamed, &view).unwrap();
-    assert!(opened(&folder).saved_media_paths.is_empty(), "what the relink dropped stays dropped");
-    assert_eq!(stored(74), json!(before.0.as_str().unwrap().replace('5', "74")));
+    assert_eq!(fallbacks(&opened(&folder)), [(74, true, true)]);
+    assert_eq!(stored(74), before.1);
+
+    let mut proxied = renamed.clone();
+    set_file(proxied.item_mut(ItemId(74)).unwrap().as_media_mut().unwrap().proxy.as_mut().unwrap(), Path::new("/new/74-proxy.mov"));
+    session.save(&renamed, &view, &proxied, &view).unwrap();
+    assert_eq!(fallbacks(&opened(&folder)), [(74, true, false)]);
+
+    session.save(&proxied, &view, &without(&proxied, ItemId(74)), &view).unwrap();
+    assert!(opened(&folder).saved_media_paths.is_empty(), "nothing is kept for a deleted item");
+}
+
+#[test]
+fn the_cut_a_move_keeps_has_its_media_fallbacks() {
+    let (tmp, folder, mut session, project) = with_fallbacks();
+    let view = ProjectView::default();
+    let revision = session.revision().to_owned();
+    let mut before = project;
+    let cut = ItemId(73);
+    for (n, relink) in [false, true].into_iter().enumerate() {
+        let mut left = before.clone();
+        trim(&mut left, cut, 7);
+        if relink {
+            set_file(&mut left.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap().media, &tmp.path().join("new/5.mov"));
+        }
+        let mut after = before.clone();
+        after.notes = format!("Save {n}");
+        let departure = Departure { sequence: cut, source: BinId(0), destination: BinId(1), saved_source: &revision, cut: DepartureCut::Working(&left) };
+        let transfers = TransferSave { copies: Vec::new(), departures: vec![departure] };
+        let snapshot = session.save_transfers(&before, &view, &after, &view, &transfers).unwrap().move_backups.remove(0).snapshot;
+        let out = tmp.path().join(format!("rescued-{n}.fcproj"));
+        rescue(&folder, &snapshot, cut.0, &out).unwrap();
+        let rescued = filmcraft_format::decode(&fs::read(out).unwrap()).unwrap().project;
+        assert_eq!((frame(&rescued, cut), fallbacks(&rescued)), (7, vec![(5, !relink, true)]), "of the media it plays");
+        assert_eq!(fallbacks(&opened(&folder)), [(5, true, true), (74, true, true)]);
+        before = after;
+    }
+}
+
+#[test]
+fn an_edit_that_replaces_a_legacy_field_keeps_the_media_path_as_stored() {
+    let mut doc: Value = serde_json::from_slice(&fixture("v1-edit.fcproj")).unwrap();
+    doc["items"]["5"]["kind"]["Media"]["media"] = json!({"File": {"path": "media/5.mov"}});
+    let (tmp, folder) = packed(&doc);
+    let (mut session, Loaded { mut project, view, .. }) = open(&folder);
+    let view = view.unwrap_or_default();
+    let media = |project: &mut Project, change: &dyn Fn(&mut filmcraft_project::MediaClip)| {
+        change(project.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap());
+    };
+    media(&mut project, &|m| set_file(&mut m.media, &tmp.path().join("media/5.mov")));
+    let stored = || read_json(&folder.join(hash(&manifest(&folder), "items", 5)))["kind"]["Media"].clone();
+    let before = stored();
+    assert!(before["info"].get("audio").is_some());
+
+    let mut edited = project.clone();
+    media(&mut edited, &|m| m.info.audio_streams.push(m.info.audio_streams[0].clone()));
+    session.save(&project, &view, &edited, &view).unwrap();
+    let after = stored();
+    assert!(after["info"].get("audio").is_none(), "the field that replaced it is stored instead");
+    assert_eq!(after["info"]["audio_streams"].as_array().unwrap().len(), 2);
+    assert_eq!(after["media"], before["media"]);
+
+    let mut relinked = edited.clone();
+    media(&mut relinked, &|m| set_file(&mut m.media, Path::new("/new/5.mov")));
+    session.save(&edited, &view, &relinked, &view).unwrap();
+    assert_eq!(stored()["media"], json!({"File": {"path": "/new/5.mov"}}));
 }
 
 /// Cut is in the bin Cuts and Select in Selects; Master, beside the bins, plays Cut.
@@ -579,6 +667,25 @@ fn a_cut_that_left_as_it_was_saved_is_the_revision_that_has_it() {
         let rescued = filmcraft_format::decode(&fs::read(out).unwrap()).unwrap().project;
         assert_eq!((frame(&rescued, f.master), rescued.item(f.cut).is_some()), (7, !dangling));
     }
+}
+
+#[test]
+fn a_cut_whose_deleted_source_came_back_is_not_restored_to_play_it() {
+    let mut f = Feature::new();
+    let whole = f.saved.clone();
+    let deleted = without(&whole, f.cut);
+    f.save(&deleted, &TransferSave::default());
+    let offline = f.session.revision().to_owned();
+    f.save(&whole, &TransferSave::default());
+    let live = manifest(&f.folder);
+    let error = restore_copy(&f.folder, f.session.revision(), &offline, f.master.0).unwrap_err().to_string();
+    assert!(error.contains(&format!("dependency item {}", f.cut.0)), "{error}");
+    assert_eq!(manifest(&f.folder), live);
+    rescue(&f.folder, &offline, f.master.0, &f.folder.with_file_name("rescued.fcproj")).unwrap();
+
+    // Deleted again, the cut is as it was.
+    f.save(&deleted, &TransferSave::default());
+    restore_copy(&f.folder, f.session.revision(), &offline, f.master.0).unwrap();
 }
 
 #[test]
