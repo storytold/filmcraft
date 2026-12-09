@@ -70,8 +70,9 @@ fn effects_list_reports_folders_and_badges() {
     assert_eq!(find("surface_blur")["badges"]["accelerated"], false, "CPU only");
     let n = arr
         .iter()
-        .filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null)
-        .filter(|e| e["id"] != "surface_blur")
+        .filter(|e| {
+            e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null && e["id"] != "surface_blur"
+        })
         .count();
     assert_eq!(n, 93, "Premiere 26's current Video Effects");
 }

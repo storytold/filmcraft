@@ -1477,6 +1477,19 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
 
+/// An opaque pixel of display colour `srgb`.
+fn put(img: &mut Image, x: usize, y: usize, srgb: [f32; 3]) {
+    let (l, i) = (dec(srgb), (y * img.w + x) * 4);
+    img.px[i..i + 4].copy_from_slice(&[l[0], l[1], l[2], 1.0]);
+}
+
+/// A Surface Blur instance with this radius.
+fn surface_blur(radius: f64) -> EffectInstance {
+    let mut e = inst("surface_blur");
+    setf(&mut e, "radius", radius);
+    e
+}
+
 /// Surface Blur on fine texture over two flat tones (a lighter band across the top): the
 /// texture drops, the edge between the tones stays, and Detail brings some texture back.
 #[test]
@@ -1487,18 +1500,16 @@ fn surface_blur_smooths_texture_and_keeps_edges() {
         for x in 0..w {
             let grain = (((x * 7919 + y * 104_729) % 97) as f32 / 97.0 - 0.5) * 0.08;
             let base = if y < 16 { [0.93, 0.74, 0.62] } else { [0.78, 0.55, 0.42] };
-            let l = dec(base.map(|c| (c + grain).clamp(0.0, 1.0)));
-            img.px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[l[0], l[1], l[2], 1.0]);
+            put(&mut img, x, y, base.map(|c| (c + grain).clamp(0.0, 1.0)));
         }
     }
     let spread = |im: &Image| {
-        let v: Vec<f32> = (24..44).flat_map(|y| (4..44).map(move |x| (x, y))).map(|(x, y)| enc([im.get(x, y)[0], 0.0, 0.0])[0]).collect();
+        let v: Vec<f32> = (24..44).flat_map(|y| (4..44).map(move |x| (x, y))).map(|(x, y)| enc_px(im, x, y)[0]).collect();
         let m = v.iter().sum::<f32>() / v.len() as f32;
         (v.iter().map(|q| (q - m) * (q - m)).sum::<f32>() / v.len() as f32).sqrt()
     };
-    let mean = |im: &Image, y: usize| (4..44).map(|x| enc([im.get(x, y)[0], 0.0, 0.0])[0]).sum::<f32>() / 40.0;
-    let mut e = inst("surface_blur");
-    setf(&mut e, "radius", 4.0);
+    let mean = |im: &Image, y: usize| (4..44).map(|x| enc_px(im, x, y)[0]).sum::<f32>() / 40.0;
+    let mut e = surface_blur(4.0);
     let o = run("surface", &e, &img, &cx());
     let (before, after) = (spread(&img), spread(&o));
     assert!(after < before * 0.5, "texture {before} -> {after}");
@@ -1525,15 +1536,29 @@ fn surface_blur_survives_hostile_input() {
         let o = run("surface", &pushed("surface_blur"), &picture(w, h), &cx());
         assert!(o.px.iter().all(|q| q.is_finite()), "{w}x{h}");
     }
+    // hostile pixels (alpha or colour not a number) are left as they are and do not spread
+    let mut img = picture(9, 5);
+    let bad = [[0.5, 0.5, 0.5, f32::INFINITY], [0.5, 0.5, 0.5, f32::NAN], [f32::NAN, 0.2, 0.2, 1.0], [f32::INFINITY, 0.2, 0.2, 1.0]];
+    for (n, b) in bad.iter().enumerate() {
+        img.px[(2 * 9 + 2 * n) * 4..(2 * 9 + 2 * n) * 4 + 4].copy_from_slice(b);
+    }
+    let mut e = surface_blur(4.0);
+    setf(&mut e, "detail", 100.0);
+    let o = run("surface", &e, &img, &cx());
+    for (a, b) in o.px.as_chunks::<4>().0.iter().zip(img.px.as_chunks::<4>().0) {
+        if b.iter().all(|v| v.is_finite()) {
+            assert!(a.iter().all(|v| v.is_finite()), "{b:?} -> {a:?}");
+        } else {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "a hostile pixel is left as it is");
+        }
+    }
 }
 
 /// HDR: a flat overbright picture keeps its values above 1.0 (the decode does not clip).
 #[test]
 fn surface_blur_keeps_hdr_headroom() {
     let img = Image::filled(16, 12, [4.0, 2.5, 1.5, 1.0]);
-    let mut e = inst("surface_blur");
-    setf(&mut e, "radius", 3.0);
-    let o = run("surface", &e, &img, &cx());
+    let o = run("surface", &surface_blur(3.0), &img, &cx());
     for (a, b) in o.px.iter().zip(&img.px) {
         assert!((a - b).abs() < 1e-3 * b.abs().max(1.0), "{a} vs {b}");
     }
@@ -1545,17 +1570,39 @@ fn surface_blur_keeps_hdr_headroom() {
 fn surface_blur_ignores_transparent_pixels() {
     let (w, h) = (24usize, 8usize);
     let mut img = Image::new(w, h);
-    let c = dec([0.9, 0.85, 0.8]);
     for y in 0..h {
         for x in 12..w {
-            img.px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 1.0]);
+            put(&mut img, x, y, [0.9, 0.85, 0.8]);
         }
     }
-    let mut e = inst("surface_blur");
-    setf(&mut e, "radius", 4.0);
+    let mut e = surface_blur(4.0);
     setf(&mut e, "threshold", 100.0);
     let o = run("surface", &e, &img, &cx());
     for (a, b) in o.px.iter().zip(&img.px) {
         assert!((a - b).abs() < 1e-4, "{a} vs {b}");
     }
+}
+
+/// Detail adds back only the finest band of what Surface Blur removed. On a smooth ramp beside
+/// transparency, what is removed near the alpha edge is smooth too, so Detail barely changes the
+/// picture there: transparent pixels (and the frame's own edge) do not count as zeros in that band.
+#[test]
+fn surface_blur_detail_ignores_transparent_pixels() {
+    let (w, h, opaque) = (64usize, 8usize, 40usize);
+    let mut img = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..opaque {
+            put(&mut img, x, y, [0.2 + 0.4 * x as f32 / opaque as f32; 3]);
+        }
+    }
+    let mut e = surface_blur(8.0);
+    setf(&mut e, "threshold", 100.0);
+    let plain = run("surface", &e, &img, &cx());
+    setf(&mut e, "detail", 100.0);
+    let detail = run("surface", &e, &img, &cx());
+    let worst = (0..h)
+        .flat_map(|y| (0..opaque).map(move |x| (x, y)))
+        .map(|(x, y)| enc_px(&detail, x, y)[0] - enc_px(&plain, x, y)[0])
+        .fold(0f32, |m, d| m.max(d.abs()));
+    assert!(worst < 0.01, "Detail changed a smooth ramp by {worst}");
 }
