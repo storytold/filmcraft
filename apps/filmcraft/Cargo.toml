@@ -37,7 +37,7 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "
 serde_json = { workspace = true }
 log = { workspace = true }
 rfd = { workspace = true }
-cpal = "0.16"
+cpal = { git = "https://github.com/storytold/cpal", rev = "46a1628163deed5c3304e042897cf061df6e6ab1" }
 chrono = { workspace = true, features = ["clock"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -51,3 +51,7 @@ winresource = "0.1"
 # process_identity.rs: the explicit AppUserModelID a nightly install needs for its own taskbar
 # identity, separate from stable (MIT).
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
+
+# GhostBSD ships a PulseAudio server.
+[target.'cfg(target_os = "freebsd")'.dependencies]
+cpal = { git = "https://github.com/storytold/cpal", rev = "46a1628163deed5c3304e042897cf061df6e6ab1", features = ["pulseaudio"] }

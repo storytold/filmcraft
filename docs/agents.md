@@ -312,7 +312,8 @@ Notes:
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
 - `sequence.inspect` reports `durationFrames` as the number of frames export renders: a sequence
-  that ends partway through a frame counts that frame.
+  that ends partway through a frame counts that frame. Captions that run past the last clip are
+  not exported, so they count in `duration` (the timeline's length) but not in `durationFrames`.
 - `engine.execute` also runs UI-only commands (`tool.razor`, `playback.toggle`,
   `window.workspace.color`, `window.panel.<name>`).
 - A command that works on the selection is disabled ("no clips selected", "select a clip in the
