@@ -384,6 +384,44 @@ fn progress_panel_cancels_and_hides_finished_jobs() {
     assert!(!d.has("progress.item.4242"));
 }
 
+#[test]
+fn timecode_panel_rows_respect_source_timebases() {
+    use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
+    use filmcraft_ui_egui::panels::{
+        panel_state::{TcMode, TcSource, TimecodeRow},
+        timecode::row_text,
+    };
+
+    let mut d = Driver::demo();
+    let app = d.app();
+    let s = &mut app.session;
+    let seq = s.state.active_sequence.unwrap();
+    let rate = FrameRate::FPS_29_97;
+    let project = Arc::make_mut(&mut s.project);
+    let q = project.sequence_mut(seq).unwrap();
+    q.settings.frame_rate = rate;
+    q.settings.drop_frame = true;
+    q.settings.sample_rate = 48_000;
+    let clip = q.video_tracks[0].item_at(Tick::ZERO).unwrap();
+    let media_time = clip.source_time_at(Tick::ZERO);
+    let id = clip.item;
+    let media = project.item_mut(id).unwrap().as_media_mut().unwrap();
+    media.info.start_timecode = None;
+    media.info.audio_streams = vec![filmcraft_media::AudioStreamInfo { sample_rate: 44_100, channels: 2, codec: "pcm".into(), bits_per_sample: Some(16) }];
+    let media_rate = media.frame_rate();
+    s.set_playhead(Tick::ZERO);
+    s.state.source_item = Some(seq);
+    s.state.source_playhead = rate.tick_of(1800);
+    for mode in [TcMode::Current, TcMode::Media] {
+        let row = TimecodeRow { source: TcSource::Source, mode, display: Some(TimeDisplay::Timecode) };
+        assert_eq!(row_text(app, &row).value, format_time(rate.tick_of(1800), rate, true, TimeDisplay::Timecode, 48_000));
+    }
+    let display = TimeDisplay::AudioSamples;
+    let row = TimecodeRow { source: TcSource::Program, mode: TcMode::Media, display: Some(display) };
+    assert_ne!(format_time(media_time, media_rate, false, display, 44_100), format_time(media_time, media_rate, false, display, 48_000));
+    assert_eq!(row_text(app, &row).value, format_time(media_time, media_rate, false, display, 44_100));
+}
+
 /// A saved state from before the Events panel counted seen entries and the Timecode rows chose a
 /// display loads, and a row with no chosen display saves without the key.
 #[test]
