@@ -81,7 +81,7 @@ impl FilmcraftApp {
     /// save path (its file service saves through `Files::save`). There the file is written at once to
     /// `dir` in the in-memory file table, under the suggested name, and the web app hands each file
     /// written there to the browser's download or the hosting page, once.
-    fn pick_save(
+    pub(crate) fn pick_save(
         &mut self,
         ctx: &egui::Context,
         request: PickRequest,
