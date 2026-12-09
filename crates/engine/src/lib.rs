@@ -831,6 +831,14 @@ impl Session {
     }
 
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
+        self.set_prefs_inner(p, false)
+    }
+
+    pub(crate) fn set_prefs_from_command(&mut self, p: autosave::Preferences, explicit_hardware_decoding: bool) -> std::io::Result<()> {
+        self.set_prefs_inner(p, explicit_hardware_decoding)
+    }
+
+    fn set_prefs_inner(&mut self, p: autosave::Preferences, explicit_hardware_decoding: bool) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
         let hardware_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
         self.prefs = p;
@@ -838,7 +846,7 @@ impl Session {
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         // the decoder switch is process-wide: set it when this setting changes, not on every
         // other preference change (which reset it under other sessions in the same process)
-        if hardware_changed {
+        if hardware_changed || explicit_hardware_decoding {
             self.prefs.apply_hardware_decoding();
         }
         if cache_changed {

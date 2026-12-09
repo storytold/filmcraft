@@ -922,6 +922,17 @@ fn an_unrelated_setting_in_another_session_leaves_the_decoder_switch_alone() {
     assert!(still_off, "an unrelated setting turned hardware decoding back on");
 }
 
+#[test]
+fn explicitly_setting_the_same_hardware_mode_reapplies_the_global_switch() {
+    let _guard = HW_SWITCH_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut auto = Session::default();
+    let mut off = Session::default();
+    set(&mut off, "playback.hardwareDecoding", json!("off"));
+    assert!(!filmcraft_codecs::hw::hardware_decoding());
+    auto.execute("prefs.set", json!({"key": "playback.hardwareDecoding", "value": "auto"})).unwrap();
+    assert!(filmcraft_codecs::hw::hardware_decoding(), "an explicit Auto request must restore the global switch");
+}
+
 /// Settings ▸ Timeline ▸ "Place files dropped onto the Timeline directly on the Timeline": on by default.
 #[test]
 fn drop_import_to_timeline_defaults_to_on() {

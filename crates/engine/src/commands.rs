@@ -2119,6 +2119,8 @@ fn build() -> Vec<CommandSpec> {
             None => Ok(json!({"values": s.prefs.to_value(), "keys": s.prefs.keys()})),
         }),
         cmd!("prefs.set", "Set Preferences", [], None, r#"{"key":str,"value":any}|{"values":{key:value}}"#, always, |s, p| {
+            let explicit_hardware_decoding = str_p(p, "key") == Some("playback.hardwareDecoding")
+                || p.get("values").and_then(Value::as_object).is_some_and(|values| values.contains_key("playback.hardwareDecoding"));
             let mut next = s.prefs.clone();
             if let Some(k) = str_p(p, "key") {
                 refuse_agent_settings("prefs.set", k)?;
@@ -2130,7 +2132,7 @@ fn build() -> Vec<CommandSpec> {
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
-            s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+            s.set_prefs_from_command(next, explicit_hardware_decoding).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
         }),
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
