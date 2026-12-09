@@ -177,7 +177,7 @@ Evidence for the cross-cutting rows:
 | Audience | Ready % | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---|---|---|
 | Full target (ready for real work) | ~56% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
-| Mainstream practitioner | ~55% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), 10-bit / 4:2:2 camera decode (30–50), playback / hardware (60–100), import and export gaps (60–100) |
+| Mainstream practitioner | ~55% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), interlaced and 4:4:4 camera decode (not estimated yet), playback / hardware (60–100), import and export gaps (60–100) |
 | Essentials user | ~60% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel graphics and pull-request CI (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
 
 Hours per audience are calibrated like the rest (one hardware backend ~3–5 h, one encoder ~4–8 h, a
@@ -241,7 +241,7 @@ Discounts for what still stops real work:
 Craft apps: the parts the mainstream number leaves out (plugins, AI, localization) weigh only
 ~12% in the full number, while the three discounts hit exactly what a working editor meets every
 week. Raising it means fixing [G2](gaps.md#g2-premieres-prproj-cannot-be-opened),
-[G3](gaps.md#g3-10-bit-and-422-camera-media-needs-hardware),
+[G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware),
 [G4](gaps.md#g4-crashes-at-start-up-and-no-macos-test-ci-on-pull-requests) and
 [G8](gaps.md#g8-ui-fidelity-monitor-handles-effect-controls-docking).
 
@@ -312,7 +312,7 @@ Distance to beta: ~19 points of ready-for-real-work plus `.prproj` import, ~400�
 |---|---|
 | `.prproj` import of mainstream projects (sequences, clips, effects' common parameters, markers) | 60–120 |
 | Stability: launch crashes, PR CI running `cargo xtask ci` on all three OSs, crash triage | 40–80 |
-| H.264 High 10 / 4:2:2 and HEVC 4:2:2 software decoding (camera media) | 30–50 |
+| Interlaced and 4:4:4 camera media in software (H.264 High 10 / 4:2:2 and HEVC Main 4:2:2 10 are done) | not estimated yet |
 | Real-world media corpus and scripted workflow acceptance tests | 40–70 |
 | UI fidelity top issues (Program monitor handles, Effect Controls, docking, deselect) | 60–100 |
 | Hardware: zero-copy, VideoToolbox Main 10, Quick Sync / AMF encode, more GPU effects | 60–100 |
@@ -370,3 +370,4 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 | 2026-10-05 | major | Honest assessment added in ROADMAP.md (checklist ~87% vs ready ~50–60%) |
 | 2026-10-02 | minor | Scorecard ~62% → ~72% → ~87% as the menu long tail, effects and codecs landed |
 | 2026-12-05 | minor | Stability: pull-request CI on Linux (`ci.yml`) and Windows (#4649), the start-up fallbacks since 10-12 (#4616, #4617), and the macOS 12 launch crash fixed (#673); the beginner's launch discount cites only the open Windows reports; percentages, discounts and hours not re-measured |
+| 2026-12-09 | minor | G3: H.264 High 10 / 4:2:2 (storytold/craft-libs#7041, #5761) and HEVC Main 4:2:2 10 (storytold/craft-libs#1087) decode in software, so the mainstream row and the beta table name interlaced and 4:4:4 camera decode, not estimated yet (the ~500–850 h and ~400–700 h totals are not re-summed) |

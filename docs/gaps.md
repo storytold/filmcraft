@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-09 · **Change:** minor (G3: H.264 High 10 / High 4:2:2 decode in software; interlaced and 4:4:4 are left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-09 · **Change:** minor (G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -18,7 +18,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 |---|---|---|---|---|
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
 | G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
-| G3 | 10-bit and 4:2:2 camera media needs hardware | codec | yes | not estimated yet |
+| G3 | Interlaced and 4:4:4 camera media needs hardware | codec | yes | not estimated yet |
 | G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
 | G6 | No real-world media corpus or workflow acceptance tests | measurement | yes | 40–70 h |
@@ -65,15 +65,16 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Opacity, Color Grading basic, Volume). Report what was not imported. Export later. **60–120 h.**
   Doc: [file-format-parity.md](file-format-parity.md).
 
-## G3. 10-bit and 4:2:2 camera media needs hardware
+## G3. Interlaced and 4:4:4 camera media needs hardware
 
 - **Have:** HEVC Main 4:2:2 10 in software on every platform (craft-libs
   `crates/video/src/hevc/decode/README.md`, storytold/craft-libs#1087): 8-, 10- and 12-bit 4:2:2,
   bit-exact against ffmpeg on the 8- and 10-bit libx265 fixtures and a Fujifilm X-S20 clip (12-bit
   has no fixture yet). FilmCraft opens these as YUV 4:2:2 10-bit from MP4 and MKV. H.264 High 10
   and High 4:2:2 in software on every platform (storytold/craft-libs#7041, #5761): 4:2:0 and 4:2:2
-  at 8 to 10 bits, CABAC and CAVLC, from MP4 / MOV, Matroska, MPEG-TS / PS, AVI and MXF, equal to
-  ffmpeg's decode on 18 libx264 files (`crates/codecs/tests/it/h264_high_oracle.rs`).
+  at 8 to 10 bits, CABAC and CAVLC, from MP4 / MOV, Matroska, MPEG-TS / PS, AVI and MXF. Equal to
+  ffmpeg's decode on 18 libx264 files in MP4, MOV, Matroska, MPEG-TS, MXF and AVI
+  (`crates/codecs/tests/it/h264_high_oracle.rs`; MPEG-PS is not in that test).
 - **Missing:** our H.264 decoder still refuses interlaced coding (field pictures, MBAFF), 4:4:4,
   monochrome, more than 10 bits and lossless (craft-libs `crates/video/src/h264/decode/README.md`),
   so interlaced camera modes still need hardware. HEVC 4:4:4 and the other range extension tools
@@ -398,4 +399,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
 | 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software since storytold/craft-libs#1087, so the gap is H.264 High 10 / High 4:2:2 only (storytold/craft-libs#1567 in review); estimate 30–50 h to 15–25 h |
-| 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; the 15–25 h estimate is spent and what is left is not estimated yet |
+| 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |

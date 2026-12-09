@@ -24,7 +24,7 @@ In order. Each item links to its gap entry, which says what "done" means.
 
 1. **Stop launch crashes and finish pull-request CI** ([G4](gaps.md#g4-crashes-at-start-up-and-no-macos-test-ci-on-pull-requests)): tests on macOS for pull requests (Linux runs `cargo xtask ci` on every PR, Windows the crates with Windows-only code); the remaining Windows start-up reports. 40–80 h.
 2. **Open `.prproj`** ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)): the beta blocker. 60–120 h.
-3. **10-bit / 4:2:2 camera media in software** ([G3](gaps.md#g3-10-bit-and-422-camera-media-needs-hardware)): H.264 High 10 / 4:2:2 (storytold/craft-libs#7041, #5761) and HEVC Main 4:2:2 10 are done; interlaced H.264 (field pictures, MBAFF), H.264 and HEVC 4:4:4 and the other range extension tools are not. Not estimated yet.
+3. **Interlaced and 4:4:4 camera media in software** ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)): H.264 High 10 / 4:2:2 (storytold/craft-libs#7041, #5761) and HEVC Main 4:2:2 10 are done; interlaced H.264 (field pictures, MBAFF), H.264 and HEVC 4:4:4 and the other range extension tools are not. Not estimated yet.
 4. **Fidelity harness against Premiere** ([G1](gaps.md#g1-nothing-compares-our-output-with-premieres)) and **`cargo xtask parity`** ([G7](gaps.md#g7-no-measured-parity-tool-in-ci)): turns estimates into measurements. 50–90 h.
 5. **Real-world media corpus and workflow tests** ([G6](gaps.md#g6-no-real-world-media-corpus-or-workflow-acceptance-tests)). 40–70 h.
 6. **Hardware acceleration, continued** (#30, [G5](gaps.md#g5-hardware-acceleration-is-partial)): zero-copy upload, Color Grading curves / wheels / HSL and keys on the GPU, VideoToolbox Main 10, Quick Sync / AMF encoders. 120–200 h.
@@ -39,7 +39,7 @@ workflow would make FilmCraft pre-alpha.
 
 | Workflow | Works end to end? | Evidence | Hours to pass |
 |---|---|---|---|
-| Ingest and organize media (import camera / phone / screen files, bins, metadata, proxies) | partial, not blocking | H.264 / HEVC / ProRes / DNx / MXF / AVCHD / MKV import with bit-exact decoders, Media Browser, bins, proxies, Link Media. Gaps: interlaced and 4:4:4 H.264 open only where a hardware decoder takes them (H.264 High 10 / 4:2:2 and HEVC Main 4:2:2 10 now decode in software everywhere, storytold/craft-libs#7041 and #1087) ([G3](gaps.md#g3-10-bit-and-422-camera-media-needs-hardware)); camera RAW; E-AC-3 plays its 5.1 core (#647) and AVI imports (#598) | 0 (G3 is a beta item; what is left is not estimated yet) |
+| Ingest and organize media (import camera / phone / screen files, bins, metadata, proxies) | partial, not blocking | H.264 / HEVC / ProRes / DNx / MXF / AVCHD / MKV import with bit-exact decoders, Media Browser, bins, proxies, Link Media. Gaps: interlaced and 4:4:4 H.264 open only where a hardware decoder takes them (H.264 High 10 / 4:2:2 and HEVC Main 4:2:2 10 now decode in software everywhere, storytold/craft-libs#7041 and #1087) ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)); camera RAW; E-AC-3 plays its 5.1 core (#647) and AVI imports (#598) | 0 (G3 is a beta item; what is left is not estimated yet) |
 | Assemble and trim a sequence (insert / overwrite, ripple / roll / slip / slide, razor, J/K/L, multicam) | yes | Edit algebra with undo tests, Trim Monitor, Premiere keyboard preset, multicam with audio sync; UX issues (#683, #648, #668) slow it down but don't stop it | 0 |
 | Colour correct and grade (Color Grading, LUTs, scopes, colour management) | yes | Color Grading complete with CPU / WGSL parity tests, all Video Scopes, LUT import, HDR export signalling checked with ffprobe | 0 |
 | Mix audio (levels, automation, Essential Sound, loudness) | yes on macOS | Mixer graph, automation, 53 effects, BS.1770 loudness matching ffmpeg; device reports are Windows / Linux (#605, #617) | 0 |
@@ -98,7 +98,7 @@ the web app shell ([G20](gaps.md#g20-the-web-app-shell)).
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-09 | minor | G3: H.264 High 10 / High 4:2:2 decode in software (storytold/craft-libs#7041, #5761); item 3, the alpha-gate row, B3 and M9 updated; G3's estimate for what is left is not made yet (B3's 50–90 h total not re-summed) |
+| 2026-12-09 | minor | G3: H.264 High 10 / High 4:2:2 decode in software (storytold/craft-libs#7041, #5761); item 3, the alpha-gate row, B3 and M9 updated, item 3 and G3 renamed to interlaced and 4:4:4 camera media; G3's estimate for what is left is not made yet (B3's 50–90 h total not re-summed) |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); item 3, the alpha-gate row, B3 and M9 updated, G3 estimate 30–50 h to 15–25 h (B3's 50–90 h total not re-summed) |
 | 2026-10-30 | minor | E-AC-3 (#788), AVI (#650), Russian (#610), French (#804), Indonesian (#878), pt-BR (#866) and German (#630) moved from open to done in the Alpha gate row, B3, M9 and L10N; hour estimates and statuses not re-measured |
 | 2026-10-10 | minor | Alpha gate table added (core-workflow gate): six core workflows, all pass on macOS; stage stays alpha |
