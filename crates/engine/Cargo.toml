@@ -10,14 +10,14 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-wingman = ["filmcraft-captions/wingman", "filmcraft-edit/wingman", "filmcraft-export/wingman", "filmcraft-format/wingman", "filmcraft-interchange/wingman", "filmcraft-project/wingman", "filmcraft-render/wingman", "filmcraft-speech/wingman"]
+wingman = ["filmcraft-captions/wingman", "filmcraft-edit/wingman", "filmcraft-export/wingman", "filmcraft-format/wingman", "filmcraft-interchange/wingman", "filmcraft-project/wingman", "filmcraft-render/wingman"]
 default = []
 # Speech-to-text with Whisper (candle, CPU). Off by default and in wasm builds.
-whisper = ["filmcraft-speech/whisper"]
+whisper = ["craft-asr/candle"]
 # Speech-model downloads over HTTPS.
-speech-download = ["filmcraft-speech/download"]
+speech-download = ["craft-asr/download"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
-neural-voices = ["filmcraft-tts/kokoro", "speech-download"]
+neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
 
 [dependencies]
 craft-ai-agents.workspace = true
@@ -40,7 +40,7 @@ filmcraft-export = { workspace = true }
 filmcraft-format = { workspace = true }
 filmcraft-interchange = { workspace = true }
 filmcraft-captions = { workspace = true }
-filmcraft-speech = { workspace = true }
+craft-asr = { workspace = true }
 filmcraft-tts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

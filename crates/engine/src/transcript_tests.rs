@@ -4,8 +4,8 @@ use filmcraft_media::{FrameRequest, MediaSource, SharedSource};
 use serde_json::json;
 
 use crate::Session;
+use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemId, MediaRef, Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
 use filmcraft_time::Tick;
 
 /// The demo project with a fake transcriber whose transcript fits the first A1 clip's media:
@@ -26,7 +26,7 @@ fn session() -> (Session, ItemId, Tick) {
         t.words.push(w);
     }
     t.normalize();
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     let start = a_start(&s);
     (s, item, start)
 }
@@ -155,7 +155,7 @@ fn set_delete_and_models() {
     assert!(s.execute("transcript.delete", json!({})).is_err());
 
     let m = s.execute("transcript.models", json!({})).unwrap();
-    assert_eq!(m["available"], filmcraft_speech::available());
+    assert_eq!(m["available"], craft_asr::transcribe::available());
     assert!(m["models"].as_array().unwrap().iter().any(|x| x["id"] == "whisper-base"));
 }
 
@@ -165,9 +165,9 @@ fn generate_without_a_transcriber() {
     s.transcriber = None;
     let e = s.execute("transcript.generate", json!({"items": [item.0], "model": "nope"})).unwrap_err().to_string();
     // a build without speech-to-text says that first: the command is disabled (#97)
-    let why = if filmcraft_speech::available() { "unknown speech model" } else { "not available in this build" };
+    let why = if craft_asr::transcribe::available() { "unknown speech model" } else { "not available in this build" };
     assert!(e.contains(why), "{e}");
-    if !filmcraft_speech::available() {
+    if !craft_asr::transcribe::available() {
         assert!(!s.is_enabled("sequence.transcribe"), "Transcribe Sequence follows transcript.generate");
         let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err().to_string();
         assert!(e.contains("whisper") && e.contains("not available"), "{e}");
@@ -175,7 +175,7 @@ fn generate_without_a_transcriber() {
         assert!(s.execute("transcript.downloadModel", json!({})).unwrap_err().to_string().contains("not available"));
     }
     // defaults to the media of the open sequence's audio clips
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: Transcript::default(), id: "empty".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(Transcript::default()), id: "empty".into() }));
     assert!(s.is_enabled("sequence.transcribe"), "an installed recogniser enables Transcribe Sequence");
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
@@ -267,7 +267,11 @@ fn online_proxy_opener(name: &str, _: Arc<[u8]>) -> Option<filmcraft_media::Resu
 fn generate_keeps_audio_when_only_video_decode_is_unreadable() {
     let (mut s, _, _) = session();
     s.transcriber = Some(Arc::new(FixedTranscriber {
-        transcript: Transcript { language: "en".into(), words: vec![Word::new("speech", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() },
+        transcript: crate::transcript::to_asr(Transcript {
+            language: "en".into(),
+            words: vec![Word::new("speech", Tick::ZERO, Tick::from_seconds_f64(0.5))],
+            ..Default::default()
+        }),
         id: "fixed".into(),
     }));
     let item = ItemId(

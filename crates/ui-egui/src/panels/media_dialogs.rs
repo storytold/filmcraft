@@ -36,6 +36,15 @@ fn mb(b: u64) -> String {
     if b >= 1 << 30 { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) }
 }
 
+/// The selected items that are file media, the ones a proxy can be attached to.
+fn file_clips(app: &FilmcraftApp) -> Vec<u64> {
+    let project = &app.session.project;
+    let file = |id: &filmcraft_project::ItemId| {
+        project.item(*id).and_then(|i| i.as_media()).is_some_and(|m| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
+    };
+    app.session.state.project_selection.iter().filter(|id| file(id)).map(|id| id.0).collect()
+}
+
 /// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let empty = params.as_object().is_none_or(|m| m.is_empty());
@@ -118,10 +127,37 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             });
             super::command_forms::open(app, ctx, form, Box::new(ProxiesForm { items }))
         })),
+        // Several clips: one pick of several files, each attached to the clip it is named for (#2280). Only file
+        // clips take a proxy, so a selection that also holds sequences or bins asks for the clips' files.
+        "media.attachProxies" if file_clips(app).len() > 1 => {
+            let items = file_clips(app);
+            // the clip ids name clips of this document only: another project opened meanwhile drops the pick
+            let epoch = app.session.document_epoch;
+            let request = PickRequest::open_many("proxies").title(tl!("Attach Proxies")).filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS);
+            // By reference, so a browser hands over handles instead of reading every video into memory.
+            let browser = || tl!("In the browser, attach a proxy to one clip at a time").to_string();
+            Some(app.pick_by_reference(
+                request,
+                move |app, picked| match picked {
+                    Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
+                    Picked::Paths(paths) => {
+                        let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                        if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
+                            app.ui.status = e.to_string();
+                        }
+                    }
+                    // a failure's own message is already in the status bar (`finish_pick`)
+                    Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
+                    _ => app.ui.status = browser(),
+                },
+                move |app, _| app.ui.status = browser(),
+            ))
+        }
         "media.attachProxies" | "media.reconnectFullRes" => {
             let item = app.session.state.project_selection.first().copied();
             let Some(item) = item else { return Some(Err("select a clip in the Project panel".into())) };
             let command = id.to_string();
+            let epoch = app.session.document_epoch;
             let request = PickRequest::open("relink").filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS).by_reference();
             // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is
             // already open) puts back the hint of the pick that is open.
@@ -131,6 +167,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 {
                     let command = command.clone();
                     move |app, picked| match picked {
+                        Picked::Paths(_) if app.session.document_epoch != epoch => {
+                            app.pending_relink = None;
+                            app.ui.status = tl!("Nothing attached: another project opened meanwhile").into();
+                        }
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
                             if let Some(path) = paths.first()

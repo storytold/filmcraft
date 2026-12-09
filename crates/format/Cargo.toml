@@ -21,12 +21,12 @@ chrono = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tempfile = "3.27"
-
-[dev-dependencies]
-filmcraft-time = { workspace = true }
 craft-docpath = { workspace = true }
 sha2 = "0.10"
 
 [features]
 default = []
 wingman = ["filmcraft-project/wingman"]
+
+[dev-dependencies]
+filmcraft-time = { workspace = true }

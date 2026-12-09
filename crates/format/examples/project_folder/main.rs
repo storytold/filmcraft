@@ -1,14 +1,8 @@
-//! Developer-only project-folder conversion. See docs/project-files.md.
-::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
-mod converter;
-
-use converter::{
-    pack,
-    recovery::{history, rescue, restore_copy},
-    revisions::{checkout, save},
-    unpack,
+//! Developer-only CLI over `filmcraft_format::project_folder`. See docs/project-files.md.
+use filmcraft_format::{
+    atomic_write_new,
+    project_folder::{checkout, history, pack, rescue, restore_copy, save, unpack},
 };
-use filmcraft_format::atomic_write_new;
 use std::{
     io::{self, Write},
     path::Path,
@@ -70,4 +64,3 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
-}} // wingman:host

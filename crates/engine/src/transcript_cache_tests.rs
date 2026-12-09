@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::media_test_util::tmp_dir;
+use craft_asr::transcribe::{Options, ProgressFn, SpeechError, Transcriber};
 use filmcraft_project::{ItemId, Transcript, Word};
-use filmcraft_speech::{Options, ProgressFn, SpeechError, Transcriber};
 use filmcraft_time::Tick;
 
 /// A recogniser that counts its runs and hears "Hello there." in any audio.
@@ -23,12 +23,12 @@ impl Transcriber for Counting {
     fn id(&self) -> String {
         self.id.clone()
     }
-    fn transcribe(&self, _: &[f32], opts: &Options, _: ProgressFn) -> Result<Transcript, SpeechError> {
+    fn transcribe(&self, _: &[f32], opts: &Options, _: ProgressFn) -> Result<craft_asr::transcribe::Transcript, SpeechError> {
         self.runs.fetch_add(1, Ordering::SeqCst);
         let sec = Tick::from_seconds_f64;
         let mut t = Transcript { language: opts.language.clone().unwrap_or_else(|| "en".into()), source: self.id.clone(), ..Default::default() };
         t.words = vec![Word::new("Hello", sec(0.2), sec(0.5)), Word::new("there.", sec(0.6), sec(1.0))];
-        Ok(t)
+        Ok(crate::transcript::to_asr(t))
     }
 }
 
@@ -372,10 +372,15 @@ impl Transcriber for Oversized {
     fn id(&self) -> String {
         "whisper-base".into()
     }
-    fn transcribe(&self, _: &[f32], _: &Options, _: ProgressFn) -> Result<Transcript, SpeechError> {
+    fn transcribe(&self, _: &[f32], _: &Options, _: ProgressFn) -> Result<craft_asr::transcribe::Transcript, SpeechError> {
         let text = "a".repeat(crate::transcript_cache::MAX_ENTRY_BYTES as usize + 1);
         let sec = Tick::from_seconds_f64;
-        Ok(Transcript { language: "en".into(), source: self.id(), words: vec![Word::new(text, sec(0.2), sec(0.5))], ..Default::default() })
+        Ok(crate::transcript::to_asr(Transcript {
+            language: "en".into(),
+            source: self.id(),
+            words: vec![Word::new(text, sec(0.2), sec(0.5))],
+            ..Default::default()
+        }))
     }
 }
 

@@ -54,6 +54,8 @@
 ::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod atomic;
 pub mod autosave;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_folder;
 
 use filmcraft_project::{Project, ProjectView};
 #[cfg(test)]

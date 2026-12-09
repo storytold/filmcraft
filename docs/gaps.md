@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-07 · **Change:** minor (G3: HEVC 4:2:2 10 decodes in software; only H.264 High 10 / 4:2:2 is left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-09 · **Change:** minor (G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; previously minor: G14: Hindi catalog) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -18,7 +18,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 |---|---|---|---|---|
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
 | G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
-| G3 | 10-bit and 4:2:2 camera media needs hardware | codec | yes | 15–25 h |
+| G3 | Interlaced and 4:4:4 camera media needs hardware | codec | yes | not estimated yet |
 | G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
 | G6 | No real-world media corpus or workflow acceptance tests | measurement | yes | 40–70 h |
@@ -65,25 +65,31 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Opacity, Color Grading basic, Volume). Report what was not imported. Export later. **60–120 h.**
   Doc: [file-format-parity.md](file-format-parity.md).
 
-## G3. 10-bit and 4:2:2 camera media needs hardware
+## G3. Interlaced and 4:4:4 camera media needs hardware
 
 - **Have:** HEVC Main 4:2:2 10 in software on every platform (craft-libs
   `crates/video/src/hevc/decode/README.md`, storytold/craft-libs#1087): 8-, 10- and 12-bit 4:2:2,
   bit-exact against ffmpeg on the 8- and 10-bit libx265 fixtures and a Fujifilm X-S20 clip (12-bit
-  has no fixture yet). FilmCraft opens these as YUV 4:2:2 10-bit from MP4 and MKV.
-- **Missing:** our H.264 decoder is 8-bit 4:2:0 only (craft-libs `crates/video/src/h264/decode/README.md`: no High 10, High
-  4:2:2, 4:4:4, lossless, interlaced field / MBAFF); High 10 and High 4:2:2 are in review as
-  storytold/craft-libs#1567, and FilmCraft then needs the pin and its `H264Decoder::convert` to
-  take 16-bit and 4:2:2 pictures. HEVC 4:4:4 and the other range extension tools are still
-  refused. Most mirrorless and cinema cameras can record H.264 10-bit or 4:2:2 (Sony XAVC S-I,
-  Panasonic, Canon XF-AVC, Fujifilm); their HEVC 4:2:2 10-bit modes are the part that now decodes.
-- **Evidence:** #626 (Panasonic Lumix 4K 10-bit 4:2:2 MOV). On macOS VideoToolbox decodes 10-bit
-  4:2:2 H.264 on chips that support it; Windows Media Foundation and Linux decline it, and
-  there is no software fallback, so the clip fails. Premiere decodes them everywhere (and in
-  hardware on Apple silicon, Intel and NVIDIA Blackwell).
-- **Impact:** H.264 10-bit and 4:2:2 camera originals do not open on Windows or Linux.
-- **Estimate:** H.264 High 10 + High 4:2:2 (chroma geometry, deblocking, transforms) 15–25 h,
-  most of it in review in storytold/craft-libs#1567. Doc: [codec-parity.md](codec-parity.md).
+  has no fixture yet). FilmCraft opens these as YUV 4:2:2 10-bit from MP4 and MKV. H.264 High 10
+  and High 4:2:2 in software on every platform (storytold/craft-libs#7041, #5761): 4:2:0 and 4:2:2
+  at 8 to 10 bits, CABAC and CAVLC, from MP4 / MOV, Matroska, MPEG-TS / PS, AVI and MXF. Equal to
+  ffmpeg's decode on 18 libx264 files in MP4, MOV, Matroska, MPEG-TS, MXF and AVI
+  (`crates/codecs/tests/it/h264_high_oracle.rs`; MPEG-PS is not in that test).
+- **Missing:** our H.264 decoder still refuses interlaced coding (field pictures, MBAFF), 4:4:4,
+  monochrome, more than 10 bits and lossless (craft-libs `crates/video/src/h264/decode/README.md`),
+  so interlaced camera modes still need hardware. HEVC 4:4:4 and the other range extension tools
+  are still refused. Most mirrorless and cinema cameras can record H.264 10-bit or 4:2:2 (Sony
+  XAVC S-I, Panasonic, Canon XF-AVC, Fujifilm); their progressive H.264 and HEVC 4:2:2 10-bit
+  modes now decode.
+- **Evidence:** #626 (Panasonic Lumix 4K 10-bit 4:2:2 MOV), fixed in software by #5761. #4834 and
+  #2578 (Sony XAVC S 4:2:2 10-bit), #1439 (S-Log3 4:2:2 10-bit) and #5621 (Canon AVC-Intra 4:2:2
+  in MXF) report the same formats; they are not yet checked with those cameras' files. A stream
+  in a format we still refuse opens only where a hardware decoder takes it and shows the
+  unreadable slate elsewhere. Premiere decodes them everywhere.
+- **Impact:** interlaced and 4:4:4 H.264 and HEVC 4:4:4 camera originals do not open where the
+  hardware declines them.
+- **Estimate:** H.264 High 10 + High 4:2:2 is done (storytold/craft-libs#7041, #5761). What is
+  left (interlaced H.264, 4:4:4) is not estimated yet. Doc: [codec-parity.md](codec-parity.md).
 
 ## G4. Crashes at start-up, and no macOS test CI on pull requests
 
@@ -279,16 +285,16 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   [export README](../crates/export/README.md). No readiness estimate changes.
 - **Estimate:** 60–110 h. Doc: [file-format-parity.md](file-format-parity.md).
 
-## G14. Localization: 3 of the 12 key languages missing (Hindi, Arabic, Vietnamese)
+## G14. Localization: 2 of the 12 key languages missing (Arabic, Vietnamese)
 
 - **Have:** Spanish, Japanese, Simplified Chinese, French (#498, #804), Portuguese (Brazil) (#859,
   #866), Indonesian (#867, #878), Korean (#508), Italian, German (#630), Russian, Czech, Polish,
-  Swedish, Turkish and Bosnian catalogs cover the whole interface (about 99–100% of the cataloged
+  Swedish, Turkish, Bosnian and Hindi catalogs cover the whole interface (about 99–100% of the cataloged
   strings); Ukrainian is menus only (~10%).
-- **Missing:** Hindi, Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
+- **Missing:** Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
   fallback fonts and shows captions in reading order, but other names and fields keep egui's
   left-to-right run order; Arabic titles reported broken, #395),
-  Vietnamese (no catalog on main). These three are the languages with no catalog at all, which
+  Vietnamese (no catalog on main). These two are the languages with no catalog at all, which
   is what the heading counts. Engine errors,
   CLI and MCP stay English. Apart from the German menus (#630), no language has a recorded
   native-speaker review.
@@ -381,6 +387,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |
 | 2026-10-12 | minor | Removed shipped items: AVI import (#598), FLAC in MP4 (#603), multicam paging, deselect on empty space (#683), Project marquee (#578), image-sequence downloads in Chrome (#378), slow interchange import (#461) |
 | 2026-10-10 | major | Created from ROADMAP.md's "Where we are lacking" (2026-10-05); re-ranked against Premiere 26.5.2 and the 188 open issues; added `.prproj`, 10-bit / 4:2:2 camera decode, launch crashes and missing PR CI, localization, delivery formats |
@@ -393,3 +400,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
 | 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software since storytold/craft-libs#1087, so the gap is H.264 High 10 / High 4:2:2 only (storytold/craft-libs#1567 in review); estimate 30–50 h to 15–25 h |
+| 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |

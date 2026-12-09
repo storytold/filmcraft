@@ -22,6 +22,7 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `crates/ui-egui/src/i18n/pl.tsv` | FilmCraft contributors | Original work: clean-room Polish interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/pt-br.tsv` | FilmCraft contributors | Original work: clean-room Brazilian Portuguese interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/bs.tsv` | FilmCraft contributors | Original work: AI-assisted clean-room Bosnian interface translations, not yet native-reviewed | MIT OR Apache-2.0 |
+| `crates/ui-egui/src/i18n/hi.tsv` | FilmCraft contributors | Original work: AI-assisted clean-room Hindi interface translations, shared with storytold/craft-i18n; not yet reviewed line by line by a native speaker | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/ru.tsv` | FilmCraft contributors | Original work: clean-room Russian interface translation (full catalog) | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/uk.tsv` | FilmCraft contributors | Original work: clean-room Ukrainian interface translations | MIT OR Apache-2.0 |
 | `assets/fonts/Inter-Regular.ttf` | The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) |
@@ -179,7 +180,7 @@ the original copyright and permission notice in its header.
 These files are never in the repository or the app bundle. FilmCraft downloads them into the
 per-user data directory (`<data dir>/models/<id>/`) only after the user confirms a dialog that shows
 the size, the source URL and the licence. Every file is pinned to a revision and checked against its
-SHA-256 (`crates/speech/src/models.rs`, `docs/transcripts.md`).
+SHA-256 (craft-asr's `transcribe::models` in craft-libs, `docs/transcripts.md`).
 
 | Asset | Author | Source | Licence |
 |---|---|---|---|
