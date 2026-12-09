@@ -573,7 +573,13 @@ impl MkvSource {
                         st.last_decoded = Some(i);
                         samples
                     }
-                    Err(_) => return Err(CodecError::Decode("failed to decode audio packet".into())),
+                    Err(_) => {
+                        // The failed packet may have advanced the decoder: forget the position so
+                        // the next request resets and primes again instead of decoding on from a
+                        // half-consumed state.
+                        st.last_decoded = None;
+                        return Err(CodecError::Decode("failed to decode audio packet".into()));
+                    }
                 }
             }
         };

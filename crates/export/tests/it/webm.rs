@@ -1,8 +1,16 @@
 use std::io::Cursor;
+use std::sync::Arc;
 
 use craft_audio::opus;
 use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use craft_video::vp9::{EncoderConfig, Vp9Encoder};
+use filmcraft_export::{ExportSettings, Format, Progress, export};
+use filmcraft_media::generators::GeneratorSource;
+use filmcraft_media::{Generator, MediaSource};
+use filmcraft_project::TrackKind as ProjectTrackKind;
+use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings};
+use filmcraft_render::SourceMap;
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 #[test]
 fn shared_vp9_and_opus_packets_can_be_written_as_webm() {
@@ -34,4 +42,78 @@ fn shared_vp9_and_opus_packets_can_be_written_as_webm() {
     assert!(matches!(parsed.tracks[1].codec, craft_media::matroska::Codec::Opus { .. }));
     assert_eq!(parsed.read_sample(webm.as_slice(), 0, 0).unwrap(), frame.data);
     assert_eq!(parsed.read_sample(webm.as_slice(), 1, 0).unwrap(), packet);
+}
+
+/// A `w`×`h` 24 fps sequence with a colour matte and a 440 Hz tone, for one second.
+fn matte_and_tone(w: u32, h: u32) -> (Arc<Project>, filmcraft_project::ItemId, SourceMap) {
+    let mut p = Project::new("m");
+    let r = FrameRate::FPS_24;
+    let dur = Tick(2 * TICKS_PER_SECOND);
+    let mut m = SourceMap::default();
+    let mut add = |p: &mut Project, g: GeneratorSource| {
+        let info = g.info().clone();
+        let id = p.add_item(
+            &info.name.clone(),
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        m.0.insert(id, Arc::new(g) as Arc<dyn MediaSource>);
+        id
+    };
+    let v = add(&mut p, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 1.0, 1.0] }, w, h, r, dur));
+    let a = add(&mut p, GeneratorSource::new(Generator::Tone { hz: 440.0, db: -6.0 }, w, h, r, dur));
+    let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: r, ..Default::default() }, 1, 1, None);
+    let vi = p.make_track_item(v, ProjectTrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
+    let ai = p.make_track_item(a, ProjectTrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(ai);
+    (Arc::new(p), seq, m)
+}
+
+/// The export path itself (not just the shared encoders) writes a WebM with a VP9 video track
+/// and an Opus audio track, and the tail of the audio is a whole Opus frame whose block says how
+/// much of it is real.
+#[test]
+fn a_webm_export_writes_vp9_video_and_opus_audio_tracks() {
+    let (p, seq, sources) = matte_and_tone(64, 48);
+    let dir = filmcraft_testkit::fixtures::workspace_root().join("target").join("export-tests").join(format!("webm-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.webm").to_string_lossy().to_string();
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(6));
+    let settings = ExportSettings { format: Format::Vp9, path: path.clone(), range: Some(range), ..Default::default() };
+    let report = export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(report.bytes, bytes.len() as u64);
+
+    let webm = craft_media::matroska::open(bytes.as_slice()).unwrap();
+    assert_eq!(webm.tracks.len(), 2, "video and audio");
+    assert!(matches!(webm.tracks[0].codec, craft_media::matroska::Codec::Vp9 { .. }));
+    assert!(matches!(webm.tracks[1].codec, craft_media::matroska::Codec::Opus { .. }));
+    let audio = &webm.tracks[1];
+    let info = audio.audio.as_ref().expect("the Opus track carries an Audio element");
+    assert_eq!((info.sampling_frequency, info.channels), (48_000.0, 2));
+
+    // Opus packets are 20 ms frames; the last one is padded, and its block duration says how
+    // much of it is real audio (the range does not end on a frame boundary).
+    let last = audio.samples.last().expect("the audio track has samples");
+    let frame_ms = 20;
+    assert!(last.duration < frame_ms, "a partial tail declares less than a whole Opus frame, got {} ms", last.duration);
+    let total_samples = range.duration.to_units_floor(48_000).max(0);
+    assert_ne!(total_samples % 960, 0, "the range ends inside an Opus frame");
+    let audio_end_ms = last.pts + last.duration as i64;
+    let range_ms = range.duration.to_units_floor(1000).max(0);
+    assert!((audio_end_ms - range_ms).abs() <= frame_ms as i64, "the audio track ends {audio_end_ms} ms into a {range_ms} ms range");
 }

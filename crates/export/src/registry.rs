@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::Ordering;
-use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, opus_factory, prores_factory, vp9_factory};
+use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory, vp9_factory};
 use super::format::{ExportSettings, Format};
 #[cfg(test)]
 use super::stats::{GPU_FALLBACKS, GPU_FRAMES};
@@ -91,7 +91,7 @@ pub(crate) fn video_factories() -> &'static RwLock<Vec<EncoderFactory>> {
 
 pub(crate) fn audio_factories() -> &'static RwLock<Vec<AudioEncoderFactory>> {
     static F: OnceLock<RwLock<Vec<AudioEncoderFactory>>> = OnceLock::new();
-    F.get_or_init(|| RwLock::new(vec![aac_factory, opus_factory]))
+    F.get_or_init(|| RwLock::new(vec![aac_factory]))
 }
 
 /// Register a video encoder factory (tried before the built-in ones and those registered earlier).

@@ -88,67 +88,6 @@ pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
     Some(Ok(Box::new(Vp9Encoder { enc, w, h, rate }) as Box<dyn VideoEncoder>))
 }
 
-/// Opus audio encoder via craft-audio::opus::Encoder.
-/// WebM container uses TrackSpec::new(TrackKind::Audio, "A_OPUS") with codec_private
-/// (OpusHead), pre_skip, and seek_pre_roll; sample_entry returns a minimal entry for
-/// trait compliance.
-struct OpusEncoder {
-    enc: craft_audio::opus::Encoder,
-    rate: u32,
-    channels: u32,
-}
-
-impl AudioEncoder for OpusEncoder {
-    fn sample_entry(&self) -> SampleEntry {
-        // WebM uses TrackSpec::new(TrackKind::Audio, "A_OPUS") with codec_private =
-        // audio.opus_head(), pre_skip, and seek_pre_roll. This entry is for trait
-        // compliance only. Use AAC-like entry since Opus has no direct SampleEntry.
-        SampleEntry::aac(vec![0u8; 2], self.channels, self.rate)
-    }
-    fn encode(&mut self, planar: &[Vec<f32>]) -> Result<Vec<Vec<u8>>> {
-        let frames = planar.first().map_or(0, Vec::len);
-        let mut interleaved = Vec::with_capacity(frames * planar.len());
-        for i in 0..frames {
-            for channel in planar {
-                interleaved.push(channel.get(i).copied().unwrap_or(0.0));
-            }
-        }
-        let data = self.enc.encode_float(&interleaved).map_err(|e| ExportError::Encode(e.to_string()))?;
-        Ok(vec![data])
-    }
-    fn flush(&mut self) -> Result<Vec<Vec<u8>>> {
-        Ok(Vec::new())
-    }
-    fn priming(&self) -> u32 {
-        // Convert u16 to u32 as required by the trait
-        self.enc.pre_skip().into()
-    }
-    fn frame_size(&self) -> u32 {
-        // Use a default frame size for Opus (typically 480 samples at 48kHz = 10ms)
-        480
-    }
-}
-
-pub(crate) fn opus_factory(format: Format, sample_rate: u32, channels: u32, s: &ExportSettings) -> Option<Result<Box<dyn AudioEncoder>>> {
-    if format != Format::Vp9 {
-        return None;
-    }
-    if sample_rate != 48_000 {
-        return Some(Err(ExportError::Unsupported(format!("Opus encodes at 48 kHz, not {sample_rate} Hz"))));
-    }
-    // Use bitrate from export settings (default to 128 kbps if not set)
-    let kbps = match s.audio.bitrate_kbps {
-        0 => 128,
-        k => k.clamp(6, 510),
-    };
-    let bitrate_bps = kbps * 1000;
-    Some(
-        craft_audio::opus::Encoder::new(channels as u8, bitrate_bps)
-            .map(|enc| Box::new(OpusEncoder { enc, rate: sample_rate, channels }) as Box<dyn AudioEncoder>)
-            .map_err(|e| ExportError::Encode(e.to_string())),
-    )
-}
-
 /// AAC-LC (our encoder), 320 kbps stereo by default.
 struct AacEncoder {
     enc: craft_audio::aac::Encoder,

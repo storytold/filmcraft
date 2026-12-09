@@ -582,11 +582,7 @@ impl Exporter {
                 // Build Opus codec private header and seek pre-roll using session-scoped encoder
                 if self.opus_encoder.is_none() {
                     // An unset bitrate is the 128 kbit/s default, not the 6 kbit/s minimum.
-                    let kbps = match self.settings.audio.bitrate_kbps {
-                        0 => 128,
-                        k => k.clamp(6, 510),
-                    };
-                    let bitrate_bps = kbps * 1000;
+                    let bitrate_bps = self.settings.opus_bitrate_kbps() * 1000;
                     self.opus_encoder =
                         Some(Box::new(craft_audio::opus::Encoder::new(a.channels as u8, bitrate_bps).map_err(|e| ExportError::Io(e.to_string()))?));
                 }
@@ -707,15 +703,23 @@ impl Exporter {
             Some(m) => m.finish(&self.settings)?,
             None => {
                 if let Some(mut m) = self.webm.take() {
+                    // Opus packets are whole 20 ms frames, so a partial tail is zero-padded to one.
+                    // Matroska trims that padding with `DiscardPadding`, which `MkvWriter` does not
+                    // write (nor does it trim the decoder's pre-skip tail when the range ends on an
+                    // exact frame multiple): the file can end with up to one frame of silence. The
+                    // block duration below still says how much of the last frame is real audio.
                     if !self.opus_pcm_leftover.is_empty() {
                         let ch = self.audio.as_ref().map_or(1, |a| a.channels);
                         let frame_floats = 960 * ch;
+                        let real = self.opus_pcm_leftover.len().div_ceil(ch).min(960);
                         self.opus_pcm_leftover.resize(frame_floats, 0.0);
                         let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
                         let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
                         let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
                             .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
-                        m.write_frame(1, pts_ns, true, &encoded, Some(20_000_000)).map_err(|e| ExportError::Io(e.to_string()))?;
+                        // at most 20 ms, so the nanosecond count always fits
+                        let duration_ns = real as u64 * 1_000_000_000 / 48_000;
+                        m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
                         self.opus_pcm_leftover.clear();
                         self.opus_sample_pos += 960;
                     }

@@ -220,7 +220,7 @@ impl ExrCompression {
 
 /// Audio codec. `Auto` = AAC in MP4 and AAC Audio, PCM in QuickTime / WAV / AIFF, FLAC in FLAC,
 /// MP3 in MP3.
-/// MP4 and QuickTime can also carry FLAC; MXF is always PCM.
+/// MP4 and QuickTime can also carry FLAC; MXF is always PCM; WebM is always Opus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioCodec {
@@ -231,6 +231,8 @@ pub enum AudioCodec {
     Mp3,
     /// Lossless compression (the FLAC format).
     Flac,
+    /// Opus (WebM): the only audio codec a WebM export writes, whatever the codec setting says.
+    Opus,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -586,11 +588,20 @@ impl ExportSettings {
         (rate, channels, kbps)
     }
 
+    /// The bit rate (kbit/s) of the Opus stream a WebM export writes: the audio bit rate, 128
+    /// when unset, clamped to what Opus takes (6-510).
+    pub fn opus_bitrate_kbps(&self) -> u32 {
+        match self.audio.bitrate_kbps {
+            0 => 128,
+            k => k.clamp(6, 510),
+        }
+    }
+
     /// Whether the audio codec and container of this export store samples as `f`: PCM in WAV,
-    /// AIFF and QuickTime takes all four, MXF integers only; FLAC integers only; AAC and MP3 none.
+    /// AIFF and QuickTime takes all four, MXF integers only; FLAC integers only; AAC, MP3 and Opus none.
     pub fn supports_sample_format(&self, f: SampleFormat) -> bool {
         match self.audio_codec() {
-            AudioCodec::Aac | AudioCodec::Mp3 => false,
+            AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus => false,
             AudioCodec::Flac => !f.is_float(),
             AudioCodec::Pcm | AudioCodec::Auto => !(f.is_float() && self.format.is_mxf()),
         }
@@ -603,6 +614,8 @@ impl ExportSettings {
             (Format::Wav | Format::Aiff | Format::MxfOp1a | Format::MxfOpAtom, _) => AudioCodec::Pcm,
             (Format::Aac, _) => AudioCodec::Aac,
             (Format::Mp3, _) => AudioCodec::Mp3,
+            // WebM carries Opus only: the export path always writes A_OPUS, whatever was chosen.
+            (Format::Vp9, _) => AudioCodec::Opus,
             // MP4 and QuickTime both carry FLAC (`fLaC` + `dfLa`)
             (_, AudioCodec::Flac) => AudioCodec::Flac,
             (f, _) if f.is_mp4_with(self.multiplexer) => AudioCodec::Aac,
@@ -676,6 +689,7 @@ impl ExportSettings {
             match self.audio_codec() {
                 AudioCodec::Aac => self.audio.bitrate_kbps as f64 * 1000.0,
                 AudioCodec::Mp3 => self.mp3_stream(seq_sr).2 as f64 * 1000.0,
+                AudioCodec::Opus => f64::from(self.opus_bitrate_kbps()) * 1000.0,
                 // typical of music and dialogue; noise compresses less, silence far more
                 AudioCodec::Flac => pcm * 0.6,
                 _ => pcm,
@@ -780,6 +794,7 @@ impl ExportSettings {
             };
             match self.audio_codec() {
                 AudioCodec::Aac => format!("AAC, {} kbps, {} Hz, {ch}", self.audio.bitrate_kbps, r.sample_rate),
+                AudioCodec::Opus => format!("Opus, {} kbps, 48000 Hz, {ch}", self.opus_bitrate_kbps()),
                 AudioCodec::Mp3 => {
                     let (rate, channels, kbps) = self.mp3_stream(seq_sr);
                     format!("MP3, {kbps} kbps, {rate} Hz, {}", if channels == 1 { "Mono" } else { "Stereo" })
