@@ -533,6 +533,74 @@ fn locate_relinks_instead_of_importing() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+/// The actual menu preserves its target across async selection changes and supports cancellation.
+fn replace_footage_picker_cancels_and_replaces_the_original_selection() {
+    use craft::host::{Picked, ScriptedFiles};
+    use craft::window::system::NoWindows;
+    use filmcraft_ui_egui::framework::{self, HostServices};
+
+    let root = tmp_dir("replace-footage");
+    let original = root.join("original.mov");
+    let replacement = root.join("replacement.mov");
+    make_movie(&original, DemoScene::Aurora, 160, 90, 12);
+    make_movie(&replacement, DemoScene::Dunes, 320, 180, 12);
+    let mut session = Session::default();
+    let imported = session.execute("file.import", json!({"paths":[original.to_string_lossy()]})).unwrap();
+    let item = imported["items"][0].as_u64().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let host_files = files.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let harness = with_snapshots(builder()).build_eframe(move |cc| {
+        framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+    });
+    let mut d = crate::support::start(Driver { harness, tx });
+    let capture = |d: &mut Driver, name: &str| {
+        d.snapshot(name);
+        if let Some(dir) = crate::support::snapshot_dir() {
+            let tree = d.ok("ui.accessTree", json!({}));
+            std::fs::write(dir.join(format!("{name}.access.json")), serde_json::to_vec_pretty(&tree).unwrap()).unwrap();
+        }
+    };
+    d.exec("project.select", json!({"items":[item]}));
+    let menu = d.ok("ui.menu.list", json!({}));
+    let entry = menu.as_array().unwrap().iter().find(|m| m["id"] == "media.replaceFootage").unwrap();
+    assert_eq!(entry["path"], json!(["Clip"]));
+    assert_eq!(entry["enabled"], true);
+    let before = d.app().session.project.clone();
+    d.click("menu.Clip");
+    assert!(d.ids("menu.media.replaceFootage").contains(&"menu.media.replaceFootage".to_string()));
+    capture(&mut d, "media-replace-footage-menu");
+    d.click("menu.media.replaceFootage");
+    let requests = files.requests();
+    let extensions: Vec<_> = requests.last().unwrap().filters.iter().flat_map(|f| f.extensions.iter().map(String::as_str)).collect();
+    assert!(extensions.contains(&"mov") && extensions.contains(&"wav") && extensions.contains(&"png"));
+    assert!(files.answer(Picked::Cancelled).is_some(), "the picker is pending");
+    d.frames(3);
+    assert_eq!(d.app().session.project, before, "cancelling never edits the project");
+
+    d.ok("ui.menu.invoke", json!({"id":"media.replaceFootage"}));
+    d.frames(1); // The next frame submits the queued request to the host.
+    // Answer the real asynchronous picker after selecting nothing; it must retain its original item.
+    d.exec("project.select", json!({"items":[]}));
+    assert!(files.answer(Picked::Paths(vec![replacement.clone()])).is_some());
+    d.frames(3);
+    assert_eq!(d.app().session.project.items.len(), before.items.len());
+    assert_eq!(d.app().session.project.item(filmcraft_engine::project::ItemId(item)).unwrap().as_media().unwrap().info.video.as_ref().unwrap().width, 320);
+    d.exec("edit.undo", json!({}));
+    d.exec("project.select", json!({"items":[item]}));
+    d.ok("ui.menu.invoke", json!({"id":"media.replaceFootage"}));
+    d.frames(1); // The next frame submits the queued request to the host.
+    assert!(files.answer(Picked::Paths(vec![replacement.clone()])).is_some());
+    d.frames(3);
+    let media = d.app().session.project.item(filmcraft_engine::project::ItemId(item)).unwrap().as_media().unwrap();
+    assert_eq!(media.info.video.as_ref().unwrap().width, 320);
+    assert!(matches!(&media.media, MediaRef::File {path} if path == replacement.to_str().unwrap()));
+    capture(&mut d, "media-replace-footage");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// [`make_movie`]'s ProRes file with its sample entry retyped `icod`: an Apple Intermediate Codec
 /// movie as far as the demuxer can tell, which no FilmCraft decoder reads (#3646).
 fn aic_movie(path: &Path) {

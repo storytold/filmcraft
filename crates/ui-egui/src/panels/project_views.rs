@@ -484,6 +484,7 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     if matches!(&kind, ItemKind::Media(m) if file(&m.media)) {
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
+        nodes.push(on_items(&one, "media.replaceFootage", json!({}), "Replace Footage…", k("replaceFootage")));
         nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
         // Create and Detach act on every target, as in Premiere (#1885); Attach and Reconnect pick a
         // file for one clip

@@ -92,15 +92,19 @@ pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 
 /// Cache key of a media clip's full-resolution reference ("" matches anything: sources inserted
 /// without a key). A generator's key holds its parameters, so a Color Matte whose color changes
-/// (or comes back with undo) is generated again.
+/// (or comes back with undo) is generated again. An image sequence and the still at its first
+/// frame share a path, so the kind is part of the key: undoing Replace Footage reopens the right one.
 pub fn media_key(m: &MediaClip) -> String {
     match &m.media {
         MediaRef::File { path } if m.offline => format!("offline:{path}"),
         // camera raw settings change the pictures: a change (or its undo) opens the file again
-        MediaRef::File { path } => match &m.interpret.raw {
-            Some(r) => format!("file:{path}|raw:{r:?}"),
-            None => format!("file:{path}"),
-        },
+        MediaRef::File { path } => {
+            let kind = if m.info.kind == filmcraft_media::MediaKind::ImageSequence { "sequence" } else { "file" };
+            match &m.interpret.raw {
+                Some(r) => format!("{kind}:{path}|raw:{r:?}"),
+                None => format!("{kind}:{path}"),
+            }
+        }
         MediaRef::Generator(g) => format!("generator:{g:?}"),
     }
 }

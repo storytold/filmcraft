@@ -118,11 +118,21 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             });
             super::command_forms::open(app, ctx, form, Box::new(ProxiesForm { items }))
         })),
-        "media.attachProxies" | "media.reconnectFullRes" => {
+        "media.replaceFootage" | "media.attachProxies" | "media.reconnectFullRes" => {
+            if id == "media.replaceFootage"
+                && let Err(e) = enabled(app, id)
+            {
+                return Some(Err(e));
+            }
             let item = app.session.state.project_selection.first().copied();
             let Some(item) = item else { return Some(Err("select a clip in the Project panel".into())) };
             let command = id.to_string();
-            let request = PickRequest::open("relink").filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS).by_reference();
+            let exts: Vec<&str> = if id == "media.replaceFootage" {
+                filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect()
+            } else {
+                filmcraft_media::VIDEO_EXTENSIONS.to_vec()
+            };
+            let request = PickRequest::open("relink").filter(tl!("Media"), &exts).by_reference();
             // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is
             // already open) puts back the hint of the pick that is open.
             let previous = app.pending_relink.replace((command.clone(), json!({"item": item.0})));
@@ -133,10 +143,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     move |app, picked| match picked {
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
-                            if let Some(path) = paths.first()
-                                && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
-                            {
-                                app.ui.status = e.to_string();
+                            if let Some(path) = paths.first() {
+                                if command == "media.replaceFootage" {
+                                    app.stop();
+                                }
+                                if let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()})) {
+                                    app.ui.status = e.to_string();
+                                }
                             }
                         }
                         _ => app.pending_relink = None,
