@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use craft::behavior::{ColumnKey, IconId};
-use craft::browse::ui::bin::{BinEntry as ModelEntry, BinItem, BinModel, BinView};
+use craft::browse::ui::bin::{BinEntry as ModelEntry, BinItem, BinModel, BinView, sorted_entries};
 use craft::keymap::CommandRef;
 use craft::menu::{Item, Node};
 use craft::theme::{
@@ -147,6 +147,21 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
         if name == "Media Type" { I18N.t(lang(), &value).to_owned() } else { value }
     }
 
+    /// The engine's numeric sort key (File Size in bytes, durations and times in ticks, the frame rate, usage counts),
+    /// so those columns sort by value and not by their text (`900 bytes` before `12.0 KB` before `1.5 MB`).
+    fn sort_value(&self, key: &ProjectKey, column: &ColumnKey) -> Option<f64> {
+        let ProjectKey::Item(id) = key else { return None };
+        let item = self.app.session.project.item(ItemId(*id))?;
+        let name = column.as_str()?;
+        if name == "Label" {
+            return None;
+        }
+        match pp::cell(&self.app.session.project, item, name).1 {
+            pp::SortKey::Num(value) => Some(value),
+            pp::SortKey::Text(_) => None,
+        }
+    }
+
     fn cell_swatch(&self, key: &ProjectKey, column: &ColumnKey) -> Option<Srgba> {
         let ProjectKey::Item(id) = key else { return None };
         let item = self.app.session.project.item(ItemId(*id))?;
@@ -255,22 +270,18 @@ fn matches_filter(app: &FilmcraftApp, id: ItemId, filter: &str) -> bool {
     app.session.project.item(id).is_some_and(|i| pp::listed(&app.session.project, i) && craft::browse::ui::bin::name_matches(&i.name, filter))
 }
 
-/// Items of a panel in display order (Select All while a search filters, keyboard stepping): with a search, every
-/// match under the shown bin, as `MediaBin` lists them; else the List view's rows with open bins followed, or the Icon /
-/// Freeform cards. The List and Icon views order them as `MediaBin` draws them, by the panel's own sort (a bin panel
-/// keeps its own), so a step lands on the row drawn next.
+/// Items of a panel in display order (Select All while a search filters, keyboard stepping): the List view's rows
+/// with open bins followed, or the Icon / Freeform cards; with a search, every match under the shown bin, ordered as
+/// `MediaBin` draws them (the List view's matches under their bins with every bin open, the Icon and Freeform views'
+/// flat). The List and Icon views order them as `MediaBin` draws them ([`sorted_entries`], numeric columns by
+/// [`FilmBins`]' sort value), by the panel's own sort (a bin panel keeps its own), so a step lands on the row drawn next.
 pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
     let p = &app.session.project;
     let shown = crate::panels::project::shown_bin_of(app, panel);
     let Some(bin) = p.root.find_bin(shown) else { return Vec::new() };
     let Some((view, search, expanded)) = crate::panels::project::view_state(app, panel) else { return Vec::new() };
     let filter = search.trim().to_lowercase();
-    if !filter.is_empty() {
-        let mut ids = Vec::new();
-        bin.all_items(&mut ids);
-        ids.retain(|i| matches_filter(app, *i, &filter));
-        return ids;
-    }
+    let searching = !filter.is_empty();
     let settings = crate::panels::project::settings_of(app, panel);
     let model = FilmBins::new(app, shown, false, true);
     let collator = craft::i18n::Collator::new(&crate::i18n::bcp47(lang()));
@@ -278,77 +289,53 @@ pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
         ModelEntry::Item(ProjectKey::Item(id)) => Some(ItemId(*id)),
         _ => None,
     };
+    /// How the List view's rows are walked: each bin level sorted by `sort`, a bin's items when `open` says it is, and
+    /// only the items whose names match `filter` when one is given.
+    struct Walk<'a> {
+        model: &'a FilmBins<'a>,
+        sort: Option<&'a craft::ui::contract::ColumnSort>,
+        collator: &'a craft::i18n::Collator,
+        open: &'a dyn Fn(&ProjectKey) -> bool,
+        filter: Option<&'a str>,
+    }
+    impl Walk<'_> {
+        fn items(&self, parent: Option<&ProjectKey>, out: &mut Vec<ItemId>, depth: usize) {
+            // a project file can nest bins arbitrarily deep
+            if depth > 256 {
+                return;
+            }
+            let mut children = Vec::new();
+            self.model.children(parent, &mut children);
+            for entry in sorted_entries(self.model, self.sort, self.collator, children) {
+                match entry {
+                    ModelEntry::Bin(key) if (self.open)(&key) => self.items(Some(&key), out, depth + 1),
+                    ModelEntry::Item(ProjectKey::Item(id)) if self.filter.is_none_or(|f| matches_filter(self.model.app, ItemId(id), f)) => out.push(ItemId(id)),
+                    _ => {}
+                }
+            }
+        }
+    }
     match view {
+        BinView::Icon | BinView::Freeform if searching => {
+            let mut matches = Vec::new();
+            Walk { model: &model, sort: None, collator: &collator, open: &|_| true, filter: Some(&filter) }.items(None, &mut matches, 0);
+            let flat = matches.into_iter().map(|id| ModelEntry::Item(ProjectKey::Item(id.0))).collect();
+            sorted_entries(&model, settings.icon_sort.as_ref(), &collator, flat).iter().filter_map(item).collect()
+        }
         BinView::Icon => {
             let mut children = Vec::new();
             model.children(None, &mut children);
-            drawn_order(&model, settings.icon_sort.as_ref(), &collator, children).iter().filter_map(item).collect()
+            sorted_entries(&model, settings.icon_sort.as_ref(), &collator, children).iter().filter_map(item).collect()
         }
         BinView::Freeform => bin.children.iter().filter_map(|e| if let BinEntry::Item(i) = e { Some(*i) } else { None }).filter(|i| listed(app, *i)).collect(),
         _ => {
-            fn walk(
-                model: &FilmBins<'_>,
-                parent: Option<&ProjectKey>,
-                sort: Option<&craft::ui::contract::ColumnSort>,
-                collator: &craft::i18n::Collator,
-                open: &dyn Fn(&ProjectKey) -> bool,
-                out: &mut Vec<ItemId>,
-                depth: usize,
-            ) {
-                // a project file can nest bins arbitrarily deep
-                if depth > 256 {
-                    return;
-                }
-                let mut children = Vec::new();
-                model.children(parent, &mut children);
-                for entry in drawn_order(model, sort, collator, children) {
-                    match entry {
-                        ModelEntry::Bin(key) if open(&key) => walk(model, Some(&key), sort, collator, open, out, depth + 1),
-                        ModelEntry::Item(ProjectKey::Item(id)) => out.push(ItemId(id)),
-                        _ => {}
-                    }
-                }
-            }
             let mut out = Vec::new();
-            walk(&model, None, settings.sort.as_ref(), &collator, &|key| expanded.is_open(key), &mut out, 0);
+            let open = |key: &ProjectKey| searching || expanded.is_open(key);
+            Walk { model: &model, sort: settings.sort.as_ref(), collator: &collator, open: &open, filter: searching.then_some(filter.as_str()) }
+                .items(None, &mut out, 0);
             out
         }
     }
-}
-
-/// `entries` in the order `MediaBin` draws them under `sort` (craft-libs `browse::ui::bin::list::sort_entries`, which
-/// it does not export): bins before items; sorted, items by the column's text in the interface language's order, ties
-/// by name, the bins by name and in the sort's direction only under the Name column.
-fn drawn_order(
-    model: &FilmBins<'_>,
-    sort: Option<&craft::ui::contract::ColumnSort>,
-    collator: &craft::i18n::Collator,
-    entries: Vec<ModelEntry<ProjectKey>>,
-) -> Vec<ModelEntry<ProjectKey>> {
-    let (mut bins, mut items): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| matches!(entry, ModelEntry::Bin(_)));
-    if let Some(sort) = sort {
-        let by_name = sort.key == crate::panels::project::NAME;
-        let keys = |entry: &ModelEntry<ProjectKey>| {
-            let (ModelEntry::Bin(key) | ModelEntry::Item(key)) = entry else { return (String::new(), String::new()) };
-            let mut item = BinItem::default();
-            model.item(key, &mut item);
-            let value = match entry {
-                ModelEntry::Item(key) if !by_name => model.cell(key, &sort.key),
-                _ => String::new(),
-            };
-            (value, item.name)
-        };
-        for (group, follows) in [(&mut bins, by_name), (&mut items, true)] {
-            let mut keyed: Vec<((String, String), ModelEntry<ProjectKey>)> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
-            keyed.sort_by(|a, b| {
-                let order = collator.compare(&a.0.0, &b.0.0).then_with(|| collator.compare(&a.0.1, &b.0.1));
-                if sort.descending && follows { order.reverse() } else { order }
-            });
-            group.extend(keyed.into_iter().map(|(_, entry)| entry));
-        }
-    }
-    bins.append(&mut items);
-    bins
 }
 
 // ------------------------------------------------------------------------------------ thumbnails
@@ -498,11 +485,14 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
         nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
-        // Create and Detach act on every target, as in Premiere (#1885); Attach and Reconnect pick a
-        // file for one clip
+        // Create, Attach and Detach act on every target (#1885, #2280): Attach picks one file per clip and
+        // pairs them by name, so it takes only the file clips (a sequence selected with one clip would be
+        // the one a single pick attaches to). Reconnect picks a file for one clip
+        let file_targets: Vec<u64> =
+            targets.iter().copied().filter(|t| app.session.project.item(ItemId(*t)).and_then(|i| i.as_media()).is_some_and(|m| file(&m.media))).collect();
         let proxy = vec![
             on_items(targets, "media.createProxies", json!({}), "Create Proxies…", k("proxy.create")),
-            on_items(&one, "media.attachProxies", json!({}), "Attach Proxies…", k("proxy.attach")),
+            on_items(&file_targets, "media.attachProxies", json!({}), "Attach Proxies…", k("proxy.attach")),
             on_items(&one, "media.reconnectFullRes", json!({}), "Reconnect Full Resolution Media…", k("proxy.reconnect")),
             on_items(targets, "media.detachProxies", json!({}), "Detach Proxies", k("proxy.detach")),
         ];

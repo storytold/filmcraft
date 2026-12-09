@@ -170,9 +170,12 @@ impl PlaybackRes {
     }
 }
 
-/// Header mode (Import / Edit / Export).
+/// Header mode: the Home page behind the house, or the Import / Edit / Export tabs of an open project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
+    /// The start page: New Project, the demo, the recent projects. The launch screen while no project is open.
+    Home,
+    /// The open project's media sources.
     Import,
     #[default]
     Edit,

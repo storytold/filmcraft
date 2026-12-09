@@ -1,6 +1,6 @@
 //! Headless UI tests of File ▸ Open Project, File ▸ Open Recent and Home's Recent list with unsaved
 //! changes: once the project to open is chosen, the Save Project prompt asks Cancel / Don't Save /
-//! Save before it opens.
+//! Save before it opens. Home's New Project and Demo cards ask it before they replace the project.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -195,11 +195,11 @@ fn home_recent_with_unsaved_changes_asks_first() {
     let label = d.recent(&other);
     d.click_recent(&label);
     assert_eq!(d.path(), Some(current.clone()), "nothing opens before an answer");
-    assert_eq!(d.app().ui.mode, Mode::Import, "Home stays while it asks");
+    assert_eq!(d.app().ui.mode, Mode::Home, "Home stays while it asks");
     // Cancel: Home stays, with this project and its changes
     d.confirm("cancel");
     assert!(!d.prompt());
-    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Import));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
     assert!(d.app().session.is_dirty());
     d.click_recent(&label);
     assert!(d.prompt());
@@ -224,7 +224,7 @@ fn home_recent_save_on_a_never_saved_project_switches_to_edit_once_it_opens() {
     d.click("header.home");
     let label = d.recent(&other);
     d.click_recent(&label);
-    assert_eq!(d.app().ui.mode, Mode::Import);
+    assert_eq!(d.app().ui.mode, Mode::Home);
     d.confirm("save");
     d.answer(Picked::Saved { path: saved.into(), file_type: None });
     assert!(!d.prompt());
@@ -373,5 +373,134 @@ fn save_is_blocked_while_a_save_as_pick_is_pending() {
     assert!(saved.exists());
     assert!(!d.prompt_keyed("closeProject"), "the Close Project prompt closes once saved");
     assert_eq!(d.path(), None, "and the project closes");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn home_open_project_opens_a_file_and_shows_it_in_the_editor() {
+    let mut d = Driver::demo();
+    let (dir, current, other) = projects(&mut d, "homeOpen");
+    d.click("header.home");
+    // A cancelled dialog leaves Home and the open project as they were.
+    d.click("home.file.open");
+    assert_eq!(d.app().ui.mode, Mode::Home, "Home stays while the dialog is open");
+    d.answer(Picked::Cancelled);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
+    // With unsaved changes the picked project waits for the save prompt; Cancel keeps this one, on Home.
+    d.edit();
+    d.click("header.home");
+    d.click("home.file.open");
+    d.answer(Picked::Paths(vec![other.clone().into()]));
+    assert!(d.prompt(), "Save Project asks before the picked file opens");
+    d.confirm("cancel");
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current.clone()), Mode::Home));
+    // Don't Save opens the picked file, and the editor shows it.
+    d.click("home.file.open");
+    d.answer(Picked::Paths(vec![other.clone().into()]));
+    d.confirm("dontSave");
+    assert_eq!((d.path(), d.app().ui.mode), (Some(other), Mode::Edit));
+    // With no project open, it opens one the same way.
+    d.exec("file.closeProject", json!({}));
+    assert!(!d.app().project_open());
+    d.click("home.file.open");
+    d.answer(Picked::Paths(vec![current.clone().into()]));
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Edit));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn home_open_project_follows_a_file_that_opens_after_the_dialog_closes() {
+    let mut d = Driver::demo();
+    let (dir, current, other) = projects(&mut d, "homeLateOpen");
+    d.click("header.home");
+    // In the browser the picked file is read after the dialog closes, and opens only then: the editor still shows it.
+    d.click("home.file.open");
+    d.answer(Picked::Cancelled);
+    d.frames(2);
+    assert_eq!(d.app().ui.mode, Mode::Home, "nothing opened yet");
+    d.exec("file.open", json!({"path": other}));
+    d.frames(2);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(other), Mode::Edit));
+    // Once Home has been away, a project that opens later isn't the card's: Home stays.
+    d.click("header.home");
+    d.click("home.file.open");
+    d.answer(Picked::Cancelled);
+    d.click("header.mode.edit");
+    d.click("header.home");
+    d.exec("file.open", json!({"path": current}));
+    d.frames(2);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Home));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn home_s_new_project_and_demo_cards_ask_to_save_first() {
+    for command in ["newProject", "openDemoProject"] {
+        let card = format!("home.file.{command}");
+        let mut d = Driver::demo();
+        let (dir, current, _) = projects(&mut d, command);
+        let clip = d.edit();
+        let epoch = d.app().session.document_epoch;
+        d.click("header.home");
+        // Cancel keeps the project and the page.
+        d.click(&card);
+        assert!(d.prompt_keyed(command), "the card asks");
+        d.confirm("cancel");
+        assert!(!d.prompt_keyed(command));
+        assert_eq!((d.app().session.document_epoch, d.app().ui.mode, d.path()), (epoch, Mode::Home, Some(current.clone())));
+        assert!(d.app().session.is_dirty());
+        assert_eq!(d.label(clip), Label::Yellow);
+        // Save writes the change, then the card's project opens in the editor.
+        d.click(&card);
+        d.confirm("save");
+        assert!(!d.prompt_keyed(command));
+        assert_ne!(d.app().session.document_epoch, epoch);
+        assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
+        assert_eq!(d.app().session.demo_open(), command == "openDemoProject");
+        d.exec("file.open", json!({"path": current}));
+        assert_eq!(d.label(clip), Label::Yellow, "the change was saved");
+        // Don't Save drops it.
+        d.exec("file.newBin", json!({"name": "Dropped"}));
+        let saved = std::fs::read(&current).unwrap();
+        d.click("header.home");
+        d.click(&card);
+        d.confirm("dontSave");
+        assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
+        assert!(!d.app().session.is_dirty());
+        assert_eq!(std::fs::read(&current).unwrap(), saved, "the file is as it was");
+        // With nothing to save, nothing asks.
+        d.exec("file.open", json!({"path": current}));
+        let epoch = d.app().session.document_epoch;
+        d.click("header.home");
+        d.click(&card);
+        assert!(!d.prompt_keyed(command));
+        assert_ne!(d.app().session.document_epoch, epoch);
+        assert_eq!(d.app().ui.mode, Mode::Edit);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_never_saved_project_is_saved_before_home_starts_a_new_one() {
+    let mut d = Driver::demo();
+    let (dir, _, _) = projects(&mut d, "newUnsaved");
+    d.app().session.path = None;
+    let clip = d.edit();
+    let epoch = d.app().session.document_epoch;
+    d.click("header.home");
+    // A cancelled Save dialog keeps the prompt and the project.
+    d.click("home.file.newProject");
+    d.confirm("save");
+    d.answer(Picked::Cancelled);
+    assert!(d.prompt_keyed("newProject"));
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
+    let saved = dir.join("first.fcproj");
+    d.confirm("save");
+    d.answer(Picked::Saved { path: saved.clone(), file_type: None });
+    assert!(!d.prompt_keyed("newProject"));
+    assert_eq!((d.path(), d.app().ui.mode), (None, Mode::Edit));
+    assert_eq!(d.app().session.project.sequences().count(), 0, "the new project is empty");
+    d.exec("file.open", json!({"path": saved.to_string_lossy()}));
+    assert_eq!(d.label(clip), Label::Yellow);
     let _ = std::fs::remove_dir_all(&dir);
 }

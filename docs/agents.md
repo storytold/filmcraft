@@ -155,13 +155,15 @@ The release packages ship `filmcraft-cli` alongside the desktop app, so no build
 |---|---|
 | Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
-| macOS | the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
+| macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
 
 ```sh
 # Windows (PowerShell), default install folder
 claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe" mcp
 # Linux, or macOS with the CLI unzipped onto PATH
 claude mcp add filmcraft -- filmcraft-cli mcp
+# macOS, the CLI inside the app
+claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli mcp
 ```
 
 ### Tools
@@ -311,9 +313,18 @@ Notes:
   an audio track given as `track` places the sound alone, on that track.
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
-- `sequence.inspect` reports `durationFrames` as the number of frames export renders: a sequence
-  that ends partway through a frame counts that frame. Captions that run past the last clip are
-  not exported, so they count in `duration` (the timeline's length) but not in `durationFrames`.
+- `sequence.inspect` reports `durationFrames` as the number of frames, at the sequence's frame
+  rate, that an Entire Sequence export renders: a sequence that ends partway through a frame
+  counts that frame. An empty sequence is the exception: it reports 0, and its export renders one
+  frame. When the sequence has video or audio, captions that run past the last clip are left out,
+  so they count in `duration` (the timeline's length) but not in `durationFrames`; a sequence of
+  only captions counts them. An export at another frame rate (the Animated GIF preset runs at 15
+  fps) can render a different number of frames; `export.resolve` reports `frames` for the chosen
+  settings and range. Entire Sequence ignores In and Out points. The default
+  In/Out range takes in the Out point's frame when there is an Out point, captions past the
+  media included, and a custom range ends where it says. With an In point past the media and no
+  Out point, the export runs to the end of the captions, or for one frame when the In point is
+  at or past their end.
 - `engine.execute` also runs UI-only commands (`tool.razor`, `playback.toggle`,
   `window.workspace.color`, `window.panel.<name>`).
 - A command that works on the selection is disabled ("no clips selected", "select a clip in the

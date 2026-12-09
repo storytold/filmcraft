@@ -746,7 +746,8 @@ pub fn column_text(e: &Entry, column: &str, probe: Option<&MediaInfo>) -> String
     }
 }
 
-fn format_size(b: u64) -> String {
+/// A byte count as the file lists show it (`2.4 MB`).
+pub fn format_size(b: u64) -> String {
     match b {
         b if b >= 1 << 30 => format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
@@ -867,6 +868,18 @@ pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
             }
         })
         .collect())
+}
+
+/// One file's entry through `std::fs` (the desktop host), following links as a listing does.
+pub fn std_file_entry(path: &str) -> std::io::Result<DirEntry> {
+    let md = std::fs::metadata(path)?;
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(DirEntry {
+        name,
+        is_dir: md.is_dir(),
+        size: md.is_file().then_some(md.len()),
+        modified: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+    })
 }
 
 /// Drives and network locations of the desktop host.

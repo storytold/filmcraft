@@ -1,12 +1,4 @@
-#[path = "../../examples/project_folder/converter.rs"]
-mod converter;
-
-use converter::{
-    ROOT, pack, records_from,
-    recovery::{history, rescue, restore_copy},
-    revisions::{checkout, save, save_with},
-    unpack,
-};
+use filmcraft_format::project_folder::{ROOT, checkout, history, pack, publish, records_from, rescue, restore_copy, save, save_records, save_with, unpack};
 use filmcraft_format::{SCHEMA_VERSION, atomic_write_new};
 use filmcraft_project::{ItemId, ItemKind, ProjectItem, Sequence};
 use serde_json::Value;
@@ -352,7 +344,7 @@ fn trim_publishes_only_its_record_and_revision_metadata_and_rejects_a_stale_edit
     let mut writes = Vec::new();
     let next = save_with(&folder, &base, records_from(&edit, &folder).unwrap(), |path, bytes| {
         writes.push((path.file_name().unwrap().to_owned(), bytes.len()));
-        if path.ends_with(ROOT) { filmcraft_format::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
+        publish(path, bytes)
     })
     .unwrap();
     let second: Value = serde_json::from_slice(&fs::read(folder.join(ROOT)).unwrap()).unwrap();
@@ -384,6 +376,61 @@ fn trim_publishes_only_its_record_and_revision_metadata_and_rejects_a_stale_edit
 }
 
 #[test]
+fn records_in_memory_save_one_revision_after_another() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let folder = tmp.path().join("folder");
+    let edit = tmp.path().join("edit.fcproj");
+    let mut doc = current();
+    write_doc(&src, &doc);
+    pack(&src, &folder, atomic_write_new).unwrap();
+    let mut revision = checkout(&folder, &edit).unwrap();
+    // Each save replaces the live manifest, which a create-new write would refuse.
+    for (n, name) in ["First cut", "Second cut"].into_iter().enumerate() {
+        doc["project"]["items"]["21"]["name"] = json!(name);
+        write_doc(&edit, &doc);
+        let records = || records_from(&edit, &folder).unwrap();
+        let next = save_records(&folder, &revision, records()).unwrap();
+        assert_ne!(next, revision);
+        assert!(save_records(&folder, &revision, records()).unwrap_err().to_string().contains("stale"));
+        assert_eq!(save_records(&folder, &next, records()).unwrap(), next, "nothing changed");
+        let saved = tmp.path().join(format!("saved{n}.fcproj"));
+        assert_eq!(checkout(&folder, &saved).unwrap(), next);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(saved).unwrap()).unwrap(), doc);
+        revision = next;
+    }
+}
+
+#[test]
+fn too_many_records_in_memory_are_refused_before_anything_is_written() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let folder = tmp.path().join("folder");
+    write_doc(&src, &current());
+    pack(&src, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("edit.fcproj")).unwrap();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    // bins and items each within the limit of 100,000, and over it together
+    let records = || {
+        let mut records = records_from(&src, &folder).unwrap();
+        for id in 0..50_001 {
+            records.bins.insert(1_000_000 + id, json!({"id": 1_000_000 + id}));
+            records.items.insert(2_000_000 + id, json!({"id": 2_000_000 + id}));
+        }
+        records
+    };
+    let refused = save_with(&folder, &base, records(), |path, _| panic!("wrote {}", path.display()));
+    assert!(refused.unwrap_err().to_string().contains("too many project records"));
+    assert!(save_records(&folder, &base, records()).unwrap_err().to_string().contains("too many project records"));
+    assert_eq!(names(), before);
+}
+
+#[test]
 fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
     // The subprocess exits without running any Rust destructors, including the writer guard.
     const CHILD: &str = "FILMCRAFT_FOLDER_MOVE_EXIT_TEST";
@@ -398,11 +445,7 @@ fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
             if count == stop {
                 std::process::exit(85)
             }
-            if path.ends_with(ROOT) {
-                filmcraft_format::atomic_write(path, bytes)?;
-            } else {
-                atomic_write_new(path, bytes)?;
-            }
+            publish(path, bytes)?;
             count += 1;
             if path.ends_with(ROOT) {
                 std::process::exit(86)

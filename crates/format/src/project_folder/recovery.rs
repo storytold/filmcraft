@@ -3,8 +3,8 @@
 use super::{
     MANIFEST_LIMIT, Manifest, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records, revisions,
 };
+use crate::{MAX_PROJECT_BYTES, atomic_write_new};
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
 use filmcraft_project::{ItemId, ItemKind, Narration, Project, ProjectItem, ProjectLut, SourceGraphic, Transcript};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -38,7 +38,8 @@ fn walk(folder: &Path, mut visit: impl FnMut(&str, &Manifest) -> io::Result<bool
     }
 }
 
-pub(in super::super) fn history(folder: &Path, mut visit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
+/// Visit each revision reachable from the current manifest, newest first, as its number and digest.
+pub fn history(folder: &Path, mut visit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
     walk(folder, |hash, m| {
         visit(m.revision.as_ref().map_or(0, |r| r.number), hash)?;
         Ok(false)
@@ -111,7 +112,9 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
     Ok(ProjectRecords { envelope, bins: BTreeMap::from([(root, bin)]), items })
 }
 
-pub(in super::super) fn rescue(folder: &Path, revision: &str, sequence: u64, output: &Path) -> io::Result<()> {
+/// Write the sequence `sequence` from revision `revision`, with its transitive sources and a
+/// fresh root bin, to the new standard project file `output`.
+pub fn rescue(folder: &Path, revision: &str, sequence: u64, output: &Path) -> io::Result<()> {
     let records = extract(folder, &at(folder, revision)?, sequence)?;
     atomic_write_new(output, &encode_at(folder, records, output)?)
 }
@@ -134,7 +137,9 @@ fn same_sidecars(past: &Value, present: &Value, key: &str) -> io::Result<bool> {
     Ok(same::<Transcript>(transcripts.0, transcripts.1)? && same::<SourceGraphic>(graphics.0, graphics.1)? && same::<Narration>(narrations.0, narrations.1)?)
 }
 
-pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u64) -> io::Result<(u64, String)> {
+/// Add the sequence `sequence` from revision `historical` as a new sequence beside today's cut,
+/// if the live revision is still `expected`. Returns the copy's item ID and the new revision.
+pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u64) -> io::Result<(u64, String)> {
     let root = folder.join(ROOT);
     let current = read_member(&root, MANIFEST_LIMIT)?;
     if digest(&current) != expected {
@@ -193,5 +198,5 @@ pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: 
     let bin_id = project.root.parent_of(ItemId(sequence)).unwrap_or(project.root.id);
     let bin = live.bins.get_mut(&bin_id.0).ok_or_else(|| invalid("missing destination bin"))?;
     bin["children"].as_array_mut().ok_or_else(|| invalid("missing bin children"))?.push(json!({"Item":id}));
-    Ok((id, revisions::save_with(folder, expected, live, revisions::publish)?))
+    Ok((id, revisions::save_records(folder, expected, live)?))
 }
