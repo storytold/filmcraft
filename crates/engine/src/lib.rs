@@ -165,8 +165,8 @@ pub enum EngineError {
     Edit(#[from] filmcraft_edit::EditError),
     #[error("media: {0}")]
     Media(#[from] filmcraft_media::MediaError),
-    /// A project with unsaved changes would be replaced and they cannot be kept (a copy could not be
-    /// written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
+    /// A project with unsaved changes would be closed, or would be replaced and they cannot be kept (a copy
+    /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
     #[error("{0}")]
     UnsavedChanges(String),
     #[error("{0}")]
