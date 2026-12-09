@@ -30,11 +30,14 @@ pub fn import(app: &mut FilmcraftApp, path: &str) -> Result<Value, String> {
 
 /// Caption files that `file.import` or `mediaBrowser.import` read (their `documents`): the warnings
 /// of those that have any open the dialog, each line naming its file when there are several.
+/// `documents` also holds other reports (presets, timelines); only caption reports, the ones with a
+/// `captions` count, are read here.
 pub fn show_documents(app: &mut FilmcraftApp, result: &Value) {
     let files: Vec<(String, Vec<String>)> = result["documents"]
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|d| d.get("captions").is_some())
         .filter_map(|d| {
             let warnings: Vec<String> = d["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             (!warnings.is_empty()).then(|| (d["path"].as_str().unwrap_or_default().to_string(), warnings))

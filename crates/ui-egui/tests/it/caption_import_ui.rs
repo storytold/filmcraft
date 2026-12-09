@@ -190,9 +190,65 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     }
     d.close_warnings("two files");
 
+    // a preset file's report sits in `documents` too, with warnings of its own: not caption ones
+    let preset = dir.path().join("mixed.prfpset");
+    std::fs::write(&preset, MIXED_PRESET).unwrap();
+    let v = new().execute("file.import", json!({"paths": [preset.to_string_lossy()]})).unwrap();
+    assert!(v["documents"][0]["warnings"].as_array().is_some_and(|w| !w.is_empty()), "the preset has warnings: {v}");
+    d.import_media(&[&preset]);
+    assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "a preset alone opens no caption dialog");
+    d.import_media(&[&preset, &talk]);
+    assert_eq!(d.warnings(), talk_warnings, "with a preset alongside, only the caption file's warnings, as for one file");
+    d.close_warnings("preset and captions");
+
     // a file read as it is: no dialog, by either way in
     d.import_media(&[&clean]);
     d.drop_file(&clean);
-    assert_eq!(d.tracks(), 6, "{} caption tracks", d.tracks());
+    assert_eq!(d.tracks(), 7, "{} caption tracks", d.tracks());
     assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog");
 }
+
+/// A preset file with one supported effect and one FilmCraft lacks, which the preset reader warns
+/// about (the fixture of `mixed_supported_and_unsupported_preset_reports_warning` in the engine).
+const MIXED_PRESET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+	<Tree ObjectID="1">
+		<RootBin ObjectRef="2"/>
+	</Tree>
+	<BinTreeItem ObjectID="2">
+		<Items Version="1">
+			<Item Index="0" ObjectRef="3"/>
+		</Items>
+		<TreeItemBase Version="4">
+			<Name>Root</Name>
+		</TreeItemBase>
+	</BinTreeItem>
+	<TreeItem ObjectID="3">
+		<TreeItemBase Version="4">
+			<Name>Mixed Preset</Name>
+			<Data ObjectRef="4"/>
+		</TreeItemBase>
+	</TreeItem>
+	<FilterPresetItem ObjectID="4">
+		<FilterPresets Version="1">
+			<FilterPreset ObjectRef="5"/>
+			<FilterPreset ObjectRef="7"/>
+		</FilterPresets>
+	</FilterPresetItem>
+	<FilterPreset ObjectID="5">
+		<FilterMatchName>ae.adbe black and white</FilterMatchName>
+		<Component ObjectRef="6"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="6">
+		<Component Version="6">
+		</Component>
+	</VideoFilterComponent>
+	<FilterPreset ObjectID="7">
+		<FilterMatchName>AE.ThirdParty.UnsupportedWarp</FilterMatchName>
+		<Component ObjectRef="8"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="8">
+		<Component Version="6">
+		</Component>
+	</VideoFilterComponent>
+</PremiereData>"#;
