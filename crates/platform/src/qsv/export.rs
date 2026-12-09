@@ -145,7 +145,10 @@ impl Bits<'_> {
         while self.read(1)? == 0 {
             zeros += 1;
             if zeros >= 32 {
-                return Some(u32::MAX);
+                // AV1 §4.10.3: 32 leading zeros mean the invalid value 2^32 - 1. Returning it
+                // would leave the reader inside the code, so the caller would parse the bits
+                // after it as the next field; stop instead.
+                return None;
             }
         }
         Some(self.read(zeros)?.saturating_add((1u32 << zeros) - 1))
@@ -366,7 +369,22 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
         _ => return Err("unsupported format".into()),
     };
     let keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| ((rate.num as f64 / rate.den as f64) * 2.0).round().max(1.0) as u32);
-    Ok(Config { codec, profile, size: (w, h), rate, bitrate_kbps: s.bitrate_kbps.max(100), keyint, ten_bit: hdr })
+    let kbps = s.bitrate_kbps.max(100);
+    Ok(Config {
+        codec,
+        profile,
+        size: (w, h),
+        rate,
+        bitrate_kbps: kbps,
+        // Without a peak the encoder still gets a bound: 1.5x the average, as for NVENC / AMF.
+        max_bitrate_kbps: s.max_bitrate_kbps.filter(|m| *m >= kbps).unwrap_or_else(|| kbps.saturating_add(kbps / 2)),
+        cbr: s.bitrate_mode == BitrateMode::Cbr,
+        keyint,
+        ten_bit: hdr,
+        signal: s.signal,
+        // The H.264 level setting means nothing for H.265 / AV1: the encoder picks the level.
+        level: if format == Format::H264 { s.h264_level } else { None },
+    })
 }
 
 fn codec_for_format(format: Format) -> Option<Codec> {
@@ -378,14 +396,25 @@ fn codec_for_format(format: Format) -> Option<Codec> {
     }
 }
 
+/// One factory request: the export format and picture parameters with its settings.
+struct FactoryRequest<'a> {
+    format: Format,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    settings: &'a ExportSettings,
+}
+
+impl<'a> FactoryRequest<'a> {
+    fn new(format: Format, w: u32, h: u32, rate: FrameRate, settings: &'a ExportSettings) -> Self {
+        Self { format, w, h, rate, settings }
+    }
+}
+
 /// The export encoder factory registered with `filmcraft_export::register_encoder`.
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     factory_with(
-        format,
-        w,
-        h,
-        rate,
-        s,
+        FactoryRequest::new(format, w, h, rate, s),
         super::has_device,
         |codec| match codec {
             Codec::Hevc => super::hevc_available(),
@@ -396,17 +425,13 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn factory_with(
-    format: Format,
-    w: u32,
-    h: u32,
-    rate: FrameRate,
-    s: &ExportSettings,
+    request: FactoryRequest<'_>,
     has_device: impl FnOnce() -> bool,
     codec_available: impl FnOnce(Codec) -> bool,
     open: impl FnOnce(Config) -> std::result::Result<QsvSession, String>,
 ) -> Option<Result<Box<dyn VideoEncoder>>> {
+    let FactoryRequest { format, w, h, rate, settings: s } = request;
     let codec = codec_for_format(format)?;
     if (codec == Codec::H264 && s.hardware_encoding != HardwareEncoding::Auto) || !has_device() {
         return None;
@@ -453,6 +478,20 @@ mod tests {
         let res = std::panic::catch_unwind(|| extract_av1_seq_header_obu(&hostile));
         assert!(res.is_ok());
         assert!(res.unwrap().is_none());
+    }
+
+    #[test]
+    fn uvlc_stops_at_the_invalid_32_zero_code() {
+        // 32 leading zeros: AV1's invalid value. The reader must not return a value mid-code.
+        let mut b = Bits { data: &[0u8; 4], pos: 0 };
+        assert_eq!(b.uvlc(), None);
+
+        // A normal code still parses: 0 1 1 = leading zero, suffix 1 -> 2.
+        let mut b = Bits { data: &[0b0110_0000], pos: 0 };
+        assert_eq!(b.uvlc(), Some(2));
+        // And a code that ends before its suffix is truncated, not a value.
+        let mut b = Bits { data: &[0b0000_0001], pos: 0 };
+        assert_eq!(b.uvlc(), None);
     }
 
     #[test]
@@ -533,7 +572,7 @@ mod tests {
     #[test]
     fn declined_h264_settings_never_open_qsv_session() {
         let declined = |format, w, h, rate, s: &ExportSettings| {
-            let res = factory_with(format, w, h, rate, s, || true, |_| true, |_| panic!("must not open QSV session"));
+            let res = factory_with(FactoryRequest::new(format, w, h, rate, s), || true, |_| true, |_| panic!("must not open QSV session"));
             assert!(res.is_none(), "expected None for {format:?} {w}x{h} {rate:?}");
         };
 
@@ -598,7 +637,12 @@ mod tests {
     fn cqp_requests_do_not_open_a_bitrate_driven_session() {
         for fmt in [Format::H264, Format::Hevc, Format::Av1] {
             let settings = ExportSettings { format: fmt, hardware_encoding: HardwareEncoding::Auto, bitrate_mode: BitrateMode::Cqp, ..Default::default() };
-            let result = factory_with(fmt, 1280, 720, FrameRate::FPS_24, &settings, || true, |_| true, |_| panic!("CQP must not open a QSV session"));
+            let result = factory_with(
+                FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &settings),
+                || true,
+                |_| true,
+                |_| panic!("CQP must not open a QSV session"),
+            );
             match result {
                 None if fmt == Format::H264 => {}
                 Some(Err(ExportError::Unsupported(why))) if fmt != Format::H264 => assert!(why.contains("CQP"), "{why}"),
@@ -612,11 +656,11 @@ mod tests {
         for fmt in [Format::Hevc, Format::Av1] {
             let bad = ExportSettings { format: fmt, bitrate_mode: BitrateMode::Crf, ..Default::default() };
             // No Intel device -> silently returns None so another encoder can handle the request.
-            assert!(factory_with(fmt, 1280, 720, FrameRate::FPS_24, &bad, || false, |_| true, |_| panic!("no device")).is_none());
+            assert!(factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || false, |_| true, |_| panic!("no device")).is_none());
             // Intel device present + codec unavailable -> also returns None.
-            assert!(factory_with(fmt, 1280, 720, FrameRate::FPS_24, &bad, || true, |_| false, |_| panic!("must decline")).is_none());
+            assert!(factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || true, |_| false, |_| panic!("must decline")).is_none());
             // Intel device present + codec available + invalid settings -> Unsupported error naming QSV.
-            let err = match factory_with(fmt, 1280, 720, FrameRate::FPS_24, &bad, || true, |_| true, |_| panic!("must decline")) {
+            let err = match factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || true, |_| true, |_| panic!("must decline")) {
                 Some(Err(e)) => e.to_string(),
                 _ => panic!("expected Some(Err(_)) for {fmt:?}"),
             };
@@ -626,11 +670,7 @@ mod tests {
             let ok = ExportSettings { format: fmt, ..Default::default() };
             let mut opened = None;
             let res = factory_with(
-                fmt,
-                1280,
-                720,
-                FrameRate::FPS_24,
-                &ok,
+                FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &ok),
                 || true,
                 |c| c != Codec::H264,
                 |cfg| {

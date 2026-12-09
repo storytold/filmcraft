@@ -15,16 +15,23 @@ use std::sync::Arc;
 
 #[cfg(target_os = "windows")]
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
-    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEError, METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
-    MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
-    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive, eAVEncAV1VProfile_Main_420_8, eAVEncAV1VProfile_Main_420_10,
-    eAVEncH264VProfile_Base, eAVEncH264VProfile_High, eAVEncH264VProfile_Main, eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
+    CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFMediaBuffer,
+    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEError, METransformDrainComplete,
+    METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFNominalRange_16_235, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoFormat_P010, MFVideoInterlace_Progressive, MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT470_2_SysM, MFVideoPrimaries_BT709,
+    MFVideoPrimaries_BT2020, MFVideoPrimaries_DCI_P3, MFVideoPrimaries_EBU3213, MFVideoPrimaries_SMPTE170M, MFVideoPrimaries_SMPTE240M, MFVideoPrimaries_XYZ,
+    MFVideoTransFunc_10, MFVideoTransFunc_22, MFVideoTransFunc_28, MFVideoTransFunc_240M, MFVideoTransFunc_709, MFVideoTransFunc_2020, MFVideoTransFunc_2084,
+    MFVideoTransFunc_HLG, MFVideoTransFunc_Log_100, MFVideoTransFunc_Log_316, MFVideoTransFunc_sRGB, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
+    MFVideoTransferMatrix_BT2020_10, MFVideoTransferMatrix_SMPTE240M, eAVEncAV1VProfile_Main_420_8, eAVEncAV1VProfile_Main_420_10,
+    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_Base, eAVEncH264VProfile_High, eAVEncH264VProfile_Main,
+    eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -33,10 +40,11 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 #[cfg(target_os = "windows")]
 use windows::core::{GUID, HRESULT, Interface};
 
+use filmcraft_export::ColorSignal;
 use filmcraft_time::FrameRate;
 
 #[cfg(target_os = "windows")]
-use super::device::IntelGpu;
+use super::device::{INTEL_VENDOR_ID, IntelGpu};
 #[cfg(target_os = "windows")]
 use crate::media_foundation::gpu::ensure_com;
 #[cfg(target_os = "windows")]
@@ -94,7 +102,6 @@ impl Profile {
     }
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct Config {
     pub codec: Codec,
@@ -102,8 +109,16 @@ pub struct Config {
     pub size: (u32, u32),
     pub rate: FrameRate,
     pub bitrate_kbps: u32,
+    /// Peak bitrate of the stream (at least `bitrate_kbps`).
+    pub max_bitrate_kbps: u32,
+    /// Constant bitrate rate control instead of peak-constrained VBR.
+    pub cbr: bool,
     pub keyint: u32,
     pub ten_bit: bool,
+    /// The colour the stream says it is (BT.709 SDR, or BT.2020 with PQ / HLG for Main 10).
+    pub signal: ColorSignal,
+    /// The H.264 level code (`level × 10`, e.g. 41 for level 4.1), when the export asked for one.
+    pub level: Option<u8>,
 }
 
 /// An encoded video packet.
@@ -283,6 +298,9 @@ pub struct QsvSession {
     sequence_header: Vec<u8>,
     config: Config,
     out_buf_size: u32,
+    /// The output sample handed to `ProcessOutput`, kept for the next call when the MFT returned
+    /// it unchanged: its buffer is the large allocation (up to 64 MiB per frame size).
+    out_sample: Option<IMFSample>,
     emitted: i64,
     pending: VecDeque<(i64, i64)>, // (pts, dts)
 }
@@ -336,7 +354,10 @@ impl QsvSession {
     pub fn new(config: Config) -> Result<Self, String> {
         ensure_com()?;
         let gpu = IntelGpu::shared()?;
-        // Guard against driver access violation during P010 encode on Skylake/Kaby Lake GPUs (observed on 0x5917).
+        // Guard against driver access violations during P010 (HEVC Main 10) encode on the
+        // pre-Ice Lake GPUs whose HEVC 10-bit encode drivers are known to fault: Skylake
+        // (0x1900..=0x193F, e.g. HD 530 0x1912) and Kaby Lake / Kaby Lake-R (0x5900..=0x593F,
+        // e.g. UHD 620 0x5917, where the fault was observed). Ice Lake and later are not guarded.
         let is_skylake_or_kaby_lake = matches!(gpu.info.device_id, 0x1900..=0x193F | 0x5900..=0x593F);
         if is_skylake_or_kaby_lake && config.codec == Codec::Hevc && config.ten_bit {
             return Err(format!("Intel GPU (0x{:04x}) HEVC Main 10 is disabled because older drivers can crash during encoding", gpu.info.device_id));
@@ -358,7 +379,9 @@ impl QsvSession {
             {
                 log::warn!("Intel encoder MFT does not declare MF_SA_D3D11_AWARE; proceeding with hardware context");
             }
-            let _ = transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager_param());
+            transform
+                .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager_param())
+                .map_err(|e| format!("Intel encoder refused the Direct3D device manager: {e}"))?;
         }
 
         let mut session = Self {
@@ -370,6 +393,7 @@ impl QsvSession {
             sequence_header: Vec::new(),
             config: config.clone(),
             out_buf_size: 2 * 1024 * 1024,
+            out_sample: None,
             emitted: 0,
             pending: VecDeque::new(),
         };
@@ -397,16 +421,36 @@ impl QsvSession {
         Ok(session)
     }
 
-    fn configure_gop_size(&self) -> Result<(), String> {
-        let codec_api = self.transform.cast::<ICodecAPI>().map_err(|e| format!("Intel encoder has no ICodecAPI for the GOP size: {e}"))?;
-        let gop = self.config.keyint.max(1);
+    /// Set one `ICodecAPI` value of the encoder, `what` naming it in the error.
+    fn set_codec_u32(&self, codec_api: &ICodecAPI, name: &GUID, value: u32, what: &str) -> Result<(), String> {
         let variant = VARIANT {
             Anonymous: VARIANT_0 {
-                Anonymous: ManuallyDrop::new(VARIANT_0_0 { vt: VT_UI4, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: VARIANT_0_0_0 { ulVal: gop } }),
+                Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                    vt: VT_UI4,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: VARIANT_0_0_0 { ulVal: value },
+                }),
             },
         };
-        // SAFETY: ICodecAPI::SetValue receives a stack VT_UI4 VARIANT containing a u32 GOP length.
-        unsafe { codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant) }.map_err(|e| format!("Intel encoder declined the GOP size {gop}: {e}"))
+        // SAFETY: ICodecAPI::SetValue receives a stack VT_UI4 VARIANT containing a u32, and `name`
+        // is one of the codec API GUIDs the encoder defines.
+        unsafe { codec_api.SetValue(name, &variant) }.map_err(|e| format!("Intel encoder declined the {what} {value}: {e}"))
+    }
+
+    fn configure_gop_size(&self, codec_api: &ICodecAPI) -> Result<(), String> {
+        self.set_codec_u32(codec_api, &CODECAPI_AVEncMPVGOPSize, self.config.keyint.max(1), "GOP size")
+    }
+
+    /// Apply the export's rate control: CBR or peak-constrained VBR and the peak bitrate. These
+    /// are `ICodecAPI` values, so a request the MFT cannot honour fails the session instead of
+    /// silently encoding with its defaults.
+    fn configure_rate_control(&self, codec_api: &ICodecAPI) -> Result<(), String> {
+        let mode = if self.config.cbr { eAVEncCommonRateControlMode_CBR } else { eAVEncCommonRateControlMode_PeakConstrainedVBR };
+        self.set_codec_u32(codec_api, &CODECAPI_AVEncCommonRateControlMode, mode.0 as u32, "rate control mode")?;
+        let max_bps = self.config.max_bitrate_kbps.max(self.config.bitrate_kbps).saturating_mul(1000);
+        self.set_codec_u32(codec_api, &CODECAPI_AVEncCommonMaxBitRate, max_bps, "maximum bitrate")
     }
 
     fn configure_media_types(&mut self, mf_api: &MfApi) -> Result<(), String> {
@@ -415,23 +459,28 @@ impl QsvSession {
         let bps = self.config.bitrate_kbps.saturating_mul(1000);
 
         // 1. Output Media Type
-        let out_type = make_video_type(mf_api, self.config.codec.subtype(), w, h, rate)?;
+        let out_type = make_video_type(mf_api, self.config.codec.subtype(), w, h, rate, self.config.signal)?;
         // SAFETY: setting bitrate and profile attributes on output media type.
         unsafe {
             out_type.SetUINT32(&MF_MT_AVG_BITRATE, bps).map_err(|e| format!("failed to set output bitrate: {e}"))?;
             out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, self.config.profile.mf_profile()).map_err(|e| format!("failed to set output profile: {e}"))?;
+            if let Some(level) = self.config.level {
+                out_type.SetUINT32(&MF_MT_MPEG2_LEVEL, u32::from(level)).map_err(|e| format!("failed to set output level: {e}"))?;
+            }
             self.transform.SetOutputType(0, &out_type, 0).map_err(|e| format!("failed to set encoder output type: {e}"))?;
         }
 
         // 2. Input Media Type (NV12 for 8-bit, P010 for 10-bit)
         let in_subtype = if self.config.ten_bit { MFVideoFormat_P010 } else { MFVideoFormat_NV12 };
-        let in_type = make_video_type(mf_api, in_subtype, w, h, rate)?;
+        let in_type = make_video_type(mf_api, in_subtype, w, h, rate, self.config.signal)?;
         // SAFETY: set input type on transform.
         unsafe {
             self.transform.SetInputType(0, &in_type, 0).map_err(|e| format!("failed to set encoder input type: {e}"))?;
         }
 
-        self.configure_gop_size()?;
+        let codec_api = self.transform.cast::<ICodecAPI>().map_err(|e| format!("Intel encoder has no ICodecAPI: {e}"))?;
+        self.configure_gop_size(&codec_api)?;
+        self.configure_rate_control(&codec_api)?;
 
         // Read codec sequence header exposed by the MFT after output/input configuration.
         // SAFETY: plain COM query on configured output type.
@@ -589,13 +638,21 @@ impl QsvSession {
 
     fn pull_one_output(&mut self, mf_api: &MfApi, packets: &mut Vec<Packet>) -> Result<bool, String> {
         for _ in 0..8 {
+            // Reuse the sample (and so its large buffer) of the previous call when the MFT
+            // returned it: allocating a frame-sized buffer per output is the expensive part.
             let p_sample = if self.provides_samples {
                 ManuallyDrop::new(None)
             } else {
-                let empty_buffer = make_empty_buffer(mf_api, self.out_buf_size)?;
-                let sample = make_sample_with_buffer(mf_api, &empty_buffer)?;
+                let sample = match self.out_sample.take() {
+                    Some(sample) => sample,
+                    None => {
+                        let empty_buffer = make_empty_buffer(mf_api, self.out_buf_size)?;
+                        make_sample_with_buffer(mf_api, &empty_buffer)?
+                    }
+                };
                 ManuallyDrop::new(Some(sample))
             };
+            let submitted = p_sample.as_ref().map(|sample| sample.as_raw());
             let mut out_buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: p_sample, dwStatus: 0, pEvents: ManuallyDrop::new(None) };
 
             let mut status = 0u32;
@@ -603,6 +660,13 @@ impl QsvSession {
             let hr = unsafe { self.transform.ProcessOutput(0, std::slice::from_mut(&mut out_buffer), &mut status) };
             // SAFETY: fields were initialized above and are extracted once so COM references always drop.
             let (out_sample, _out_events) = unsafe { (ManuallyDrop::take(&mut out_buffer.pSample), ManuallyDrop::take(&mut out_buffer.pEvents)) };
+            // The MFT may write into our sample (the common case) or substitute its own; only ours
+            // can be handed back next time, otherwise the next call allocates a fresh one.
+            if let Some(sample) = &out_sample
+                && Some(sample.as_raw()) == submitted
+            {
+                self.out_sample = Some(sample.clone());
+            }
 
             match hr {
                 Ok(()) => {}
@@ -642,9 +706,15 @@ impl QsvSession {
         unsafe {
             for index in 0..64 {
                 let Ok(media_type) = self.transform.GetOutputAvailableType(0, index) else { break };
-                if media_type.GetGUID(&MF_MT_SUBTYPE).ok() != Some(self.config.codec.subtype()) || self.transform.SetOutputType(0, &media_type, 0).is_err() {
+                if media_type.GetGUID(&MF_MT_SUBTYPE).ok() != Some(self.config.codec.subtype()) {
                     continue;
                 }
+                apply_color_description(&media_type, self.config.signal)?;
+                if self.transform.SetOutputType(0, &media_type, 0).is_err() {
+                    continue;
+                }
+                // The format changed: a cached output sample may be the wrong size or type.
+                self.out_sample = None;
                 let info = self.transform.GetOutputStreamInfo(0).map_err(|e| format!("cannot query Intel encoder's new output stream: {e}"))?;
                 self.provides_samples = (info.dwFlags & ((MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32)) != 0;
                 self.out_buf_size = self.out_buf_size.max(info.cbSize);
@@ -661,6 +731,28 @@ impl QsvSession {
     }
 }
 
+#[cfg(target_os = "windows")]
+impl Drop for QsvSession {
+    fn drop(&mut self) {
+        // Tear the MFT down in the order Media Foundation documents: end of stream, end of
+        // streaming, then release the Direct3D device manager so the transform lets go of the
+        // device. Errors are logged, never propagated: Drop also runs while unwinding.
+        // SAFETY: streaming messages on the live transform this session owns; the D3D manager
+        // parameter 0 asks it to drop its reference, and the session is not used again.
+        unsafe {
+            if let Err(e) = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0) {
+                log::debug!("Intel encoder end-of-stream message failed on drop: {e}");
+            }
+            if let Err(e) = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0) {
+                log::debug!("Intel encoder end-streaming message failed on drop: {e}");
+            }
+            if let Err(e) = self.transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0) {
+                log::debug!("Intel encoder could not release the Direct3D device manager on drop: {e}");
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub struct QsvSession;
 
@@ -668,7 +760,24 @@ pub struct QsvSession;
 impl QsvSession {
     /// Create a new hardware encoding session on the Intel GPU.
     pub fn new(config: Config) -> Result<Self, String> {
-        Err(format!("Intel Quick Sync ({}) via Media Foundation is Windows-only; Linux uses VA-API", config.codec.name()))
+        let Config { codec, profile, size, rate, bitrate_kbps, max_bitrate_kbps, cbr, keyint, ten_bit, signal, level } = config;
+        Err(format!(
+            "Intel Quick Sync ({}) via Media Foundation is Windows-only; Linux uses VA-API (requested {}x{} at {}/{} fps, {:?} profile, \
+             {} kbps (max {}, CBR: {}), keyframe every {}, 10-bit: {}, signal {:?}, level {:?})",
+            codec.name(),
+            size.0,
+            size.1,
+            rate.num,
+            rate.den,
+            profile,
+            bitrate_kbps,
+            max_bitrate_kbps,
+            cbr,
+            keyint,
+            ten_bit,
+            signal,
+            level
+        ))
     }
 
     /// Encode an 8-bit planar 4:2:0 frame (NV12).
@@ -692,7 +801,7 @@ impl QsvSession {
 }
 
 #[cfg(target_os = "windows")]
-fn make_video_type(api: &MfApi, subtype: GUID, w: u32, h: u32, rate: FrameRate) -> Result<IMFMediaType, String> {
+fn make_video_type(api: &MfApi, subtype: GUID, w: u32, h: u32, rate: FrameRate, signal: ColorSignal) -> Result<IMFMediaType, String> {
     let t = api.media_type()?;
     // SAFETY: setting standard video media type attributes.
     unsafe {
@@ -704,7 +813,76 @@ fn make_video_type(api: &MfApi, subtype: GUID, w: u32, h: u32, rate: FrameRate) 
         t.SetUINT64(&MF_MT_FRAME_RATE, rate_packed).map_err(|e| format!("cannot set frame rate: {e}"))?;
         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).map_err(|e| format!("cannot set progressive mode: {e}"))?;
     }
+    apply_color_description(&t, signal)?;
     Ok(t)
+}
+
+/// The Media Foundation primaries value for an ITU-T H.273 code point, `None` when it has none.
+#[cfg(target_os = "windows")]
+fn mf_primaries(primaries: u8) -> Option<u32> {
+    Some(match primaries {
+        1 => MFVideoPrimaries_BT709.0 as u32,
+        4 => MFVideoPrimaries_BT470_2_SysM.0 as u32,
+        5 => MFVideoPrimaries_BT470_2_SysBG.0 as u32,
+        6 => MFVideoPrimaries_SMPTE170M.0 as u32,
+        7 => MFVideoPrimaries_SMPTE240M.0 as u32,
+        9 => MFVideoPrimaries_BT2020.0 as u32,
+        10 => MFVideoPrimaries_XYZ.0 as u32,
+        // H.273 11 is SMPTE RP 431-2 (DCI-P3); 12 (SMPTE EG 432-1, Display P3) has no exact
+        // Media Foundation enumerator, so it is left untagged rather than mistagged.
+        11 => MFVideoPrimaries_DCI_P3.0 as u32,
+        22 => MFVideoPrimaries_EBU3213.0 as u32,
+        _ => return None,
+    })
+}
+
+/// The Media Foundation transfer-function value for an ITU-T H.273 code point.
+#[cfg(target_os = "windows")]
+fn mf_transfer(transfer: u8) -> Option<u32> {
+    Some(match transfer {
+        1 => MFVideoTransFunc_709.0 as u32,
+        4 => MFVideoTransFunc_22.0 as u32,
+        5 => MFVideoTransFunc_28.0 as u32,
+        7 => MFVideoTransFunc_240M.0 as u32,
+        8 => MFVideoTransFunc_10.0 as u32,
+        9 => MFVideoTransFunc_Log_100.0 as u32,
+        10 => MFVideoTransFunc_Log_316.0 as u32,
+        13 => MFVideoTransFunc_sRGB.0 as u32,
+        14 => MFVideoTransFunc_2020.0 as u32,
+        16 => MFVideoTransFunc_2084.0 as u32,
+        18 => MFVideoTransFunc_HLG.0 as u32,
+        _ => return None,
+    })
+}
+
+/// The Media Foundation YUV-matrix value for an ITU-T H.273 code point.
+#[cfg(target_os = "windows")]
+fn mf_matrix(matrix: u8) -> Option<u32> {
+    Some(match matrix {
+        1 => MFVideoTransferMatrix_BT709.0 as u32,
+        5 | 6 => MFVideoTransferMatrix_BT601.0 as u32,
+        7 => MFVideoTransferMatrix_SMPTE240M.0 as u32,
+        9 => MFVideoTransferMatrix_BT2020_10.0 as u32,
+        _ => return None,
+    })
+}
+
+/// Tag a media type with `signal`'s colour description and the limited 4:2:0 range the export
+/// converts to, so the encoder writes the right VUI / sequence header for HDR and SDR output.
+#[cfg(target_os = "windows")]
+fn apply_color_description(t: &IMFMediaType, signal: ColorSignal) -> Result<(), String> {
+    let primaries = mf_primaries(signal.primaries).ok_or_else(|| format!("Media Foundation cannot describe colour primaries {}", signal.primaries))?;
+    let transfer = mf_transfer(signal.transfer).ok_or_else(|| format!("Media Foundation cannot describe transfer characteristics {}", signal.transfer))?;
+    let matrix = mf_matrix(signal.matrix).ok_or_else(|| format!("Media Foundation cannot describe the YUV matrix {}", signal.matrix))?;
+    // SAFETY: setting standard colour attributes on a live media type.
+    unsafe {
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, primaries).map_err(|e| format!("cannot set colour primaries: {e}"))?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, transfer).map_err(|e| format!("cannot set transfer characteristics: {e}"))?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, matrix).map_err(|e| format!("cannot set the YUV matrix: {e}"))?;
+        // The export converts to limited-range 4:2:0 (the sample entry's colr says full_range: false).
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32).map_err(|e| format!("cannot set the nominal range: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -878,34 +1056,23 @@ fn is_key_frame(codec: Codec, data: &[u8]) -> bool {
     }
 }
 
+/// Whether `a` is an Intel hardware encoder: its `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` must be
+/// the Intel PCI vendor id. A friendly-name match is not enough, since another vendor's MFT can
+/// mention Intel in its name.
 #[cfg(target_os = "windows")]
 fn is_intel_activate(a: &IMFActivate) -> bool {
-    // SAFETY: COM calls on activate object to read attributes.
+    // SAFETY: COM call on the activate object to read an attribute string; the CoTaskMem string
+    // it allocates is copied and freed here.
     unsafe {
         let mut s = windows::core::PWSTR::null();
         let mut len = 0u32;
-        if a.GetAllocatedString(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &mut s, &mut len).is_ok() {
-            let res = s.to_string().ok();
-            CoTaskMemFree(Some(s.0 as *const c_void));
-            if let Some(v) = res {
-                let lower = v.to_ascii_lowercase();
-                if lower.contains("8086") {
-                    return true;
-                }
-            }
+        if a.GetAllocatedString(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &mut s, &mut len).is_err() {
+            return false;
         }
-        if a.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut s, &mut len).is_ok() {
-            let res = s.to_string().ok();
-            CoTaskMemFree(Some(s.0 as *const c_void));
-            if let Some(name) = res {
-                let lower = name.to_ascii_lowercase();
-                if lower.contains("intel") || lower.contains("quick sync") || lower.contains("qsv") {
-                    return true;
-                }
-            }
-        }
+        let vendor = s.to_string().ok();
+        CoTaskMemFree(Some(s.0 as *const c_void));
+        vendor.is_some_and(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16) == Ok(INTEL_VENDOR_ID))
     }
-    false
 }
 
 #[cfg(target_os = "windows")]

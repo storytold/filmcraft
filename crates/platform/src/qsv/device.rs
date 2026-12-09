@@ -1,6 +1,7 @@
 //! Intel GPU device discovery through DXGI on Windows and DRM sysfs on Linux.
 //!
-//! FFI module: every `unsafe` block has a `// SAFETY:` comment, and all public functions return `Result`.
+//! FFI module: every `unsafe` block has a `// SAFETY:` comment, and every fallible public
+//! function returns `Result` (`IntelGpu::usable` and `IntelGpu::manager_param` cannot fail).
 
 #![allow(unsafe_code)]
 

@@ -30,9 +30,11 @@ pub fn has_device() -> bool {
     probe_adapter().ok().flatten().is_some()
 }
 
-/// Whether Intel Quick Sync Video hardware encoding is available on this system.
+/// Whether Intel Quick Sync Video hardware encoding is available on this system. The HEVC and
+/// AV1 probes open a real encoder session; H.264 has no probe (it needs only the Intel GPU), so
+/// on Windows an Intel GPU counts for it.
 pub fn is_available() -> bool {
-    hevc_available() || av1_available()
+    hevc_available() || av1_available() || (cfg!(target_os = "windows") && has_device())
 }
 
 /// Whether an Intel GPU is present and supports HEVC hardware export.
@@ -108,7 +110,19 @@ fn probe_codec_session(codec: Codec, profile: Profile, ten_bit: bool) -> bool {
     let Ok(Some(_gpu)) = IntelGpu::probe() else {
         return false;
     };
-    let cfg = Config { codec, profile, size: (640, 360), rate: filmcraft_time::FrameRate::FPS_24, bitrate_kbps: 2000, keyint: 60, ten_bit };
+    let cfg = Config {
+        codec,
+        profile,
+        size: (640, 360),
+        rate: filmcraft_time::FrameRate::FPS_24,
+        bitrate_kbps: 2000,
+        max_bitrate_kbps: 3000,
+        cbr: false,
+        keyint: 60,
+        ten_bit,
+        signal: if ten_bit { filmcraft_export::ColorSignal::PQ } else { filmcraft_export::ColorSignal::default() },
+        level: None,
+    };
     match QsvSession::new(cfg) {
         Ok(_session) => true,
         Err(e) => {

@@ -309,7 +309,7 @@ Media Foundation transforms (`MFTEnumEx` filtered to `MFT_ENUM_HARDWARE_VENDOR_I
 - **FFI containment:** `unsafe` is confined to private modules `qsv::device` and `qsv::session`
   (no Rust callbacks into COM; async MFTs are driven via `MF_TRANSFORM_ASYNC_UNLOCK` and
   `IMFMediaEventGenerator`). Non-Windows targets report probes unavailable.
-- **Tests:** `cargo test -p filmcraft-platform --test qsv_export` plus unit tests in
+- **Tests:** `cargo test -p filmcraft-platform --test it qsv_export` plus unit tests in
   `qsv/{mod,session,export}.rs` verify safe probing, declined settings, sequence-header / `avcC` /
   `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on any host; live
   hardware MFT encode requires an Intel GPU host with Media Foundation QSV encoder drivers.
