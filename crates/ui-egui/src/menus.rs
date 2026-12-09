@@ -556,23 +556,13 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     }
     // The preference is updated in memory before it is written, so a failed write (read-only
     // or full disk) still switches the interface; it only can't be remembered for next time.
-    let save_error = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref})).err();
+    let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
-    let warning = crate::i18n::hindi_fallback_notice(app);
-    if let Some(e) = &save_error {
+    if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
-    } else if let Some(warning) = warning {
-        app.ui.status = warning.into();
     }
     ctx.request_repaint();
-    if let Some(warning) = warning {
-        let mut result = json!({"language": app.ui.language, "warning": warning});
-        if let Some(e) = save_error {
-            result["save_error"] = json!(e.to_string());
-        }
-        return Ok(result);
-    }
     Ok(json!(app.ui.language))
 }
 

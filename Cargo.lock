@@ -4158,6 +4158,7 @@ dependencies = [
 name = "filmcraft-tts-text"
 version = "0.21.1"
 dependencies = [
+ "chrono",
  "serde",
  "thiserror 2.0.21",
 ]
