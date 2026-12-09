@@ -68,7 +68,7 @@ fn high_422_and_high_10_match_ffmpeg_in_every_container() {
     let (w, h) = SIZE;
     for c in CASES {
         let Some(paths) = files(&ff, c) else {
-            eprintln!("SKIPPED ({}): ffmpeg without libx264 or this pixel format", c.stem);
+            filmcraft_testkit::skip(c.stem, "ffmpeg without libx264 or this pixel format");
             continue;
         };
         let (cw, ch) = (w / 2, if c.chroma == Chroma::C422 { h } else { h / 2 });
