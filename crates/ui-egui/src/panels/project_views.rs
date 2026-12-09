@@ -486,6 +486,18 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         // The menu acts on what it was opened on, selected or not (a subclip stands for its master clip).
         nodes.push(on_items(targets, "clip.interpretFootage", json!({"items": targets}), "Interpret Footage…", k("interpretFootage")));
     }
+    let item_has_audio = |item_id: ItemId| match app.session.project.item(item_id).map(|it| &it.kind) {
+        Some(ItemKind::Media(m)) => m.info.has_audio(),
+        Some(ItemKind::Subclip { .. }) => app.session.project.resolve_media(item_id).is_some_and(|(_, m, _)| m.info.has_audio()),
+        Some(ItemKind::Sequence(q)) => q.audio_tracks.iter().any(|t| t.items.iter().any(|it| it.enabled)),
+        _ => false,
+    };
+    if targets.iter().copied().map(ItemId).any(item_has_audio) {
+        let available = app.session.transcriber.is_some() || filmcraft_engine::transcript::speech_available();
+        nodes.push(
+            row("transcript.generate", json!({"items": targets, "dialog": true}), "Transcribe…", k("transcribe")).enabled(available),
+        );
+    }
     match kind {
         ItemKind::Media(_) => nodes.push(on_items(&one, "clip.makeSubclip", json!({}), "Make Subclip…", k("makeSubclip"))),
         ItemKind::Subclip { .. } => {

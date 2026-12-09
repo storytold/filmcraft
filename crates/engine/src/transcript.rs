@@ -115,31 +115,44 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
-/// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
-fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let media = |raw: Vec<ItemId>| {
-        let mut out = Vec::new();
-        for i in raw {
-            if let Some(m) = media_item(s, i)
+fn push_media_target(s: &Session, id: ItemId, out: &mut Vec<ItemId>) {
+    if let Some(m) = media_item(s, id) {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    } else if let Some(q) = s.project.sequence(id) {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            if let Some(m) = media_item(s, it.item)
                 && !out.contains(&m)
             {
                 out.push(m);
             }
         }
-        out
-    };
-    if let Some(asked) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).filter(|asked| !asked.is_empty()) {
-        return media(asked);
     }
-    // a selection with no media in it (the sequence, selected to open it) reads the open sequence, as no selection does
-    let selected = media(s.state.project_selection.clone());
-    if !selected.is_empty() {
-        return selected;
+}
+
+/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
+/// active sequence's enabled audio clips. Subclips and sequences resolve to their audio-clip media;
+/// duplicates are removed.
+fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
+    let mut out = Vec::new();
+    if let Some(explicit) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).filter(|asked| !asked.is_empty()) {
+        for i in explicit {
+            push_media_target(s, i, &mut out);
+        }
+        return out;
     }
-    s.active_sequence()
-        .map(|q| media(q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect()))
-        .unwrap_or_default()
+    for i in &s.state.project_selection {
+        push_media_target(s, *i, &mut out);
+    }
+    if out.is_empty()
+        && let Some(q) = s.active_sequence()
+    {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            push_media_target(s, it.item, &mut out);
+        }
+    }
+    out
 }
 
 /// The longest media item `transcript.generate` reads. 6 hours of mono 16 kHz audio is about

@@ -11,6 +11,36 @@ use serde_json::{Value, json};
 use super::command_forms::{self, Accepted, FormOwner};
 use crate::{FilmcraftApp, dock::PanelKind};
 
+const WHISPER_LANGS: &[(&str, &str)] = &[
+    ("auto", "Auto-detect"),
+    ("en", "English (en)"),
+    ("hi", "Hindi (hi)"),
+    ("es", "Spanish (es)"),
+    ("fr", "French (fr)"),
+    ("de", "German (de)"),
+    ("it", "Italian (it)"),
+    ("pt", "Portuguese (pt)"),
+    ("ja", "Japanese (ja)"),
+    ("ko", "Korean (ko)"),
+    ("zh", "Chinese (zh)"),
+    ("ar", "Arabic (ar)"),
+    ("bn", "Bengali (bn)"),
+    ("pa", "Punjabi (pa)"),
+    ("ta", "Tamil (ta)"),
+    ("te", "Telugu (te)"),
+    ("mr", "Marathi (mr)"),
+    ("ur", "Urdu (ur)"),
+    ("ru", "Russian (ru)"),
+    ("nl", "Dutch (nl)"),
+    ("tr", "Turkish (tr)"),
+    ("pl", "Polish (pl)"),
+    ("vi", "Vietnamese (vi)"),
+    ("th", "Thai (th)"),
+    ("id", "Indonesian (id)"),
+    ("sv", "Swedish (sv)"),
+    ("uk", "Ukrainian (uk)"),
+];
+
 /// Dialog title, automation prefix and OK button text of a command's dialog.
 pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match command {
@@ -26,6 +56,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "sequence.normalizeMixTrack" => (tl!("Normalize Mix Track"), "normalizeMix", tl!("OK")),
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
+        "transcript.generate" => (tl!("Transcribe"), "transcribeItem", tl!("Transcribe")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
@@ -49,6 +80,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "sequence.normalizeMixTrack" => "sequence.normalizeMixTrack",
         "sequence.simplify" => "sequence.simplify",
         "sequence.transcribe" => "sequence.transcribe",
+        "transcript.generate" => "transcript.generate",
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
@@ -60,7 +92,8 @@ fn dialog_command(id: &str) -> Option<&'static str> {
 /// Open a menu dialog for an invocation without parameters.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
     let bin = if id == "file.newColorMatte" { super::project::bin_only(params) } else { None };
-    if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some()) {
+    let want_dialog = id == "transcript.generate" && params.get("dialog").and_then(Value::as_bool) == Some(true);
+    if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some() || want_dialog) {
         return None;
     }
     let cmd = dialog_command(id)?;
@@ -83,10 +116,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         }
         _ => {}
     }
-    let (values, info) = match defaults(app, cmd, bin) {
+    let (mut values, info) = match defaults(app, cmd, bin) {
         Ok(v) => v,
         Err(e) => return Some(Err(e)),
     };
+    if want_dialog && let Some(items) = params.get("items") {
+        values["items"] = items.clone();
+    }
     let (title, key, ok) = meta(cmd)?;
     let mut fields = DialogFields::new();
     if let Some(map) = values.as_object() {
@@ -175,6 +211,11 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             json!({"language":"auto","track":"mix","diarize":true}),
             json!({"tracks":s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect::<Vec<_>>()).unwrap_or_default()}),
         ),
+        "transcript.generate" => {
+            let ma = &s.prefs.media_analysis;
+            let lang = if ma.language_auto_detect { "auto" } else { ma.default_language.as_str() };
+            (json!({"language": lang, "model": ma.whisper_model, "diarize": ma.speaker_labeling != "off"}), Value::Null)
+        }
         "file.saveAsTemplate" => (json!({"name":s.project.name}), Value::Null),
         "markers.addFlashCue" => (json!({"name":"","comment":""}), Value::Null),
         "file.newColorMatte" => {
@@ -403,14 +444,20 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             choice("keep", tl!("Keep"), &[("both", tl!("Video and Audio")), ("video", tl!("Video Only")), ("audio", tl!("Audio Only"))], true),
         ],
         "sequence.transcribe" => {
-            let languages = ["auto", "en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "nl", "ru"];
-            let languages: Vec<_> = languages.iter().map(|s| (*s, *s)).collect();
             let mut tracks = vec![("mix".to_owned(), tl!("Mix").to_owned())];
             tracks.extend(info["tracks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|t| (t.to_owned(), tlf!("Audio on track {t}", t))));
             let tracks: Vec<_> = tracks.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             vec![
-                choice("language", tl!("Language"), &languages, false),
+                choice("language", tl!("Language"), WHISPER_LANGS, false),
                 choice("track", tl!("Audio analysis"), &tracks, false),
+                check("diarize", tl!("Recognize when different speakers are talking")),
+            ]
+        }
+        "transcript.generate" => {
+            let models = [("whisper-base", "whisper-base"), ("whisper-tiny", "whisper-tiny"), ("whisper-small", "whisper-small")];
+            vec![
+                choice("language", tl!("Language"), WHISPER_LANGS, false),
+                choice("model", tl!("Model"), &models, false),
                 check("diarize", tl!("Recognize when different speakers are talking")),
             ]
         }
@@ -460,7 +507,7 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "markers.addFlashCue" && p["name"].as_str().is_some_and(str::is_empty) {
         p.as_object_mut().map(|m| m.remove("name"));
     }
-    if command == "sequence.transcribe" && p["language"] == "auto" {
+    if (command == "sequence.transcribe" || command == "transcript.generate") && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));
     }
     // without the speech model, ask to download it first, then transcribe (G19)
