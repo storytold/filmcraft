@@ -19,8 +19,8 @@ pub mod transform;
 pub use grade::GradeSpace;
 pub use log::LogCurve;
 pub use lut::{Lut, Lut1d, Lut3d, LutFormat};
-pub use spaces::{ColorPipeline, ColorSpace, Curve, Gamut, WorkingSpace};
-pub use transform::{DecodeTable, GpuCurve, GpuInputParams, InputTransform, OutputTransform, REFERENCE_WHITE_NITS, ToneMap};
+pub use spaces::{ColorPipeline, ColorSpace, Curve, Gamut, HlgSdr, WorkingSpace};
+pub use transform::{DecodeTable, GpuCurve, GpuInputParams, GpuToneMap, InputTransform, OutputTransform, REFERENCE_WHITE_NITS, ToneMap};
 
 /// YUV ↔ RGB matrix coefficients.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,6 +130,23 @@ impl HdrMetadata {
         };
         Some(p.clamp(transform::REFERENCE_WHITE_NITS as f32, 10_000.0))
     }
+}
+
+/// Which values of a stream's [`ColorInfo`] FilmCraft assumed, because none of the tags it reads
+/// them from (a container colour box, the colour description of the codec configuration) gives
+/// one it knows: the matrix is then the default for the frame size, and the transfer and
+/// primaries are BT.709. Range is not listed: the bitstreams define a range they don't signal as
+/// limited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ColorAssumed {
+    pub matrix: bool,
+    pub transfer: bool,
+    pub primaries: bool,
+}
+
+impl ColorAssumed {
+    /// Nothing read from the file.
+    pub const ALL: ColorAssumed = ColorAssumed { matrix: true, transfer: true, primaries: true };
 }
 
 impl ColorInfo {
