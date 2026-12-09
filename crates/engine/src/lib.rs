@@ -25,6 +25,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
 pub mod masks;
@@ -43,22 +44,30 @@ pub mod perf;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
+mod project_import;
 pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
 pub mod proxies;
+pub mod raw_settings;
+pub mod recent_projects;
 pub mod relink;
 pub mod remix;
+pub mod rolls;
 pub mod scene_detect;
 pub mod scopes;
+pub mod script_commands;
 pub mod sequence_extras;
 pub mod sequence_tools;
 pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
+pub mod slip;
 pub mod source_monitor;
+pub mod still_migration;
 pub mod sync;
 pub mod transcript;
+pub mod transcript_cache;
 pub mod trim;
 pub mod voiceover;
 
@@ -217,6 +226,11 @@ pub trait Services: Send + Sync {
     fn export_in_memory(&self) -> bool {
         false
     }
+    /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
+    /// cannot tell without reading the file, so the details stay unknown.
+    fn file_entry(&self, _path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
+        None
+    }
     /// Entries of a directory with their kind, size and date (the Media Browser). The default
     /// derives them from [`Services::list_dir`] (every name a file).
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
@@ -280,6 +294,9 @@ impl Services for FsServices {
     }
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
         Some(media_browser::std_list_entries(dir))
+    }
+    fn file_entry(&self, path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
+        Some(media_browser::std_file_entry(path))
     }
     fn volumes(&self) -> Vec<media_browser::Volume> {
         media_browser::std_volumes()
@@ -404,6 +421,9 @@ pub struct EditorState {
     /// off: a sequence edits in as its clips instead of one nested clip.
     #[serde(default)]
     pub sequences_as_clips: bool,
+    /// Lined Script tab identities, independent of document edits.
+    #[serde(default)]
+    pub script_tabs: filmcraft_project::ScriptTabsView,
     /// Open sequences (timeline tabs), in tab order.
     pub open_sequences: Vec<ItemId>,
     /// How each sequence is shown in the Timeline panel (zoom, scroll, track heights): every
@@ -510,6 +530,8 @@ pub enum Event {
     },
     OpenSequence(ItemId),
     OpenSource(ItemId),
+    /// Show the source monitor while retaining the panel that requested the cue.
+    CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
 }
@@ -524,6 +546,8 @@ pub struct Session {
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
     pub document_epoch: u64,
+    /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
+    pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
@@ -571,15 +595,23 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
+    /// User-saved caption track styles, persisted in the data directory.
+    pub caption_style_presets: captions::CaptionStyleLibrary,
+    /// Caption style copied for use on another track in this session.
+    pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// Cached graphics template library, invalidated when its directory changes.
+    pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
+    /// Revision of the cached graphics template library.
+    pub(crate) template_library_revision: u64,
     /// The export queue (session state, not saved with the project).
     pub export_queue: export_tools::ExportQueue,
     /// Exports run a batch at a time by [`Session::pump_jobs`] (hosts without threads: web).
     pub stepped: Vec<SteppedJob>,
     /// Speech recogniser for `transcript.generate` (None = the Whisper model named by the command,
     /// feature `whisper`). Hosts and tests install one here.
-    pub transcriber: Option<Arc<dyn filmcraft_speech::Transcriber>>,
+    pub transcriber: Option<Arc<dyn craft_asr::transcribe::Transcriber>>,
     /// The Events panel log: failed commands, job results, auto-save errors, messages.
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
@@ -605,22 +637,55 @@ pub struct SteppedJob {
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
+/// What a background job is, so readers need not parse its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobKind {
+    /// A foreground export.
+    Export,
+    /// A Quick Export.
+    QuickExport,
+    /// A render-queue item.
+    Queue,
+    /// A preview video segment render.
+    Preview,
+    /// An audio preview render.
+    AudioPreview,
+    /// Any other job.
+    #[default]
+    Other,
+}
+
 /// A background job with shared progress.
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,
     pub label: String,
+    /// What the job is; job records are not saved.
+    pub kind: JobKind,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
 impl Job {
+    /// A job record of the given kind, with fresh progress and no result.
+    pub fn new(id: u64, label: String, kind: JobKind) -> Self {
+        Self { id, label, kind, progress: Default::default(), result: Default::default() }
+    }
+
     pub fn to_json(&self) -> Value {
         use std::sync::atomic::Ordering;
         let res = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         serde_json::json!({
             "id": self.id,
             "label": self.label,
+            "kind": match self.kind {
+                JobKind::Export => "export",
+                JobKind::QuickExport => "quickExport",
+                JobKind::Queue => "queue",
+                JobKind::Preview => "preview",
+                JobKind::AudioPreview => "audioPreview",
+                JobKind::Other => "other",
+            },
             "progress": self.progress.fraction(),
             // seconds left at the job's recent speed; null until it can tell
             "etaSeconds": self.progress.eta().map(|d| d.as_secs_f64()),
@@ -647,6 +712,7 @@ impl Session {
             history: History { limit: 200, ..Default::default() },
             revision: 1,
             document_epoch: 0,
+            demo_epoch: None,
             saved_revision: 1,
             path: None,
             state: EditorState {
@@ -679,7 +745,11 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             presets: Default::default(),
+            caption_style_presets: Default::default(),
+            caption_style_clipboard: None,
             export_presets: Default::default(),
+            template_library: None,
+            template_library_revision: 0,
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
@@ -732,6 +802,7 @@ impl Session {
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
+        self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
@@ -763,7 +834,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
         } else {
             p.send_clean();
         }
@@ -797,12 +868,32 @@ impl Session {
     }
 
     /// Replace preferences (persisting them and updating the worker).
+    /// Settings ▸ AI Integrations' values, saved with the other preferences. Not a command: the agent
+    /// settings name the folders agents may use, so only the person changes them, in the dialog.
+    /// A save that fails leaves the settings as they were, so the dialog's next OK still sees the
+    /// change and tries again.
+    pub fn set_agent_settings(&mut self, agents: autosave::Integrations) -> std::io::Result<()> {
+        let before = self.prefs.integrations.clone();
+        let mut next = self.prefs.clone();
+        next.integrations = agents;
+        let saved = self.set_prefs(next);
+        if saved.is_err() {
+            // Nothing else follows the agent settings, so only they go back.
+            self.prefs.integrations = before;
+        }
+        saved
+    }
+
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
+        let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
         self.prefs = p;
         // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
-        self.prefs.apply_hardware_decoding();
+        // The switch is process-wide: a change of another setting leaves it as it is.
+        if decoding_changed {
+            self.prefs.apply_hardware_decoding();
+        }
         if cache_changed {
             self.apply_media_cache();
         }
@@ -838,6 +929,12 @@ impl Session {
         }
     }
 
+    /// The open project is the demo project, saved nowhere yet: no other document was installed since
+    /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
+    pub fn demo_open(&self) -> bool {
+        self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
@@ -853,6 +950,10 @@ impl Session {
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
+        }
+        // a live switching pass held open past its stop ends before any other edit
+        if self.exec_depth == 0 && journal && !multicam::keeps_held_pass(id) {
+            self.close_held_pass();
         }
         if let Err(why) = self.enabled_for(spec, &params) {
             let e = EngineError::Disabled(id.to_string(), why);
@@ -969,6 +1070,7 @@ impl Session {
     pub fn project_view(&self) -> filmcraft_project::ProjectView {
         let is_seq = |id: &ItemId| self.project.sequence(*id).is_some();
         filmcraft_project::ProjectView {
+            script_tabs: self.state.script_tabs.clone().checked(&self.project),
             open_sequences: self.state.open_sequences.iter().copied().filter(is_seq).collect(),
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
@@ -982,6 +1084,10 @@ impl Session {
     /// view without any open sequence leaves the project on its first sequence: a project saved
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
+        self.state.script_tabs = view.script_tabs.checked(&self.project);
+        if !self.prefs.timeline.restore_open_sequences {
+            return;
+        }
         let mut open: Vec<ItemId> = Vec::new();
         for id in view.open_sequences {
             if self.project.sequence(id).is_some() && !open.contains(&id) {
@@ -1182,10 +1288,23 @@ impl Session {
         }
     }
 
+    /// Ends a live switching pass held open past its stop, as [`Session::execute`] does before an
+    /// edit: the pass is then one undo step like any other, and a later stop can't replay its cuts
+    /// over the state that undo or redo leaves (the History panel calls them directly).
+    fn close_held_pass(&mut self) {
+        if self.mcrec.held()
+            && let Err(e) = multicam::close_held(self)
+        {
+            self.log.push(panels::Level::Warning, "multicam.recordStop", e.to_string());
+        }
+    }
+
     pub fn undo(&mut self) -> Option<String> {
+        self.close_held_pass();
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
+        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
@@ -1193,13 +1312,24 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Option<String> {
+        self.close_held_pass();
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
+        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
+    }
+
+    fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+        if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
+            for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
+                self.media.remove(*id);
+            }
+            relink::refresh(self);
+        }
     }
 
     /// Drop dangling references after undo/redo/delete.
@@ -1277,6 +1407,15 @@ impl Session {
 
     pub fn active_sequence(&self) -> Option<&Sequence> {
         self.state.active_sequence.and_then(|s| self.project.sequence(s))
+    }
+
+    /// The id for a new job: one past every job's id, so ids grow as jobs start.
+    pub fn next_job_id(&self) -> u64 {
+        match self.jobs.iter().map(|job| job.id).max() {
+            None => 1,
+            // a job may hold the last id (a stand-in a capture holds): the smallest id no job has, never a wrap to one in use
+            Some(last) => last.checked_add(1).unwrap_or_else(|| (1..=u64::MAX).find(|id| self.jobs.iter().all(|job| job.id != *id)).unwrap_or(0)),
+        }
     }
 
     pub fn playhead(&self) -> Tick {
@@ -1400,7 +1539,7 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
                 id = *parent;
                 continue;
             }
-            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } => None,
+            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::Script(_) => None,
         };
     }
     None
@@ -1496,6 +1635,10 @@ mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
 #[cfg(test)]
+mod prproj_import_tests;
+#[cfg(test)]
+mod raw_settings_tests;
+#[cfg(test)]
 mod relink_tests;
 #[cfg(test)]
 mod remix_tests;
@@ -1518,7 +1661,11 @@ mod settings_tests;
 #[cfg(test)]
 mod shortcuts_tests;
 #[cfg(test)]
+mod slip_tests;
+#[cfg(test)]
 mod split_edit_ripple_trim_tests;
+#[cfg(test)]
+mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
@@ -1527,6 +1674,8 @@ mod tests;
 mod timeline_move_tests;
 #[cfg(test)]
 mod track_params_tests;
+#[cfg(test)]
+mod transcript_cache_tests;
 #[cfg(test)]
 mod transcript_tests;
 #[cfg(test)]

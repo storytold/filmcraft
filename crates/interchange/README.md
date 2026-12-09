@@ -1,8 +1,9 @@
 # filmcraft-interchange
 
 Timeline interchange for FilmCraft: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML,
-OpenTimelineIO, AAF and OMF import and export, plus Avid ALE. Layer L2: no file I/O; media
-references are strings and audio essence is supplied by the caller (the engine).
+OpenTimelineIO, AAF and OMF import and export, plus Avid ALE, and Premiere Pro project (`.prproj`)
+import through craft-libs' `craft-prproj`. Layer L2: no file I/O; media references are strings and
+audio essence is supplied by the caller (the engine).
 
 ## Specifications
 
@@ -67,6 +68,14 @@ adjustments, markers and transitions use the existing timeline import mapping. T
 available images and exposes missing paths through Link Media; saving and reopening preserves them.
 Effect-backed generators and video sources other than the default `srcID="1"` are skipped with a
 warning.
+
+## FCPXML spatial conform
+
+`adjust-conform` says how a clip's picture is scaled into the sequence frame before its
+`adjust-transform` (#2218). A missing element means `fit`, so FCPXML import sets the clip's
+scale-to-frame-size flag for `fit` and clears it for `none` (native pixels); `fill` has no
+equivalent yet, so it is reported and imported as `fit`. Export writes `<adjust-conform type="none"/>`
+for a clip without the flag. `tests/it/fcpxml_conform.rs` covers each case and a round trip of random flags.
 
 ## Nested sequences
 

@@ -332,12 +332,13 @@ impl Mp4Source {
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
                 let s0 = &t.samples[0];
-                if let Some(h) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| filmcraft_dnx::probe(&d).ok()) {
-                    info.codec = filmcraft_dnx::cid_name(h.cid);
+                if let Some(h) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::dnx::probe(&d).ok())
+                {
+                    info.codec = craft_video::dnx::cid_name(h.cid);
                     let sub = match h.chroma {
-                        filmcraft_dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
-                        filmcraft_dnx::ChromaFormat::Yuv422 => "YUV 4:2:2",
-                        filmcraft_dnx::ChromaFormat::Yuv444 => "4:4:4",
+                        craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
+                        craft_video::dnx::ChromaFormat::Yuv422 => "YUV 4:2:2",
+                        craft_video::dnx::ChromaFormat::Yuv444 => "4:4:4",
                     };
                     info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
                     info.has_alpha = h.alpha;
@@ -371,7 +372,7 @@ impl Mp4Source {
         // Sony XAVC files with no `tmcd` track carry the start timecode in an `rtmd` metadata
         // track; convert its fields to a frame count using the video frame rate.
         let start_timecode = start_timecode.or_else(|| rtmd_start_timecode(&file, &bytes, video.as_ref()?.frame_rate));
-        let info = MediaInfo {
+        let mut info = MediaInfo {
             name: name.to_string(),
             kind: if video.is_some() { MediaKind::Movie } else { MediaKind::AudioOnly },
             duration,
@@ -401,7 +402,16 @@ impl Mp4Source {
             })
             .collect();
         snap_to_frame_grid(&mut file, vtrack);
-        rebase_unedited_video(&mut file, vtrack, &mut audios);
+        if let (Some(shift), Some(ti)) = (rebase_unedited_video(&mut file, vtrack, &mut audios), vtrack) {
+            // The edit-list duration counted the leading empty edit; the content now starts at its
+            // first presented picture, so the clip ends one shift earlier (review on #1289). Only
+            // the edit-list duration is affected: the media duration already excludes the delay,
+            // and fragmented files keep the media duration regardless.
+            let edit_list = file.tracks.get(ti).is_some_and(|t| !t.edits.is_empty());
+            if edit_list && !file.fragmented {
+                info.duration = Tick((info.duration.0 - shift.0).max(0));
+            }
+        }
         let snap = vtrack.zip(info.video.as_ref()).is_some_and(|(i, v)| {
             let t = &file.tracks[i];
             crate::gop::snap_coarse_units(t.samples.iter().map(|s| s.pts.saturating_add(t.edit_offset)), 1, i64::from(t.timescale), v.frame_rate)
@@ -597,8 +607,8 @@ impl MediaSource for Mp4Source {
 fn ac3_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option<(u32, u32)> {
     let entry = t.entries.first()?;
     if let Some((rate, channels)) = match &entry.codec {
-        CodecConfig::Ac3 { dac3 } => dac3_layout(dac3),
-        CodecConfig::Eac3 { dec3 } => dec3_layout(dec3),
+        CodecConfig::Ac3 { dac3 } => filmcraft_isobmff::dac3_layout(dac3),
+        CodecConfig::Eac3 { dec3 } => filmcraft_isobmff::dec3_layout(dec3),
         _ => None,
     } {
         return Some((rate, channels));
@@ -614,41 +624,6 @@ fn ac3_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option<(
     let rate = h.sample_rate;
     let channels = u32::try_from(h.channels()).ok()?;
     (rate > 0 && channels > 0).then_some((rate, channels))
-}
-
-/// E-AC-3 `ec-3` entry: the program-layout fields are the 24 bits starting at byte 2 of the
-/// descriptor, then `bsmod(5) | acmod(3) | lfeon(1)`. Matches FFmpeg's `dec3` demuxer.
-fn dec3_layout(payload: &[u8]) -> Option<(u32, u32)> {
-    if payload.len() < 5 {
-        return None;
-    }
-    let bits = u32::from(payload[2]) << 16 | u32::from(payload[3]) << 8 | u32::from(payload[4]);
-    let acmod = ((bits >> 9) & 0x7) as u8;
-    let lfeon = bits & 0x100 != 0;
-    let channels = dac3_channels(acmod, lfeon)?;
-    Some((0, channels))
-}
-
-/// AC-3 `ac-3` entry: `dac3` begins with the syncframe bitstream information: sample rate code,
-/// bit stream id, bit stream mode, channel mode and LFE flag. The descriptor has no sample rate,
-/// so the caller keeps the sample-entry rate.
-fn dac3_layout(payload: &[u8]) -> Option<(u32, u32)> {
-    if payload.len() < 3 {
-        return None;
-    }
-    // The descriptor begins with the bitstream information: fscod(2), bsid(5), bsmod(3),
-    // acmod(3) and lfeon(1), continuing in the second payload byte.
-    let bits = u32::from_be_bytes([0, 0, payload[1], payload[2]]);
-    let acmod = ((bits >> 11) & 0x7) as u8;
-    let lfeon = bits & 0x400 != 0;
-    let channels = dac3_channels(acmod, lfeon)?;
-    Some((0, channels))
-}
-
-/// Full-bandwidth channels per AC-3 channel mode (Table 5.8) plus the optional LFE channel.
-fn dac3_channels(acmod: u8, lfeon: bool) -> Option<u32> {
-    let n = [2u32, 1, 2, 3, 3, 4, 4, 5].get(usize::from(acmod & 7))?.checked_add(u32::from(lfeon))?;
-    (n > 0).then_some(n)
 }
 
 /// What the file says about one audio track (`None`: the track has no sample description).
@@ -889,24 +864,30 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     }
 }
 
-/// Start the file at its first picture when its video track has no edit list (#714). Without an
-/// edit list the media timeline is the presentation, so a B-frame stream's first picture sits at its
-/// composition delay (two frames on an x264 MP4 written without `elst`, and on fragmented MP4s):
-/// media time zero repeated it and the clip, which lasts the media duration, lost its last pictures.
-/// Every track moves back by the earliest start among them, video and audio alike, so the streams
-/// stay in sync and a delay between them keeps its meaning; a track with an edit list is never
-/// rebased on its own.
-fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut [Mp4Audio]) {
-    let Some(vi) = vtrack else { return };
-    let Some(t) = file.tracks.get(vi).filter(|t| t.edits.is_empty() && t.timescale > 0) else { return };
-    let Some(first) = t.samples.iter().map(|s| s.pts).min().map(|p| p.saturating_add(t.edit_offset)).filter(|&p| p > 0) else { return };
+/// Start the file at its first picture (#714, #1276). The first presented picture can sit after
+/// media time zero in two ways: without an edit list, a B-frame stream's first picture sits at its
+/// composition delay (two frames on an x264 MP4 written without `elst`, and on fragmented MP4s) —
+/// media time zero repeated it and the clip, which lasts the media duration, lost its last
+/// pictures; with a leading empty edit (a start offset, e.g. `-output_ts_offset`), the whole
+/// presentation begins after zero and every picture rendered one frame early against ffprobe's
+/// own timeline. The first presentation is `min pts + edit_offset` either way (an edit list that
+/// skips into the media yields a non-positive start and needs no shift). Every track moves back by
+/// the earliest start among them, video and audio alike, so the streams stay in sync and a delay
+/// between them keeps its meaning.
+fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut [Mp4Audio]) -> Option<Tick> {
+    let vi = vtrack?;
+    let t = file.tracks.get(vi).filter(|t| t.timescale > 0)?;
+    let first = t.samples.iter().map(|s| s.pts).min()?.saturating_add(t.edit_offset);
+    if first <= 0 {
+        return None;
+    }
     let vts = i64::from(t.timescale);
     let video_start = Tick::from_rational(first, 1, vts);
     let audio_ts = |a: &Mp4Audio| file.tracks.get(a.track).map_or(1, |t| i64::from(t.timescale.max(1)));
     // an audio track starts at its offset (a negative one only hides priming before zero)
     let shift = audios.iter().fold(video_start, |m, a| m.min(Tick::from_rational(a.offset.max(0), 1, audio_ts(a))));
     if shift <= Tick::ZERO {
-        return;
+        return None;
     }
     for a in audios.iter_mut() {
         let d = shift.to_rational_round(1, audio_ts(a));
@@ -916,6 +897,7 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
     if let Some(t) = file.tracks.get_mut(vi) {
         t.edit_offset = t.edit_offset.saturating_sub(v);
     }
+    Some(shift)
 }
 
 /// How long a track plays. With an edit list that is the sum of its edits (ISO/IEC 14496-12

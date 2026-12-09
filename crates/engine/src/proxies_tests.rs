@@ -133,6 +133,108 @@ fn attach_checks_duration_and_export_ignores_proxies() {
 }
 
 #[test]
+fn attach_proxy_batch_is_atomic_and_rejects_mismatched_item_path_lists() {
+    let root = tmp_dir("proxy-attach-batch");
+    let a = root.join("a.mov");
+    let b = root.join("b.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::Plasma, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+
+    let result = s.execute("media.attachProxies", json!({"items": [items[0].0, items[1].0], "paths": [a.to_string_lossy(), b.to_string_lossy()]})).unwrap();
+    assert_eq!(result["attached"].as_array().map(Vec::len), Some(2));
+    for (item, path) in items.iter().zip([&a, &b]) {
+        assert_eq!(
+            s.project.item(*item).and_then(|i| i.as_media()).and_then(|m| m.proxy.as_ref()),
+            Some(&filmcraft_project::MediaRef::File { path: path.to_string_lossy().into_owned() })
+        );
+    }
+
+    s.execute("edit.undo", json!({})).unwrap();
+    for item in &items {
+        assert_eq!(s.project.item(*item).and_then(|i| i.as_media()).and_then(|m| m.proxy.as_ref()), None);
+    }
+
+    let revision = s.revision;
+    assert!(s.execute("media.attachProxies", json!({"items": [items[0].0, items[1].0], "paths": [a.to_string_lossy()]})).is_err());
+    assert_eq!(s.revision, revision, "a malformed batch must not partially attach proxies");
+    assert!(s.execute("media.attachProxies", json!({"items": [items[0].0, "bad"], "paths": [a.to_string_lossy(), b.to_string_lossy()]})).is_err());
+    assert_eq!(s.revision, revision, "invalid item ids must be rejected before editing");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Proxies picked together come in any order: each pairs with the clip it is named for, by its
+/// name or the `_Proxy` names Create Proxies writes, ignoring case (beyond ASCII too). A file
+/// named for two clips goes to the one that leaves the other a file.
+#[test]
+fn proxies_pair_with_clips_by_name() {
+    use crate::proxies::match_by_name;
+    use filmcraft_project::ItemId;
+    let clips = |names: &[&str]| names.iter().enumerate().map(|(i, n)| (ItemId(i as u64 + 1), format!("/Footage/{n}"))).collect::<Vec<_>>();
+    let files = |names: &[&str]| names.iter().map(|n| format!("/Proxies/{n}")).collect::<Vec<_>>();
+    let pairs = match_by_name(&clips(&["Scene A.mov", "Scene B.mp4", "Café.mov"]), &files(&["CAFÉ_Proxy 2.mov", "scene b_proxy.MOV", "Scene A.mov"])).unwrap();
+    let named: Vec<(u64, &str)> = pairs.iter().map(|(i, p)| (i.0, p.rsplit('/').next().unwrap())).collect();
+    assert_eq!(named, [(1, "Scene A.mov"), (2, "scene b_proxy.MOV"), (3, "CAFÉ_Proxy 2.mov")]);
+    // a capital sigma is both lowercase sigmas; Turkish's dotless i is not an i, nor ß an s
+    let pairs = match_by_name(&clips(&["ΟΔΟΣ.mov", "Σ.mov"]), &files(&["ς_Proxy.mov", "οδος.mov"])).unwrap();
+    assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/οδος.mov" } else { "/ς_Proxy.mov" })), "{pairs:?}");
+    for (clip, file) in [("ı.mov", "i_Proxy.mov"), ("ß.mov", "s_Proxy.mov")] {
+        assert!(match_by_name(&clips(&[clip]), &files(&[file])).is_err(), "{clip} and {file}");
+    }
+    let pairs = match_by_name(&clips(&["Scene.mov", "Scene_Proxy.mov"]), &files(&["Scene_Proxy.mov", "Scene.mov"])).unwrap();
+    assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/Scene.mov" } else { "/Scene_Proxy.mov" })), "{pairs:?}");
+    // Create Proxies for those two clips writes Scene_Proxy and Scene_Proxy_Proxy: picked in either
+    // order, each clip takes the proxy made from it, though Scene_Proxy is also the second clip's name
+    for picked in [["Scene_Proxy.mov", "Scene_Proxy_Proxy.mov"], ["Scene_Proxy_Proxy.mov", "Scene_Proxy.mov"]] {
+        let pairs = match_by_name(&clips(&["Scene.mov", "Scene_Proxy.mov"]), &files(&picked)).unwrap();
+        assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/Scene_Proxy.mov" } else { "/Scene_Proxy_Proxy.mov" })), "{pairs:?}");
+    }
+    for (c, f, why) in [
+        // two files for one clip, which leaves the other clip none
+        (clips(&["A.mov", "B.mov"]), files(&["A_Proxy.mov", "A_Proxy 2.mov"]), "no selected file matches b"),
+        (clips(&["A.mov", "B.mov"]), files(&["A.mov", "C.mov"]), "no selected file matches b"),
+        (clips(&["A.mov"]), files(&["A.mov", "A_Proxy.mov"]), "1 clips, 2 files"),
+        (clips(&["A.mov", "a.mp4"]), files(&["A.mov", "a_Proxy.mov"]), "two clips are named a"),
+        (clips(&["A.mov"]), files(&["A_Proxyish.mov"]), "no selected file matches a"),
+        // two files of one name, each fit for either clip
+        (clips(&["A.mov", "A_Proxy.mov"]), files(&["A_Proxy.mov", "a_proxy.mp4"]), "more than one selected file matches a"),
+        // and the same beside a clip that has its file
+        (clips(&["B.mov", "A.mov", "A_Proxy.mov"]), files(&["A_Proxy.mov", "a_proxy.mp4", "B.mov"]), "more than one selected file matches a"),
+    ] {
+        let refused = match_by_name(&c, &f).expect_err(why);
+        assert!(refused.contains(why), "{c:?} {f:?}: {refused}");
+    }
+}
+
+/// `media.attachProxies` with `byName` attaches each picked file to the clip it is named for,
+/// whatever the order of `paths`, in one undo step.
+#[test]
+fn attach_by_name_pairs_each_proxy_with_its_clip() {
+    let root = tmp_dir("proxy-attach-by-name");
+    let a = root.join("Dawn.mov");
+    let b = root.join("Dusk.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::Plasma, W, H, 12);
+    let proxies = root.join("Proxies");
+    std::fs::create_dir_all(&proxies).unwrap();
+    let (pa, pb) = (proxies.join("Dawn_Proxy.mov"), proxies.join("dusk.mov"));
+    make_movie(&pa, DemoScene::Aurora, W / 2, H / 2, 12);
+    make_movie(&pb, DemoScene::Plasma, W / 2, H / 2, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let proxy_of = |s: &Session, i: usize| s.project.item(items[i]).and_then(|it| it.as_media()).and_then(|m| m.proxy.clone());
+    s.execute("media.attachProxies", json!({"items": [items[0].0, items[1].0], "paths": [pb.to_string_lossy(), pa.to_string_lossy()], "byName": true}))
+        .unwrap();
+    assert_eq!(proxy_of(&s, 0), Some(filmcraft_project::MediaRef::File { path: pa.to_string_lossy().into_owned() }));
+    assert_eq!(proxy_of(&s, 1), Some(filmcraft_project::MediaRef::File { path: pb.to_string_lossy().into_owned() }));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(proxy_of(&s, 0).is_none() && proxy_of(&s, 1).is_none(), "one undo step takes both back");
+    let revision = s.revision;
+    let e = s.execute("media.attachProxies", json!({"items": [items[0].0, items[1].0], "paths": [pa.to_string_lossy(), pa.to_string_lossy()], "byName": true}));
+    assert!(e.is_err() && s.revision == revision, "a pick that names one clip twice attaches nothing");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn ingest_copies_and_creates_proxies_on_import() {
     let root = tmp_dir("proxy-ingest");
     let cards = root.join("Card");
