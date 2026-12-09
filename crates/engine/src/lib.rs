@@ -1634,6 +1634,8 @@ mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
 #[cfg(test)]
+mod prproj_import_tests;
+#[cfg(test)]
 mod raw_settings_tests;
 #[cfg(test)]
 mod relink_tests;

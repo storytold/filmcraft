@@ -78,7 +78,7 @@ pub const DEFAULT_COLUMNS: [&str; 5] = ["Name", "Frame Rate", "Media Duration", 
 /// interchange document `file.import` reads ([`crate::interchange::EXTENSIONS`], AAF and OMF
 /// included). Avid Log Exchange (`.ale`) is left out: FilmCraft writes it (File ▸ Export) but,
 /// like Premiere, does not read it (#1292).
-const PROJECT_EXTENSIONS: [&str; 8] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
+const PROJECT_EXTENSIONS: [&str; 9] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj"];
 const CAPTION_EXTENSIONS: [&str; 3] = ["srt", "vtt", "scc"];
 const RECENT_MAX: usize = 10;
 
@@ -475,10 +475,26 @@ struct Folder {
     subs: Vec<Folder>,
 }
 
+/// Whether a folder import leaves `path` out: a Premiere project, which brings in all of its
+/// sequences. A job's folder holds the project and dozens of its auto-saves beside the media, so a
+/// folder import takes the media; a project chosen by itself imports.
+fn skipped_in_folder(path: &str) -> bool {
+    ext_of(path) == "prproj"
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
-/// to `errors` rather than silently left out of the import.
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>, include_projects: bool) -> Option<Folder> {
+/// to `errors` rather than silently left out of the import, and `skipped` counts the files left
+/// out ([`skipped_in_folder`]).
+fn walk_folder(
+    services: &dyn Services,
+    dir: &str,
+    depth: usize,
+    budget: &mut usize,
+    errors: &mut Vec<String>,
+    skipped: &mut usize,
+    include_projects: bool,
+) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
@@ -490,11 +506,13 @@ fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut us
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
-            if include_projects || !crate::project_import::is_project_file(&e.path) {
+            if skipped_in_folder(&e.path) {
+                *skipped += 1;
+            } else if include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, include_projects)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
         {
             folder.subs.push(sub);
         }
@@ -547,7 +565,8 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
-/// Premiere; the result then also lists the new `bins`. Import as Image Sequence takes the first
+/// Premiere; the result then also lists the new `bins`. Premiere projects in a folder are left out
+/// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
 /// file instead. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
@@ -572,14 +591,22 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             // an image sequence: the folder's frames
             match list(&*s.services, &path, "all") {
                 Ok(entries) => files.extend(
-                    entries.into_iter().filter(|e| !e.is_dir && (include_projects || !crate::project_import::is_project_file(&e.path))).map(|e| e.path),
+                    entries
+                        .into_iter()
+                        .filter(|e| !e.is_dir && !skipped_in_folder(&e.path) && (include_projects || !crate::project_import::is_project_file(&e.path)))
+                        .map(|e| e.path),
                 ),
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, include_projects) {
+            let mut skipped = 0;
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
                 Some(f) => folders.push(f),
-                None => empty.push(path),
+                None => empty.push(path.clone()),
+            }
+            if skipped > 0 {
+                let projects = if skipped == 1 { "1 Premiere project".into() } else { format!("{skipped} Premiere projects") };
+                walk_errors.push(format!("{path}: {projects} in the folder not imported (choose a project file to import it)"));
             }
         }
     }
