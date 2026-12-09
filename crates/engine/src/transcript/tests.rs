@@ -5,8 +5,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::Session;
+use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemId, Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
 use filmcraft_time::Tick;
 
 /// The demo project with the first A1 clip transcribed: "Hello um world." (Speaker 1), a 1.2 s
@@ -27,7 +27,7 @@ fn session() -> (Session, ItemId) {
         t.words.push(w);
     }
     t.normalize();
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
     (s, item)
 }

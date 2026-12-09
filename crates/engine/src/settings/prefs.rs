@@ -303,7 +303,7 @@ impl Default for MediaAnalysisPrefs {
             speaker_labeling: "on".into(),
             language_auto_detect: false,
             default_language: "en".into(),
-            whisper_model: filmcraft_speech::models::DEFAULT_MODEL.into(),
+            whisper_model: craft_asr::transcribe::models::DEFAULT_MODEL.into(),
         }
     }
 }
