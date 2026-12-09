@@ -633,17 +633,18 @@ impl MpegSource {
             st.dec = Some(AudioDecoder::new(a.codec, a.rate, a.channels, a.latm.clone())?);
         }
         let dec = st.dec.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
-        // false when the pre-roll read failed (an I/O error, or a deferred web read): the unit is
-        // concealed for this request but not cached, so the next request primes again (#5014)
+        // false when an ordinary I/O pre-roll read failed: the unit is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
         let mut primed = true;
         if st.last.is_none_or(|l| l + 1 != i) {
+            st.last = None;
             dec.reset();
             if i > 0 {
-                match read(i - 1) {
-                    Ok(prev) => {
+                match crate::audio::read_preroll(|| read(i - 1))? {
+                    Some(prev) => {
                         let _ = dec.decode(&prev);
                     }
-                    Err(_) => primed = false,
+                    None => primed = false,
                 }
             }
         }

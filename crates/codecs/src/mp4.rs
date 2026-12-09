@@ -434,8 +434,8 @@ impl Mp4Source {
         track.samples.get(i).ok_or_else(|| CodecError::Container("audio packet out of range".into()))?;
         let pk_start = a.starts.get(i).copied().unwrap_or(0);
         let data = self.read(ti, i)?;
-        // false when a pre-roll read failed (an I/O error, or a deferred web read): the packet is
-        // concealed for this request but not cached, so the next request primes again (#5014)
+        // false when an ordinary I/O pre-roll read failed: the packet is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
         let mut primed = true;
         let (samples, failed) = match &entry.codec {
             CodecConfig::Pcm(p) => (decode_pcm(&data, p), false),
@@ -446,6 +446,7 @@ impl Mp4Source {
                 // Non-sequential access: reset and prime with the preceding packets (codec pre-roll:
                 // one packet, or `OPUS_PRE_ROLL` worth for Opus).
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
+                    st.last_decoded = None;
                     let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
                     d.reset();
                     let from = if a.preroll > 0 {
@@ -454,11 +455,11 @@ impl Mp4Source {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        match self.read(ti, j) {
-                            Ok(prev) => {
+                        match crate::audio::read_preroll(|| self.read(ti, j))? {
+                            Some(prev) => {
                                 let _ = d.decode(&prev, 0);
                             }
-                            Err(_) => primed = false,
+                            None => primed = false,
                         }
                     }
                 }

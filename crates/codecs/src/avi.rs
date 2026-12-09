@@ -449,8 +449,8 @@ impl AviSource {
             return Ok(p.clone());
         }
         let data = self.packet(a, i)?;
-        // false when the pre-roll read failed (an I/O error, or a deferred web read): the packet is
-        // concealed for this request but not cached, so the next request primes again (#5014)
+        // false when an ordinary I/O pre-roll read failed: the packet is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
         let mut primed = true;
         let decoded = match &a.codec {
             ACodec::Pcm(cfg) => decode_pcm(&data, cfg),
@@ -465,13 +465,14 @@ impl AviSource {
                 let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
                 // non-sequential access: reset and prime with the packet before (the bit reservoir)
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
+                    st.last_decoded = None;
                     d.reset();
                     if let Some(j) = i.checked_sub(1) {
-                        match self.packet(a, j) {
-                            Ok(prev) => {
+                        match crate::audio::read_preroll(|| self.packet(a, j))? {
+                            Some(prev) => {
                                 let _ = d.decode(&prev, 0);
                             }
-                            Err(_) => primed = false,
+                            None => primed = false,
                         }
                     }
                 }
