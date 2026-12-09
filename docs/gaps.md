@@ -373,3 +373,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-26 | minor | G13: optional GIF binary transparency, threshold and frame-disposal regression coverage (#3396); estimates unchanged |
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
+| 2026-12-09 | minor | G5: VP8 hardware decode on Windows (Media Foundation) listed |
