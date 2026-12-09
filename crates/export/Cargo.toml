@@ -11,9 +11,9 @@ workspace = true
 
 [dependencies]
 craft-audio = { workspace = true }
-craft-jpeg = { git = "https://github.com/aiongg/craft-libs", rev = "019406ff5f7111e29784cfa5fed55c5a6bcf9ce9" }
+craft-jpeg = { git = "https://github.com/aiongg/craft-libs", rev = "b408e82cb4da5f28992d400039d6edb485d52742" }
 craft-exr = { workspace = true }
-craft-png = { git = "https://github.com/aiongg/craft-libs", rev = "019406ff5f7111e29784cfa5fed55c5a6bcf9ce9" }
+craft-png = { git = "https://github.com/aiongg/craft-libs", rev = "b408e82cb4da5f28992d400039d6edb485d52742" }
 craft-tga = { workspace = true }
 craft-tiff = { workspace = true, features = ["plain-rgba16"] }
 craft-dpx = { workspace = true }
