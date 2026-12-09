@@ -32,7 +32,10 @@ use filmcraft_frame::VideoFrame;
 
 /// The hardware a front end ([`h264::Front`], [`hevc::Front`]) drives: a fixed set of surfaces,
 /// picture decoding into one of them, and reading one back or filling it.
-pub trait Accel: Send {
+///
+/// Crate-private: its methods pass libva parameter structures, which ADR 0001 rule 3 keeps out of
+/// the public API. The public decoder ([`linux::VaDecoder`]) drives it internally.
+pub(crate) trait Accel: Send {
     /// The VA surface ids of the decoder's surfaces; front ends refer to them by index.
     fn surfaces(&self) -> &[ffi::VASurfaceID];
     /// Decode one H.264 picture (its slices: parameters and the NAL unit, header byte and

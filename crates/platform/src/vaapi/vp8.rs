@@ -226,7 +226,7 @@ impl<'a> BoolDecoder<'a> {
 }
 
 /// Persistent VP8 entropy + reference state across frames.
-pub struct Front {
+pub(crate) struct Front {
     width: u32,
     height: u32,
     last: Option<usize>,
@@ -618,9 +618,21 @@ impl Front {
 mod tests {
     use super::*;
 
+    /// One `decode_vp8` call's arguments, kept so a test can check what was submitted.
+    #[derive(Default)]
+    struct Submitted {
+        target: usize,
+        pic: VAPictureParameterBufferVP8,
+        iq: VAIQMatrixBufferVP8,
+        prob: VAProbabilityDataBufferVP8,
+        slice: VASliceParameterBufferVP8,
+        data: Vec<u8>,
+    }
+
     struct MockAccel {
         surfaces: [VASurfaceID; SURFACES],
         decoded: usize,
+        submitted: Vec<Submitted>,
     }
 
     impl Accel for MockAccel {
@@ -647,14 +659,15 @@ mod tests {
         }
         fn decode_vp8(
             &mut self,
-            _target: usize,
-            _pic: &VAPictureParameterBufferVP8,
-            _iq: &VAIQMatrixBufferVP8,
-            _prob: &VAProbabilityDataBufferVP8,
-            _slice: &VASliceParameterBufferVP8,
-            _data: &[u8],
+            target: usize,
+            pic: &VAPictureParameterBufferVP8,
+            iq: &VAIQMatrixBufferVP8,
+            prob: &VAProbabilityDataBufferVP8,
+            slice: &VASliceParameterBufferVP8,
+            data: &[u8],
         ) -> Result<(), String> {
             self.decoded += 1;
+            self.submitted.push(Submitted { target, pic: *pic, iq: *iq, prob: *prob, slice: *slice, data: data.to_vec() });
             Ok(())
         }
         fn read(&mut self, _index: usize) -> Result<VideoFrame, String> {
@@ -668,7 +681,7 @@ mod tests {
     #[test]
     fn truncated_and_malformed_vp8_frames_return_errors() {
         let mut front = Front::new(320, 240);
-        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0 };
+        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0, submitted: Vec::new() };
         assert!(front.decode_frame(&mut accel, &[]).is_err());
         assert!(front.decode_frame(&mut accel, &[0, 0, 0]).is_err());
         assert!(front.decode_frame(&mut accel, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
@@ -753,7 +766,7 @@ mod tests {
     #[test]
     fn inter_frame_after_reset_is_refused_until_a_key_frame() {
         let mut front = Front::new(320, 240);
-        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0 };
+        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0, submitted: Vec::new() };
         let key = key_frame(320, 240);
         let inter = inter_frame();
 
@@ -766,5 +779,65 @@ mod tests {
         assert!(front.decode_frame(&mut accel, &key).unwrap().is_none());
         assert!(front.decode_frame(&mut accel, &inter).unwrap().is_none());
         assert_eq!(accel.decoded, 3, "the inter frame after the key frame was not decoded");
+    }
+
+    /// A valid key frame and inter frame submit buffers that agree with the parsed header: the
+    /// picture names the decoder's surfaces, the probability table is the persistent one (the
+    /// all-zero header updates nothing), and the slice data is the frame after the header.
+    #[test]
+    fn valid_key_and_inter_frames_submit_consistent_buffers() {
+        let mut front = Front::new(320, 240);
+        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0, submitted: Vec::new() };
+        let key = key_frame(320, 240);
+        let inter = inter_frame();
+        assert!(front.decode_frame(&mut accel, &key).unwrap().is_none());
+        assert!(front.decode_frame(&mut accel, &inter).unwrap().is_none());
+        assert_eq!(accel.submitted.len(), 2, "each frame reached the driver once");
+
+        let submitted_key = &accel.submitted[0];
+        assert_eq!(submitted_key.target, 0, "the first picture takes the first surface");
+        assert_eq!((submitted_key.pic.frame_width, submitted_key.pic.frame_height), (320, 240));
+        assert_eq!(submitted_key.pic.pic_fields & 1, 0, "key frame flag");
+        assert_eq!(
+            [submitted_key.pic.last_ref_frame, submitted_key.pic.golden_ref_frame, submitted_key.pic.alt_ref_frame],
+            [accel.surfaces[submitted_key.target]; 3],
+            "a key frame is its own reference"
+        );
+        assert_eq!(submitted_key.pic.y_mode_probs, KF_YMODE_PROBS);
+        assert_eq!(submitted_key.pic.uv_mode_probs, KF_UV_MODE_PROBS);
+        assert_eq!(submitted_key.pic.mv_probs, default_mv_probs());
+        assert_eq!(submitted_key.prob.dct_coeff_probs, default_coeff_probs(), "no coefficient updates: the persistent table");
+        assert!(submitted_key.iq.quantization_index.iter().all(|&segment| segment == [0; 6]), "an all-zero header: quantizer 0, no deltas");
+        assert_eq!(submitted_key.slice.slice_data_size as usize, submitted_key.data.len());
+        assert_eq!(submitted_key.slice.slice_data_offset, 0);
+        assert_eq!(
+            submitted_key.slice.partition_size[0] as usize + submitted_key.slice.macroblock_offset.div_ceil(8) as usize,
+            256,
+            "the control partition left after the parsed header"
+        );
+        assert_eq!(submitted_key.data.as_slice(), &key[10..], "the slice data starts after the key frame header");
+
+        let submitted_inter = &accel.submitted[1];
+        assert_ne!(submitted_inter.target, submitted_key.target, "the inter frame does not overwrite a reference");
+        assert_eq!(submitted_inter.pic.pic_fields & 1, 1, "inter frame flag");
+        assert_eq!(
+            [submitted_inter.pic.last_ref_frame, submitted_inter.pic.golden_ref_frame, submitted_inter.pic.alt_ref_frame],
+            [accel.surfaces[0]; 3],
+            "the references are the surfaces the key frame filled"
+        );
+        assert_eq!(submitted_inter.pic.y_mode_probs, YMODE_PROBS);
+        assert_eq!(submitted_inter.pic.uv_mode_probs, UV_MODE_PROBS);
+        assert_eq!(submitted_inter.pic.mv_probs, default_mv_probs());
+        assert_eq!(submitted_inter.prob.dct_coeff_probs, default_coeff_probs());
+        assert!(submitted_inter.iq.quantization_index.iter().all(|&segment| segment == [0; 6]));
+        assert_eq!(submitted_inter.slice.slice_data_size as usize, submitted_inter.data.len());
+        assert_eq!(submitted_inter.slice.slice_data_offset, 0);
+        assert_eq!(
+            submitted_inter.slice.partition_size[0] as usize + submitted_inter.slice.macroblock_offset.div_ceil(8) as usize,
+            256,
+            "the control partition left after the parsed header"
+        );
+        assert_eq!(submitted_inter.data.as_slice(), &inter[3..], "the slice data starts after the frame tag");
+        assert_eq!((front.last, front.golden, front.altref), (Some(0), Some(0), Some(0)), "no refresh flags: the references stay");
     }
 }

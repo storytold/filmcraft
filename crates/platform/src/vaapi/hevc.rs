@@ -54,7 +54,7 @@ struct Pending {
 }
 
 /// HEVC front end of a stateless hardware decoder (see the module docs).
-pub struct Front<A: Accel> {
+pub(crate) struct Front<A: Accel> {
     accel: A,
     length_size: usize,
     /// Coded size (luma samples) and bit depth the surfaces were made for.
@@ -104,10 +104,6 @@ impl<A: Accel> Front<A> {
             f.handle_nal(nal, 0, &mut frames)?;
         }
         Ok(f)
-    }
-
-    pub fn accel(&self) -> &A {
-        &self.accel
     }
 
     /// Decode one access unit; pictures that left the DPB come back in output order.
