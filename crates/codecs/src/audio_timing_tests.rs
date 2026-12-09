@@ -4,8 +4,8 @@
 //! whole milliseconds, and OBS's remux to MP4 carries that rounding into sample durations of 1008,
 //! 1008, 1056… Placing each decoded packet at its own timestamp overwrote the end of one packet and
 //! left a hole of silence after another: playback and export crackled throughout. The streams here
-//! are AAC from our own encoder muxed with such timestamps; read back block by block, as playback
-//! reads them, they must be exactly the access units decoded back to back.
+//! are AAC from our own encoder (and PCM) muxed with such timestamps; read back block by block, as
+//! playback reads them, they must be exactly the access units decoded back to back.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -179,6 +179,34 @@ fn playing_at_another_rate_leaves_no_holes() {
     // skip the encoder's priming (the first frame decodes to near-silence)
     let tail: Vec<Vec<f32>> = got.iter().map(|c| c[2048..].to_vec()).collect();
     assert_eq!(holes(&tail), 0);
+}
+
+/// A PCM block lasts its size, which millisecond stamps can't express either: ffmpeg writes 1024
+/// sample frames per block, stamped 0, 21, 43, 64… ms at 48 kHz. Placed at its stamp, each block
+/// overlapped the one before by 16 samples or left a hole of 32 after it.
+#[test]
+fn matroska_pcm_blocks_play_back_to_back() {
+    let rate = 48_000u32;
+    let frames = 47 * 1024;
+    // stereo 16-bit; neighbouring samples differ, so a block out of place shows
+    let pcm: Vec<u8> = (0..frames)
+        .flat_map(|k| {
+            let v = (k * 37 % 65_536) as u16 as i16;
+            [v, v.wrapping_neg()]
+        })
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let cfg = filmcraft_isobmff::PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 2, sample_rate: f64::from(rate) };
+    let want = crate::audio::decode_pcm(&pcm, &cfg);
+    let mut spec = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
+    spec.audio = Some((f64::from(rate), 2, Some(16)));
+    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default()).unwrap();
+    for (k, block) in pcm.chunks(1024 * 4).enumerate() {
+        w.write_frame(0, stamp_ms(rate, k) * 1_000_000, true, block, None).unwrap();
+    }
+    let src = MkvSource::open("pcm.mkv", w.finish().unwrap().into_inner().into()).unwrap();
+    let (n, first) = mismatches(&played(&src, rate, frames), &want, 0);
+    assert_eq!(n, 0, "{n} samples differ from the blocks played back to back, first (channel, sample) {first:?}");
 }
 
 /// #790: the encoder priming stored as `CodecDelay` (1024 samples: 21.333 ms at 48 kHz, 23.220 ms

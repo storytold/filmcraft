@@ -42,8 +42,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("timeline.audioNames", "Show Audio Names", [], None),
     uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
-    // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
-    // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
+    // Alphabetical by the language's own name after English. Settings ▸ General ▸ Interface
+    // Language lists them in the same order (Latin, Cyrillic, Devanagari, then CJK).
     uic!("app.language.indonesian", "Bahasa Indonesia", ["Edit", "Language"], None),
     uic!("app.language.bosnian", "Bosanski", ["Edit", "Language"], None),
     uic!("app.language.czech", "Čeština", ["Edit", "Language"], None),
@@ -57,6 +57,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.turkish", "Türkçe", ["Edit", "Language"], None),
     uic!("app.language.russian", "Русский", ["Edit", "Language"], None),
     uic!("app.language.ukrainian", "Українська", ["Edit", "Language"], None),
+    uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
@@ -213,7 +214,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 17] = [
+pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
@@ -227,6 +228,7 @@ pub(crate) const LANGUAGE_IDS: [(&str, &str); 17] = [
     ("app.language.italian", "it"),
     ("app.language.bosnian", "bs"),
     ("app.language.korean", "ko"),
+    ("app.language.hindi", "hi"),
     ("app.language.czech", "cs"),
     ("app.language.polish", "pl"),
     ("app.language.swedish", "sv"),
@@ -545,17 +547,32 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
     if !crate::appearance::covers_language(ctx, code) {
+        if code == "hi" {
+            let message =
+                tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
+            return Err(message.into());
+        }
         return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
     }
     // The preference is updated in memory before it is written, so a failed write (read-only
     // or full disk) still switches the interface; it only can't be remembered for next time.
-    let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
+    let save_error = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref})).err();
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
-    if let Err(e) = saved {
+    let warning = crate::i18n::hindi_fallback_notice(app);
+    if let Some(e) = &save_error {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
+    } else if let Some(warning) = warning {
+        app.ui.status = warning.into();
     }
     ctx.request_repaint();
+    if let Some(warning) = warning {
+        let mut result = json!({"language": app.ui.language, "warning": warning});
+        if let Some(e) = save_error {
+            result["save_error"] = json!(e.to_string());
+        }
+        return Ok(result);
+    }
     Ok(json!(app.ui.language))
 }
 
@@ -772,8 +789,10 @@ fn route(
                 set_language(app, ctx, code, "system")
             }
             LanguageChoice::Code(code) => {
-                let code = crate::i18n::code_lang(&code).map(crate::i18n::code).ok_or_else(|| format!("unknown language `{code}`"))?;
-                set_language(app, ctx, code, code)
+                if !crate::i18n::LANGUAGES.iter().any(|(known, _)| *known == code) {
+                    return Err(format!("unknown language `{code}`"));
+                }
+                set_language(app, ctx, &code, &code)
             }
             _ => Err("unknown language choice".into()),
         };
@@ -1236,7 +1255,7 @@ fn route(
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
-    let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    let r = execute_engine(app, id, params).map_err(|e| e.to_string());
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {
@@ -1264,6 +1283,26 @@ fn route(
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+// Keep the write outcome for apply_language, which runs when the in-memory preference takes
+// effect in the UI. An unrelated status message is not necessarily about this write.
+fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
+    let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
+    let executed = app.session.execute(id, params);
+    if writes_language {
+        match &executed {
+            Ok(_) => app.hindi_pref_save_error = None,
+            Err(filmcraft_engine::EngineError::Other(error))
+                if app.session.prefs.general.interface_language == "hi"
+                    && app.applied_prefs.as_ref().is_none_or(|prefs| prefs.general.interface_language != "hi") =>
+            {
+                app.hindi_pref_save_error = Some(error.clone());
+            }
+            _ => {}
+        }
+    }
+    executed
 }
 
 /// Commands that move the playhead a frame or to an edit point: playback stops where they land,

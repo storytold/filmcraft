@@ -185,20 +185,19 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
 /// Resolve the browser-held files in an intake batch and import or relink them. Files that File ›
 /// Import picked (known by their handles) are all imported into the bin it asked for, projects too
 /// (into the current project); dropped projects open, and other dropped files import.
-pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::DroppedFile>) {
-    let hint = app.take_pending_relink();
-    let mut files: Vec<_> = files
-        .into_iter()
-        .filter_map(|f| {
-            let handle = f.handle?;
-            let picked = app.take_pending_import(handle.key);
-            craft::platform::browser_files::take_file(&handle).map(|file| (file, picked))
-        })
-        .collect();
-    if let Some((command, params)) = hint
-        && !files.is_empty()
-    {
-        relink_file(files.remove(0).0, command, params);
+pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::DroppedFile>) {
+    let mut files = Vec::new();
+    for f in dropped {
+        let Some(handle) = f.handle else { continue };
+        // Only the file that answered a Locate pick relinks; a file dropped meanwhile imports.
+        let relink = app.take_relink_pick(handle.key);
+        let picked = app.take_pending_import(handle.key);
+        match (craft::platform::browser_files::take_file(&handle), relink) {
+            (Some(file), Some((command, params))) => relink_file(file, command, params),
+            (Some(file), None) => files.push((file, picked)),
+            (None, Some(_)) => app.status(format!("{} could not be read; Locate it again", handle.name)),
+            (None, None) => {}
+        }
     }
     wasm_bindgen_futures::spawn_local(async move {
         let (projects, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|(f, picked)| picked.is_none() && crate::host::is_project(&f.name()));

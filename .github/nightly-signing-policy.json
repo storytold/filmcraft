@@ -103,6 +103,7 @@
         "arch",
         "deb",
         "flatpak",
+        "freebsd",
         "oci",
         "rpm"
       ]
