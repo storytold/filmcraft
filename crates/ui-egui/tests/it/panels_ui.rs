@@ -530,18 +530,10 @@ fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
     // Make Subclip flattens its parent, so store the nested parent link explicitly.
     let nested_range = TimeRange::from_bounds(rate.tick_of(20), rate.tick_of(37));
     let project = Arc::make_mut(&mut session.project);
-    let nested = project.add_item(
-        "Nested Info excerpt",
-        Label::Iris,
-        ItemKind::Subclip { parent: ItemId(subclip), range: nested_range, restrict_trims: false },
-        None,
-    );
-    let orphan = project.add_item(
-        "Missing Info source",
-        Label::Iris,
-        ItemKind::Subclip { parent: ItemId(u64::MAX), range: nested_range, restrict_trims: false },
-        None,
-    );
+    let nested =
+        project.add_item("Nested Info excerpt", Label::Iris, ItemKind::Subclip { parent: ItemId(subclip), range: nested_range, restrict_trims: false }, None);
+    let orphan =
+        project.add_item("Missing Info source", Label::Iris, ItemKind::Subclip { parent: ItemId(u64::MAX), range: nested_range, restrict_trims: false }, None);
     let parent_timecode = format_time(media_duration, rate, false, TimeDisplay::Timecode, 48000);
     let subclip_timecode = format_time(rate.tick_of(end) - rate.tick_of(start), rate, false, TimeDisplay::Timecode, 48000);
     let nested_timecode = format_time(nested_range.duration, rate, false, TimeDisplay::Timecode, 48000);
@@ -554,11 +546,8 @@ fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
     let mut d = Driver::with(session);
     d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
     d.click("panel.tab.Info");
-    let cases = [
-        (parent.0, "Info source", &parent_timecode),
-        (subclip, "Info excerpt", &subclip_timecode),
-        (nested.0, "Nested Info excerpt", &nested_timecode),
-    ];
+    let cases =
+        [(parent.0, "Info source", &parent_timecode), (subclip, "Info excerpt", &subclip_timecode), (nested.0, "Nested Info excerpt", &nested_timecode)];
     for (item, name, duration) in cases {
         d.exec("project.select", json!({"items":[item]}));
         d.frames(2);
