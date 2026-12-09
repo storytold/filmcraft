@@ -321,3 +321,11 @@ Automation: `export.preview.seek {frame: i64}`, `.toggle`, `.first`, `.last`, `.
 the readout is `export.preview.timecode`. Invalid seek arguments fail without changing state.
 Unit and headless UI regressions cover range boundaries, hostile values, keyboard routing,
 play/stop, stepping, pointer scrubbing, and preservation of project/export state.
+
+## Shared dialog appearance
+
+Application dialogs inherit a themed title band, rounded surfaces and end-aligned,
+rounded action buttons from the shared Craft UI. Cancel precedes the primary action;
+the primary uses the selected theme accent (blue by default). Forms retain their
+disabled-state validation, keyboard focus and accessible titles. Color editors use
+the same chrome while keeping their shaded parent backdrop.

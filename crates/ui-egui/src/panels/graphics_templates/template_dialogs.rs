@@ -197,8 +197,7 @@ fn build_export(ctx: &egui::Context, name: String, controls: Vec<ExportControl>)
         // The accept button names the dialog's verb, as production's.
         ParamDialog::command("exportTemplate", tl!("Export As Motion Graphics Template").to_string(), params)
             .ok_label(tl!("Export").into())
-            // Production's row: Export, then Cancel, in a window 420 px wide.
-            .button_places(0, 1)
+            // Inherit the shared action order while keeping the template window width.
             .shaped(crate::panels::command_forms::width(crate::panels::command_forms::MENU_DIALOG))
             .values(Bind::bound(fields))
     })
@@ -261,8 +260,7 @@ fn build_replace(ctx: &egui::Context, used: Vec<(String, String, usize)>) -> Hos
             // 'Replace: [family] with: [family]' is one line, as production's.
             .beside_previous(),
         );
-        // Production's row: OK, then Cancel.
-        ParamDialog::command("replaceFonts", tl!("Replace Fonts in Projects").to_string(), params).values(Bind::bound(fields)).button_places(0, 1)
+        ParamDialog::command("replaceFonts", tl!("Replace Fonts in Projects").to_string(), params).values(Bind::bound(fields))
     })
 }
 

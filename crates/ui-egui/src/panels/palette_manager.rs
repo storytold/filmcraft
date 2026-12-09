@@ -136,10 +136,10 @@ impl StackDialog for PaletteManagerDialog {
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let was_editing = self.editing;
         let buttons = if was_editing {
-            // Production's editor read Save, then Cancel, with Save ready from the open.
+            // Keep the shared Cancel-before-Save order without changing the result indexes.
             vec![
-                FooterButton::new(tl!("Save"), DialogRole::Accept).key("save").enabled(self.action.is_none()).stays_open(true).start_place(0),
-                FooterButton::new(tl!("Cancel"), DialogRole::Other).key("cancelEdit").stays_open(true).start_place(1),
+                FooterButton::new(tl!("Save"), DialogRole::Accept).key("save").enabled(self.action.is_none()).stays_open(true),
+                FooterButton::new(tl!("Cancel"), DialogRole::Other).key("cancelEdit").stays_open(true),
             ]
         } else {
             vec![FooterButton::new("+", DialogRole::Other).key("add").stays_open(true), FooterButton::new(tl!("Done"), DialogRole::Accept).key("close")]
@@ -167,8 +167,8 @@ impl StackDialog for PaletteManagerDialog {
                 }
             });
         }
-        // Production's was a plain modal: its bold heading at the start, no title bar.
-        let shown = craft::ui::runtime::env::with_env(ui, super::custom_colors::plain_modal, |ui| {
+        // Use the shared title band while keeping the color manager's modal backdrop.
+        let shown = craft::ui::runtime::env::with_env(ui, super::custom_colors::color_modal, |ui| {
             dialog.show(ui, |ui, _| {
                 if self.editing {
                     // The name's caption stands over its field, as production's.
