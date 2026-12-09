@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use filmcraft_media::{FrameRequest, MediaSource, SharedSource};
 use serde_json::json;
 
 use crate::Session;
-use filmcraft_project::{ItemId, Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
+use craft_asr::transcribe::FixedTranscriber;
+use filmcraft_project::{ItemId, MediaRef, Transcript, Word};
 use filmcraft_time::Tick;
 
 /// The demo project with a fake transcriber whose transcript fits the first A1 clip's media:
@@ -25,7 +26,7 @@ fn session() -> (Session, ItemId, Tick) {
         t.words.push(w);
     }
     t.normalize();
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     let start = a_start(&s);
     (s, item, start)
 }
@@ -154,7 +155,7 @@ fn set_delete_and_models() {
     assert!(s.execute("transcript.delete", json!({})).is_err());
 
     let m = s.execute("transcript.models", json!({})).unwrap();
-    assert_eq!(m["available"], filmcraft_speech::available());
+    assert_eq!(m["available"], craft_asr::transcribe::available());
     assert!(m["models"].as_array().unwrap().iter().any(|x| x["id"] == "whisper-base"));
 }
 
@@ -164,9 +165,9 @@ fn generate_without_a_transcriber() {
     s.transcriber = None;
     let e = s.execute("transcript.generate", json!({"items": [item.0], "model": "nope"})).unwrap_err().to_string();
     // a build without speech-to-text says that first: the command is disabled (#97)
-    let why = if filmcraft_speech::available() { "unknown speech model" } else { "not available in this build" };
+    let why = if craft_asr::transcribe::available() { "unknown speech model" } else { "not available in this build" };
     assert!(e.contains(why), "{e}");
-    if !filmcraft_speech::available() {
+    if !craft_asr::transcribe::available() {
         assert!(!s.is_enabled("sequence.transcribe"), "Transcribe Sequence follows transcript.generate");
         let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err().to_string();
         assert!(e.contains("whisper") && e.contains("not available"), "{e}");
@@ -174,8 +175,170 @@ fn generate_without_a_transcriber() {
         assert!(s.execute("transcript.downloadModel", json!({})).unwrap_err().to_string().contains("not available"));
     }
     // defaults to the media of the open sequence's audio clips
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: Transcript::default(), id: "empty".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(Transcript::default()), id: "empty".into() }));
     assert!(s.is_enabled("sequence.transcribe"), "an installed recogniser enables Transcribe Sequence");
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
+}
+
+/// A recording longer than one audio read allows (the media layer caps a buffer at 512 MB; 75
+/// minutes of stereo at 16 kHz is 576 MB) is read in pieces: it used to fail as "none of the
+/// clips has audio to transcribe".
+#[test]
+fn generate_reads_a_long_recording_in_pieces() {
+    let (mut s, _, _) = session();
+    let r = s.execute("file.newBarsAndTone", json!({"seconds": 75.0 * 60.0})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let r = s.execute("transcript.generate", json!({"items": [item]})).unwrap();
+    assert_eq!(r["items"][0]["item"], item, "{r}");
+    assert_eq!(r["skipped"], json!([]), "{r}");
+}
+
+#[test]
+fn generate_refuses_offline_audio_without_replacing_its_transcript() {
+    let (mut s, _, _) = session();
+    let item =
+        s.execute("file.newOfflineFile", json!({"name": "Offline Take", "seconds": 4, "video": false, "audio": true})).unwrap()["item"].as_u64().unwrap();
+    let old = Transcript { language: "en".into(), words: vec![Word::new("keep", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() };
+    s.execute("transcript.set", json!({"item": item, "transcript": old})).unwrap();
+
+    let error = s.execute("transcript.generate", json!({"items": [item]})).unwrap_err().to_string();
+
+    assert!(error.contains("Offline Take") && error.contains("offline"), "{error}");
+    assert_eq!(s.project.transcripts[&ItemId(item)].words[0].text, "keep");
+}
+
+#[test]
+fn generate_uses_an_online_proxy_after_the_original_was_missing() {
+    let (mut s, _, _) = session();
+    let item = ItemId(
+        s.execute("file.newOfflineFile", json!({"name": "Missing Original", "seconds": 4, "video": true, "audio": true})).unwrap()["item"].as_u64().unwrap(),
+    );
+    {
+        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.media = MediaRef::File { path: "missing-original.testav".into() };
+        media.offline = false;
+    }
+    s.services = Arc::new(MissingOriginalWithProxy);
+    s.media.register_opener(online_proxy_opener);
+
+    let slate = s.source(item).unwrap();
+    assert!(slate.is_offline_slate());
+    assert_eq!(s.media.offline_status(item).unwrap().reason, filmcraft_render::offline::OfflineReason::Missing);
+
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "online-proxy.testproxy".into() });
+    s.media.set_use_proxies(true);
+    let proxy = s.source(item).unwrap();
+    assert!(!proxy.is_offline_slate());
+    assert!(s.media.offline_status(item).is_some(), "the original's previous missing status remains cached");
+
+    let result = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    assert_eq!(result["items"][0]["item"], item.0, "{result}");
+    assert_eq!(s.project.transcripts[&item].words[0].text, "Hello");
+}
+
+struct MissingOriginalWithProxy;
+
+impl crate::Services for MissingOriginalWithProxy {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if path.ends_with("missing-original.testav") { Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string())) } else { Ok(vec![0]) }
+    }
+
+    fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn online_proxy_opener(name: &str, _: Arc<[u8]>) -> Option<filmcraft_media::Result<SharedSource>> {
+    if !name.ends_with(".testproxy") {
+        return None;
+    }
+    let src = filmcraft_media::generators::GeneratorSource::new(
+        filmcraft_media::Generator::Demo(filmcraft_media::DemoScene::Aurora),
+        64,
+        32,
+        filmcraft_time::FrameRate::FPS_24,
+        Tick::from_seconds_f64(4.0),
+    );
+    Some(Ok(Arc::new(src)))
+}
+
+#[test]
+fn generate_keeps_audio_when_only_video_decode_is_unreadable() {
+    let (mut s, _, _) = session();
+    s.transcriber = Some(Arc::new(FixedTranscriber {
+        transcript: crate::transcript::to_asr(Transcript {
+            language: "en".into(),
+            words: vec![Word::new("speech", Tick::ZERO, Tick::from_seconds_f64(0.5))],
+            ..Default::default()
+        }),
+        id: "fixed".into(),
+    }));
+    let item = ItemId(
+        s.execute("file.newOfflineFile", json!({"name": "Readable Audio", "seconds": 4, "video": true, "audio": true})).unwrap()["item"].as_u64().unwrap(),
+    );
+    let path = "unsupported-video-with-readable-audio.testav";
+    let info = {
+        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.media = MediaRef::File { path: path.into() };
+        media.offline = false;
+        media.info.clone()
+    };
+    s.services = Arc::new(TestMediaServices);
+    s.media.register_opener(unsupported_video_opener);
+    assert!(info.has_audio());
+    let src = s.source(item).unwrap();
+
+    assert!(src.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).is_ok());
+    assert_eq!(s.media.offline_status(item).unwrap().reason, filmcraft_render::offline::OfflineReason::Unreadable);
+    let audio = src.audio(0, 4_000, 16_000).unwrap();
+    assert!(audio.channels.iter().flatten().any(|sample| *sample != 0.0), "source audio is readable, not the silent slate fallback");
+
+    let r = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    assert_eq!(r["items"][0]["item"], item.0, "{r}");
+    assert_eq!(s.project.transcripts[&item].words[0].text, "speech");
+}
+
+struct UnsupportedVideoWithAudio {
+    inner: SharedSource,
+}
+
+fn unsupported_video_opener(name: &str, _: Arc<[u8]>) -> Option<filmcraft_media::Result<SharedSource>> {
+    if !name.ends_with(".testav") {
+        return None;
+    }
+    let inner: SharedSource = Arc::new(filmcraft_media::generators::GeneratorSource::new(
+        filmcraft_media::Generator::Demo(filmcraft_media::DemoScene::Aurora),
+        64,
+        32,
+        filmcraft_time::FrameRate::FPS_24,
+        Tick::from_seconds_f64(4.0),
+    ));
+    Some(Ok(Arc::new(UnsupportedVideoWithAudio { inner }) as SharedSource))
+}
+
+struct TestMediaServices;
+
+impl crate::Services for TestMediaServices {
+    fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+        Ok(vec![0])
+    }
+
+    fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MediaSource for UnsupportedVideoWithAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+
+    fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Err(filmcraft_media::MediaError::Unsupported("test video codec".into()))
+    }
+
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.inner.audio(start, frames, sample_rate)
+    }
 }

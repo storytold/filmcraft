@@ -149,6 +149,13 @@ fn merged_drag_is_one_undo_step_and_project_round_trips() {
         s.execute("masks.translate", json!({"delta": [3, 1], "merge": "drag-1"})).unwrap();
     }
     assert_eq!(s.history.undo.len(), n + 1);
+    let after_first = s.execute("masks.list", json!({})).unwrap()["masks"][0]["path"].clone();
+    for begin in [true, false] {
+        s.execute("masks.translate", json!({"delta": [3, 1], "merge": "drag-1", "begin": begin})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), n + 2, "a new drag starts a separate undo step");
+    s.undo();
+    assert_eq!(s.execute("masks.list", json!({})).unwrap()["masks"][0]["path"], after_first);
     s.execute("masks.set", json!({"mode": "subtract", "trackMethod": "position", "expansion": -4})).unwrap();
     let bytes = filmcraft_format::encode(&s.project, false);
     let back = filmcraft_format::decode(&bytes).unwrap().project;

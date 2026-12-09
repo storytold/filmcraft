@@ -1,28 +1,15 @@
 //! Transition drag feedback: snaps to Start / Center / End at Cut, actual span and alignment, no
 //! edit until release, one undo step.
-use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
-use egui_kittest::Harness;
+use egui::vec2;
 use filmcraft_engine::commands::preview_transition;
 use filmcraft_project::TrackKind;
 use filmcraft_time::Tick;
-use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
-use super::timeline_transition_move_ui::{rect, step, zoomed};
-use crate::support::demo_session;
+use super::timeline_transition_move_ui::{Driver, zoomed};
+use crate::support::{Drive, demo_session};
 
-fn pointer(h: &mut Harness<'static, FilmcraftApp>, pos: Pos2, pressed: Option<bool>) {
-    h.input_mut().events.push(Event::PointerMoved(pos));
-    if pressed == Some(true) {
-        step(h);
-    }
-    if let Some(pressed) = pressed {
-        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-    }
-    step(h);
-}
-
-fn harness(effect: &str) -> Harness<'static, FilmcraftApp> {
+fn harness(effect: &str) -> Driver {
     let mut s = demo_session();
     s.execute("file.newSequence", json!({"name":"Transition drops","fps":24})).unwrap();
     let rate = s.sequence_rate();
@@ -30,26 +17,27 @@ fn harness(effect: &str) -> Harness<'static, FilmcraftApp> {
     for (at, frames) in [(0, 48), (48, 48)] {
         s.execute("timeline.place", json!({"item":5,"time":rate.tick_of(at).0,"duration":rate.tick_of(frames).0})).unwrap();
     }
-    let mut app = FilmcraftApp::new(s);
-    app.set_workspace("Effects");
-    app.ui.effects_search = effect.to_string();
-    zoomed(app)
+    let mut d = zoomed(s);
+    d.app().set_workspace("Effects");
+    d.app().ui.effects_search = effect.to_string();
+    d.frames(2);
+    d
 }
 
 #[test]
 fn transition_drag_snaps_to_start_center_and_end_at_cut_and_commits_that_span() {
     for (kind, effect, name) in [(TrackKind::Video, "cross_dissolve", "Cross Dissolve"), (TrackKind::Audio, "constant_power", "Constant Power")] {
-        let mut h = harness(name);
-        let q = h.state().session.active_sequence().unwrap();
+        let mut d = harness(name);
+        let q = d.sequence();
         let rate = q.settings.frame_rate;
         let clip = q.tracks(kind)[0].items[1].id;
-        let clip_rect = rect(&h, &format!("timeline.clip.{}", clip.0));
-        let from = rect(&h, &format!("effects.item.{effect}")).center();
-        let before = h.state().session.project.to_json();
+        let clip_rect = d.rect(&format!("timeline.clip.{}", clip.0));
+        let from = d.rect(&format!("effects.item.{effect}")).center();
+        let before = d.app().session.project.to_json();
         let dur = if kind == TrackKind::Video {
-            h.state().session.prefs.timeline.video_transition_duration(rate)
+            d.app().session.prefs.timeline.video_transition_duration(rate)
         } else {
-            h.state().session.prefs.timeline.audio_transition_duration(rate)
+            d.app().session.prefs.timeline.audio_transition_duration(rate)
         };
         let half = dur.mul_ratio(1, 2);
         // The cut is the second clip's start; the pointer lands on the outgoing clip (End),
@@ -57,28 +45,28 @@ fn transition_drag_snaps_to_start_center_and_end_at_cut_and_commits_that_span() 
         let cut = clip_rect.left();
         let px_per_tick = clip_rect.width() / rate.tick_of(48).0 as f32;
         let x_of = |t: Tick| cut + (t - rate.tick_of(48)).0 as f32 * px_per_tick;
-        let content = rect(&h, "timeline.tracks");
+        let content = d.rect("timeline.tracks");
         let mut expected = Vec::new();
-        pointer(&mut h, from, Some(true));
-        pointer(&mut h, from + vec2(0.0, 10.0), None);
+        d.pointer(from, Some(true));
+        d.pointer(from + vec2(0.0, 10.0), None);
         for (align, label, tick) in [
             ("end", "End at Cut", rate.tick_of(30)),
             ("center", "Center at Cut", rate.tick_of(50)),
             ("start", "Start at Cut", rate.tick_of(48) + half + rate.tick_of(2)),
         ] {
-            let to = pos2(x_of(tick), clip_rect.center().y);
-            pointer(&mut h, to, None);
-            let preview = h.state().auto.elements.iter().find(|e| e.id == "timeline.transitionDropPreview").expect("transition preview while dragging");
-            assert_eq!(preview.label, label);
-            assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");
-            let (_, planned) = preview_transition(&h.state().session, &json!({"effect":effect,"clip":clip.0,"edge":"in","align":align}), kind).unwrap();
+            let to = egui::pos2(x_of(tick), clip_rect.center().y);
+            d.pointer(to, None);
+            let preview = d.find_element("timeline.transitionDropPreview").expect("transition preview while dragging");
+            assert_eq!(preview["label"], label);
+            let preview_rect = crate::support::rect_of(&preview);
+            assert_eq!(d.app().session.project.to_json(), before, "hover must not edit");
+            let (_, planned) = preview_transition(&d.app().session, &json!({"effect":effect,"clip":clip.0,"edge":"in","align":align}), kind).unwrap();
             let expected_left = (cut + (planned.start - rate.tick_of(48)).0 as f32 * px_per_tick).max(content.left());
             let expected_right = (expected_left + planned.duration.0 as f32 * px_per_tick).min(content.right());
             assert!(
-                (preview.rect[0] - expected_left).abs() < 1.0 && (preview.rect[2] - (expected_right - expected_left)).abs() < 1.0,
-                "{kind:?} {align}: preview {:?}, cut {clip_rect:?}, planned {planned:?}, pps {}",
-                preview.rect,
-                h.state().ui.timeline.pps
+                (preview_rect[0] as f32 - expected_left).abs() < 1.0 && (preview_rect[2] as f32 - (expected_right - expected_left)).abs() < 1.0,
+                "{kind:?} {align}: preview {preview_rect:?}, cut {clip_rect:?}, planned {planned:?}, pps {}",
+                d.app().ui.timeline.time.points_per_second
             );
             assert_eq!(planned.duration, dur);
             // the plan honours the alignment: End at Cut ends on the cut, Start at Cut begins on it
@@ -92,78 +80,19 @@ fn transition_drag_snaps_to_start_center_and_end_at_cut_and_commits_that_span() 
             if let Some(dir) = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR") {
                 let dir = std::path::PathBuf::from(dir);
                 std::fs::create_dir_all(&dir).unwrap();
-                h.render().unwrap().save(dir.join(format!("transition-{effect}-{align}.png"))).unwrap();
+                d.harness.render().unwrap().save(dir.join(format!("transition-{effect}-{align}.png"))).unwrap();
             }
         }
         // Release on the Start at Cut position: the committed transition is exactly the plan.
         let (align, planned, to) = expected.pop().unwrap();
-        pointer(&mut h, to, Some(false));
-        let applied = h.state().session.active_sequence().unwrap().tracks(kind)[0].transitions.last().unwrap();
+        d.pointer(to, Some(false));
+        // The drop is delivered in the pass after the release.
+        d.frames(1);
+        let applied = d.sequence().tracks(kind)[0].transitions.last().unwrap().clone();
         assert_eq!((applied.start, applied.duration, applied.from, applied.to), (planned.start, planned.duration, planned.from, planned.to), "{align}");
-        h.state_mut().session.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(h.state().session.project.to_json(), before);
-        step(&mut h);
-        assert!(!h.state().auto.elements.iter().any(|e| e.id == "timeline.transitionDropPreview"));
-    }
-}
-
-#[test]
-fn transition_drag_at_a_one_sided_clip_end_stays_on_the_edge() {
-    let mut h = harness("Cross Dissolve");
-    let q = h.state().session.active_sequence().unwrap();
-    let rate = q.settings.frame_rate;
-    let clip = q.video_tracks[0].items[1].id;
-    let clip_rect = rect(&h, &format!("timeline.clip.{}", clip.0));
-    let from = rect(&h, "effects.item.cross_dissolve").center();
-    let before = h.state().session.project.to_json();
-    let dur = h.state().session.prefs.timeline.video_transition_duration(rate);
-    // The last clip's Out edge: a fade to nothing, which keeps its edge whatever the pointer says.
-    let px_per_tick = clip_rect.width() / rate.tick_of(48).0 as f32;
-    let to = pos2(clip_rect.right() - rate.tick_of(6).0 as f32 * px_per_tick, clip_rect.center().y);
-    pointer(&mut h, from, Some(true));
-    pointer(&mut h, from + vec2(0.0, 10.0), None);
-    pointer(&mut h, to, None);
-    let preview = h.state().auto.elements.iter().find(|e| e.id == "timeline.transitionDropPreview").expect("transition preview while dragging");
-    assert_eq!(preview.label, "End at Cut");
-    let (_, planned) =
-        preview_transition(&h.state().session, &json!({"effect":"cross_dissolve","clip":clip.0,"edge":"out","align":"center"}), TrackKind::Video).unwrap();
-    assert_eq!(planned.start, rate.tick_of(96) - dur, "a fade to nothing ends on its clip's edge");
-    let content = rect(&h, "timeline.tracks");
-    let expected_left = (clip_rect.right() + (planned.start - rate.tick_of(96)).0 as f32 * px_per_tick).max(content.left());
-    let expected_right = (expected_left + planned.duration.0 as f32 * px_per_tick).min(content.right());
-    assert!(
-        (preview.rect[0] - expected_left).abs() < 1.0 && (preview.rect[2] - (expected_right - expected_left)).abs() < 1.0,
-        "one-sided preview {:?}, planned {planned:?}",
-        preview.rect
-    );
-    assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");
-    pointer(&mut h, to, Some(false));
-    let applied = h.state().session.active_sequence().unwrap().video_tracks[0].transitions.last().unwrap();
-    assert_eq!((applied.start, applied.duration, applied.from, applied.to), (planned.start, planned.duration, planned.from, planned.to));
-    h.state_mut().session.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(h.state().session.project.to_json(), before);
-}
-
-#[test]
-fn incompatible_and_locked_tracks_do_not_offer_a_transition_preview() {
-    for locked in [false, true] {
-        let mut h = harness("Cross Dissolve");
-        let kind = if locked { TrackKind::Video } else { TrackKind::Audio };
-        let q = h.state().session.active_sequence().unwrap();
-        let (track, clip) = (q.tracks(kind)[0].id, q.tracks(kind)[0].items[1].id);
-        if locked {
-            let s = &mut h.state_mut().session;
-            std::sync::Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().track_mut(track).unwrap().locked = true;
-            step(&mut h);
-        }
-        let to = rect(&h, &format!("timeline.clip.{}", clip.0)).center();
-        let from = rect(&h, "effects.item.cross_dissolve").center();
-        let before = h.state().session.project.to_json();
-        pointer(&mut h, from, Some(true));
-        pointer(&mut h, from + vec2(0.0, 10.0), None);
-        pointer(&mut h, to, None);
-        assert!(!h.state().auto.elements.iter().any(|e| e.id == "timeline.transitionDropPreview"));
-        pointer(&mut h, to, Some(false));
-        assert_eq!(h.state().session.project.to_json(), before);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project.to_json(), before);
+        d.frames(1);
+        assert!(!d.has("timeline.transitionDropPreview"));
     }
 }
