@@ -66,41 +66,89 @@ fn video_codec(b: &BitmapInfo) -> (VCodec, String) {
     }
 }
 
-/// Most bytes of the `hdrl` header list read for a video properties header: a real list is a few
-/// KiB, plus the index space writers reserve in each stream's list.
-const MAX_HDRL: usize = 1 << 20;
+/// The bytes of a video properties header read: its fields up to `dwFrameHeightInLines`.
+const VPRP_BYTES: u64 = 32;
 
-/// The chunks of a RIFF list body: (id, data). A size that runs past the end is cut to what is
-/// there; every step moves at least 8 bytes on.
-fn riff_chunks(mut b: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+/// A chunk of a RIFF list: (id, data offset, data size).
+type Chunk = ([u8; 4], u64, u64);
+
+/// The chunks of the RIFF list body `[from, to)`, read one 8-byte header at a time, as the demuxer
+/// walks them: a size is cut to the list's end, every step moves at least 8 bytes on, and a header
+/// that does not read ends the walk with its error.
+fn riff_chunks(r: &dyn filmcraft_media::reader::ByteReader, from: u64, to: u64) -> impl Iterator<Item = std::io::Result<Chunk>> + '_ {
+    let mut at = Some(from);
     std::iter::from_fn(move || {
-        let id: [u8; 4] = b.get(..4)?.try_into().ok()?;
-        let size = usize::try_from(u32::from_le_bytes(b.get(4..8)?.try_into().ok()?)).ok()?;
-        let rest = b.get(8..)?;
-        let data = rest.get(..size.min(rest.len()))?;
+        let here = at.take().filter(|a| a.checked_add(8).is_some_and(|e| e <= to))?;
+        let mut h = [0u8; 8];
+        if let Err(e) = r.read_at(here, &mut h) {
+            return Some(Err(e));
+        }
+        let [a, b, c, d, s0, s1, s2, s3] = h;
+        let data = here.saturating_add(8);
+        let size = u64::from(u32::from_le_bytes([s0, s1, s2, s3])).min(to.saturating_sub(data));
         // chunks are padded to an even size
-        b = rest.get(size.saturating_add(size & 1)..).unwrap_or_default();
-        Some((id, data))
+        at = data.checked_add(size + (size & 1));
+        Some(Ok(([a, b, c, d], data, size)))
     })
+}
+
+/// The first chunk of `[from, to)` that `f` turns into something.
+fn find_chunk<T>(
+    r: &dyn filmcraft_media::reader::ByteReader,
+    from: u64,
+    to: u64,
+    mut f: impl FnMut(Chunk) -> std::io::Result<Option<T>>,
+) -> std::io::Result<Option<T>> {
+    for c in riff_chunks(r, from, to) {
+        if let Some(t) = f(c?)? {
+            return Ok(Some(t));
+        }
+    }
+    Ok(None)
+}
+
+/// The body `[from, to)` of chunk `c` when it is a `container` (`RIFF` or `LIST`) of type `kind`.
+fn body_of(r: &dyn filmcraft_media::reader::ByteReader, (id, data, size): Chunk, container: &[u8; 4], kind: &[u8; 4]) -> std::io::Result<Option<(u64, u64)>> {
+    if id != *container || size < 4 {
+        return Ok(None);
+    }
+    let mut t = [0u8; 4];
+    r.read_at(data, &mut t)?;
+    Ok((t == *kind).then(|| (data.saturating_add(4), data.saturating_add(size))))
 }
 
 /// The OpenDML video properties header (`vprp`) of stream `stream`: a chunk of the stream's `strl`
 /// list, the `stream`-th in the `hdrl` header list (the order the demuxer numbers the streams in),
-/// which AVI places among the first chunks of the `RIFF AVI ` form.
-fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) -> Option<Vec<u8>> {
-    let mut at = 12u64;
-    for _ in 0..16 {
-        let h = filmcraft_media::reader::read_range(r, at, 12).ok()?;
-        let size = u32::from_le_bytes(h.get(4..8)?.try_into().ok()?);
-        if h.get(..4)? == b"LIST" && h.get(8..12)? == b"hdrl" {
-            let len = usize::try_from(size).ok()?.saturating_sub(4).min(MAX_HDRL);
-            let hdrl = filmcraft_media::reader::read_range(r, at.checked_add(12)?, len).ok()?;
-            let strl = riff_chunks(&hdrl).filter(|(id, d)| id == b"LIST" && d.get(..4) == Some(b"strl")).nth(stream)?.1;
-            return riff_chunks(strl.get(4..)?).find(|(id, _)| id == b"vprp").map(|(_, d)| d.to_vec());
-        }
-        at = at.checked_add(8 + u64::from(size) + u64::from(size & 1))?;
+/// in the first `RIFF AVI ` form that has one, found as the demuxer finds it. On the way only chunk
+/// headers are read, none that the demuxer did not read to open the file: padding and the index
+/// space writers reserve are skipped, not read. A read still being fetched (`WouldBlock`) is the
+/// error, so that the open is tried again once the bytes are there instead of keeping square
+/// pixels; any other failed read means there is no header.
+fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let find = || -> std::io::Result<Option<Vec<u8>>> {
+        let hdrl = find_chunk(r, 0, r.len(), |c| match body_of(r, c, b"RIFF", b"AVI ")? {
+            Some((from, to)) => find_chunk(r, from, to, |c| body_of(r, c, b"LIST", b"hdrl")),
+            None => Ok(None),
+        })?;
+        let Some((from, to)) = hdrl else { return Ok(None) };
+        let mut strls = 0usize;
+        let strl = find_chunk(r, from, to, |c| {
+            let Some(body) = body_of(r, c, b"LIST", b"strl")? else { return Ok(None) };
+            strls += 1;
+            Ok((strls > stream).then_some(body))
+        })?;
+        let Some((from, to)) = strl else { return Ok(None) };
+        find_chunk(r, from, to, |(id, data, size)| {
+            if id != *b"vprp" {
+                return Ok(None);
+            }
+            filmcraft_media::reader::read_range(r, data, usize::try_from(size.min(VPRP_BYTES)).unwrap_or(0)).map(Some)
+        })
+    };
+    match find() {
+        Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => Ok(None),
+        found => found,
     }
-    None
 }
 
 /// The pixel aspect a video properties header declares (OpenDML AVI File Format Extensions 1.02,
@@ -383,7 +431,11 @@ impl AviSource {
                 rate
             };
             let bitrate = (secs > 0.0).then(|| (vs.chunks.iter().map(|c| u64::from(c.size)).sum::<u64>() as f64 * 8.0 / secs) as u64);
-            let par = vstream.and_then(|i| video_properties(&*bytes.0, i)).and_then(|p| vprp_par(&p, w, h)).unwrap_or((1, 1));
+            let vprp = match vstream {
+                Some(i) => video_properties(&*bytes.0, i).map_err(|e| CodecError::Container(e.to_string()))?,
+                None => None,
+            };
+            let par = vprp.and_then(|p| vprp_par(&p, w, h)).unwrap_or((1, 1));
             video = Some(VideoStreamInfo {
                 width: w,
                 height: h,
@@ -660,7 +712,7 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &filmcraft_media::SharedRe
 mod cut_tests {
     use super::*;
 
-    fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    pub(super) fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
         let mut v = id.to_vec();
         v.extend_from_slice(&(data.len() as u32).to_le_bytes());
         v.extend_from_slice(data);
@@ -670,7 +722,7 @@ mod cut_tests {
         v
     }
 
-    fn list(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    pub(super) fn list(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut d = kind.to_vec();
         d.extend_from_slice(body);
         chunk(b"LIST", &d)
@@ -724,5 +776,121 @@ mod cut_tests {
         filmcraft_testkit::cuts::assert_cut_independent("AVI float 48 kHz at 1999 Hz", 1_000, filmcraft_testkit::cuts::FRAMES, |s, n| {
             src.audio(s, n, filmcraft_testkit::cuts::RATE).unwrap().channels
         });
+    }
+}
+
+#[cfg(test)]
+mod aspect_tests {
+    use super::cut_tests::{chunk, list};
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A one-frame 720 x 480 Motion JPEG AVI whose video properties header declares a 4:3 frame,
+    /// with `before` padding chunks ahead of its `hdrl` list and `reserved` bytes of padding in
+    /// `hdrl` ahead of the stream's `strl` list. Also gives the offset of the header's frame aspect.
+    fn avi_4x3(before: usize, reserved: usize) -> (Vec<u8>, u64) {
+        let le = |v: &mut [u8], at: usize, x: u32| v[at..at + 4].copy_from_slice(&x.to_le_bytes());
+        let mut avih = vec![0u8; 56];
+        le(&mut avih, 0, 33_367);
+        le(&mut avih, 12, 0x10);
+        le(&mut avih, 24, 1);
+        le(&mut avih, 32, 720);
+        le(&mut avih, 36, 480);
+        let mut strh = vec![0u8; 56];
+        strh[..4].copy_from_slice(b"vids");
+        strh[4..8].copy_from_slice(b"MJPG");
+        le(&mut strh, 20, 1001);
+        le(&mut strh, 24, 30_000);
+        le(&mut strh, 32, 1);
+        let mut strf = vec![0u8; 40];
+        le(&mut strf, 0, 40);
+        le(&mut strf, 4, 720);
+        le(&mut strf, 8, 480);
+        strf[12..14].copy_from_slice(&1u16.to_le_bytes());
+        strf[14..16].copy_from_slice(&24u16.to_le_bytes());
+        strf[16..20].copy_from_slice(b"MJPG");
+        // OpenDML VideoPropHeader with one field description
+        let mut vprp = vec![0u8; 68];
+        le(&mut vprp, 8, 30);
+        le(&mut vprp, 12, 720);
+        le(&mut vprp, 16, 525);
+        le(&mut vprp, 20, 0x0004_0003);
+        le(&mut vprp, 24, 720);
+        le(&mut vprp, 28, 480);
+        le(&mut vprp, 32, 1);
+        let mut strl = chunk(b"strh", &strh);
+        strl.extend(chunk(b"strf", &strf));
+        let vprp_in_strl = strl.len() + 8;
+        strl.extend(chunk(b"vprp", &vprp));
+        let mut hdrl = chunk(b"avih", &avih);
+        if reserved > 0 {
+            hdrl.extend(chunk(b"JUNK", &vec![0; reserved]));
+        }
+        let strl_in_hdrl = hdrl.len() + 12;
+        hdrl.extend(list(b"strl", &strl));
+        // the picture is not decoded to open the file
+        let movi = chunk(b"00dc", &[0xff, 0xd8, 0xff, 0xd9]);
+        let mut index = b"00dc".to_vec();
+        index.extend_from_slice(&0x10u32.to_le_bytes());
+        index.extend_from_slice(&4u32.to_le_bytes());
+        index.extend_from_slice(&4u32.to_le_bytes());
+        let mut riff = b"AVI ".to_vec();
+        for _ in 0..before {
+            riff.extend(chunk(b"JUNK", &[0; 4]));
+        }
+        let hdrl_in_file = 8 + riff.len() + 12;
+        riff.extend(list(b"hdrl", &hdrl));
+        riff.extend(list(b"movi", &movi));
+        riff.extend(chunk(b"idx1", &index));
+        (chunk(b"RIFF", &riff), (hdrl_in_file + strl_in_hdrl + vprp_in_strl + 20) as u64)
+    }
+
+    fn par(src: &AviSource) -> (u32, u32) {
+        src.info().video.as_ref().unwrap().par
+    }
+
+    /// The video properties header is found wherever the demuxer finds the stream: past more
+    /// chunks ahead of `hdrl` than a short walk looks at, and past index space reserved in `hdrl`
+    /// beyond the first MiB (#5708).
+    #[test]
+    fn pixel_aspect_is_read_wherever_the_demuxer_finds_the_stream() {
+        for (before, reserved) in [(0, 0), (20, 0), (0, (1 << 20) + 4096)] {
+            let (avi, _) = avi_4x3(before, reserved);
+            let src = AviSource::open("aspect.avi", avi.into()).unwrap();
+            assert_eq!(par(&src), (8, 9), "{before} chunks ahead of hdrl, {reserved} bytes reserved in it");
+        }
+    }
+
+    /// Defers the first read that covers byte `at`, as a web file whose bytes are still being
+    /// fetched.
+    struct Fetching {
+        bytes: Arc<[u8]>,
+        at: u64,
+        fetched: AtomicBool,
+    }
+
+    impl filmcraft_media::reader::ByteReader for Fetching {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if (offset..offset + buf.len() as u64).contains(&self.at) && !self.fetched.swap(true, Ordering::Relaxed) {
+                return Err(filmcraft_media::pending::would_block());
+            }
+            filmcraft_media::reader::MemReader(self.bytes.clone()).read_at(offset, buf)
+        }
+    }
+
+    /// A video properties header still being fetched fails the open, which the media pool retries
+    /// once the bytes are there, instead of opening with square pixels that the pool keeps.
+    #[test]
+    fn pixel_aspect_waits_for_a_header_being_fetched() {
+        let (avi, at) = avi_4x3(0, 0);
+        let reader = Arc::new(Fetching { bytes: avi.into(), at, fetched: AtomicBool::new(false) });
+        let _ = filmcraft_media::pending::take();
+        assert!(AviSource::open_reader("aspect.avi", reader.clone()).is_err(), "opened while its video properties were being fetched");
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+        let src = AviSource::open_reader("aspect.avi", reader).unwrap();
+        assert_eq!(par(&src), (8, 9));
     }
 }
