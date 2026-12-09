@@ -124,6 +124,15 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let _published = stage_new(path, write)?.persist_noclobber(path).map_err(|e| e.error)?;
+    sync_dir(&parent_dir(path));
+    Ok(())
+}
+
+/// The first half of [`atomic_write_new`]: what `write` puts in a staging file beside `path`, for
+/// the caller to publish. Dropping it removes the file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stage_new(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<tempfile::NamedTempFile> {
     let dir = parent_dir(path);
     #[cfg(unix)]
     let mut staged = {
@@ -135,9 +144,7 @@ fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Resul
     #[cfg(not(unix))]
     let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
     write(staged.as_file_mut())?;
-    let _published = staged.persist_noclobber(path).map_err(|e| e.error)?;
-    sync_dir(&dir);
-    Ok(())
+    Ok(staged)
 }
 
 /// Best-effort directory sync; directory handles are not uniformly readable or syncable.

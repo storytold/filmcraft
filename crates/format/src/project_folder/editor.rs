@@ -1,0 +1,674 @@
+//! An editor's open project folder: the revision it last read or saved, and saving what changed
+//! since as the next one.
+use super::moves::{self, BinCopy, CopyIdentity, MoveBackup, Side};
+use super::{
+    FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, decode_at, digest, invalid, load_payload, materialize,
+    overlay, publication, read_member, read_records, recovery, revisions,
+};
+use crate::{FORMAT_ID, Loaded, MAX_PROJECT_BYTES, SCHEMA_VERSION};
+use craft_fcproj_format::{EnvelopeOut, records::ProjectRecords};
+use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, Project, ProjectItem, ProjectView, SavedMediaPaths};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+use std::{fs, io};
+
+/// Deeper bins than this don't read back: each nests three levels in a standard document, and the
+/// JSON reader takes 128.
+const MAX_BIN_DEPTH: usize = 40;
+/// More than the JSON that joins one record to the others in a standard document.
+const JOIN_BYTES: u64 = 64;
+
+/// The revision of a project folder that an editor last opened or saved.
+pub struct FolderSnapshot {
+    manifest: PathBuf,
+    revision: String,
+    /// The revision's records as they were verified, so a save reads again only those that changed
+    /// on disk.
+    files: BTreeMap<String, FileStamp>,
+    /// The schema the records are stored in.
+    schema: u32,
+    /// The fallback media paths stored in the folder ([`Project::saved_media_paths`]), which
+    /// an editor takes out of the project it opens.
+    saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() {
+            return Err(invalid(format!("expected a regular file at {}", path.display())));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}
+
+/// What a save published.
+#[derive(Debug)]
+pub struct SaveResult {
+    /// The live revision, the same as before when nothing changed.
+    pub revision: String,
+    /// Bytes written, in records and manifests.
+    pub bytes: u64,
+    /// The cuts this save kept, one for each [`Departure`].
+    pub move_backups: Vec<MoveBackup>,
+}
+
+/// A sequence that left a bin, whose cut as it left must stay recoverable.
+pub struct Departure<'a> {
+    pub sequence: ItemId,
+    pub source: BinId,
+    pub destination: BinId,
+    /// The revision that last saved the sequence in `source`.
+    pub saved_source: &'a str,
+    pub cut: DepartureCut<'a>,
+}
+
+/// The cut of a [`Departure`] as it left its bin.
+pub enum DepartureCut<'a> {
+    /// The project as it was then. The save keeps the sequence and what it needs.
+    Working(&'a Project),
+    /// What an earlier save kept ([`MoveBackup::snapshot`]).
+    Archived(&'a str),
+}
+
+/// What a save publishes of sequences moved between bins.
+#[derive(Default)]
+pub struct TransferSave<'a> {
+    /// For a destination saved alone: the source bin's entry, and the new id of the cut it keeps.
+    /// The saved project has the copy already, as an item and in place of the entry.
+    pub copies: Vec<BinCopy>,
+    /// For a source bin saved: the sequences that left it.
+    pub departures: Vec<Departure<'a>>,
+}
+
+impl FolderSnapshot {
+    /// Open the folder whose manifest, named [`ROOT`], is at `path`, checking every record. Media
+    /// paths in the project are as stored, relative to `path`.
+    pub fn open(path: &Path) -> io::Result<(Self, Loaded)> {
+        if path.file_name().is_none_or(|name| name != ROOT) {
+            return Err(invalid(format!("expected {ROOT}")));
+        }
+        let path = std::path::absolute(path)?;
+        let folder = folder_of(&path)?;
+        let bytes = read_member(&path, MANIFEST_LIMIT)?;
+        let manifest: Manifest = serde_json::from_slice(&bytes)?;
+        check_manifest(&manifest)?;
+        let mut files = BTreeMap::new();
+        for hash in manifest.hashes() {
+            check_hash(hash)?;
+            files.insert(hash.clone(), FileStamp::read(&folder.join(hash))?);
+        }
+        let (_, loaded) = decode_at(folder, read_records(folder, &manifest)?, &path)?;
+        if files.iter().any(|(hash, stamp)| FileStamp::read(&folder.join(hash)).ok() != Some(*stamp)) {
+            return Err(invalid("project records changed during open"));
+        }
+        let saved_media_paths = loaded.project.saved_media_paths.clone();
+        Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
+    }
+
+    /// The digest of the revision last opened or saved.
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Take the writer lock and check that this is still the live revision and that its records
+    /// are whole.
+    fn lock(&self) -> io::Result<Locked> {
+        let folder = folder_of(&self.manifest)?;
+        let guard = revisions::writer(folder)?;
+        let (bytes, manifest) = revisions::read_base(folder, &self.revision)?;
+        check_manifest(&manifest)?;
+        let mut writer = RecordWriter { folder: folder.to_owned(), files: self.files.clone(), bytes: 0 };
+        for hash in manifest.hashes() {
+            writer.verify(hash)?;
+        }
+        Ok(Locked { _guard: guard, bytes, manifest, writer })
+    }
+
+    /// Run `action`, such as discarding a bin's changes, with other writers locked out and this
+    /// still the live revision.
+    pub fn while_current<T>(&self, action: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let _locked = self.lock()?;
+        action()
+    }
+
+    /// Save the changes from `before`, the project last opened or saved, to `after` as the next
+    /// revision. Unchanged records are neither encoded nor written. With an error nothing is
+    /// saved, and this stays the revision it was.
+    ///
+    /// To save some of an editor's changes, such as one bin's, make `after` a copy of `before`
+    /// with only those.
+    ///
+    /// A media path that didn't change stays as stored, so `before` can hold the resolved path of
+    /// a relative one. A path that changed is stored as `after` has it.
+    pub fn save(&mut self, before: &Project, before_view: &ProjectView, after: &Project, after_view: &ProjectView) -> io::Result<SaveResult> {
+        self.save_transfers(before, before_view, after, after_view, &TransferSave::default())
+    }
+
+    /// [`Self::save`], publishing one side of the sequence moves `transfers`.
+    pub fn save_transfers(
+        &mut self,
+        before: &Project,
+        before_view: &ProjectView,
+        after: &Project,
+        after_view: &ProjectView,
+        transfers: &TransferSave<'_>,
+    ) -> io::Result<SaveResult> {
+        let Locked { _guard, bytes: prior_bytes, manifest: prior, mut writer } = self.lock()?;
+        // Records in two schemas would read as the older one. Bring all of them up first.
+        let base = if self.schema < SCHEMA_VERSION { writer.upgrade(&prior)? } else { prior.clone() };
+        let mut cuts = BTreeMap::new();
+        let backups = transfers.departures.iter().map(|d| writer.backup(&base, &self.revision, before, d, &mut cuts)).collect::<io::Result<Vec<_>>>()?;
+        let mut next = base.clone();
+        writer.save_bins(&base, &mut next, before, after, &transfers.copies)?;
+        writer.save_items(&base, &mut next, before, after, &transfers.copies)?;
+        let saved_media_paths = self.media_paths_after(&base, &next, after);
+        let old = (metadata(before, self.saved_media_paths.clone())?, before_view, before);
+        let new = (metadata(after, saved_media_paths.clone())?, after_view, after);
+        next.envelope = writer.save_metadata(&base.envelope, old, new)?;
+
+        if next.same_records(&base) && backups.is_empty() {
+            return Ok(SaveResult { revision: self.revision.clone(), bytes: writer.bytes, move_backups: backups });
+        }
+        writer.check_size(&next)?;
+        let mut bytes = writer.bytes;
+        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, backups.clone(), |path, data| {
+            revisions::publish(path, data)?;
+            bytes += data.len() as u64;
+            Ok(())
+        })?;
+        writer.files.retain({
+            let live: BTreeSet<_> = saved.hashes().collect();
+            move |hash, _| live.contains(hash)
+        });
+        self.files = writer.files;
+        self.schema = SCHEMA_VERSION;
+        self.saved_media_paths = saved_media_paths;
+        self.revision.clone_from(&revision);
+        Ok(SaveResult { revision, bytes, move_backups: backups })
+    }
+
+    /// The fallback media paths to store: those `after` has, and those stored for an item that
+    /// didn't change. For another, the stored path can be the file it was relinked from.
+    fn media_paths_after(&self, base: &Manifest, next: &Manifest, after: &Project) -> BTreeMap<ItemId, SavedMediaPaths> {
+        let stored: BTreeMap<_, _> = base.items.iter().map(|(id, hash)| (*id, hash)).collect();
+        let unchanged: BTreeSet<_> = next.items.iter().filter(|(id, hash)| stored.get(id) == Some(&hash)).map(|(id, _)| *id).collect();
+        let mut paths = self.saved_media_paths.clone();
+        paths.retain(|id, _| unchanged.contains(&id.0));
+        paths.extend(after.saved_media_paths.clone());
+        paths
+    }
+}
+
+fn folder_of(manifest: &Path) -> io::Result<&Path> {
+    manifest.parent().ok_or_else(|| invalid("missing project folder"))
+}
+
+/// The live revision under the writer lock.
+struct Locked {
+    _guard: fs::File,
+    bytes: Vec<u8>,
+    manifest: Manifest,
+    writer: RecordWriter,
+}
+
+/// A record the folder holds, read as `identity` says.
+#[derive(Clone, Copy)]
+struct Stored<'a> {
+    hash: &'a str,
+    identity: Option<(u64, &'a CopyIdentity)>,
+}
+
+fn stored_items(manifest: &Manifest) -> BTreeMap<u64, Stored<'_>> {
+    let identity = |id| manifest.identities.get(&id).map(|identity| (id, identity));
+    manifest.items.iter().map(|(id, hash)| (*id, Stored { hash, identity: identity(*id) })).collect()
+}
+
+struct RecordWriter {
+    folder: PathBuf,
+    files: BTreeMap<String, FileStamp>,
+    bytes: u64,
+}
+
+impl RecordWriter {
+    /// Check that the record `hash` is whole, unless it's the file already checked.
+    fn verify(&mut self, hash: &str) -> io::Result<()> {
+        check_hash(hash)?;
+        let path = self.folder.join(hash);
+        let stamp = FileStamp::read(&path)?;
+        if self.files.get(hash) != Some(&stamp) {
+            if digest(&read_member(&path, MAX_PROJECT_BYTES)?) != hash {
+                return Err(invalid(format!("damaged project record {hash}")));
+            }
+            if FileStamp::read(&path)? != stamp {
+                return Err(invalid(format!("project record changed during save {hash}")));
+            }
+            self.files.insert(hash.to_owned(), stamp);
+        }
+        Ok(())
+    }
+
+    /// Write `value` as a record, unless the folder has it.
+    fn put(&mut self, value: &Value) -> io::Result<String> {
+        let bytes = serde_json::to_vec(value)?;
+        let hash = digest(&bytes);
+        let path = self.folder.join(&hash);
+        match publication::publish_record(&path, &bytes) {
+            Ok(()) => {
+                self.bytes += bytes.len() as u64;
+                self.files.insert(hash.clone(), FileStamp::read(&path)?);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.verify(&hash)?,
+            Err(e) => return Err(e),
+        }
+        Ok(hash)
+    }
+
+    /// Write the edit of a `stored` record from `old` to `new`, with whatever else the record holds.
+    /// `read` is the project reader for it, and `typed` is what `old` and `new` encode.
+    fn put_edit<T: PartialEq>(
+        &mut self,
+        stored: Stored<'_>,
+        (old, new): (&Value, &Value),
+        typed: (&T, &T),
+        read: impl Fn(&Value) -> Option<T>,
+    ) -> io::Result<String> {
+        if digest(&serde_json::to_vec(old)?) == stored.hash {
+            return self.put(new); // the record holds nothing else
+        }
+        let mut budget = MAX_PROJECT_BYTES;
+        let mut raw = load_payload(&self.folder, stored.hash, &mut budget)?;
+        if let Some((id, identity)) = stored.identity {
+            identity.apply(id, &mut raw)?;
+        }
+        let merged = overlay::merge(&raw, old, new);
+        // A field kept beside the one that replaced it can make the record unreadable (an `audio`
+        // beside its newer `audio_streams`), or read as something else. Then the edit counts for
+        // more. Where the record didn't read as `old` to begin with (the editor resolved a
+        // relative path), the merge isn't expected to read as `new`.
+        let faithful = match read(&merged) {
+            Some(reread) => reread == *typed.1 || read(&raw).as_ref() != Some(typed.0),
+            None => false,
+        };
+        self.put(if faithful { &merged } else { new })
+    }
+
+    /// Rewrite the records of `prior`, stored in an older schema, in this build's.
+    fn upgrade(&mut self, prior: &Manifest) -> io::Result<Manifest> {
+        let document = read_records(&self.folder, prior)?.into_document().map_err(invalid)?;
+        let records = ProjectRecords::split(&serde_json::to_vec(&document)?).map_err(invalid)?;
+        let mut bytes = 0;
+        let upgraded = materialize(&self.folder, records, |path, data| {
+            publication::publish_record(path, data)?;
+            bytes += data.len() as u64;
+            Ok(())
+        })?;
+        self.bytes += bytes;
+        for hash in upgraded.hashes() {
+            self.verify(hash)?;
+        }
+        Ok(upgraded)
+    }
+
+    fn save_bins(&mut self, base: &Manifest, next: &mut Manifest, before: &Project, after: &Project, copies: &[BinCopy]) -> io::Result<()> {
+        let (mut old, mut new) = (bin_records(before)?, bin_records(after)?);
+        check_record_count(new.len(), after.items.len())?;
+        next.copies = surviving_copies(&base.copies, copies, &new);
+        // Compare each bin as stored, so a bin whose only change is a copy's id isn't rewritten.
+        moves::rename_entries(&mut old, &base.copies, Side::Stored)?;
+        moves::rename_entries(&mut new, &next.copies, Side::Stored)?;
+        let stored: BTreeMap<_, _> = base.bins.iter().map(|(id, hash)| (*id, hash.as_str())).collect();
+        next.bins = Vec::with_capacity(new.len());
+        for (id, bin) in &new {
+            let hash = match (stored.get(id), old.get(id)) {
+                (Some(hash), Some(old)) if old == bin => (*hash).to_owned(),
+                (Some(hash), Some(old)) => self.put_edit(Stored { hash, identity: None }, (old, bin), (&(), &()), |_| Some(()))?,
+                _ => self.put(bin)?,
+            };
+            next.bins.push((*id, hash));
+        }
+        Ok(())
+    }
+
+    fn save_items(&mut self, base: &Manifest, next: &mut Manifest, before: &Project, after: &Project, copies: &[BinCopy]) -> io::Result<()> {
+        let stored = stored_items(base);
+        let stored = |id| stored.get(&id).copied();
+        let originals: BTreeMap<_, _> = copies.iter().map(|copy| (copy.copy, copy.original)).collect();
+        (next.items, next.identities) = (Vec::with_capacity(after.items.len()), BTreeMap::new());
+        for (&id, item) in &after.items {
+            let shared = originals.get(&id.0).and_then(|&from| shared_record(stored(from)?, before.item(ItemId(from))?, item));
+            let (hash, identity) = match shared {
+                Some(shared) => shared,
+                None => self.save_item(stored(id.0), before.item(id), id, item)?,
+            };
+            next.items.push((id.0, hash));
+            next.identities.extend(identity.map(|identity| (id.0, identity)));
+        }
+        Ok(())
+    }
+
+    fn save_item(
+        &mut self,
+        stored: Option<Stored<'_>>,
+        old: Option<&ProjectItem>,
+        id: ItemId,
+        item: &ProjectItem,
+    ) -> io::Result<(String, Option<CopyIdentity>)> {
+        let edited = stored.zip(old);
+        if let Some((stored, old)) = edited
+            && same_item(old, item)
+        {
+            return Ok((stored.hash.to_owned(), stored.identity.map(|(_, identity)| identity.clone())));
+        }
+        if item.id != id {
+            return Err(invalid(format!("item {}: mismatched id", id.0)));
+        }
+        crate::check_item(item).map_err(invalid)?; // or it wouldn't open again
+        let new = serde_json::to_value(item)?;
+        let hash = match edited {
+            Some((stored, old)) => self.put_edit(stored, (&serde_json::to_value(old)?, &new), (old, item), |v| ProjectItem::deserialize(v).ok())?,
+            None => self.put(&new)?,
+        };
+        Ok((hash, None))
+    }
+
+    /// Write the envelope record for the change from `old` to `new`: the metadata, view and
+    /// inventory of each.
+    fn save_metadata(&mut self, stored: &str, old: (Project, &ProjectView, &Project), new: (Project, &ProjectView, &Project)) -> io::Result<String> {
+        if old.0 == new.0 && old.1 == new.1 && old.2.items.keys().eq(new.2.items.keys()) {
+            return Ok(stored.to_owned());
+        }
+        let values = (envelope(&old.0, old.1, old.2)?, envelope(&new.0, new.1, new.2)?);
+        let root = serde_json::to_value(&new.0.root)?;
+        let typed = ((old.0, Some(old.1.clone())), (new.0, Some(new.1.clone())));
+        self.put_edit(Stored { hash: stored, identity: None }, (&values.0, &values.1), (&typed.0, &typed.1), |envelope| {
+            let mut project = envelope.get("project")?.clone();
+            let fields = project.as_object_mut()?;
+            fields.insert("root".into(), root.clone());
+            fields.insert("items".into(), json!({}));
+            let view = envelope.get("view").and_then(|view| ProjectView::deserialize(view).ok());
+            Some((Project::deserialize(project).ok()?, view))
+        })
+    }
+
+    /// Keep the cut `departure` describes, if no revision has it as it was, and check that it and
+    /// the one last saved can be rescued. `cuts` holds the manifests read for that.
+    fn backup(
+        &mut self,
+        base: &Manifest,
+        revision: &str,
+        before: &Project,
+        departure: &Departure<'_>,
+        cuts: &mut BTreeMap<String, Manifest>,
+    ) -> io::Result<MoveBackup> {
+        let sequence = departure.sequence;
+        let snapshot = match departure.cut {
+            DepartureCut::Archived(hash) => hash.to_owned(),
+            DepartureCut::Working(project) => match changed_sources(before, project, sequence)? {
+                // The manifest this save replaces is archived with it.
+                None => revision.to_owned(),
+                Some(sources) => self.archive_cut(base, before, project, &sources)?,
+            },
+        };
+        let mut check = BTreeSet::from([departure.saved_source]);
+        if matches!(departure.cut, DepartureCut::Archived(_)) {
+            check.insert(&snapshot);
+        }
+        // The live revision is whole, or taking the lock would have failed.
+        if check.remove(revision) && before.sequence(sequence).is_none() {
+            return Err(invalid("the live revision doesn't have the moved sequence"));
+        }
+        for hash in check {
+            let cut = match cuts.entry(hash.to_owned()) {
+                Entry::Occupied(cut) => cut.into_mut(),
+                Entry::Vacant(cut) => cut.insert(recovery::at(&self.folder, hash)?),
+            };
+            recovery::verify_cut(&self.folder, cut, sequence.0)?;
+        }
+        Ok(MoveBackup {
+            source: departure.source.0,
+            destination: departure.destination.0,
+            sequence: sequence.0,
+            snapshot,
+            saved_source: departure.saved_source.to_owned(),
+        })
+    }
+
+    /// Write a manifest for the items `ids` of `project` alone, with what belongs to them.
+    fn archive_cut(&mut self, base: &Manifest, before: &Project, project: &Project, ids: &BTreeSet<ItemId>) -> io::Result<String> {
+        fn only<T: Clone>(map: &BTreeMap<ItemId, T>, ids: &BTreeSet<ItemId>) -> BTreeMap<ItemId, T> {
+            ids.iter().filter_map(|id| Some((*id, map.get(id)?.clone()))).collect()
+        }
+        let cut = Project {
+            settings: project.settings.clone(),
+            root: Bin { children: ids.iter().copied().map(BinEntry::Item).collect(), ..root_of(project) },
+            items: only(&project.items, ids),
+            next_id: project.next_id,
+            luts: project.luts.clone(),
+            transcripts: only(&project.transcripts, ids),
+            source_graphics: only(&project.source_graphics, ids),
+            narrations: only(&project.narrations, ids),
+            ..Project::new(&project.name)
+        };
+        let mut manifest = Manifest {
+            format: FORMAT.to_owned(),
+            layout: 1,
+            revision: None,
+            copies: Vec::new(),
+            identities: BTreeMap::new(),
+            envelope: self.put(&envelope(&metadata(&cut, BTreeMap::new())?, &ProjectView::default(), &cut)?)?,
+            bins: Vec::new(),
+            items: Vec::new(),
+        };
+        for (id, bin) in bin_records(&cut)? {
+            manifest.bins.push((id, self.put(&bin)?));
+        }
+        let stored = stored_items(base);
+        for (&id, item) in &cut.items {
+            let (hash, identity) = self.save_item(stored.get(&id.0).copied(), before.item(id), id, item)?;
+            manifest.items.push((id.0, hash));
+            manifest.identities.extend(identity.map(|identity| (id.0, identity)));
+        }
+        assemble(&self.folder, &manifest, &self.folder.join(ROOT))?;
+        let archive = serde_json::to_value(&manifest)?;
+        if serde_json::to_vec(&archive)?.len() as u64 > MANIFEST_LIMIT {
+            return Err(invalid("sequence move backup exceeds the manifest size limit"));
+        }
+        self.put(&archive)
+    }
+
+    /// Refuse a revision too big to open again.
+    fn check_size(&self, next: &Manifest) -> io::Result<()> {
+        let mut size = 0u64;
+        for hash in next.hashes() {
+            let stamp = self.files.get(hash).ok_or_else(|| invalid("missing prepared record"))?;
+            size = size.saturating_add(stamp.len).saturating_add(JOIN_BYTES);
+        }
+        if size > MAX_PROJECT_BYTES {
+            return Err(invalid("project records exceed the folder size limit"));
+        }
+        Ok(())
+    }
+}
+
+/// The record of `from`, stored as `stored`, shared as `copy` if that differs only in what a
+/// [`CopyIdentity`] sets.
+fn shared_record(stored: Stored<'_>, from: &ProjectItem, copy: &ProjectItem) -> Option<(String, Option<CopyIdentity>)> {
+    from.as_sequence()?;
+    let renamed = ProjectItem { id: copy.id, created: copy.id.0, name: copy.name.clone(), ..from.clone() };
+    let payload = stored.identity.map_or(from.id.0, |(_, identity)| identity.stored);
+    same_item(&renamed, copy).then(|| (stored.hash.to_owned(), Some(CopyIdentity { stored: payload, name: copy.name.clone() })))
+}
+
+/// Which copies still stand for an entry of the bins `new`: those `stored` in the folder, and
+/// those `added` as their originals move away.
+fn surviving_copies(stored: &[BinCopy], added: &[BinCopy], new: &BTreeMap<u64, Value>) -> Vec<BinCopy> {
+    let mut copies = stored.to_vec();
+    for add in added {
+        // Moving a copy away leaves a copy of it, for the entry it already stood for.
+        match copies.iter_mut().find(|copy| copy.bin == add.bin && copy.copy == add.original) {
+            Some(copy) => copy.copy = add.copy,
+            None => copies.push(*add),
+        }
+    }
+    let mut entries: BTreeMap<u64, BTreeMap<u64, usize>> = BTreeMap::new();
+    for copy in &copies {
+        entries.entry(copy.bin).or_insert_with(|| {
+            let mut counts = BTreeMap::new();
+            for id in new.get(&copy.bin).and_then(|bin| bin["children"].as_array()).into_iter().flatten().filter_map(|c| c["Item"].as_u64()) {
+                *counts.entry(id).or_default() += 1;
+            }
+            counts
+        });
+    }
+    // A bin that has its original back, or another entry for it or the copy, is stored as it reads.
+    let mut taken = BTreeSet::new();
+    copies.retain(|copy| {
+        let count = |id| entries.get(&copy.bin).and_then(|bin| bin.get(id)).copied().unwrap_or(0);
+        count(&copy.copy) == 1 && count(&copy.original) == 0 && taken.insert((copy.bin, copy.original))
+    });
+    copies
+}
+
+/// The items `sequence` needs in `after`, itself included, unless they are all as in `before`.
+fn changed_sources(before: &Project, after: &Project, sequence: ItemId) -> io::Result<Option<BTreeSet<ItemId>>> {
+    let mut same = before.luts == after.luts && before.settings == after.settings;
+    let mut seen = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    let mut pending = vec![sequence];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        // A clip can outlive its item.
+        let Some(item) = after.item(id) else {
+            same &= before.item(id).is_none();
+            continue;
+        };
+        same &= before.item(id).is_some_and(|old| same_item(old, item))
+            && before.transcripts.get(&id) == after.transcripts.get(&id)
+            && before.narrations.get(&id) == after.narrations.get(&id)
+            && before.source_graphics.get(&id) == after.source_graphics.get(&id);
+        found.insert(id);
+        item.visit_source_items(|source| pending.push(source));
+    }
+    if !found.contains(&sequence) {
+        return Err(invalid("missing moved sequence"));
+    }
+    Ok((!same).then_some(found))
+}
+
+/// The record of each bin, as [`ProjectRecords::split`] makes them.
+fn bin_records(project: &Project) -> io::Result<BTreeMap<u64, Value>> {
+    let mut records = BTreeMap::new();
+    let mut pending = vec![(&project.root, 0)];
+    while let Some((bin, depth)) = pending.pop() {
+        if depth > MAX_BIN_DEPTH {
+            return Err(invalid("bin nesting exceeds the supported depth"));
+        }
+        let Bin { id, name, children } = bin;
+        let mut entries = Vec::with_capacity(children.len());
+        for child in children {
+            entries.push(match child {
+                BinEntry::Bin(child) => {
+                    pending.push((child, depth + 1));
+                    json!({"Bin": child.id})
+                }
+                BinEntry::Item(item) if project.items.contains_key(item) => json!({"Item": item}),
+                BinEntry::Item(item) => return Err(invalid(format!("bin references missing item {}", item.0))),
+            });
+        }
+        if records.insert(id.0, json!({"id": id, "name": name, "children": entries})).is_some() {
+            return Err(invalid(format!("duplicate bin id {}", id.0)));
+        }
+    }
+    Ok(records)
+}
+
+fn root_of(project: &Project) -> Bin {
+    Bin { id: project.root.id, name: String::new(), children: Vec::new() }
+}
+
+/// `project` without its items and bins, but for the root's id.
+fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>) -> io::Result<Project> {
+    // Every field is named, so that a new one has to be placed here.
+    let Project {
+        name,
+        custom_colors,
+        custom_color_names,
+        settings,
+        root: _,
+        items: _,
+        next_id,
+        luts,
+        transcripts,
+        search_bins,
+        source_graphics,
+        narrations,
+        notes,
+        saved_media_paths: _,
+    } = project;
+    if *next_id > Project::MAX_NEXT_ID {
+        return Err(invalid("project ID limit reached"));
+    }
+    Ok(Project {
+        name: name.clone(),
+        custom_colors: custom_colors.clone(),
+        custom_color_names: custom_color_names.clone(),
+        settings: settings.clone(),
+        root: root_of(project),
+        items: BTreeMap::new(),
+        next_id: *next_id,
+        luts: luts.clone(),
+        transcripts: transcripts.clone(),
+        search_bins: search_bins.clone(),
+        source_graphics: source_graphics.clone(),
+        narrations: narrations.clone(),
+        notes: notes.clone(),
+        saved_media_paths,
+    })
+}
+
+/// The envelope record of `metadata`, with the inventory of `project`.
+fn envelope(metadata: &Project, view: &ProjectView, project: &Project) -> io::Result<Value> {
+    let out = EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: crate::generator(), project: metadata, view: Some(view) };
+    let mut value = serde_json::to_value(out)?;
+    // In the order `ProjectRecords::split` finds the items, by their keys as text.
+    let mut inventory: Vec<_> = project.items.keys().map(|id| (id.0.to_string(), id.0)).collect();
+    inventory.sort_unstable();
+    value["project"]["root"] = json!(metadata.root.id);
+    value["project"]["items"] = inventory.into_iter().map(|(_, id)| id).collect();
+    Ok(value)
+}
+
+fn same_item(before: &ProjectItem, after: &ProjectItem) -> bool {
+    match (&before.kind, &after.kind) {
+        // The timeline is the same one, so don't walk it.
+        (ItemKind::Sequence(a), ItemKind::Sequence(b)) if Arc::ptr_eq(a, b) => {
+            let ProjectItem { id, name, label, custom_label_color, kind: _, metadata, created, split } = before;
+            (id, name, label, custom_label_color, metadata, created, split)
+                == (&after.id, &after.name, &after.label, &after.custom_label_color, &after.metadata, &after.created, &after.split)
+        }
+        _ => before == after,
+    }
+}

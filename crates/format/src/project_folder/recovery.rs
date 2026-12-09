@@ -1,11 +1,12 @@
 //! History is reachable from a single snapshot of the root. Rescue reads only the
 //! envelope and the selected sequence's transitive project-item dependencies.
 use super::{
-    MANIFEST_LIMIT, Manifest, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records, revisions,
+    MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records,
+    revisions,
 };
 use crate::{MAX_PROJECT_BYTES, atomic_write_new};
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_project::{ItemId, ItemKind, Narration, Project, ProjectItem, ProjectLut, SourceGraphic, Transcript};
+use filmcraft_project::{ItemId, Narration, Project, ProjectItem, ProjectLut, SourceGraphic, Transcript};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,22 +48,42 @@ pub fn history(folder: &Path, mut visit: impl FnMut(u64, &str) -> io::Result<()>
     Ok(())
 }
 
-fn at(folder: &Path, requested: &str) -> io::Result<Manifest> {
-    check_hash(requested)?;
-    walk(folder, |hash, _| Ok(requested == hash))?.ok_or_else(|| invalid("selected revision is outside the current project history"))
+/// Visit the cut each sequence move in the history left to recover, newest first, with the number
+/// of the revision that recorded it.
+pub fn move_backups(folder: &Path, mut visit: impl FnMut(u64, &MoveBackup) -> io::Result<()>) -> io::Result<()> {
+    walk(folder, |_, manifest| {
+        if let Some(revision) = &manifest.revision {
+            revision.moves.iter().try_for_each(|backup| visit(revision.number, backup))?;
+        }
+        Ok(false)
+    })?;
+    Ok(())
 }
 
-fn references(item: &ProjectItem, pending: &mut Vec<u64>) {
-    match &item.kind {
-        ItemKind::Subclip { parent, .. } => pending.push(parent.0),
-        ItemKind::Sequence(seq) => {
-            pending.extend(seq.all_tracks().chain(&seq.submix_tracks).flat_map(|track| &track.items).map(|clip| clip.item.0));
-            pending.extend(seq.multicam.iter().flat_map(|m| &m.cameras).filter_map(|c| c.source).map(|id| id.0));
-            pending.extend(seq.merged.iter().flat_map(|m| m.video.iter().chain(&m.audio)).map(|id| id.0));
-        }
-        ItemKind::Script(script) => pending.extend(script.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source).map(|id| id.0)),
-        ItemKind::Media(_) | ItemKind::Graphic { .. } | ItemKind::AdjustmentLayer { .. } => {}
+/// The revision `requested` in the folder's history, or the cut a move kept under that digest.
+pub(super) fn at(folder: &Path, requested: &str) -> io::Result<Manifest> {
+    check_hash(requested)?;
+    let mut is_backup = false;
+    let found = walk(folder, |hash, manifest| {
+        is_backup = manifest.revision.as_ref().is_some_and(|r| r.moves.iter().any(|backup| backup.snapshot == requested));
+        Ok(is_backup || requested == hash)
+    })?
+    .ok_or_else(|| invalid("selected revision is outside the current project history"))?;
+    if !is_backup {
+        return Ok(found);
     }
+    let bytes = read_member(&folder.join(requested), MANIFEST_LIMIT)?;
+    if digest(&bytes) != requested {
+        return Err(invalid("damaged sequence move backup"));
+    }
+    let backup = serde_json::from_slice(&bytes)?;
+    check_manifest(&backup)?;
+    Ok(backup)
+}
+
+/// Check that `sequence` can be rescued from `manifest`.
+pub(super) fn verify_cut(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<()> {
+    encode_at(folder, extract(folder, manifest, sequence)?, &folder.join(ROOT)).map(|_| ())
 }
 
 fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<ProjectRecords> {
@@ -83,11 +104,15 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
     let mut items = BTreeMap::new();
     let mut pending = vec![sequence];
     while let Some(id) = pending.pop() {
-        if items.contains_key(&id) {
+        // A clip can outlive its item. The project saved it like that, so the cut recovers like that.
+        if items.contains_key(&id) || (id != sequence && !inventory.contains(&id) && !hashes.contains_key(&id)) {
             continue;
         }
         let hash = hashes.get(&id).filter(|_| inventory.contains(&id)).ok_or_else(|| invalid(format!("missing item {id}")))?;
-        let value = load_payload(folder, hash, &mut budget).map_err(|e| invalid(format!("item {id}: {e}")))?;
+        let mut value = load_payload(folder, hash, &mut budget).map_err(|e| invalid(format!("item {id}: {e}")))?;
+        if let Some(identity) = manifest.identities.get(&id) {
+            identity.apply(id, &mut value)?;
+        }
         let item: ProjectItem = serde_json::from_value(value.clone()).map_err(|e| invalid(format!("item {id}: {e}")))?;
         if item.id.0 != id {
             return Err(invalid(format!("mismatched item {id}")));
@@ -95,7 +120,7 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
         if id == sequence && item.as_sequence().is_none() {
             return Err(invalid(format!("item {id} is not a sequence")));
         }
-        references(&item, &mut pending);
+        item.visit_source_items(|source| pending.push(source.0));
         items.insert(id, value);
     }
     for key in SIDECARS {
@@ -150,7 +175,7 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     // One reading of the records just loaded gives the destination bin and the id counter the
     // standard reader repairs. The writer checks its locked base again before publishing.
     let copy = ProjectRecords { envelope: live.envelope.clone(), bins: live.bins.clone(), items: live.items.clone() };
-    let (_, project) = decode_at(folder, copy, &root)?;
+    let project = decode_at(folder, copy, &root)?.1.project;
     let mut recovered = extract(folder, &at(folder, historical)?, sequence)?;
     let past = &recovered.envelope["project"];
     let present = live.envelope.get_mut("project").filter(|value| value.is_object()).ok_or_else(|| invalid("missing current project metadata"))?;

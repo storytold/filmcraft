@@ -186,6 +186,32 @@ The first changed save upgrades the folder to layout version 2, which retains it
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
 
+A folder can be on an exFAT drive. macOS can't create a file there without the chance of
+replacing one, so the writer checks each record's name first, while it holds the lock. The
+commands that write a standard file still need a destination that isn't exFAT on macOS.
+
+### Editor sessions
+
+`filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
+every record. `save` takes the project as last saved and as it is now, and writes only the
+records that differ, so an editor can save or discard one bin's changes on their own. A
+record's unknown fields stay unless the edit replaces what holds them. `while_current` runs a
+step with other writers locked out, if the folder is still at the revision the editor has.
+The first edit to a folder in an older schema rewrites all of its records in the current one.
+
+`save_transfers` saves one side of a sequence moved between bins:
+
+- **The destination alone.** The sequence keeps its ID there, and whatever plays it follows
+  the saved cut. The source bin's record isn't rewritten. Until that bin is saved, its entry
+  reads as a copy of the cut as it was, with an ID of its own. The manifest's `copies` and
+  `identities` hold this.
+- **The source alone.** The revision keeps the cut as it left, in its `moves`. `rescue` and
+  `restore-copy` take that cut's digest in place of a historical revision, and
+  `project_folder move-backups FOLDER` lists them, newest first: revision number, source bin,
+  destination bin, sequence, the revision that last saved it there, and the cut.
+
+Builds from before these fields refuse a folder that has them, rather than save without them.
+
 ### Recover a sequence
 
 Run `project_folder history FOLDER` to list revision numbers and digests, newest first.

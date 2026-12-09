@@ -84,6 +84,14 @@ fn point_params_keep_auto_through_json_and_no_other_point_reads_null() {
     let both = serde_json::from_str::<ParamValue>(r#"{"Vec2":{"x":null,"y":null}}"#).unwrap().as_vec2().unwrap();
     assert!(both.x.is_nan() && both.y.is_nan());
     assert_eq!(serde_json::from_str::<ParamValue>(r#"{"Vec2":{"x":1.5,"y":-2}}"#).unwrap(), ParamValue::Vec2(Vec2::new(1.5, -2.0)));
+    // "auto" equals itself, on either axis, and nothing else
+    let point = |x, y| ParamValue::Vec2(Vec2::new(x, y));
+    assert_eq!(serde_json::from_str::<ParamValue>(&json).unwrap(), point(f64::NAN, 540.0));
+    assert_eq!(point(f64::NAN, f64::NAN), point(f64::NAN, f64::NAN));
+    assert_ne!(point(f64::NAN, 540.0), point(960.0, 540.0));
+    assert_ne!(point(f64::NAN, 540.0), point(f64::NAN, 541.0));
+    assert_ne!(point(f64::NAN, 540.0), point(540.0, f64::NAN));
+    assert_ne!(ParamValue::Float(1.0), ParamValue::Choice(1));
     // anything else is still an error, and so is a missing coordinate
     for bad in [r#"{"Vec2":{"x":"a","y":0}}"#, r#"{"Vec2":{"x":0}}"#, r#"{"Vec2":null}"#, r#"{"Float":null}"#] {
         assert!(serde_json::from_str::<ParamValue>(bad).is_err(), "{bad}");
@@ -514,4 +522,23 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
     assert_eq!((cam.video_track, cam.audio_tracks.as_slice()), (Some(cv.id), [ca.id].as_slice()), "cameras name the copy's tracks");
     assert!(copy.all_tracks().flat_map(|t| &t.items).all(|c| c.item == clip), "clips still play their source item");
     assert_eq!(cam.source, Some(clip), "a camera still names the item it came from");
+}
+
+#[test]
+fn source_items_are_those_an_item_names() {
+    let (mut p, clip, seq) = demo_project();
+    let sources = |p: &Project, id| {
+        let mut sources = Vec::new();
+        p.item(id).unwrap().visit_source_items(|source| sources.push(source.0));
+        sources
+    };
+    assert!(sources(&p, clip).is_empty() && sources(&p, seq).is_empty());
+    let sub = p.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: clip, range: TimeRange::new(Tick(0), Tick(1)), restrict_trims: false }, None);
+    assert_eq!(sources(&p, sub), [clip.0]);
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let used = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(10)), rate).unwrap();
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].items = vec![used];
+    q.merged = Some(MergedClip { video: Some(ItemId(901)), audio: vec![ItemId(902)], ..Default::default() });
+    assert_eq!(sources(&p, seq), [clip.0, 901, 902], "one the project doesn't have included");
 }
