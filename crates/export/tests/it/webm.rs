@@ -81,22 +81,65 @@ fn matte_and_tone(w: u32, h: u32) -> (Arc<Project>, filmcraft_project::ItemId, S
     (Arc::new(p), seq, m)
 }
 
+/// Export `range` of the matte-and-tone sequence as WebM and return the file bytes. `label`
+/// keeps the scratch directory of parallel tests apart.
+fn export_webm(p: &Arc<Project>, seq: filmcraft_project::ItemId, sources: &SourceMap, range: TimeRange, label: &str) -> (Vec<u8>, u64) {
+    let dir = filmcraft_testkit::fixtures::workspace_root().join("target").join("export-tests").join(format!("webm-it-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.webm").to_string_lossy().to_string();
+    let settings = ExportSettings { format: Format::Vp9, path: path.clone(), range: Some(range), ..Default::default() };
+    let report = export(p, seq, &settings, sources, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (bytes, report.bytes)
+}
+
+/// Decode the Opus track of a WebM file to planar f32 at 48 kHz, the `OpusHead` pre-skip
+/// trimmed, so sample `n` is source sample `n`.
+fn decode_webm_audio(bytes: &[u8]) -> Vec<Vec<f32>> {
+    let webm = craft_media::matroska::open(bytes).unwrap();
+    let track = webm.tracks.iter().position(|t| t.kind == TrackKind::Audio).expect("an audio track");
+    let mut dec = opus::Decoder::new(&webm.tracks[track].codec_private).unwrap();
+    dec.set_trim_pre_skip(true);
+    let mut out = vec![Vec::new(); dec.channels()];
+    for i in 0..webm.tracks[track].samples.len() {
+        let packet = webm.read_sample(bytes, track, i).unwrap();
+        for (dst, src) in out.iter_mut().zip(dec.decode(Some(&packet)).unwrap()) {
+            dst.extend(src);
+        }
+    }
+    out
+}
+
+/// Assert `tail`, the last samples of a decoded export starting at source sample `first`, is
+/// the 440 Hz tone the source plays there: not silence, and not an earlier part of the tone.
+fn assert_source_tail(tail: &[f32], first: usize) {
+    let rms = (tail.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / tail.len() as f64).sqrt();
+    assert!(rms > 0.05, "the tail is silent (rms {rms})");
+    let expected: Vec<f64> = (first..first + tail.len()).map(|n| ((440.0 * n as f64 / 48_000.0).fract() * std::f64::consts::TAU).sin()).collect();
+    let mean_a = tail.iter().map(|&s| f64::from(s)).sum::<f64>() / tail.len() as f64;
+    let mean_b = expected.iter().sum::<f64>() / expected.len() as f64;
+    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+    for (&a, &b) in tail.iter().zip(&expected) {
+        let (a, b) = (f64::from(a) - mean_a, b - mean_b);
+        ab += a * b;
+        aa += a * a;
+        bb += b * b;
+    }
+    let corr = if aa == 0.0 || bb == 0.0 { 0.0 } else { ab / (aa * bb).sqrt() };
+    assert!(corr > 0.9, "the tail is not the source tone at sample {first} (correlation {corr})");
+}
+
 /// The export path itself (not just the shared encoders) writes a WebM with a VP9 video track
 /// and an Opus audio track, and the tail of the audio is a whole Opus frame whose block says how
 /// much of it is real.
 #[test]
 fn a_webm_export_writes_vp9_video_and_opus_audio_tracks() {
     let (p, seq, sources) = matte_and_tone(64, 48);
-    let dir = filmcraft_testkit::fixtures::workspace_root().join("target").join("export-tests").join(format!("webm-it-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("out.webm").to_string_lossy().to_string();
     let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(6));
-    let settings = ExportSettings { format: Format::Vp9, path: path.clone(), range: Some(range), ..Default::default() };
-    let report = export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
-    let bytes = std::fs::read(&path).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(report.bytes, bytes.len() as u64);
+    let (bytes, written) = export_webm(&p, seq, &sources, range, "tracks");
+    assert_eq!(written, bytes.len() as u64);
 
     let webm = craft_media::matroska::open(bytes.as_slice()).unwrap();
     assert_eq!(webm.tracks.len(), 2, "video and audio");
@@ -111,9 +154,31 @@ fn a_webm_export_writes_vp9_video_and_opus_audio_tracks() {
     let last = audio.samples.last().expect("the audio track has samples");
     let frame_ms = 20;
     assert!(last.duration < frame_ms, "a partial tail declares less than a whole Opus frame, got {} ms", last.duration);
-    let total_samples = range.duration.to_units_floor(48_000).max(0);
+    let total_samples = range.duration.to_units_floor(48_000).max(0) as usize;
     assert_ne!(total_samples % 960, 0, "the range ends inside an Opus frame");
     let audio_end_ms = last.pts + last.duration as i64;
     let range_ms = range.duration.to_units_floor(1000).max(0);
     assert!((audio_end_ms - range_ms).abs() <= frame_ms as i64, "the audio track ends {audio_end_ms} ms into a {range_ms} ms range");
+
+    // A range that ends inside a frame still decodes to the last source samples.
+    let decoded = decode_webm_audio(&bytes);
+    assert!(decoded[0].len() >= total_samples, "the last source samples are missing: {} < {total_samples}", decoded[0].len());
+    assert_source_tail(&decoded[0][total_samples - 960..total_samples], total_samples - 960);
+}
+
+/// The encoder lookahead is pushed out at the end: a range whose audio length is an exact Opus
+/// frame multiple (so no leftover is padded) still decodes to its last source samples.
+#[test]
+fn a_webm_export_keeps_the_audio_tail_on_an_exact_frame_multiple() {
+    let (p, seq, sources) = matte_and_tone(64, 48);
+    // 12 frames at 24 fps = 0.5 s = 24000 samples at 48 kHz = exactly 25 Opus frames.
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(12));
+    let total_samples = range.duration.to_units_floor(48_000) as usize;
+    assert_eq!(total_samples % 960, 0, "the range is an exact Opus frame multiple");
+    let (bytes, _) = export_webm(&p, seq, &sources, range, "exact");
+    let decoded = decode_webm_audio(&bytes);
+    for (ch, samples) in decoded.iter().enumerate() {
+        assert!(samples.len() >= total_samples, "channel {ch}: the last source samples are still inside the encoder: {} < {total_samples}", samples.len());
+        assert_source_tail(&samples[total_samples - 960..total_samples], total_samples - 960);
+    }
 }

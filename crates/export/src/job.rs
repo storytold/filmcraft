@@ -526,6 +526,52 @@ impl Exporter {
         Ok(())
     }
 
+    /// Encode the Opus lookahead out at the end of a WebM export and write the remaining blocks.
+    ///
+    /// The Opus encoder holds back [`pre_skip`](craft_audio::opus::Encoder::pre_skip) samples of
+    /// lookahead before it emits them. When the range ends on an exact Opus frame multiple no
+    /// leftover is padded, so without feeding that many zeros the last source samples never come
+    /// out of the encoder. Appending `pre_skip` zeros per channel pushes them out; every full frame
+    /// and one final zero-padded frame are then encoded.
+    ///
+    /// `MkvWriter` (craft-libs, pinned rev) writes no `DiscardPadding`, so the trailing zeros of
+    /// the last frame cannot be trimmed exactly: the block duration says how much of it is real
+    /// audio, and the file can end with up to one frame of silence.
+    fn finish_webm_audio(&mut self, m: &mut MkvWriter<Out>) -> Result<()> {
+        let Some(enc) = self.opus_encoder.as_mut() else { return Ok(()) };
+        if self.opus_sample_pos == 0 && self.opus_pcm_leftover.is_empty() {
+            // No audio was written at all (an empty range): there is no tail to push out.
+            return Ok(());
+        }
+        let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+        let frame_floats = 960 * ch;
+        let pre_skip = usize::from(enc.pre_skip());
+        self.opus_pcm_leftover.extend(std::iter::repeat_n(0.0, pre_skip * ch));
+        // Samples still to be emitted: the padded leftover plus the lookahead now fed through.
+        let mut real = self.opus_pcm_leftover.len() / ch;
+        while self.opus_pcm_leftover.len() >= frame_floats {
+            let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
+            let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
+                .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
+            m.write_frame(1, pts_ns, true, &encoded, Some(20_000_000)).map_err(|e| ExportError::Io(e.to_string()))?;
+            self.opus_pcm_leftover.drain(..frame_floats);
+            self.opus_sample_pos += 960;
+            real -= 960;
+        }
+        if !self.opus_pcm_leftover.is_empty() {
+            // Pad the last frame (at most 20 ms, so the nanosecond count always fits).
+            let duration_ns = real as u64 * 1_000_000_000 / 48_000;
+            self.opus_pcm_leftover.resize(frame_floats, 0.0);
+            let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
+            let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
+                .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
+            m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
+            self.opus_pcm_leftover.clear();
+            self.opus_sample_pos += 960;
+        }
+        Ok(())
+    }
+
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
         if self.settings.format.is_mxf() {
@@ -703,26 +749,7 @@ impl Exporter {
             Some(m) => m.finish(&self.settings)?,
             None => {
                 if let Some(mut m) = self.webm.take() {
-                    // Opus packets are whole 20 ms frames, so a partial tail is zero-padded to one.
-                    // Matroska trims that padding with `DiscardPadding`, which `MkvWriter` does not
-                    // write (nor does it trim the decoder's pre-skip tail when the range ends on an
-                    // exact frame multiple): the file can end with up to one frame of silence. The
-                    // block duration below still says how much of the last frame is real audio.
-                    if !self.opus_pcm_leftover.is_empty() {
-                        let ch = self.audio.as_ref().map_or(1, |a| a.channels);
-                        let frame_floats = 960 * ch;
-                        let real = self.opus_pcm_leftover.len().div_ceil(ch).min(960);
-                        self.opus_pcm_leftover.resize(frame_floats, 0.0);
-                        let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
-                        let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
-                        let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
-                            .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
-                        // at most 20 ms, so the nanosecond count always fits
-                        let duration_ns = real as u64 * 1_000_000_000 / 48_000;
-                        m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
-                        self.opus_pcm_leftover.clear();
-                        self.opus_sample_pos += 960;
-                    }
+                    self.finish_webm_audio(&mut m)?;
                     let out = m.finish().map_err(|e| ExportError::Io(e.to_string()))?;
                     (out.finish(&self.settings)?, Vec::new())
                 } else {
