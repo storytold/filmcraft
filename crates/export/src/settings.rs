@@ -140,6 +140,31 @@ pub enum Multiplexer {
     Mp4,
     /// QuickTime.
     Mov,
+    /// Matroska (`.mkv`). Video is H.264, H.265, AV1, ProRes or Motion-JPEG; audio is AAC, FLAC or
+    /// uncompressed PCM.
+    Mkv,
+}
+
+impl Multiplexer {
+    pub const ALL: [Multiplexer; 3] = [Multiplexer::Mp4, Multiplexer::Mov, Multiplexer::Mkv];
+    pub fn id(self) -> &'static str {
+        match self {
+            Multiplexer::Mp4 => "mp4",
+            Multiplexer::Mov => "mov",
+            Multiplexer::Mkv => "mkv",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Multiplexer::Mp4 => "MP4",
+            Multiplexer::Mov => "QuickTime",
+            Multiplexer::Mkv => "Matroska (MKV)",
+        }
+    }
+    /// Whether this is the Matroska container.
+    pub fn is_mkv(self) -> bool {
+        self == Multiplexer::Mkv
+    }
 }
 
 /// Video codec of an MXF export.
@@ -218,9 +243,8 @@ impl ExrCompression {
     }
 }
 
-/// Audio codec. `Auto` = AAC in MP4 and AAC Audio, PCM in QuickTime / WAV / AIFF, FLAC in FLAC,
-/// MP3 in MP3.
-/// MP4 and QuickTime can also carry FLAC; MXF is always PCM.
+/// Audio codec. `Auto` = AAC in MP4, Matroska and AAC Audio, PCM in QuickTime / WAV / AIFF, FLAC
+/// in FLAC, MP3 in MP3. MP4, QuickTime and Matroska can also carry FLAC; MXF is always PCM.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioCodec {
@@ -525,9 +549,28 @@ impl ExportSettings {
         if self.format.is_mxf() { self.mxf_video_codec.encoder_format() } else { self.format }
     }
 
+    /// The container the export uses: the chosen [`Multiplexer`] where it fits the format. A setting
+    /// left over from another format (Matroska on a WAV export, MP4 on ProRes, QuickTime on AV1)
+    /// would otherwise steer the audio codec, file extension and summary of an export the Multiplexer
+    /// section is hidden for, so it reads as what that format uses instead.
+    pub fn effective_multiplexer(&self) -> Multiplexer {
+        let mkv = matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg);
+        match (self.multiplexer, self.format) {
+            (Multiplexer::Mkv, _) if mkv => Multiplexer::Mkv,
+            (Multiplexer::Mkv, _) => Multiplexer::Mov,
+            (Multiplexer::Mp4, f) if !f.is_mp4_video() => Multiplexer::Mov,
+            (Multiplexer::Mov, Format::Av1) => Multiplexer::Mp4,
+            (m, _) => m,
+        }
+    }
+
     /// Whether the output can carry an alpha channel ([`ExportSettings::alpha`]): PNG, TIFF,
     /// Targa and OpenEXR sequences, GIF (binary transparency), and ProRes 4444 / 4444 XQ movies.
     pub fn supports_alpha(&self) -> bool {
+        if self.effective_multiplexer() == Multiplexer::Mkv {
+            // Matroska's ProRes mapping here does not signal an alpha channel.
+            return false;
+        }
         match self.format {
             Format::PngSequence | Format::TiffSequence | Format::TgaSequence | Format::ExrSequence | Format::Gif => true,
             Format::ProRes => crate::prores_profile(&self.prores_profile).chroma() == craft_video::prores::ChromaFormat::Yuv444,
@@ -598,6 +641,13 @@ impl ExportSettings {
 
     /// The audio codec actually used.
     pub fn audio_codec(&self) -> AudioCodec {
+        if self.effective_multiplexer() == Multiplexer::Mkv {
+            // Matroska carries AAC, FLAC and PCM: Auto picks AAC like MP4 does.
+            return match self.audio.codec {
+                AudioCodec::Auto => AudioCodec::Aac,
+                codec => codec,
+            };
+        }
         match (self.format, self.audio.codec) {
             (Format::Flac, _) => AudioCodec::Flac,
             (Format::Wav | Format::Aiff | Format::MxfOp1a | Format::MxfOpAtom, _) => AudioCodec::Pcm,
@@ -605,7 +655,7 @@ impl ExportSettings {
             (Format::Mp3, _) => AudioCodec::Mp3,
             // MP4 and QuickTime both carry FLAC (`fLaC` + `dfLa`)
             (_, AudioCodec::Flac) => AudioCodec::Flac,
-            (f, _) if f.is_mp4_with(self.multiplexer) => AudioCodec::Aac,
+            (f, _) if f.is_mp4_with(self.effective_multiplexer()) => AudioCodec::Aac,
             (_, AudioCodec::Auto | AudioCodec::Mp3) if self.format.is_mp4_video() => AudioCodec::Aac,
             (_, AudioCodec::Auto | AudioCodec::Mp3) => AudioCodec::Pcm,
             (_, c) => c,
@@ -624,7 +674,18 @@ impl ExportSettings {
 
     /// File extension of the output.
     pub fn extension(&self) -> &'static str {
-        if self.format.is_h26x() && self.multiplexer == Multiplexer::Mov { "mov" } else { self.format.extension() }
+        if self.effective_multiplexer() == Multiplexer::Mkv
+            && self.has_video()
+            && !self.format.is_mxf()
+            && !self.format.is_image_sequence()
+            && self.format != Format::Gif
+        {
+            "mkv"
+        } else if self.format.is_h26x() && self.effective_multiplexer() == Multiplexer::Mov {
+            "mov"
+        } else {
+            self.format.extension()
+        }
     }
 
     /// Estimated output size in bytes for `duration` of a sequence (`seq_w`×`seq_h` at `seq_rate`).
@@ -796,7 +857,8 @@ impl ExportSettings {
             "No audio".to_string()
         };
         let container = match self.format {
-            Format::H264 | Format::Hevc if self.multiplexer == Multiplexer::Mov => "QuickTime",
+            _ if self.effective_multiplexer() == Multiplexer::Mkv => "Matroska",
+            Format::H264 | Format::Hevc if self.effective_multiplexer() == Multiplexer::Mov => "QuickTime",
             Format::H264 | Format::Hevc | Format::Av1 => "MP4",
             Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg => "QuickTime",
             Format::MxfOp1a | Format::MxfOpAtom => self.mxf_video_codec.label(),
