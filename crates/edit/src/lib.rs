@@ -118,9 +118,11 @@ fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut H
     right.id = new_id;
     right.start = t;
     right.duration -= cut;
-    if !right.reverse && right.frame_hold.is_none() {
+    // a frame hold advances too: its picture is the held frame, but its effects animate from
+    // `source_in` (Hold Filters off), so the right piece continues the animation
+    if !right.reverse {
         right.source_in += Tick((cut.0 as f64 * right.speed.abs()).round() as i64);
-    } else if right.reverse {
+    } else {
         // reversed: the left piece now shows the later media; keep content continuous
         let left_ref = &mut track.items[idx];
         let consumed = Tick((cut.0 as f64 * left_ref.speed.abs()).round() as i64);
@@ -776,14 +778,15 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
 }
 
 /// What moving one edge by `d` (already clamped) does to the item itself: its length, the media
-/// it starts at (a reversed clip consumes media from its other end; a frame hold has none to
-/// move), and, for the In edge with `move_start`, where it starts. The trims and the timeline's
-/// live trim preview share it, so the preview shows the media the edit will keep (#374).
+/// it starts at (a reversed clip consumes media from its other end; a frame hold's picture stays,
+/// but its effects animate from `source_in`), and, for the In edge with `move_start`, where it
+/// starts. The trims and the timeline's live trim preview share it, so the preview shows the media
+/// the edit will keep (#374).
 pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
     let speed = it.speed.abs();
     match edge {
         Edge::In => {
-            if !it.reverse && it.frame_hold.is_none() {
+            if !it.reverse {
                 it.source_in += src_of(d, speed);
             }
             it.duration -= d;

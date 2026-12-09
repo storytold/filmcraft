@@ -1377,6 +1377,31 @@ fn a_ripple_trim_of_the_second_clips_end_keeps_the_transition_within_it() {
     fx.seq.check().unwrap();
 }
 
+/// Razoring a clip leaves every frame showing the same media and effects animation as before,
+/// including a frame hold whose effects keep animating (Hold Filters off).
+#[test]
+fn razor_keeps_the_media_and_effect_time_under_the_timeline() {
+    for (speed, reverse, hold) in [(1.0, false, None), (2.0, false, None), (1.0, true, None), (1.0, false, Some(f(50))), (2.0, false, Some(f(50)))] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.reverse, it.frame_hold) = (speed, reverse, hold);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        let new = razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n));
+        assert_eq!(new.len(), 1);
+        let label = format!("speed {speed} reverse {reverse} hold {hold:?}");
+        for t in (100..140).map(f) {
+            let piece = fx.seq.track(v1).unwrap().items.iter().find(|i| i.start <= t && t < i.end()).unwrap();
+            assert_eq!(piece.source_time_at(t), before.source_time_at(t), "{label}: media at {t:?}");
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "{label}: effects at {t:?}");
+        }
+    }
+}
+
 /// #374: moving an edge must not change which media sits under any timeline time the clip still
 /// covers (the timeline's live trim preview draws its waveform from this item), and must leave the
 /// item as the trim itself does.
@@ -1402,6 +1427,9 @@ fn moving_an_edge_keeps_the_media_under_the_timeline() {
             while t < moved.end().min(before.end()) {
                 let (a, b) = (before.source_time_at(t), moved.source_time_at(t));
                 assert!((a - b).0.abs() <= 1, "{label}: at {t:?} {a:?} became {b:?}");
+                // effects animate through a hold (Hold Filters off), so they stay put too
+                let (a, b) = (before.effect_time_at(t), moved.effect_time_at(t));
+                assert!((a - b).0.abs() <= 1, "{label}: effects at {t:?} {a:?} became {b:?}");
                 t += f(1);
             }
             // and the item is what the real (unclamped) trim makes of it
