@@ -113,7 +113,7 @@ agent-hours to close the area to Premiere, sequential.
 |---|---|---|---|---|---|---|
 | Editing, timeline, trimming, multicam | 20% | ~90% | ~70% | 80–140 | Edit algebra, trim modes, Trim Monitor, multicam with audio sync, Premiere default keyboard (143 commands), Source playback and range dragging (10-08). Open: ripple-delete of a gap by column (#668), Backspace on gaps (#648), clip stretching (#653), deselect on empty space (#683), new tracks by dragging media (#483), Escape cancelling drags (#580 fixed), time remapping (#510), effects on a whole track (#623) | [ui-parity.md](ui-parity.md) |
 | Effects and transitions | 12% | 100% (measured) | ~60% | 80–140 | Every effect exists; Warp Stabilizer is 2-D, Auto Reframe approximate, Morph Cut morphs with optical flow but without face tracking (#805); Optical Flow time interpolation is motion compensated on the CPU (#780). 34 effect ids run on the GPU against ~82 of Premiere's ~92 marked Accelerated. No Object Mask (26.0, AI). | [hardware-parity.md](hardware-parity.md) |
-| Media import and codecs | 12% | ~75% | ~60% | 150–250 | Own bit-exact decoders for H.264, HEVC, VP9, AV1, ProRes, DNx, APV, MPEG-2, AAC, AC-3, Opus. But H.264 only 8-bit 4:2:0 and HEVC no 4:2:2 in software (most 10-bit cameras, #626); no camera RAW (R3D, ARRIRAW, BRAW, Sony RAW, Canon RAW, ProRes RAW, #345, #383); E-AC-3 plays its 5.1 core only (#647), no WMV, DV, XAVC / P2 metadata; Sony start timecode (#460) | [codec-parity.md](codec-parity.md), [file-format-parity.md](file-format-parity.md) |
+| Media import and codecs | 12% | ~75% | ~60% | 150–250 | Own bit-exact decoders for H.264, HEVC, VP9, AV1, ProRes, DNx, APV, MPEG-2, AAC, AC-3, Opus. But no interlaced or 4:4:4 H.264 and no HEVC 4:4:4 in software ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)); no camera RAW (R3D, ARRIRAW, BRAW, Sony RAW, Canon RAW, ProRes RAW, #345, #383); E-AC-3 plays its 5.1 core only (#647), no WMV, DV, XAVC / P2 metadata; Sony start timecode (#460) | [codec-parity.md](codec-parity.md), [file-format-parity.md](file-format-parity.md) |
 | Audio | 10% | ~88% | ~65% | 50–90 | Mixer graph, automation, all 53 effects, Essential Sound, 5.1, voice-over, Remix, multi-stream container audio (#361). Device and playback reports: crackle / cut-outs (#336, #410, #602, #605, #617); Enhance Speech is DSP, not a model; ALSA fallback fixed (#254) | |
 | Panels and UI fidelity | 10% | ~88% | ~60% | 120–200 | All main panels. Missing: on-screen transform handles in the Program monitor (#639), Effect Controls keyframe zoom / divider / row lines (#640–#645), docking rearrangement (#493), multi-monitor windows (#466), filmstrip thumbnails (#614), marquee in Project panel (#578) | [ui-parity.md](ui-parity.md) |
 | Colour | 8% | ~90% | ~70% | 40–70 | Color Grading complete incl. scopes, LUTs, colour management, HDR export. Color Grading on the GPU covers basic, creative and vignette only; HDR-aware Color Grading maths, macOS EDR display, D-Log M; a Color Grading report (#628) | |
@@ -217,7 +217,7 @@ full-area depth (e.g. the ~20 common effects rather than all 93 and their approx
 | Area | Weight | Depth | Why |
 |---|---|---|---|
 | Editing and trimming | 28% | 80% | Insert / overwrite, ripple / roll / slip / slide, razor, J/K/L, markers, multicam all work; gap deletion (#648, #668) and deselect (#683) are friction |
-| Importing everyday footage | 14% | 65% | Phone and 8-bit camera H.264 / HEVC, ProRes, DNx, MXF open; 10-bit / 4:2:2 H.264 (Sony XAVC S-I, Canon) does not (#626); WMV and DV missing |
+| Importing everyday footage | 14% | 65% | Phone and camera H.264 / HEVC (8- and 10-bit, 4:2:0 and 4:2:2, progressive), ProRes, DNx, MXF open; interlaced and 4:4:4 H.264 do not ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)); WMV and DV missing |
 | Common effects and transitions | 9% | 75% | Color Grading, Transform, Crop, blurs, Cross Dissolve, keys exist; Warp Stabilizer is 2-D, Object Mask missing |
 | Colour (Color Grading, scopes, LUTs) | 9% | 80% | Complete, parity-tested CPU / GPU; curves / wheels on CPU |
 | Audio (levels, Essential Sound, loudness, ducking) | 11% | 75% | Complete; audio-device reports off macOS |
@@ -320,7 +320,7 @@ Distance to beta: ~19 points of ready-for-real-work plus `.prproj` import, ~400�
 | Container gaps users hit: multi-track audio, still formats | 30–50 |
 | Interchange validation (AAF / OMF in Avid and Pro Tools, XML speed) | 20–40 |
 | Performance: lag / CPU reports, AV1 speed | 30–60 |
-| **Total** | **~400–730** |
+| **Total** | **~370–680**, plus interlaced and 4:4:4 camera media (not estimated yet) |
 
 ## Calibration
 
@@ -370,4 +370,4 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 | 2026-10-05 | major | Honest assessment added in ROADMAP.md (checklist ~87% vs ready ~50–60%) |
 | 2026-10-02 | minor | Scorecard ~62% → ~72% → ~87% as the menu long tail, effects and codecs landed |
 | 2026-12-05 | minor | Stability: pull-request CI on Linux (`ci.yml`) and Windows (#4649), the start-up fallbacks since 10-12 (#4616, #4617), and the macOS 12 launch crash fixed (#673); the beginner's launch discount cites only the open Windows reports; percentages, discounts and hours not re-measured |
-| 2026-12-09 | minor | G3: H.264 High 10 / 4:2:2 (storytold/craft-libs#7041, #5761) and HEVC Main 4:2:2 10 (storytold/craft-libs#1087) decode in software, so the mainstream row and the beta table name interlaced and 4:4:4 camera decode, not estimated yet (the ~500–850 h and ~400–700 h totals are not re-summed) |
+| 2026-12-09 | minor | G3: H.264 High 10 / 4:2:2 (storytold/craft-libs#7041, #5761) and HEVC Main 4:2:2 10 (storytold/craft-libs#1087) decode in software, so the media-import and everyday-footage rows, the mainstream row and the beta table name interlaced and 4:4:4 camera decode, not estimated yet; the beta table's known total is ~370–680 h (the ~500–850 h mainstream figure and the ~400–700 h headline are not re-summed, and no score is re-measured) |
