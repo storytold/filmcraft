@@ -227,14 +227,20 @@ fn copy_out(pb: &CVImageBuffer, l: &Layout) -> std::result::Result<VideoFrame, S
     }
     let data = if bps == 1 {
         let mut yp = pool::take_u8(w * h);
+        yp.resize(w * h, 0);
         for y in 0..h {
-            yp.extend_from_slice(ys.row(oy + y, ox * bps, w * bps)?);
+            yp[y * w..(y + 1) * w].copy_from_slice(ys.row(oy + y, ox * bps, w * bps)?);
         }
         let (mut u, mut v) = (pool::take_u8(cw * ch), pool::take_u8(cw * ch));
+        u.resize(cw * ch, 0);
+        v.resize(cw * ch, 0);
         for y in 0..ch {
-            for pair in cs.row(coy + y, cox * 2 * bps, cw * 2 * bps)?.as_chunks::<2>().0 {
-                u.push(pair[0]);
-                v.push(pair[1]);
+            let src = cs.row(coy + y, cox * 2 * bps, cw * 2 * bps)?;
+            let ud = &mut u[y * cw..(y + 1) * cw];
+            let vd = &mut v[y * cw..(y + 1) * cw];
+            for (i, pair) in src.as_chunks::<2>().0.iter().enumerate() {
+                ud[i] = pair[0];
+                vd[i] = pair[1];
             }
         }
         PixelData::Yuv8 { planes: [Arc::new(yp), Arc::new(u), Arc::new(v)], chroma: l.chroma, alpha: None }

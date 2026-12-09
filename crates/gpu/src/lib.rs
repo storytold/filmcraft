@@ -71,10 +71,13 @@ pub struct GpuCompositor {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layer_pipeline: wgpu::RenderPipeline,
+    layer_fast_pipeline: wgpu::RenderPipeline,
     /// Blend modes that read the destination: `fs_blend`, no fixed-function blending.
     blend_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
+    layer_fast_bgl: wgpu::BindGroupLayout,
+    lin_sampler: wgpu::Sampler,
     blend_bgl: wgpu::BindGroupLayout,
     final_bgl: wgpu::BindGroupLayout,
     export_pipeline: wgpu::RenderPipeline,
@@ -127,6 +130,19 @@ fn tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn filterable_tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         },
@@ -372,6 +388,37 @@ impl GpuCompositor {
                 tex_entry(5),
             ],
         });
+        let layer_fast_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("layer-fast"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                filterable_tex_entry(1),
+                filterable_tex_entry(2),
+                filterable_tex_entry(3),
+                filterable_tex_entry(5),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let lin_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("layer-linear"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
         let blend_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blend-layer"),
             entries: &[
@@ -424,6 +471,31 @@ impl GpuCompositor {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: ACCUM_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let fpl_fast = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("layer-fast"),
+            bind_group_layouts: &[Some(&layer_fast_bgl)],
+            immediate_size: 0,
+        });
+        let layer_fast_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("layer-fast"),
+            layout: Some(&fpl_fast),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_fast"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: ACCUM_FORMAT,
@@ -526,9 +598,12 @@ impl GpuCompositor {
             device: device.clone(),
             queue: queue.clone(),
             layer_pipeline,
+            layer_fast_pipeline,
             blend_pipeline,
             final_pipeline,
             layer_bgl,
+            layer_fast_bgl,
+            lin_sampler,
             blend_bgl,
             final_bgl,
             export_pipeline,
@@ -1002,8 +1077,10 @@ impl GpuCompositor {
                     (Self::uniforms(&src, &m, l.opacity, l.blend, (w, h)), views)
                 }
             };
+            let has_job = job.is_some();
             jobs.push(job);
             let buf = self.uniform_buffer(&u);
+            let use_fast = !has_job && !(backdrop_view.is_some() && l.blend.reads_destination());
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tex[0]) },
@@ -1016,10 +1093,14 @@ impl GpuCompositor {
                     entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(b) });
                     (&self.blend_bgl, Some(quad_bounds(l, w, h)))
                 }
+                _ if use_fast => {
+                    entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) });
+                    (&self.layer_fast_bgl, None)
+                }
                 _ => (&self.layer_bgl, None),
             };
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("layer"), layout, entries: &entries });
-            bind_groups.push((bg, region));
+            bind_groups.push((bg, region, use_fast));
         }
         if let Some(f) = self.fx.as_mut() {
             f.end_frame();
@@ -1042,7 +1123,7 @@ impl GpuCompositor {
             if let (Some(Some(job)), Some(f)) = (jobs.get(i), self.fx.as_ref()) {
                 f.record(&mut enc, job);
             }
-            if let Some((bg, Some(region))) = bind_groups.get(i) {
+            if let Some((bg, Some(region), _)) = bind_groups.get(i) {
                 i += 1;
                 let (Some(rect), Some(src), Some(dst)) = (region, &accum_tex, &backdrop_tex) else { continue };
                 if !cleared {
@@ -1063,13 +1144,13 @@ impl GpuCompositor {
             }
             // a run of fixed-function layers, up to the next one that reads the destination or
             // has effects to run first
-            let breaks = |j: &usize| bind_groups.get(*j).is_some_and(|(_, r)| r.is_some()) || jobs.get(*j).is_some_and(Option::is_some);
+            let breaks = |j: &usize| bind_groups.get(*j).is_some_and(|(_, r, _)| r.is_some()) || jobs.get(*j).is_some_and(Option::is_some);
             let end = (i + 1..bind_groups.len()).find(breaks).unwrap_or(bind_groups.len()).max(i);
             let load = if cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
             let mut pass = accum_pass(&mut enc, &accum_view, load);
             cleared = true;
-            pass.set_pipeline(&self.layer_pipeline);
-            for (bg, _) in bind_groups.get(i..end).unwrap_or_default() {
+            for (bg, _, fast) in bind_groups.get(i..end).unwrap_or_default() {
+                pass.set_pipeline(if *fast { &self.layer_fast_pipeline } else { &self.layer_pipeline });
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..6, 0..1);
             }

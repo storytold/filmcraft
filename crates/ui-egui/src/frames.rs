@@ -391,12 +391,15 @@ impl GpuPlan {
     }
 }
 
-/// Finished plans, bounded by count and bytes (oldest use evicted first).
+/// Finished plans, bounded by count and bytes (oldest use evicted first; during playback,
+/// already-played frames behind the playhead are evicted before upcoming frames).
 #[derive(Default)]
 struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
+    /// Active playback cursor `(target, revision, frame, dir)` for playhead-aware eviction.
+    playback: Option<(Target, u64, i64, i64)>,
 }
 
 impl PlanCache {
@@ -412,6 +415,33 @@ impl PlanCache {
         })
     }
 
+    fn touch(&mut self, k: &FrameKey) -> bool {
+        if let Some((_, used, _)) = self.map.get_mut(k) {
+            self.clock += 1;
+            *used = self.clock;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eviction_key(&self, k: &FrameKey, used: u64) -> (u8, i64, u64) {
+        if let Some((target, rev, cur, dir)) = self.playback {
+            if k.target != target || k.revision != rev {
+                return (0, 0, used);
+            }
+            let ahead = (k.frame - cur).saturating_mul(dir);
+            if ahead < 0 {
+                // Already played: evict oldest behind playhead first.
+                return (1, ahead, used);
+            }
+            // Upcoming (including playhead): evict farthest ahead last-in-first-out, keeping
+            // imminent frames (`ahead == 0, 1, 2, ...`) longest.
+            return (2, ahead.saturating_neg(), used);
+        }
+        (0, 0, used)
+    }
+
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
         self.clock += 1;
         let b = p.bytes();
@@ -420,7 +450,7 @@ impl PlanCache {
             self.bytes -= old;
         }
         if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
-            let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
+            let mut v: Vec<((u8, i64, u64), FrameKey, usize)> = self.map.iter().map(|(k, v)| (self.eviction_key(k, v.1), *k, v.2)).collect();
             v.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in v {
                 if self.map.len() <= Self::MAX && self.bytes <= Self::BUDGET {
@@ -771,6 +801,9 @@ impl FrameServer {
     /// [`SCRUB_KEEP_S`] before it as not wanted: a decoder seeking from a keyframe skips their
     /// non-reference pictures, while nearby frames stay decoded (and cached) for scrubbing back.
     pub fn request(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
+        if prio == 0 {
+            self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).playback = None;
+        }
         let late = (prio == 0).then(|| Tick::from_seconds_f64(SCRUB_KEEP_S));
         self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, view: 0 });
     }
@@ -782,6 +815,7 @@ impl FrameServer {
     /// frames (one item, one size), don't cancel each other's decode on every refresh while each
     /// still drops the positions a trim or a slip drag has left behind.
     pub fn request_in_view(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).playback = None;
         let view = view.min(SHARED_VIEW - 1);
         let catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
         self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view });
@@ -790,9 +824,8 @@ impl FrameServer {
     fn request_job(&self, request: FrameRequest<'_>) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
-        if self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-            || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-        {
+        let in_plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).touch(&key);
+        if in_plans || self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key) {
             hit();
             return;
         }
@@ -863,6 +896,7 @@ impl FrameServer {
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
         let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).playback = Some((key.target, key.revision, key.frame, dir));
         if lead <= 1 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
@@ -1001,6 +1035,7 @@ impl FrameServer {
     /// Playback stopped: drop its queued prefetch jobs and cancel the running ones (left alone,
     /// they would keep the workers busy, e.g. rendering effects for frames nobody will see).
     pub fn stop_prefetch(&self) {
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).playback = None;
         self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| !j.prefetch);
         for (_, c, prefetch, _) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if *prefetch {
@@ -1813,5 +1848,27 @@ mod tests {
             matches!(&all.plan, FramePlan::Composite { steps, .. } if steps.iter().any(|st| matches!(st, PlanStep::Adjust { .. }))),
             "an effect stage: the adjustment layer is a step of the plan"
         );
+    }
+
+    #[test]
+    fn plan_cache_evicts_played_frames_before_upcoming_frames() {
+        use super::{GpuPlan, PlanCache};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        let target = Target::SequencePlan(ItemId(1), DeviceCaps::ALL);
+        let key = |frame| FrameKey { target, frame, size: 500, revision: 1, draft: false };
+        let empty = || GpuPlan { plan: FramePlan::Layers { width: 1, height: 1, layers: vec![] }, prepared: Default::default() };
+        let mut cache = PlanCache::default();
+        // Simulate a drag that cached frame 135 first (oldest `used`), then 134..118.
+        for f in (118..=135).rev() {
+            cache.insert(key(f), empty());
+        }
+        // Start forward playback at frame 134 and fill past PlanCache::MAX.
+        cache.playback = Some((target, 1, 134, 1));
+        for f in 136..(136 + PlanCache::MAX as i64) {
+            cache.insert(key(f), empty());
+        }
+        assert!(cache.map.contains_key(&key(134)), "playhead frame must be retained");
+        assert!(cache.map.contains_key(&key(135)), "imminent upcoming frame must not be evicted before played frames");
+        assert!(!cache.map.contains_key(&key(118)), "already-played frames behind the playhead should be evicted first");
     }
 }
