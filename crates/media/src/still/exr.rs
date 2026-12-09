@@ -87,6 +87,7 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
             bitrate: None,
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
         }),
         audio_streams: Vec::new(),
         container: "Image".into(),

@@ -866,6 +866,12 @@ pub fn info_json(name: &str, path: Option<&str>, info: &filmcraft_media::MediaIn
             "pixelAspectRatio": format!("{}:{}", vs.par.0, vs.par.1), "pixelFormat": vs.pixel_format, "alpha": vs.has_alpha,
             "bitrate": vs.bitrate, "color": format!("{:?} / {:?} / {:?}", vs.color.primaries, vs.color.transfer, vs.color.matrix),
         });
+        // The configuration, from which a dialog builds its translated label, and craft-media's
+        // English label of it, as `frameRate` and `frameRateLabel`.
+        if let Some(dv) = &vs.dolby_vision {
+            v["video"]["dolbyVision"] = json!(dv);
+            v["video"]["dolbyVisionLabel"] = json!(dv.label(String::from));
+        }
     }
     if let Some(a) = info.audio() {
         v["audio"] = json!({"codec": a.codec, "sampleRate": a.sample_rate, "channels": a.channels, "bitsPerSample": a.bits_per_sample});
@@ -891,7 +897,9 @@ fn media_properties(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn media_properties_file(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.mediaPropertiesFile", "need `path`"))?;
-    let src = s.media.open_file(path, &*s.services)?;
+    // The command describes a file rather than taking it into use, so it reads even what import
+    // refuses, and its own output says what the file is (a refused Dolby Vision's `dolbyVision`).
+    let src = s.media.inspect_file(path, &*s.services)?;
     let name = std::path::Path::new(path).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     Ok(info_json(&name, Some(path), src.info()))
 }

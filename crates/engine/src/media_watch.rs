@@ -17,6 +17,10 @@
 //! view is refreshed without an undo step or modifying a clean project ([`Session::bump_view`]):
 //! the file changed, not the edit. A file seen for the first time is only remembered; one that
 //! can't be opened (still being written) is tried again once it changes again, not on every look.
+//! One that opens but that FilmCraft refuses to show ([`crate::dolby_vision::showable`]) still
+//! gives the item its information and identity, so the clip describes the file it refuses, but it
+//! is refused as it would be if the clip were opened anew: the clip shows the unreadable slate and
+//! says why.
 //!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
 
@@ -100,7 +104,8 @@ impl Session {
     }
 
     /// Compare the media files' stamps with the ones last seen and read the changed files
-    /// again. Returns `{refreshed: [item ids]}`.
+    /// again. Returns `{refreshed: [item ids]}`: the items that now show their new file, so not
+    /// one whose new file is refused.
     fn apply_media_stamps(&mut self, now: Vec<(String, Option<Stamp>)>) -> Result<Value> {
         // Only the files the project uses now are remembered.
         let before: HashMap<String, Stamp> = std::mem::take(&mut self.media_stamps);
@@ -132,8 +137,10 @@ impl Session {
                 continue;
             }
             let Ok(file) = self.media.follow(path) else { continue };
-            // Opened the way import opens it, so the info is what a new import would get.
-            match self.media.open_file(&file, &*self.services) {
+            // Opened the way import opens it, so the info is what a new import would get. Opening
+            // and the refusal are taken apart: a file that doesn't open yet may still be being
+            // written, while one refused is complete and stays refused until it changes again.
+            match self.media.inspect_file(&file, &*self.services) {
                 Ok(src) => {
                     let mut info = src.info().clone();
                     if info.kind == filmcraft_media::MediaKind::Still
@@ -142,7 +149,7 @@ impl Session {
                         v.frame_rate = crate::settings::timebase_rate(&self.prefs.media.indeterminate_timebase);
                     }
                     let identity = crate::relink::identity_of(&*self.services, &file).ok();
-                    fresh.push((*id, path.clone(), info, identity, src));
+                    fresh.push((*id, path.clone(), info, identity, crate::dolby_vision::showable(src)));
                 }
                 Err(_) => {
                     failed.insert(path.clone());
@@ -156,14 +163,22 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, identity, src) in fresh {
+        for (id, path, info, identity, shown) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
+                // Shown or refused, the item describes the file now on disk, not the one replaced.
                 m.info = info;
                 if identity.is_some() {
                     m.identity = identity;
                 }
-                self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
-                refreshed.push(id);
+                match shown {
+                    Ok(src) => {
+                        self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                        refreshed.push(id);
+                    }
+                    // The old source indexes a file that is no longer there, so it must not stand
+                    // in for it.
+                    Err(why) => self.media.refuse_replaced_file(id, &path, &why.to_string()),
+                }
             }
         }
         self.bump_view();

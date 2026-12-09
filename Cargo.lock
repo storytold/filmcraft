@@ -3837,6 +3837,7 @@ dependencies = [
  "filmcraft-geom",
  "filmcraft-interchange",
  "filmcraft-isobmff",
+ "filmcraft-matroska",
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-render",

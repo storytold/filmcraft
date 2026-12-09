@@ -6,7 +6,8 @@
 //! - Media that can't be opened (missing, unreadable) or was made offline renders the offline
 //!   slate ([`filmcraft_render::offline`]) instead of failing; the reason is kept for the UI. So
 //!   do the frames of a file that opens but whose picture FilmCraft cannot decode (a codec or
-//!   profile without a decoder).
+//!   profile without a decoder). A file whose picture FilmCraft decodes but can't show right
+//!   (Dolby Vision profile 5, [`crate::dolby_vision::showable`]) is refused when it is opened.
 //! - With proxies enabled ([`MediaPool::set_use_proxies`]) items with an attached proxy are read
 //!   from it. Proxy frames are smaller; the source still reports the full-resolution size, and the
 //!   compositor derives its pixel scale from the frame it gets, so effects and Motion render the
@@ -206,6 +207,14 @@ impl MediaPool {
         self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
     }
 
+    /// Forget `item`'s source because its file at `path` was replaced by one FilmCraft refuses to
+    /// show, for the reason `why`: the item renders the unreadable slate and says why, as it would
+    /// if it were opened anew.
+    pub(crate) fn refuse_replaced_file(&self, item: ItemId, path: &str, why: &str) {
+        self.remove(item);
+        self.set_offline(item, OfflineReason::Unreadable, path, why);
+    }
+
     /// Record the media and proxy paths of `p`, loaded from the document at `document` (None: one
     /// without a file), as stored paths: they are opened only as [`crate::doc_path::resolve`]
     /// allows. A path already recorded keeps the document it came from first.
@@ -300,29 +309,43 @@ impl MediaPool {
         self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item).cloned()
     }
 
-    /// Open a file through the registered openers.
+    /// Open a file through the registered openers. A file whose picture FilmCraft can't show is
+    /// refused ([`crate::dolby_vision::showable`]), so every import, relink and project item that
+    /// opens it says why instead of playing wrong colours.
     pub fn open_bytes(&self, name: &str, bytes: Arc<[u8]>) -> Result<SharedSource, MediaError> {
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-        filmcraft_media::open_bytes(name, bytes, &openers)
+        filmcraft_media::open_bytes(name, bytes, &openers).and_then(crate::dolby_vision::showable)
     }
 
     /// Read and open a file through `services` (through its random-access reader when the host
-    /// has one: containers then read only their index now and samples on demand).
+    /// has one: containers then read only their index now and samples on demand). Refuses what
+    /// [`Self::open_bytes`] refuses: this is how paths that take media into use open it.
     pub fn open_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+        self.open_at(path, services, true)
+    }
+
+    /// Open a file to look at it rather than to use it: like [`Self::open_file`], but it also
+    /// opens what [`Self::open_bytes`] refuses, so file properties can say what such a file is
+    /// instead of failing to say anything about it.
+    pub fn inspect_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+        self.open_at(path, services, false)
+    }
+
+    fn open_at(&self, path: &str, services: &dyn Services, refuse: bool) -> Result<SharedSource, MediaError> {
         let io = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) };
-        if let Some(r) = services.reader(path) {
-            let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-            return filmcraft_media::reader::open_reader(&file_name(path), r.map_err(io)?, &filmcraft_codecs::reader_openers(), &openers);
-        }
-        let bytes = services.read_file(path).map_err(io)?;
-        self.open_bytes(&file_name(path), bytes.into())
+        let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let opened = match services.reader(path) {
+            Some(r) => filmcraft_media::reader::open_reader(&file_name(path), r.map_err(io)?, &filmcraft_codecs::reader_openers(), &openers),
+            None => filmcraft_media::open_bytes(&file_name(path), services.read_file(path).map_err(io)?.into(), &openers),
+        };
+        if refuse { opened.and_then(crate::dolby_vision::showable) } else { opened }
     }
 
     /// Open a file to look at it (Media Browser properties and thumbnails), not to import it: a
     /// format without a streaming reader is read whole only up to [`PROBE_WHOLE_FILE_MAX`] bytes
-    /// (#157). Hosts without random-access readers open the file as [`Self::open_file`] does.
+    /// (#157). Hosts without random-access readers read it whole as [`Self::inspect_file`] does.
     pub fn probe_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
-        let Some(r) = services.reader(path) else { return self.open_file(path, services) };
+        let Some(r) = services.reader(path) else { return self.inspect_file(path, services) };
         let r = r.map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) })?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         filmcraft_media::reader::open_reader_within(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, PROBE_WHOLE_FILE_MAX)
@@ -466,7 +489,9 @@ impl MediaPool {
         let file = self.follow_media(path).ok()?;
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0)
+            .and_then(crate::dolby_vision::showable)
+            .ok()?;
         Some(self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)))
     }
 

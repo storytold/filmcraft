@@ -324,6 +324,9 @@ impl Mp4Source {
                 bitrate,
                 hdr: entry.video.as_ref().and_then(|v| hdr_metadata(v.mastering_display.as_ref(), v.content_light)),
                 color_assumed: Some(assumed),
+                // from the sample entry of the track played, not the first video track the file
+                // lists: a fragmented file can declare tracks whose samples never come
+                dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);

@@ -57,3 +57,5 @@ filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }
 rayon = { workspace = true }
 filmcraft-dng = { workspace = true, features = ["writer"] }
 filmcraft-isobmff = { workspace = true }
+# Matroska files with a Dolby Vision configuration for the Dolby Vision tests
+filmcraft-matroska = { workspace = true }

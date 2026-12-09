@@ -638,7 +638,7 @@ fn metadata_custom_name_edits_without_renaming_clip() {
     assert_eq!(d.app().session.project.item(item).unwrap().metadata["Name"], "original");
     d.snapshot("panels-metadata-custom", Some("metadata."));
     // Engine-visible identities remain separate from their display labels.
-    let fields = filmcraft_engine::panels::metadata_fields(&d.app().session.project, item);
+    let fields = filmcraft_engine::panels::metadata_fields(&d.app().session.project, item, String::from);
     assert!(fields.iter().any(|f| f.id == "Name" && f.value == name));
     assert!(fields.iter().any(|f| f.id == "metadata:Name" && f.value == "original"));
 }

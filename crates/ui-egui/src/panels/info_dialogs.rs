@@ -68,6 +68,11 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
                 |value| tlf!("Video: {value}", value),
             );
             line("colour", string(&video["color"]), |value| tlf!("Colour: {value}", value));
+            // Built from the configuration, so the base layer's name is translated as in the Info panel.
+            let dolby_vision = serde_json::from_value::<filmcraft_engine::dolby_vision::DolbyVisionSummary>(video["dolbyVision"].clone())
+                .map(|dv| dv.label(|base| crate::i18n::t(base).to_owned()))
+                .unwrap_or_default();
+            line("dolbyVision", dolby_vision, |value| tlf!("Dolby Vision: {value}", value));
         }
         if file["audio"].is_object() {
             let audio = &file["audio"];
