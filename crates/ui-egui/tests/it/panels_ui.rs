@@ -510,6 +510,56 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
 }
 
 #[test]
+fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
+    use filmcraft_media::{DemoScene, Generator, generators::GeneratorSource};
+    use filmcraft_project::Label;
+    use filmcraft_time::{FrameRate, TimeDisplay, format_time};
+
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"name":"Non-media control"})).unwrap();
+    let sequence = session.state.active_sequence.unwrap();
+    let rate = FrameRate::default();
+    let media_duration = rate.tick_of(120);
+    let source = GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 32, 18, rate, media_duration);
+    let parent = filmcraft_engine::demo::add_generator(Arc::make_mut(&mut session.project), &session.media, source, "Info source", Label::Iris, None);
+    let start = 12;
+    let end = 60;
+    let subclip = session.execute("clip.makeSubclip", json!({"item":parent.0,"name":"Info excerpt","startFrame":start,"endFrame":end})).unwrap()["item"]
+        .as_u64()
+        .unwrap();
+    let parent_timecode = format_time(media_duration, rate, false, TimeDisplay::Timecode, 48000);
+    let subclip_timecode = format_time(rate.tick_of(end) - rate.tick_of(start), rate, false, TimeDisplay::Timecode, 48000);
+    let media_rows = [
+        ("Video", format!("{} fps, 32 x 18 (1.0000)", rate.label())),
+        ("Codec", "H.264 (synthetic)".to_owned()),
+        ("Audio", "48000 Hz - 2 ch - PCM (synthetic)".to_owned()),
+    ];
+
+    let mut d = Driver::with(session);
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    d.click("panel.tab.Info");
+    for (item, name, duration) in [(parent.0, "Info source", &parent_timecode), (subclip, "Info excerpt", &subclip_timecode)] {
+        d.exec("project.select", json!({"items":[item]}));
+        d.frames(2);
+        assert_eq!(d.label("info.item"), name);
+        assert!(d.harness.query_all_by_label(duration.as_str()).next().is_some(), "{name}: duration {duration}");
+        for (row, value) in &media_rows {
+            assert!(d.harness.query_all_by_label(*row).next().is_some(), "{name}: {row} row");
+            assert!(d.harness.query_all_by_label(value.as_str()).next().is_some(), "{name}: {row} value {value}");
+        }
+    }
+    assert!(d.harness.query_all_by_label("Subclip").next().is_some());
+    assert!(d.harness.query_all_by_label(parent_timecode.as_str()).next().is_none(), "the subclip does not show the full source duration");
+
+    d.exec("project.select", json!({"items":[sequence.0]}));
+    d.frames(2);
+    assert_eq!(d.label("info.item"), "Non-media control");
+    for (row, value) in &media_rows {
+        assert!(d.harness.query_all_by_label(value.as_str()).next().is_none(), "the sequence does not inherit the previous {row} value");
+    }
+}
+
+#[test]
 fn inspectors_follow_reselected_project_items_and_clear_without_stale_targets() {
     let (mut d, a, b, clip) = inspector_selection_driver();
     let a_name = d.app().session.project.item(a).unwrap().name.clone();
