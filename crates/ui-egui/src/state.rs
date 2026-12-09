@@ -564,6 +564,10 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
+    /// What the last caption import skipped or changed (`captions.import`'s `warnings`), shown
+    /// until closed ([`crate::panels::caption_import::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_import_warnings: Option<crate::panels::caption_import::ImportWarnings>,
     /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
@@ -776,6 +780,7 @@ impl Default for UiState {
             dark: true,
             status: String::new(),
             failed_link: None,
+            caption_import_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
