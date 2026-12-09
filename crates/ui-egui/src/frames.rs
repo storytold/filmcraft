@@ -453,40 +453,65 @@ const PLAYING_MONITORS: usize = 3;
 /// stopped (paused, or closed), and the frames kept for it go back under the budget.
 const PLAYING_STALE: Duration = Duration::from_secs(1);
 
-/// A playing monitor's frames that the cache keeps (`keep` of them: [`PLAYING_KEPT`], or
-/// [`PREROLL_FRAMES`] while playback waits for them to start): those of `at` (the frame due now) at
-/// most `ahead` frames past it in the play direction `dir`.
+/// A playing monitor's frames that the cache keeps. Once its clock runs, [`PLAYING_KEPT`] of those
+/// around `at` (the frame due now), at most `ahead` frames past it in the play direction `dir`;
+/// while playback waits to start, the frames it waits for (`preroll`).
 #[derive(Clone, Copy, Debug)]
 struct Playing {
     at: FrameKey,
     dir: i64,
     ahead: i64,
-    keep: usize,
+    /// Waiting to start: the frame step to the next of the [`preroll_frames`] playback waits for.
+    preroll: Option<i64>,
     when: Instant,
 }
 
 impl Playing {
-    fn same_picture(&self, k: &FrameKey) -> bool {
-        k.target == self.at.target && k.size == self.at.size && k.revision == self.at.revision && k.draft == self.at.draft
+    /// How many revisions before `at`'s the frame `k` of this monitor is, up to the
+    /// [`PLAYING_REVISION_LAG`] the monitor shows; `None` for any other frame.
+    fn lag(&self, k: &FrameKey) -> Option<u64> {
+        let same = k.target == self.at.target && k.size == self.at.size && k.draft == self.at.draft;
+        self.at.revision.checked_sub(k.revision).filter(|lag| same && *lag <= PLAYING_REVISION_LAG)
     }
 
-    /// The frames of `keys` this monitor keeps: the newest at or behind the playhead and the
-    /// nearest `keep` − 1 ahead of it.
+    /// The frames of `keys` this monitor keeps.
+    ///
+    /// While playing: the newest at or behind the playhead and the nearest [`PLAYING_KEPT`] − 1 ahead of it. A value
+    /// dragged during playback makes every frame's revision an older one by the time it is
+    /// rendered, and the monitor shows those ([`FrameServer::recent`]): they take the places frames
+    /// of the revision due leave free.
     fn kept<'a>(&self, keys: impl Iterator<Item = &'a FrameKey>) -> Vec<FrameKey> {
-        let mut behind: Option<(i64, FrameKey)> = None;
-        let mut ahead: Vec<(i64, FrameKey)> = Vec::new();
-        for k in keys.filter(|k| self.same_picture(k)) {
+        if let Some(step) = self.preroll {
+            return keys.filter(|k| self.lag(k) == Some(0) && preroll_frames(self.at.frame, step).any(|f| f == k.frame)).copied().collect();
+        }
+        // (frames past the playhead, revisions back, frame)
+        let mut behind: Option<(i64, u64, FrameKey)> = None;
+        let mut ahead: Vec<(i64, u64, FrameKey)> = Vec::new();
+        for k in keys {
+            let Some(lag) = self.lag(k) else { continue };
             let off = (k.frame - self.at.frame).saturating_mul(self.dir);
             if off <= 0 {
-                if behind.is_none_or(|(b, _)| off > b) {
-                    behind = Some((off, *k));
+                let shown = lag == 0 || off >= -PLAYING_RECENT_BACK;
+                if shown && behind.is_none_or(|(b, l, _)| (off, l) > (b, lag)) {
+                    behind = Some((off, lag, *k));
                 }
             } else if off <= self.ahead {
-                ahead.push((off, *k));
+                ahead.push((off, lag, *k));
             }
         }
-        ahead.sort_unstable_by_key(|a| a.0);
-        behind.into_iter().chain(ahead.into_iter().take(self.keep.saturating_sub(1))).map(|(_, k)| k).collect()
+        // the revision due first, then the nearest frame at its newest revision, once each
+        ahead.sort_unstable_by_key(|(off, lag, _)| (*lag > 0, *off, *lag));
+        let mut kept: Vec<FrameKey> = Vec::with_capacity(PLAYING_KEPT);
+        for (_, _, k) in ahead {
+            if kept.len() + 1 >= PLAYING_KEPT {
+                break;
+            }
+            if !kept.iter().any(|x| x.frame == k.frame) {
+                kept.push(k);
+            }
+        }
+        kept.extend(behind.map(|(_, _, k)| k));
+        kept
     }
 }
 
@@ -556,11 +581,11 @@ impl Cache {
     }
 
     /// Note the monitor showing `at` as playing in the direction `dir`, wanting frames up to
-    /// `ahead` frames past it and keeping `keep` of them; frames it no longer keeps go back under
-    /// the budget.
-    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, keep: usize) {
+    /// `ahead` frames past it, or waiting to start for those `preroll` apart; frames it no longer
+    /// keeps go back under the budget.
+    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<i64>) {
         self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
-        self.playing.push_front(Playing { at, dir, ahead, keep, when: Instant::now() });
+        self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
         self.playing.truncate(PLAYING_MONITORS);
         if self.bytes > self.budget {
             self.evict();
@@ -612,6 +637,17 @@ pub fn prefetch_depth(speed: f64) -> i64 {
 /// when the clock starts are dropped to keep to it.
 pub const PREROLL_FRAMES: i64 = 6;
 
+/// Frames from one of the [`preroll_frames`] to the next at `speed`, negative in reverse: the
+/// frames playback shows.
+fn preroll_step(speed: f64) -> i64 {
+    (speed.abs().max(1.0) as i64) * if speed < 0.0 { -1 } else { 1 }
+}
+
+/// The frames playback from `frame` waits for, `step` apart ([`PREROLL_FRAMES`]).
+fn preroll_frames(frame: i64, step: i64) -> impl Iterator<Item = i64> {
+    (0..PREROLL_FRAMES).map(move |i| frame + i * step)
+}
+
 /// Seconds before a scrubbed-to frame whose frames a seek still decodes in full (see
 /// [`FrameServer::request`]); earlier non-reference pictures are skipped on the way.
 pub const SCRUB_KEEP_S: f64 = 2.0;
@@ -621,6 +657,9 @@ pub const SCRUB_KEEP_S: f64 = 2.0;
 /// UI pass, so no frame was ever ready at the current revision and the picture froze until the
 /// mouse rested; frames of the last few changes are what the monitor shows meanwhile.
 pub const PLAYING_REVISION_LAG: u64 = 64;
+
+/// How many frames already played a playing monitor looks back for one of those older revisions.
+pub const PLAYING_RECENT_BACK: i64 = 6;
 
 /// The frames [`FrameServer::recent`] looks for, in order: nearest frame first (`key.frame`, then
 /// the ones already played: lower frames, or higher ones when `dir` < 0), newest revision first.
@@ -1043,9 +1082,9 @@ impl FrameServer {
         let span = playback_span(lead, ahead, stride, step, source_bound);
         // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
         // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
-        // Preroll keeps all the frames `preroll_ready` waits for, or it could never be ready.
-        let keep = if preroll { PREROLL_FRAMES as usize } else { PLAYING_KEPT };
-        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, keep);
+        // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
+        let waiting = preroll.then_some(preroll_step(speed));
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
@@ -1060,8 +1099,7 @@ impl FrameServer {
     /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
     /// are ready.
     pub fn preroll_ready(&self, key: FrameKey, speed: f64, last: i64) -> bool {
-        let step = (speed.abs().max(1.0) as i64) * if speed < 0.0 { -1 } else { 1 };
-        (0..PREROLL_FRAMES).map(|i| key.frame + i * step).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
+        preroll_frames(key.frame, preroll_step(speed)).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
     }
 
     /// The estimate playback paces on, from the recent frame jobs' source phase (ms, oldest
@@ -1659,22 +1697,75 @@ mod tests {
     #[test]
     fn preroll_keeps_every_frame_it_waits_for() {
         use super::{FrameServer, Rgba};
-        use filmcraft_time::FrameRate;
+        use filmcraft_time::{FrameRate, Tick};
         use std::sync::Arc;
 
         // Frames larger than the whole budget (Full resolution, a small frame cache), away from
         // the sequence's ends: every frame preroll asked for is rendered, so playback can start.
-        let s = filmcraft_engine::Session::default();
-        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
-        fs.set_cache_budget(0);
-        let budget = fs.cache_usage().1;
-        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
-        fs.schedule_playback(key(100), FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
-        let asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
-        for k in &asked {
-            fs.shared.done.lock().unwrap().insert(*k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
+        // At 2x it waits for every second frame, and a frame cached between them (shown on screen
+        // before) must not take the place of one it waits for.
+        for speed in [1.0, 2.0, -1.0, -2.0] {
+            let s = filmcraft_engine::Session::default();
+            let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+            fs.set_cache_budget(0);
+            let budget = fs.cache_usage().1;
+            let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+            let finish = |k| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
+            for frame in [93, 107] {
+                fs.request(key(frame), Tick::ZERO, 1.0, &s.project, 0);
+                finish(key(frame));
+            }
+            fs.shared.queue.lock().unwrap().clear();
+            fs.schedule_playback(key(100), FrameRate::FPS_24, 1.0, &s.project, speed, true);
+            let asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+            for k in &asked {
+                finish(*k);
+            }
+            assert!(fs.preroll_ready(key(100), speed, 1000), "at {speed}x, preroll's frames were evicted as they were cached, so playback never became ready");
         }
-        assert!(fs.preroll_ready(key(100), 1.0, 1000), "preroll's frames were evicted as they were cached, so playback never became ready");
+    }
+
+    #[test]
+    fn a_playing_monitor_keeps_the_frames_it_shows_while_a_value_is_dragged() {
+        use super::{Cache, PLAYING_KEPT, PLAYING_RECENT_BACK, PLAYING_REVISION_LAG, Rgba};
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+
+        // A value dragged during playback: each frame is rendered at a revision that is an older
+        // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
+        // the budget must stay cached until the playhead passes it.
+        let budget = 100;
+        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
+        let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
+        let now = 500;
+        cache.play(key(100, now), 1, 14, None);
+        // too old to show, or another picture: not kept
+        cache.insert(key(101, now - PLAYING_REVISION_LAG - 1), rgba());
+        cache.insert(key(101, now + 1), rgba());
+        cache.insert(FrameKey { draft: true, ..key(101, now) }, rgba());
+        assert!(cache.map.is_empty());
+        for frame in 100..110 {
+            cache.insert(key(frame, now - 2), rgba());
+        }
+        let mut kept: Vec<i64> = cache.map.keys().map(|k| k.frame).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [100, 101, 102, 103], "the frame due and the next ones, no more than a still project keeps");
+        // the frame rendered at the revision due takes an older one's place
+        cache.insert(key(105, now), rgba());
+        let mut kept: Vec<(i64, u64)> = cache.map.keys().map(|k| (k.frame, now - k.revision)).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [(100, 2), (101, 2), (102, 2), (105, 0)]);
+        assert_eq!(kept.len(), PLAYING_KEPT);
+        // the playhead moves on: the older frame passed is kept only while the monitor may show it
+        cache.map.clear();
+        cache.bytes = 0;
+        cache.play(key(100, now), 1, 14, None);
+        cache.insert(key(100 - PLAYING_RECENT_BACK, now - 2), rgba());
+        cache.insert(key(100 - PLAYING_RECENT_BACK - 1, now), rgba());
+        assert_eq!(cache.map.keys().map(|k| k.frame).collect::<Vec<_>>(), [100 - PLAYING_RECENT_BACK], "the nearest one shows");
+        cache.play(key(101, now), 1, 14, None);
+        assert!(cache.map.is_empty(), "passed too long ago to show");
     }
 
     #[test]
