@@ -1,5 +1,6 @@
 //! Headless UI tests of File ▸ Import ▸ Captions…: the host's open panel picks the file and
-//! `captions.import` reads it; what the import skipped or changed is listed in a dialog. Driven by
+//! `captions.import` reads it; what the import skipped or changed is listed in a dialog. Caption
+//! files brought in by File ▸ Import… or a drop list theirs in the same dialog. Driven by
 //! automation id through the control channel.
 
 use std::sync::Arc;
@@ -52,6 +53,34 @@ impl Driver {
         v.as_array().into_iter().flatten().filter_map(|e| e["id"].as_str()).map(str::to_string).collect()
     }
 
+    /// File ▸ Import…, answering the open panel with `paths`.
+    fn import_media(&mut self, paths: &[&std::path::Path]) {
+        self.ok("ui.menu.invoke", json!({"id": "file.import"}));
+        self.frames(2);
+        assert!(self.files.answer(Picked::Paths(paths.iter().map(|p| p.to_path_buf()).collect())).is_some(), "the open panel was asked");
+        self.frames(3);
+    }
+
+    /// Drops `path` on the window as the OS does: the pointer hovers over the Program picture first.
+    fn drop_file(&mut self, path: &std::path::Path) {
+        let [x, y, w, h] = self.element("program.picture").expect("the Program picture");
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x + w / 2.0, y + h / 2.0)));
+        self.frames(1);
+        self.harness.input_mut().dropped_files.push(Arc::new(OsFile(path.to_path_buf())));
+        self.frames(2);
+        self.harness.input_mut().dropped_files.clear();
+        self.frames(3);
+    }
+
+    /// Close the warnings dialog, checking it was on screen.
+    fn close_warnings(&mut self, what: &str) {
+        let ids = self.warning_ids();
+        assert!(ids.iter().any(|id| id == "captionImport.warnings.close"), "{what}: the dialog is on screen: {ids:?}");
+        self.ok("ui.click", json!({"id": "captionImport.warnings.close"}));
+        self.frames(3);
+        assert!(self.warning_ids().is_empty() && self.warnings().is_empty(), "{what}: Close closes it");
+    }
+
     fn tracks(&mut self) -> usize {
         self.app().session.active_sequence().map_or(0, |q| q.caption_tracks.len())
     }
@@ -95,5 +124,75 @@ fn caption_import_lists_what_it_skipped() {
     // a file read as it is: no dialog
     d.import(&clean);
     assert_eq!(d.tracks(), 2, "the second file was imported");
+    assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog");
+}
+
+/// A file the OS dropped on the window, as the native integration hands it to egui.
+#[derive(Debug)]
+struct OsFile(std::path::PathBuf);
+
+impl egui::DroppedFile for OsFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Caption files brought in by File ▸ Import… or a drop list what the reader skipped in the same
+/// dialog as File ▸ Import ▸ Captions… (#5791): one file's warnings as they are, several files'
+/// each after its file's name. A clean file shows no dialog.
+#[test]
+fn caption_files_imported_or_dropped_list_what_was_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    // stray text between cues, and a cue that ends before it starts
+    let talk = dir.path().join("talk.srt");
+    std::fs::write(&talk, "1\n00:00:01,000 --> 00:00:02,000\nHello\n\nstray note\n\n2\n00:00:04,000 --> 00:00:03,000\nBackwards\n").unwrap();
+    let late = dir.path().join("late.srt");
+    std::fs::write(&late, "1\n00:00:09,000 --> 00:00:08,000\nBackwards\n\n2\n00:00:10,000 --> 00:00:11,000\nLast\n").unwrap();
+    let clean = dir.path().join("clean.srt");
+    std::fs::write(&clean, "1\n00:00:01,000 --> 00:00:02,000\nHello\n").unwrap();
+    let new = || {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Main Edit", "audio": 1, "video": 1})).unwrap();
+        s
+    };
+    // what `captions.import` itself reports for each file
+    let engine = |path: &std::path::Path| -> Vec<String> {
+        let v = new().execute("captions.import", json!({"path": path.to_string_lossy()})).unwrap();
+        serde_json::from_value(v["warnings"].clone()).unwrap()
+    };
+    let (talk_warnings, late_warnings) = (engine(&talk), engine(&late));
+    assert!(!talk_warnings.is_empty() && !late_warnings.is_empty(), "both files lose something");
+
+    let mut d = Driver::new(new());
+    d.import_media(&[&talk]);
+    assert_eq!(d.tracks(), 1, "File ▸ Import brought the captions in");
+    save_snapshot(&mut d, 3, "caption-file-import-warnings.png");
+    assert_eq!(d.warnings(), talk_warnings, "File ▸ Import lists the file's warnings");
+    d.close_warnings("File ▸ Import");
+
+    d.drop_file(&talk);
+    assert_eq!(d.tracks(), 2, "the drop brought the captions in");
+    assert_eq!(d.warnings(), talk_warnings, "a drop lists the file's warnings");
+    d.close_warnings("drop");
+
+    // two files at once: every warning of each, after its file's name
+    d.import_media(&[&talk, &late]);
+    let listed = d.warnings();
+    assert_eq!(listed.len(), talk_warnings.len() + late_warnings.len(), "{listed:?}");
+    for (name, warnings) in [("talk.srt", &talk_warnings), ("late.srt", &late_warnings)] {
+        for w in warnings {
+            assert!(listed.iter().any(|l| l.starts_with(name) && l.ends_with(w.as_str())), "{name}: {w} in {listed:?}");
+        }
+    }
+    d.close_warnings("two files");
+
+    // a file read as it is: no dialog, by either way in
+    d.import_media(&[&clean]);
+    d.drop_file(&clean);
+    assert_eq!(d.tracks(), 6, "{} caption tracks", d.tracks());
     assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog");
 }
