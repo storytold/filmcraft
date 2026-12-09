@@ -27,6 +27,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
+        "file.newProjectFromTemplate" => (tl!("New Project from Template"), "newFromTemplate", tl!("OK")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
         "file.newColorMatte" => (tl!("New Color Matte"), "colorMatte", tl!("OK")),
@@ -50,6 +51,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "sequence.simplify" => "sequence.simplify",
         "sequence.transcribe" => "sequence.transcribe",
         "file.saveAsTemplate" => "file.saveAsTemplate",
+        "file.newProjectFromTemplate" => "file.newProjectFromTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
         "project.matteColor" => "project.matteColor",
@@ -173,6 +175,11 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             json!({"tracks":s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect::<Vec<_>>()).unwrap_or_default()}),
         ),
         "file.saveAsTemplate" => (json!({"name":s.project.name}), Value::Null),
+        "file.newProjectFromTemplate" => {
+            let templates = s.execute("file.templates", json!({})).map_err(|e| e.to_string())?;
+            let first = templates.as_array().and_then(|a| a.first()).and_then(|t| t["path"].as_str()).unwrap_or_default().to_owned();
+            (json!({"template": first, "name": "Untitled"}), json!({"templates": templates}))
+        }
         "markers.addFlashCue" => (json!({"name":"","comment":""}), Value::Null),
         "file.newColorMatte" => {
             let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
@@ -395,6 +402,20 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         }
         "clip.sourceSettings" => source_settings_rows(info),
         "file.saveAsTemplate" => vec![text("name", tl!("Template Name"))],
+        "file.newProjectFromTemplate" => {
+            let templates: Vec<(&str, &str)> = info["templates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| Some((t["path"].as_str()?, t["name"].as_str().unwrap_or_default())))
+                .collect();
+            if templates.is_empty() {
+                // Nothing to pick: say how to make one instead of showing an empty list.
+                vec![Param::content_line("none", tl!("No project templates yet. Save one with Save as Template… in the File menu."))]
+            } else {
+                vec![choice("template", tl!("Template"), &templates, false), text("name", tl!("Project Name"))]
+            }
+        }
         "markers.addFlashCue" => vec![text("name", tl!("Name")), text("comment", tl!("Comments"))],
         "file.newColorMatte" | "project.matteColor" => {
             let c = fields.color("color").unwrap_or([0.0; 3]);
@@ -451,6 +472,25 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     Ok(None)
 }
 
+/// OK in New Project from Template: refused without a template. With unsaved changes Save / Don't Save / Cancel is
+/// asked first and the answer starts the project (`save_prompts`); otherwise the project starts now. The template
+/// file is only read: the new project is untitled, so saving it never overwrites the template.
+fn start_from_template(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    let template = p["template"].as_str().unwrap_or_default();
+    if template.is_empty() {
+        return Err(tl!("Choose a project template").into());
+    }
+    let name = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+    if super::save_prompts::ask_before_template(app, ctx, template, name) {
+        return Ok(());
+    }
+    let mut params = json!({"template": template});
+    if let Some(name) = name {
+        params["name"] = json!(name);
+    }
+    app.session.execute("file.newProjectFromTemplate", params).map(|_| ()).map_err(|e| e.to_string())
+}
+
 impl FormOwner for MenuForm {
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
@@ -484,6 +524,12 @@ impl FormOwner for MenuForm {
                 p[key] = v.clone();
             }
         }
+        if self.command == "file.newProjectFromTemplate" {
+            return match start_from_template(app, ctx, &p) {
+                Ok(()) => Accepted::Close,
+                Err(e) => Accepted::Refused(e),
+            };
+        }
         match run(app, self.command, p) {
             Ok(Some(status)) => {
                 result.remember(ctx);
@@ -504,6 +550,12 @@ mod tests {
 
     #[test]
     fn every_command_with_a_menu_dialog_can_be_bound() {
-        crate::panels::clip_dialogs::tests::assert_dialog_commands_bindable("menu_dialogs::meta", |id| meta(id).is_some(), &["project.matteColor"]);
+        // project.matteColor and file.newProjectFromTemplate need a value the engine cannot default (a colour, a
+        // template), so their dialogs are how the GUI supplies it.
+        crate::panels::clip_dialogs::tests::assert_dialog_commands_bindable(
+            "menu_dialogs::meta",
+            |id| meta(id).is_some(),
+            &["project.matteColor", "file.newProjectFromTemplate"],
+        );
     }
 }

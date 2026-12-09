@@ -23,6 +23,13 @@ pub(crate) enum After {
     },
     /// Restore the saved project.
     Revert,
+    /// Start a new project from a saved template (File ▸ New ▸ Project from Template…).
+    FromTemplate {
+        /// Template path.
+        template: String,
+        /// The new project's name; the engine's default when `None`.
+        name: Option<String>,
+    },
 }
 
 /// The decision and its pending operation.
@@ -38,7 +45,7 @@ fn scope_of(after: &After) -> CloseScope {
     match after {
         After::Quit => CloseScope::Quit,
         After::Revert => CloseScope::Revert,
-        After::Close | After::Open { .. } => CloseScope::Close,
+        After::Close | After::Open { .. } | After::FromTemplate { .. } => CloseScope::Close,
     }
 }
 
@@ -58,6 +65,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         After::Quit => "quit",
         After::Open { .. } => "openProject",
         After::Revert => "revert",
+        After::FromTemplate { .. } => "templateProject",
     };
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
@@ -114,6 +122,15 @@ pub(crate) fn ask_before_open(app: &mut FilmcraftApp, ctx: &egui::Context, path:
     Some(Ok(json!({"dialog": "openProject"})))
 }
 
+/// Asks before a new project from `template` replaces a dirty project; `false` when it is clean and nothing was asked.
+pub(crate) fn ask_before_template(app: &mut FilmcraftApp, ctx: &egui::Context, template: &str, name: Option<&str>) -> bool {
+    if !app.session.is_dirty() {
+        return false;
+    }
+    ask(app, ctx, After::FromTemplate { template: template.into(), name: name.map(Into::into) });
+    true
+}
+
 /// Holds a window close until the save decision is answered.
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     if app.quit_confirmed || !app.session.is_dirty() {
@@ -155,6 +172,16 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
             Err(e) => app.ui.status = e.to_string(),
         },
         After::Revert => {}
+        After::FromTemplate { template, name } => {
+            // Saved or discarded: the changes are dealt with, so the template replaces the project.
+            let mut params = json!({"template": template, "force": true});
+            if let Some(name) = name {
+                params["name"] = json!(name);
+            }
+            if let Err(e) = app.session.execute("file.newProjectFromTemplate", params) {
+                app.ui.status = e.to_string();
+            }
+        }
     }
 }
 

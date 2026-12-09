@@ -34,6 +34,7 @@ fn assert_order(ids: &[&str], order: &[&str]) {
 
 #[test]
 fn file_edit_clip_menu_order_and_shortcuts_match_premiere() {
+    assert_order(&menu_ids(&["File", "New"]), &["file.newProject", "file.newProjectFromTemplate", "file.newSequence"]);
     assert_order(&menu_ids(&["File", "New"]), &["file.newBin", "file.newBinFromSelection", "file.newSearchBin", "file.newOfflineFile"]);
     assert_order(
         &menu_ids(&["File"]),
