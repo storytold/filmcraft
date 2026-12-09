@@ -197,7 +197,7 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
     if frame_type == 0 {
         info.intra_only = true;
         // Key frame: frame sync code, colour config, size.
-        let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
+        read_frame_sync_code(&mut r)?;
         (info.bit_depth, info.subsampling_x, info.subsampling_y) = read_color_config(&mut r, profile)?;
         // frame size (6.2.4)
         info.width = r.read_bits(16).map_err(decode_err)? + 1;
@@ -212,8 +212,14 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
         info.intra_only = if show_frame { false } else { r.read_flag().map_err(decode_err)? };
         info.reset_frame_context = if error_resilient_mode { 0 } else { r.read_bits(2).map_err(decode_err)? as u8 };
         if info.intra_only {
-            let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
-            (info.bit_depth, info.subsampling_x, info.subsampling_y) = read_color_config(&mut r, profile)?;
+            read_frame_sync_code(&mut r)?;
+            // Intra-only colour config (6.2.2, as libvpx and FFmpeg read it): profiles 1-3
+            // code it, Profile 0 does not - its format is normatively 8-bit 4:2:0.
+            if profile > 0 {
+                (info.bit_depth, info.subsampling_x, info.subsampling_y) = read_color_config(&mut r, profile)?;
+            } else {
+                (info.bit_depth, info.subsampling_x, info.subsampling_y) = (8, true, true);
+            }
             info.refresh_frame_flags = r.read_bits(8).map_err(decode_err)? as u8;
             info.width = r.read_bits(16).map_err(decode_err)? + 1;
             info.height = r.read_bits(16).map_err(decode_err)? + 1;
@@ -277,6 +283,11 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
     info.tile_rows_log2 = tr;
 
     info.header_size_in_bytes = r.read_bits(16).map_err(decode_err)? as u16;
+    // A frame's compressed header holds at least the partition sizes and the marker: a zero
+    // size cannot describe a frame (and VA-API refuses a zero first_partition_size).
+    if info.header_size_in_bytes == 0 {
+        return Err(decode_err("VP9 frame has no compressed header"));
+    }
     info.uncompressed_header_bytes = r.position().div_ceil(8);
     // The compressed header follows the uncompressed one: both must fit in the sample.
     let compressed_end = info.uncompressed_header_bytes.checked_add(usize::from(info.header_size_in_bytes));
@@ -284,6 +295,15 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
         return Err(decode_err("VP9 compressed header is truncated"));
     }
     Ok(info)
+}
+
+/// Frame sync code (6.2): 0x49 0x83 0x42 starts every key frame and intra-only frame header.
+fn read_frame_sync_code(r: &mut BitReader) -> Result<()> {
+    let sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
+    if sync != (0x49, 0x83, 0x42) {
+        return Err(decode_err("invalid VP9 frame sync code"));
+    }
+    Ok(())
 }
 
 /// Colour config (6.2.2): returns (bit depth, subsampling x, subsampling y).
@@ -764,7 +784,7 @@ mod tests {
         // bytes 7-8: height-1 = 183 → 0x00, 0xB7
         // byte 9: render size flag = 0 → 0x00
         // then loop filter, quantisation, segmentation, tile info (skipped, all zeros)
-        // then header_size_in_bytes (16 bits) = 15
+        // then header_size_in_bytes (16 bits) = 15, ending the 14-byte uncompressed header
         let mut sample = vec![
             0x80, 0x49, 0x83, 0x42, 0x00,
             // width-1=319 starts at bit 36 (after color_space 3b + color_range 1b in byte 4)
@@ -773,8 +793,8 @@ mod tests {
             // byte 6: width-1 bits 12-15 = 1111 | height-1 bits 0-3 = 0000 → 0xF0
             // byte 7: height-1 bits 4-11 = 00001011 → 0x0B
             // byte 8: height-1 bits 12-15 = 0111 | render_size(1)=0 | pad → 0x70
-            0x13, 0xF0, 0x0B, 0x70, // loop filter, quantisation, segmentation, tile info (all zeros, ~4 bytes)
-            0x00, 0x00, 0x00, 0x00, // header_size_in_bytes = 15
+            0x13, 0xF0, 0x0B, 0x70, // loop filter, quantisation, segmentation, tile info (all zeros, 3 bytes)
+            0x00, 0x00, 0x00, // header_size_in_bytes = 15
             0x00, 0x0F,
         ];
         sample.extend_from_slice(&[0xAA; 15]);
@@ -802,11 +822,94 @@ mod tests {
     #[test]
     fn vp9_truncated_compressed_header_is_rejected() {
         let mut data = keyframe_sample();
-        // header_size_in_bytes is the last 16 bits of the 15-byte uncompressed header:
+        // header_size_in_bytes is the last 16 bits of the 14-byte uncompressed header:
         // claim more than the sample holds.
+        data[12] = 0xFF;
         data[13] = 0xFF;
-        data[14] = 0xFF;
         assert!(parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).is_err());
+    }
+
+    #[test]
+    fn vp9_bad_frame_sync_code_is_rejected() {
+        let mut data = keyframe_sample();
+        data[1] = 0x48; // 0x49 0x83 0x42 is the only valid sync code
+        let err = parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).err().expect("a bad sync code is rejected");
+        assert!(err.to_string().contains("sync"), "{err}");
+    }
+
+    #[test]
+    fn vp9_zero_compressed_header_size_is_rejected() {
+        let mut data = keyframe_sample();
+        // header_size_in_bytes = 0: no compressed header, which cannot describe a frame.
+        data[12] = 0x00;
+        data[13] = 0x00;
+        let err = parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).err().expect("a zero compressed header size is rejected");
+        assert!(err.to_string().contains("compressed header"), "{err}");
+    }
+
+    /// An intra-only (non-shown) frame with `width`x`height`, a zero loop filter, lossless
+    /// quantization, no segmentation, one tile and a one-byte compressed header.
+    fn intra_only_sample(profile: u8, ten_bit: bool, width: u32, height: u32) -> Vec<u8> {
+        use filmcraft_bitstream::BitWriter;
+        let mut w = BitWriter::new();
+        w.write_bits(2, 2); // frame marker
+        w.write_bit(false); // profile low bit
+        w.write_bit(profile >= 2); // profile high bit (profile 0 or 2)
+        w.write_bit(false); // show_existing_frame
+        w.write_bit(true); // frame_type = 1 (inter frame)
+        w.write_bit(false); // show_frame: not shown, so intra_only follows
+        w.write_bit(false); // error_resilient_mode
+        w.write_bit(true); // intra_only
+        w.write_bits(0, 2); // reset_frame_context
+        w.write_bits(0x49_83_42, 24); // frame sync code
+        if profile > 0 {
+            if profile >= 2 {
+                w.write_bit(ten_bit); // ten_or_twelve_bit: 1 is 12-bit
+            }
+            w.write_bits(0, 3); // color_space
+            w.write_bit(false); // color_range
+        }
+        w.write_bits(0xFF, 8); // refresh_frame_flags
+        w.write_bits(width - 1, 16);
+        w.write_bits(height - 1, 16);
+        w.write_bit(false); // render_size
+        w.write_bit(false); // refresh_frame_context
+        w.write_bit(false); // frame_parallel_decoding_mode
+        w.write_bits(0, 2); // frame_context_idx
+        w.write_bits(0, 6); // loop filter level
+        w.write_bits(0, 3); // sharpness
+        w.write_bit(false); // delta_enabled
+        w.write_bits(0, 8); // base_q_idx
+        w.write_bit(false); // delta y dc
+        w.write_bit(false); // delta uv dc
+        w.write_bit(false); // delta uv ac
+        w.write_bit(false); // segmentation enabled
+        w.write_bit(false); // tile rows log2 (one tile column: no column bits)
+        w.write_bits(1, 16); // header_size_in_bytes
+        let mut sample = w.finish();
+        sample.push(0xAA); // the compressed header
+        sample
+    }
+
+    #[test]
+    fn vp9_intra_only_profile_0_has_no_color_config() {
+        // 6.2.2 as libvpx and FFmpeg read it: a Profile 0 intra-only header carries no colour
+        // config, so refresh_frame_flags and the size follow the sync code directly.
+        let data = intra_only_sample(0, false, 320, 184);
+        let info = parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).unwrap();
+        assert!(info.intra_only);
+        assert_eq!((info.width, info.height), (320, 184));
+        assert_eq!(info.bit_depth, 8);
+        assert!(info.subsampling_x && info.subsampling_y, "Profile 0 is 4:2:0");
+    }
+
+    #[test]
+    fn vp9_intra_only_profile_2_reads_the_color_config() {
+        // Profiles above 0 do code the colour config: the 10-bit flag is read there.
+        let data = intra_only_sample(2, false, 320, 184);
+        let info = parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).unwrap();
+        assert_eq!((info.width, info.height), (320, 184));
+        assert_eq!(info.bit_depth, 10);
     }
 
     #[test]

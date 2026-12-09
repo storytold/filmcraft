@@ -288,6 +288,11 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
     }
     // VP9: frame-coded streams via FrameStreamInfo.
     if let Some(Ok(info)) = filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry) {
+        // AV1 has no VA-API front end yet: this backend never tries it, so it is not a
+        // decline of the driver's (the software decoder keeps the stream).
+        if info.codec == filmcraft_codecs::hw::FrameCodec::Av1 {
+            return None;
+        }
         match vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info.clone())) {
             Ok(va) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), filmcraft_codecs::hw::StreamInfo::Frame(info))))),
             Err(why) => {

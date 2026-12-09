@@ -219,6 +219,10 @@ mod linux {
                         return Err(format!("VP9 at {}-bit is not taken", info.bit_depth));
                     }
                     super::va::probe().as_ref().map_err(|e| format!("no VA-API: {e}"))?;
+                    // Which VP9 profile the stream is only comes from its first key frame, so
+                    // this is a pre-filter: decline now when the driver decodes no VP9 at all.
+                    // `vp9_session` checks the profile the key frame selects and declines it
+                    // if the driver does not decode that one (the hybrid then uses software).
                     if !super::va::supports(ffi::VAProfileVP9Profile0, 8) && !super::va::supports(ffi::VAProfileVP9Profile2, 10) {
                         return Err("the VA-API driver decodes no VP9 profile".into());
                     }
@@ -250,6 +254,11 @@ mod linux {
                 Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or(filmcraft_color::ColorInfo::REC709), par: (1, 1) };
             // 8 reference slots + the picture being decoded + one spare.
             let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
+            // The exact check the entry-based pre-filter cannot make: this key frame selects
+            // this profile, so the driver must decode it (and not merely the other one).
+            if !profiles.iter().any(|&profile| super::va::supports(profile, bits)) {
+                return Err(format!("the VA-API driver does not decode VP9 profile {} at {bits}-bit", info.profile));
+            }
             let session = Session::new(profiles, info.size, 10, geometry)?;
             let vendor = session.vendor().to_string();
             let front = vp9::Front::new(session, info.profile, info.size, bits, &[]).map_err(|err| err.to_string())?;
@@ -269,9 +278,16 @@ mod linux {
                 return Err(CodecError::Decode("VA-API decoder failed (test hook)".into()));
             }
             if let Front::Vp9Pending(p) = &self.front {
+                // The session is made from a key frame's own header (the sample entry may
+                // carry defaults): inter frames before the first key frame cannot be decoded,
+                // so wait for one (the software decoder drops them too) instead of starting a
+                // session from provisional metadata.
+                if !p.info.is_random_access(sample) {
+                    return Ok(Vec::new());
+                }
                 let mut info = p.info.clone();
                 // The key frame's own header is authoritative when the sample entry carries
-                // defaults; a first sample that is not a key frame keeps the entry's metadata.
+                // defaults.
                 info.absorb_keyframe(sample);
                 let (front, name) = Self::vp9_session(&info).map_err(CodecError::Decode)?;
                 self.info = StreamInfo::Frame(info);
