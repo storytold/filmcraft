@@ -90,6 +90,7 @@ fn placing_media_with_two_streams_expands_tracks_and_keeps_stream_indices() {
             insert: false,
             label: "test",
             audio_split: None,
+            speed: None,
         },
     )
     .unwrap();
@@ -147,6 +148,7 @@ fn clip_peaks_measure_the_stream_the_clip_plays() {
             insert: false,
             label: "test",
             audio_split: None,
+            speed: None,
         },
     )
     .unwrap();

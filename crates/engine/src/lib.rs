@@ -63,6 +63,7 @@ pub mod slip;
 pub mod source_monitor;
 pub mod still_migration;
 pub mod sync;
+pub mod timeline_manifest;
 pub mod transcript;
 pub mod transcript_cache;
 pub mod trim;
@@ -1648,6 +1649,8 @@ mod still_migration_tests;
 mod stored_paths_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timeline_manifest_tests;
 #[cfg(test)]
 mod timeline_move_tests;
 #[cfg(test)]

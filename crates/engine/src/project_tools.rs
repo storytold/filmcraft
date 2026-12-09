@@ -1351,7 +1351,17 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         let insert = method == "insert" && placement == "unnumberedMarkers";
         match crate::commands::place_item(
             s,
-            crate::commands::ItemPlacement { item: *id, range: *r, at: *at, vdest, adest, insert, label: "Automate to Sequence", audio_split: None },
+            crate::commands::ItemPlacement {
+                item: *id,
+                range: *r,
+                at: *at,
+                vdest,
+                adest,
+                insert,
+                label: "Automate to Sequence",
+                audio_split: None,
+                speed: None,
+            },
         ) {
             Ok(ids) => placed.push((k, ids)),
             Err(e) => {

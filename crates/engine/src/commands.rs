@@ -1381,6 +1381,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
             insert: bool_p(p, "insert").unwrap_or(false),
             label: "Place Clip",
             audio_split: None,
+            speed: None,
         },
     )?;
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
@@ -1481,14 +1482,32 @@ pub(crate) struct ItemPlacement<'a> {
     pub(crate) insert: bool,
     pub(crate) label: &'a str,
     pub(crate) audio_split: Option<(TimeRange, Tick)>,
+    /// Playback speed ratio applied as the clip is placed (`None` = natural). Applying it here,
+    /// rather than with a later speed command, means only the final span is ever overwritten on
+    /// the destination tracks.
+    pub(crate) speed: Option<f64>,
+}
+
+/// Stamp a playback speed on a just-made track item, exactly as `clip.speedDuration` computes
+/// the duration (`edit::set_speed_group`): the source range is preserved and the timeline
+/// duration follows inversely, at least one frame.
+fn apply_placement_speed(it: &mut filmcraft_project::TrackItem, speed: f64, rate: filmcraft_time::FrameRate) {
+    let src_len = it.source_out() - it.source_in;
+    it.speed = speed;
+    it.duration = Tick((src_len.0 as f64 / speed).round() as i64).max(rate.frame_duration());
 }
 
 pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Result<Vec<ClipId>> {
-    let ItemPlacement { item, range, at, vdest, adest, insert, label, audio_split } = placement;
+    let ItemPlacement { item, range, at, vdest, adest, insert, label, audio_split, speed } = placement;
+    if let Some(r) = speed
+        && !(r.is_finite() && r > 0.0)
+    {
+        return Err(bad(label, "speed must be positive"));
+    }
     let pi = s.project.item(item).ok_or_else(|| bad(label, "no such item"))?.clone();
     // the nest toggle off: a sequence edits in as its clips (a multi-camera source stays one clip)
     if s.state.sequences_as_clips && pi.as_sequence().is_some_and(|q| q.multicam.is_none()) {
-        return crate::sequence_tools::place_sequence_clips(s, ItemPlacement { item, range, at, vdest, adest, insert, label, audio_split: None });
+        return crate::sequence_tools::place_sequence_clips(s, ItemPlacement { item, range, at, vdest, adest, insert, label, audio_split: None, speed });
     }
     let (video, audio) = s.project.source_streams(item);
     let has_v = video && vdest.is_some();
@@ -1522,6 +1541,9 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let link = if has_v && has_a { Some(p.alloc_id()) } else { None };
         if let Some(vdest) = vdest.filter(|_| has_v) {
             let mut v = p.make_track_item(item, TrackKind::Video, at, range, rate).ok_or_else(|| bad(label, "bad item"))?;
+            if let Some(r) = speed {
+                apply_placement_speed(&mut v, r, rate);
+            }
             v.link = link;
             for e in &mut v.effects {
                 resolve_auto_points(e, frame, src_size);
@@ -1536,6 +1558,9 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         if let Some(adest) = adest.filter(|_| has_a) {
             let (arange, aat) = audio_split.unwrap_or((range, at));
             let mut a = p.make_track_item(item, TrackKind::Audio, aat, arange, rate).ok_or_else(|| bad(label, "bad item"))?;
+            if let Some(r) = speed {
+                apply_placement_speed(&mut a, r, rate);
+            }
             // Modify ▸ Audio Channels with several audio clips: one per clip, on the tracks below
             let clips: Vec<Vec<u16>> =
                 p.resolve_media(item).and_then(|(_, m, _)| m.interpret.audio_channels.as_ref()).map(|m| m.clips.clone()).unwrap_or_default();
@@ -1637,9 +1662,12 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let base = vr.start.min(ar.start);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
     let ids = if vr == ar {
-        place_item(s, ItemPlacement { item, range, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
+        place_item(s, ItemPlacement { item, range, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None, speed: None })?
     } else {
-        place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?
+        place_item(
+            s,
+            ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)), speed: None },
+        )?
     };
     let end =
         if vr == ar { at + s.sequence_rate().snap_nearest(range.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
@@ -1780,6 +1808,7 @@ fn build() -> Vec<CommandSpec> {
                             insert: false,
                             label: "New Sequence From Clip",
                             audio_split: None,
+                            speed: None,
                         },
                     )?;
                     if !rest.is_empty() {
@@ -4390,6 +4419,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());
     v.extend(crate::paste_media::commands());
+    v.extend(crate::timeline_manifest::commands());
     v.extend(crate::script_commands::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order

@@ -10,6 +10,7 @@ const VALUED: &[&str] = &[
     "--project",
     "--save-as",
     "--bridge",
+    "--bin",
     "--format",
     "--scale",
     "--quality",
@@ -197,5 +198,16 @@ mod tests {
         let b = args("export out.wav --gpu-rendering auto");
         assert_eq!(b.positionals, ["export", "out.wav"]);
         assert_eq!(b.opt("--gpu-rendering"), Some("auto"));
+    }
+
+    #[test]
+    fn bin_takes_a_space_separated_value() {
+        let a = args("assemble manifest.json --bin 3");
+        assert_eq!(a.positionals, ["assemble", "manifest.json"]);
+        assert_eq!(a.opt("--bin"), Some("3"));
+        // A bare trailing --bin is present as a flag with no value, so callers can refuse it
+        // instead of silently treating it as absent.
+        let bare = args("assemble manifest.json --bin");
+        assert!(bare.flag("--bin") && bare.opt("--bin").is_none());
     }
 }

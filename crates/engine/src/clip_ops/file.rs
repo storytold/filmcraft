@@ -61,6 +61,7 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
                 insert: false,
                 label: "New Sequence From Clip",
                 audio_split: None,
+                speed: None,
             },
         )?;
         at = s.active_sequence().map(|q| q.duration()).unwrap_or(at);
