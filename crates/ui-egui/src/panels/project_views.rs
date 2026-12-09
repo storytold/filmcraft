@@ -496,6 +496,15 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::submenu(I18N.t(lang(), "Proxy").to_string(), proxy).keyed(k("proxy")));
     }
     nodes.push(Node::Separator);
+    // Copy, Cut and Paste work on every target, as the panel's selection is what they act on; Paste
+    // goes into the bin the panel shows (else where the item lives).
+    let paste_bin = app.ui.project_panel.selected_bin.or_else(|| app.session.project.root.parent_of(id).map(|b| b.0));
+    nodes.push(row("project.copy", json!({"items": targets}), "Copy", k("copy")));
+    nodes.push(row("project.cut", json!({"items": targets}), "Cut", k("cut")));
+    nodes.push(
+        row("project.paste", json!({"bin": paste_bin}), "Paste", k("paste")).enabled(!app.session.state.item_clipboard.is_empty() && paste_bin.is_some()),
+    );
+    nodes.push(Node::Separator);
     nodes.push(on_items(targets, "project.delete", json!({"items": targets}), "Clear", k("clear")));
     nodes
 }

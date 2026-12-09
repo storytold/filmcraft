@@ -55,6 +55,7 @@ mod par_ui;
 mod perf_ui;
 mod playback_clock_ui;
 mod playhead_step_ui;
+mod project_clipboard_ui;
 mod project_panel_ui;
 mod remix_ui;
 mod script_ui;

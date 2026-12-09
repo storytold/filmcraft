@@ -443,6 +443,14 @@ pub(crate) fn bin_panel_gone(app: &FilmcraftApp, n: u32) -> bool {
     valid_bin(app, panel.map(|p| p.bin)).is_none()
 }
 
+/// The bin Cmd+V pastes into: the one the shown panel is displaying, so Paste lands where the
+/// user is looking rather than in the bin the copied item happens to live in.
+pub fn paste_target_bin(app: &FilmcraftApp) -> Option<u64> {
+    let panel = shown_panel(app);
+    let bin = shown_bin_of(app, panel);
+    Some(bin.0)
+}
+
 /// Items of a panel in display order (Select All while a search filters).
 pub(crate) fn visible_items(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
     crate::panels::project_views::items_in_view(app, panel)
@@ -572,6 +580,15 @@ pub(crate) fn command_states(app: &FilmcraftApp, states: &mut craft::ui::runtime
         let views = [("projectPanel.viewList", BinView::List), ("projectPanel.viewIcon", BinView::Icon), ("projectPanel.viewFreeform", BinView::Freeform)];
         for (command, shown) in views {
             states.set(CommandRef::new(command), CommandState::new().enabled(true).checked(view == shown));
+        }
+    }
+    // With the focus in a Project panel the Edit menu's clipboard rows act on the panel's items
+    // (menus::invoke routes them to project.copy / cut / paste), so they answer to its state.
+    if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) {
+        let has_selection = !app.session.state.project_selection.is_empty();
+        let has_items = !app.session.state.item_clipboard.is_empty();
+        for (id, on) in [("edit.copy", has_selection), ("edit.cut", has_selection), ("edit.paste", has_items)] {
+            states.set(CommandRef::new(id), CommandState::new().enabled(on));
         }
     }
     // A bin's menu clears the bin it was opened on, which `project.delete` takes by id without a selection.

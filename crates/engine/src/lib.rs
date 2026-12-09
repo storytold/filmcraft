@@ -403,6 +403,12 @@ pub struct EditorState {
     pub selection: Vec<ClipId>,
     /// Selected project panel items.
     pub project_selection: Vec<ItemId>,
+    /// Project-panel clipboard: the items Copy or Cut put there. Cut marks them, and Paste then
+    /// moves them into the shown bin instead of copying them (a second Cut or Copy replaces it).
+    #[serde(skip)]
+    pub item_clipboard: Vec<ItemId>,
+    #[serde(skip)]
+    pub item_clipboard_cut: bool,
     pub targeting: std::collections::BTreeMap<ItemId, Targeting>,
     pub snapping: bool,
     pub linked_selection: bool,
@@ -1608,6 +1614,8 @@ mod place_items_tests;
 mod presets_tests;
 #[cfg(test)]
 mod previews_tests;
+#[cfg(test)]
+mod project_clipboard_tests;
 #[cfg(test)]
 mod project_manager_tests;
 #[cfg(test)]

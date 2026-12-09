@@ -735,6 +735,22 @@ fn route(
         let (cmd, params) = crate::panels::project::select_all_command(app);
         return invoke(app, ctx, &cmd, params);
     }
+    // Copy, Cut and Paste follow the focus into the Project panel: the Edit menu's ids mean the
+    // panel's items there, and the timeline's clipboard everywhere else.
+    if project_focused && matches!(id, "edit.copy" | "edit.cut" | "edit.paste") {
+        let command = match id {
+            "edit.copy" => "project.copy",
+            "edit.cut" => "project.cut",
+            _ => "project.paste",
+        };
+        let mut p = params.clone();
+        if command == "project.paste"
+            && let Some(bin) = crate::panels::project::paste_target_bin(app)
+        {
+            p["bin"] = json!(bin);
+        }
+        return invoke(app, ctx, command, p);
+    }
     if project_focused && id == "edit.deselectAll" {
         return invoke(app, ctx, "project.deselectAll", params);
     }
