@@ -412,31 +412,11 @@ fn format_description_nal(info: &NalStreamInfo) -> std::result::Result<CFRetaine
     Ok(unsafe { CFRetained::from_raw(fd) })
 }
 
-/// The `vpcC` handed to CoreMedia: the container's record (keeping its signaled level, primaries,
-/// transfer and matrix) with the picture format and full range of the key frame, which is
-/// authoritative (a WebM may carry defaults).
+/// The `vpcC` handed to CoreMedia: the container's record (keeping its level, primaries,
+/// transfer, matrix and 4:2:0 chroma siting) with the picture format and full range of the key
+/// frame, which is authoritative (a WebM may carry defaults).
 fn vp9_config(info: &FrameStreamInfo) -> Vec<u8> {
-    let mut cfg = info.vpc_config_record.as_deref().and_then(|r| filmcraft_isobmff::VpcConfig::parse(r).ok()).unwrap_or(filmcraft_isobmff::VpcConfig {
-        // A synthetic description (tests) has no container record: undefined level.
-        profile: info.profile,
-        level: 0,
-        bit_depth: info.bit_depth as u8,
-        chroma_subsampling: 1,
-        full_range: false,
-        colour_primaries: 2,
-        transfer_characteristics: 2,
-        matrix_coefficients: 2,
-        codec_init: Vec::new(),
-    });
-    cfg.profile = info.profile;
-    cfg.bit_depth = info.bit_depth as u8;
-    cfg.chroma_subsampling = match info.subsampling {
-        (1, 1) => 1,
-        (1, 0) => 2,
-        _ => 3,
-    };
-    cfg.full_range = info.color.is_some_and(|c| c.range == filmcraft_color::Range::Full);
-    cfg.to_bytes()
+    info.vpc_config().map_or_else(Vec::new, |c| c.to_bytes())
 }
 
 /// A `CMVideoFormatDescription` from a VP9 / AV1 configuration box (`vpcC` / `av1C`).
