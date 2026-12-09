@@ -7,6 +7,7 @@
 use crate::common;
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use common::*;
@@ -33,11 +34,21 @@ const CASES: &[Case] = &[
     Case { stem: "h264_high10_420", pix_fmt: "yuv420p10le", chroma: Chroma::C420, bits: 10, label: "YUV 4:2:0 10-bit" },
 ];
 
-/// The case's stream in each container: x264 once, then stream copies.
-fn files(ff: &Path, c: &Case) -> Option<Vec<std::path::PathBuf>> {
+/// The pixel formats `ffmpeg -h encoder=libx264` lists (a libx264 build may write 8-bit or 10-bit
+/// only), or `None` when it lists none.
+fn x264_pixel_formats(ff: &Path) -> Option<Vec<String>> {
+    let out = Command::new(ff).args(["-hide_banner", "-h", "encoder=libx264"]).stdin(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find_map(|l| l.trim().strip_prefix("Supported pixel formats:"))?;
+    Some(line.split_whitespace().map(str::to_string).collect())
+}
+
+/// The case's stream in each container: x264 once, then stream copies. The caller has checked
+/// that libx264 writes `c.pix_fmt`, so any failure here fails the test.
+fn files(ff: &Path, c: &Case) -> Vec<std::path::PathBuf> {
     let source = format!("testsrc2=size={}x{}:rate=25:duration=1,noise=alls=12:allf=t", SIZE.0, SIZE.1);
     let args = ["-f", "lavfi", "-i", &source, "-c:v", "libx264", "-preset", "fast", "-bf", "2", "-g", "12", "-pix_fmt", c.pix_fmt];
-    let mp4 = fixture(ff, &format!("{}.mp4", c.stem), &args)?;
+    let mp4 = fixture(ff, &format!("{}.mp4", c.stem), &args).unwrap_or_else(|| panic!("{}: libx264 could not write it", c.stem));
     let mut out = vec![mp4.clone()];
     let input = mp4.to_str().unwrap();
     for ext in ["mov", "mkv", "ts", "mxf", "avi"] {
@@ -46,7 +57,7 @@ fn files(ff: &Path, c: &Case) -> Option<Vec<std::path::PathBuf>> {
         let copy = fixture(ff, &format!("{}.{ext}", c.stem), args).unwrap_or_else(|| panic!("{}: copy to {ext}", c.stem));
         out.push(copy);
     }
-    Some(out)
+    out
 }
 
 /// PSNR of plane sets at `bits` (infinite when equal).
@@ -65,12 +76,19 @@ fn psnr(a: &[Vec<u16>], b: &[Vec<u16>], bits: u32) -> f64 {
 #[test]
 fn high_422_and_high_10_match_ffmpeg_in_every_container() {
     let ff = filmcraft_testkit::require_ffmpeg!();
+    if !filmcraft_testkit::ffmpeg_has_encoder(&ff, "libx264") {
+        filmcraft_testkit::skip(module_path!(), "ffmpeg without libx264");
+        return;
+    }
+    // when ffmpeg lists no formats, every case is tried
+    let formats = x264_pixel_formats(&ff);
     let (w, h) = SIZE;
     for c in CASES {
-        let Some(paths) = files(&ff, c) else {
-            filmcraft_testkit::skip(c.stem, "ffmpeg without libx264 or this pixel format");
+        if formats.as_ref().is_some_and(|f| !f.iter().any(|p| p == c.pix_fmt)) {
+            filmcraft_testkit::skip(c.stem, &format!("this ffmpeg's libx264 does not write {}", c.pix_fmt));
             continue;
-        };
+        }
+        let paths = files(&ff, c);
         let (cw, ch) = (w / 2, if c.chroma == Chroma::C422 { h } else { h / 2 });
         let bps = if c.bits > 8 { 2 } else { 1 };
         let fsize = (w * h + 2 * cw * ch) * bps;
