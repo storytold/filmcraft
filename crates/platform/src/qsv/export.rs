@@ -205,6 +205,11 @@ fn build_sample_entry(codec: Codec, data: &[u8], size: (u32, u32), ten_bit: bool
             let seq = craft_video::av1::decode::SequenceHeader::parse(payload).map_err(|e| format!("invalid AV1 sequence header: {e}"))?;
             let seq_tier_0 = av1_tier_0(payload).ok_or_else(|| "truncated AV1 sequence header operating point".to_string())?;
             let c = &seq.color;
+            // The sample entry must describe the stream the encoder was set up for.
+            let want_bits: u8 = if ten_bit { 10 } else { 8 };
+            if c.bit_depth != want_bits {
+                return Err(format!("AV1 sequence header is {}-bit for a {want_bits}-bit encoder", c.bit_depth));
+            }
             let av1_cfg = filmcraft_isobmff::Av1Config {
                 seq_profile: seq.profile,
                 seq_level_idx_0: seq.seq_level_idx[0],
@@ -567,6 +572,8 @@ mod tests {
         assert_eq!((av1c.seq_profile, av1c.seq_level_idx_0, av1c.seq_tier_0), (0, 8, false));
         assert!(av1c.high_bitdepth && !av1c.twelve_bit && !av1c.monochrome);
         assert_eq!(av1c.config_obus, av1_seq_obu);
+        // The entry must agree with the bit depth the encoder was set up for.
+        assert!(build_sample_entry(Codec::Av1, &av1_tu, (1920, 1080), false, sdr).is_err());
     }
 
     #[test]
