@@ -551,6 +551,7 @@ impl Cache {
         for p in &self.playing {
             protected.extend(p.kept(self.map.keys()));
         }
+        protected.extend(self.stand_ins());
         let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
         if self.bytes > self.budget + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
@@ -564,6 +565,18 @@ impl Cache {
                 self.bytes -= b;
             }
         }
+    }
+
+    /// The newest frame of each picture on screen that has none of its [`Cache::on_screen`] frames
+    /// ready: what the monitor shows meanwhile. A value dragged while paused asks for a frame per
+    /// pass, so when one takes longer than [`ON_SCREEN_KEPT`] passes it is no longer among those by
+    /// the time it is ready.
+    fn stand_ins(&self) -> Vec<FrameKey> {
+        let picture = |k: &FrameKey| (k.target, k.size, k.draft);
+        let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
+        let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
+        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(_, (_, clock))| *clock).map(|(k, _)| *k);
+        waiting.iter().filter_map(newest).collect()
     }
 
     /// Note `k` as on screen now; the oldest of the kept frames goes back under the budget, and
@@ -1766,6 +1779,36 @@ mod tests {
         assert_eq!(cache.map.keys().map(|k| k.frame).collect::<Vec<_>>(), [100 - PLAYING_RECENT_BACK], "the nearest one shows");
         cache.play(key(101, now), 1, 14, None);
         assert!(cache.map.is_empty(), "passed too long ago to show");
+    }
+
+    #[test]
+    fn a_paused_monitor_keeps_the_last_frame_ready_while_a_value_is_dragged() {
+        use super::{Cache, ON_SCREEN_KEPT, Rgba};
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+
+        // A value dragged while paused asks for the same frame at a new revision on every pass.
+        // Each takes longer to render than the cache remembers passes, and is larger than the
+        // budget: the monitor shows the last one ready, so it stays until a newer one is.
+        let budget = 100;
+        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
+        let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
+        let late = ON_SCREEN_KEPT as u64 + 4;
+        for revision in 0..30 {
+            cache.show(key(1, revision));
+            if revision >= late {
+                cache.insert(key(1, revision - late), rgba());
+                assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, revision - late)], "the last frame ready, and only that");
+            }
+        }
+        // another picture's frame, and this one's thumbnail, are not stand-ins for it
+        cache.insert(key(2, 0), rgba());
+        cache.insert(FrameKey { size: 100, ..key(1, 29) }, rgba());
+        assert_eq!(cache.map.len(), 1);
+        // the mouse rests: the frame asked for last takes its place
+        cache.insert(key(1, 29), rgba());
+        assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, 29)]);
     }
 
     #[test]

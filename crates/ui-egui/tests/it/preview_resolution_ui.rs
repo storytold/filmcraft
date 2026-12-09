@@ -13,6 +13,11 @@ impl Driver {
     /// The size in pixels of the frame a monitor shows once `shown` picks one at `scale` (scale x 1000, as in the key).
     fn shown_size(&mut self, scale: u32, shown: impl Fn(&FilmcraftApp) -> Option<FrameKey>) -> (usize, usize) {
         for _ in 0..2000 {
+            // Playback waits for its first frames however long they take: past its usual wait, a machine that
+            // renders Full slower than real time could reach the end of the sequence without showing one.
+            if let Some(since) = &mut self.harness.state_mut().playback.preroll {
+                *since = -1.0;
+            }
             self.frames(1);
             let app = self.harness.state();
             if let Some(k) = shown(app)
