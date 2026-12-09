@@ -147,9 +147,9 @@ fn gpu_matches_cpu_plan() {
     assert_eq!(c.uploaded_bytes, before);
 }
 
-/// A plan with more layers than the upload cache keeps between frames draws every layer: the
-/// first layers' uploads were evicted while the last were uploaded, so V1 of a 25-track stack
-/// drew nothing (#4803).
+/// A plan with more layers than the upload cache keeps between frames draws every layer, trims
+/// surplus entries back to the cap once submitted (releasing their source pixel buffers), and
+/// counts distinct uploads rather than layer placements (#4803).
 #[test]
 fn every_layer_of_a_deep_stack_is_drawn() {
     let Some((dev, q)) = device() else {
@@ -158,15 +158,58 @@ fn every_layer_of_a_deep_stack_is_drawn() {
     };
     let mut c = GpuCompositor::new(&dev, &q);
     const LAYERS: usize = 40;
+    let mut buffers = Vec::with_capacity(LAYERS);
     // one opaque white pixel per layer, each at its own output column
-    let layers =
-        (0..LAYERS).map(|i| PlanLayer::new(Arc::new(VideoFrame::rgba8(1, 1, vec![255; 4])), Affine::translate(i as f64, 0.0), 1.0, Blend::Normal)).collect();
+    let layers = (0..LAYERS)
+        .map(|i| {
+            let px = Arc::new(vec![255u8; 4]);
+            buffers.push(px.clone());
+            let frame = Arc::new(VideoFrame {
+                width: 1,
+                height: 1,
+                data: PixelData::Rgba8(px),
+                color: filmcraft_color::ColorInfo::SRGB_FULL,
+                par: (1, 1),
+                pts: Default::default(),
+            });
+            PlanLayer::new(frame, Affine::translate(i as f64, 0.0), 1.0, Blend::Normal)
+        })
+        .collect();
     let plan = FramePlan::Layers { width: LAYERS, height: 1, layers };
     c.composite(&plan);
     let (w, h, px) = c.read_output().expect("readback");
     assert_eq!((w, h), (LAYERS as u32, 1));
     let blank: Vec<usize> = px.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[0] < 250).map(|(i, _)| i).collect();
     assert!(blank.is_empty(), "layers drawn as nothing: {blank:?}");
+    assert_eq!(c.uploads.len(), KEPT_UPLOADS, "post-render cache must trim back to KEPT_UPLOADS");
+    drop(plan);
+    assert_eq!(buffers.iter().filter(|b| Arc::strong_count(b) > 1).count(), KEPT_UPLOADS, "surplus cached pixel buffers must be released");
+
+    // Repeated placements of one frame on a primed cache count as one distinct upload.
+    let shared_pre = VideoFrame::rgba8(1, 1, vec![255; 4]);
+    let upload_start = c.clock;
+    for _ in 0..LAYERS {
+        c.upload(&shared_pre, None);
+    }
+    assert_eq!(c.uploads_since(upload_start), 1);
+    c.trim_uploads(c.uploads_since(upload_start));
+    assert_eq!(c.uploads.len(), KEPT_UPLOADS);
+
+    let shared = Arc::new(VideoFrame::rgba8(1, 1, vec![255; 4]));
+    let shared_plan = FramePlan::Layers {
+        width: LAYERS,
+        height: 1,
+        layers: (0..LAYERS).map(|i| PlanLayer::new(shared.clone(), Affine::translate(i as f64, 0.0), 1.0, Blend::Normal)).collect(),
+    };
+    c.composite(&shared_plan);
+    let (w, h, px) = c.read_output().expect("shared readback");
+    assert_eq!((w, h), (LAYERS as u32, 1));
+    let blank: Vec<usize> = px.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[0] < 250).map(|(i, _)| i).collect();
+    assert!(blank.is_empty(), "shared layers drawn as nothing: {blank:?}");
+    assert_eq!(c.uploads.len(), KEPT_UPLOADS);
+    let before = c.uploaded_bytes;
+    c.composite(&shared_plan);
+    assert_eq!(c.uploaded_bytes, before);
 }
 
 #[test]

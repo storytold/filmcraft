@@ -216,7 +216,7 @@ impl PreparedPlan {
 const CHUNK: usize = 1 << 15;
 
 /// Uploaded frames kept between frames (enough for several stacked layers + playback lookahead);
-/// a frame with more layers keeps all of its own ([`GpuCompositor::trim_uploads`]).
+/// a frame with more distinct uploads keeps all of its own until submitted, then trims back to this cap ([`GpuCompositor::trim_uploads`]).
 const KEPT_UPLOADS: usize = 24;
 
 fn f32_to_f16_bytes(v: &[f32]) -> Vec<u8> {
@@ -591,10 +591,17 @@ impl GpuCompositor {
         key
     }
 
+    /// Count distinct uploads touched after `clock` (a frame's own distinct uploads, rather than
+    /// layer placements when several layers share an upload).
+    fn uploads_since(&self, clock: u64) -> usize {
+        self.uploads.values().filter(|u| u.last_used > clock).count()
+    }
+
     /// Drop the least recently used uploads beyond [`KEPT_UPLOADS`], or beyond the `in_use` most
-    /// recent ones when there are more (the uploads of the frame being drawn). Called once a
-    /// frame's layers are all uploaded, never between them: evicting while they upload dropped the
-    /// bottom layers of a stack deeper than the cap, which then drew nothing (#4803).
+    /// recent distinct ones when there are more (the uploads of the frame being drawn, before
+    /// trimming back to [`KEPT_UPLOADS`] with `in_use = 0` once submitted). Called once a frame's
+    /// layers are all uploaded, never between them: evicting while they upload dropped the bottom
+    /// layers of a stack deeper than the cap, which then drew nothing (#4803).
     fn trim_uploads(&mut self, in_use: usize) {
         let keep = KEPT_UPLOADS.max(in_use);
         if self.uploads.len() <= keep {
@@ -790,6 +797,7 @@ impl GpuCompositor {
             .collect();
         let resolved: Vec<&PlanLayer> = layers.iter().zip(&cpu_fx).map(|(l, c)| c.as_ref().unwrap_or(l)).collect();
         let layers = resolved;
+        let upload_start = self.clock;
         let keys: Vec<(usize, u32, u32)> = layers
             .iter()
             .enumerate()
@@ -800,8 +808,8 @@ impl GpuCompositor {
                 self.upload(&l.frame, p)
             })
             .collect();
-        // (this frame's uploads are the most recently used: none of them is dropped)
-        self.trim_uploads(keys.len());
+        // Protect only this frame's distinct uploads during binding and submission.
+        self.trim_uploads(self.uploads_since(upload_start));
         // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
         // into the backdrop) for a layer that reads the destination; Some(None): off the output)
         let mut bind_groups = Vec::with_capacity(layers.len());
@@ -965,6 +973,8 @@ impl GpuCompositor {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);
+        // Release any surplus uploads above the paused-frame cap once the draw is submitted.
+        self.trim_uploads(0);
         (if resolve { out_view } else { accum_view }, (w, h))
     }
 
