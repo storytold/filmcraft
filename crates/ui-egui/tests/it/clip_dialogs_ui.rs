@@ -230,18 +230,18 @@ fn speed_duration(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
 fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     // Auto is omitted by the form, leaving the engine to use the user's language preference.
     struct RecordingTranscriber(Arc<std::sync::Mutex<Vec<Option<String>>>>);
-    impl filmcraft_speech::Transcriber for RecordingTranscriber {
+    impl craft_asr::transcribe::Transcriber for RecordingTranscriber {
         fn id(&self) -> String {
             "test".into()
         }
         fn transcribe(
             &self,
             _: &[f32],
-            options: &filmcraft_speech::Options,
-            _: filmcraft_speech::ProgressFn<'_>,
-        ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
+            options: &craft_asr::transcribe::Options,
+            _: craft_asr::transcribe::ProgressFn<'_>,
+        ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
             self.0.lock().unwrap().push(options.language.clone());
-            Ok(filmcraft_project::Transcript::default())
+            Ok(craft_asr::transcribe::Transcript::default())
         }
     }
     let languages = Arc::new(std::sync::Mutex::new(Vec::new()));

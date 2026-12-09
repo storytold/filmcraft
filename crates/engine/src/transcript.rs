@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use craft_asr::transcribe::{self as asr, Options, SpeechError, Transcriber};
 use filmcraft_edit as edit;
 use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
 use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
-use filmcraft_speech::{Options, SpeechError, Transcriber};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
@@ -42,7 +42,31 @@ pub fn models_dir() -> Option<std::path::PathBuf> {
 
 /// Whether this build can transcribe with Whisper (feature `whisper`).
 pub fn speech_available() -> bool {
-    filmcraft_speech::available()
+    asr::available()
+}
+
+/// A recogniser's transcript as FilmCraft saves it. craft-asr's [`asr::Transcript`] has the same
+/// fields and serialized form as [`Transcript`]; FilmCraft keeps its own type for the project file
+/// and its FilmCraft-only lookups, and converts here, where a [`Transcriber`] hands one over.
+pub fn from_asr(t: asr::Transcript) -> Transcript {
+    use filmcraft_project::transcript::{Speaker, Word};
+    Transcript {
+        language: t.language,
+        source: t.source,
+        speakers: t.speakers.into_iter().map(|sp| Speaker { name: sp.name }).collect(),
+        words: t.words.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
+    }
+}
+
+/// [`from_asr`] the other way: a saved transcript as a recogniser's, for a [`asr::FixedTranscriber`]
+/// (tests, demos and agents that bring their own transcript).
+pub fn to_asr(t: Transcript) -> asr::Transcript {
+    asr::Transcript {
+        language: t.language,
+        source: t.source,
+        speakers: t.speakers.into_iter().map(|sp| asr::Speaker { name: sp.name }).collect(),
+        words: t.words.into_iter().map(|w| asr::Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
+    }
 }
 
 /// The words of the active sequence's transcript. Clips of a subclip read the transcript of the
@@ -263,7 +287,7 @@ fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
 /// The mono signal of `channel` from a decoded buffer (None: no such channel).
 fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
     match channel {
-        Channel::Mix => Some(filmcraft_speech::downmix(channels)),
+        Channel::Mix => Some(asr::downmix(channels)),
         Channel::One(i) => channels.get(i).cloned(),
     }
 }
@@ -349,7 +373,7 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
     if !src.info().has_audio() {
         return Ok(None);
     }
-    let rate = i64::from(filmcraft_speech::SAMPLE_RATE);
+    let rate = i64::from(asr::SAMPLE_RATE);
     let len = ranges.iter().map(|r| (r.end().to_units_floor(rate) - r.start.to_units_floor(rate).max(0)).max(0)).fold(0i64, i64::saturating_add);
     if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
         return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
@@ -376,7 +400,7 @@ fn no_such_channel(name: &str, n: usize) -> String {
 fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel) -> std::result::Result<(Vec<f32>, Tick), String> {
     let AudioSource { name, src, chunk } = a;
     let chunk = *chunk;
-    let sr = filmcraft_speech::SAMPLE_RATE;
+    let sr = asr::SAMPLE_RATE;
     let rate = i64::from(sr);
     let first = range.start.to_units_floor(rate).max(0);
     let end = range.end().to_units_floor(rate).max(first);
@@ -412,7 +436,7 @@ fn model_id(s: &Session, p: &Value) -> Result<String> {
     }
     // Settings ▸ Media Analysis & Transcription ▸ Speech model
     let model = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model);
-    if filmcraft_speech::models::find(model).is_none() {
+    if asr::models::find(model).is_none() {
         return Err(speech_err(SpeechError::UnknownModel(model.into())));
     }
     Ok(model.to_string())
@@ -423,11 +447,11 @@ fn transcriber(s: &Session, model: &str) -> Result<Arc<dyn Transcriber>> {
     if let Some(t) = &s.transcriber {
         return Ok(t.clone());
     }
-    if !filmcraft_speech::available() {
+    if !asr::available() {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    filmcraft_speech::load(&dir, model).map_err(speech_err)
+    asr::load(&dir, model).map_err(speech_err)
 }
 
 /// The media cache folder transcripts are kept in, when Settings ▸ Media Analysis &
@@ -563,7 +587,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                     continue 'items;
                 }
             };
-            let mut tr = rec.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
+            let mut tr = from_asr(rec.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?);
             tr.normalize();
             if matches!(span, Span::Whole) && !merge {
                 out = tr;
@@ -861,13 +885,13 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
 fn models(_: &mut Session, _: &Value) -> Result<Value> {
     let dir = models_dir();
     Ok(json!({
-        "available": filmcraft_speech::available(),
-        "default": filmcraft_speech::models::DEFAULT_MODEL,
+        "available": asr::available(),
+        "default": asr::models::DEFAULT_MODEL,
         "dir": dir.as_ref().map(|d| d.to_string_lossy().to_string()),
-        "models": filmcraft_speech::models::catalogue().iter().map(|m| json!({
+        "models": asr::models::catalogue().iter().map(|m| json!({
             "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
             "license": m.license, "source": m.source, "size": m.size(),
-            "installed": dir.as_ref().is_some_and(|d| filmcraft_speech::models::installed(d, m)),
+            "installed": dir.as_ref().is_some_and(|d| asr::models::installed(d, m)),
         })).collect::<Vec<_>>(),
     }))
 }
@@ -875,13 +899,20 @@ fn models(_: &mut Session, _: &Value) -> Result<Value> {
 /// Download a catalogue model into `<data dir>/models` (feature `speech-download`). Hosts show
 /// the size, source and licence (`transcript.models`) and ask before running this.
 fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
-    let id = str_p(p, "model").unwrap_or(filmcraft_speech::models::DEFAULT_MODEL);
-    let m = filmcraft_speech::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+    let id = str_p(p, "model").unwrap_or(asr::models::DEFAULT_MODEL);
+    let m = asr::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     #[cfg(feature = "speech-download")]
     {
-        filmcraft_speech::models::download(&dir, m, &mut |_, _, _| true).map_err(speech_err)?;
-        Ok(json!({"model": m.id, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}))
+        // Running this command is the user's confirmation: hosts show the size, source and
+        // licence first (`transcript.models`), so the consent covers exactly this model's manifest.
+        let manifest = m.manifest();
+        let mut consent = craft_asr::Consent::new();
+        consent.accept(&manifest).map_err(|e| EngineError::Other(format!("download: {e}")))?;
+        let target = asr::models::model_dir(&dir, m);
+        craft_asr::download_with(&consent, &manifest, &target, &craft_asr::HttpTransport::new(), &mut |_, _| {})
+            .map_err(|e| speech_err(SpeechError::Download(e.to_string())))?;
+        Ok(json!({"model": m.id, "dir": target.to_string_lossy()}))
     }
     #[cfg(not(feature = "speech-download"))]
     {
