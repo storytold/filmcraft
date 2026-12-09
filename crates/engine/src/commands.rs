@@ -5691,9 +5691,9 @@ fn snapshot_if_dirty(s: &mut Session, discard: bool) -> Result<Option<String>> {
     match snapshot_dirty(s) {
         Ok(Some(path)) => {
             // remembered, so `file.listAutoSaves` may list the replaced project's versions from there
-            if let Some(dir) = std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf)
-                && !s.snapshot_dirs.contains(&dir)
-            {
+            if let Some(dir) = std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf) {
+                // a folder used again is the newest one again, so the limit drops the folders left longest
+                s.snapshot_dirs.retain(|d| *d != dir);
                 s.snapshot_dirs.push(dir);
                 let extra = s.snapshot_dirs.len().saturating_sub(16);
                 s.snapshot_dirs.drain(..extra);

@@ -358,6 +358,27 @@ fn a_replaced_saved_project_is_listed_from_its_own_directory() {
 }
 
 #[test]
+fn a_folder_that_snapshots_keep_going_to_stays_listed() {
+    let (mut s, d) = snapshot_session("snap-dir-limit");
+    // Replaces an edited project saved in folder `n`; returns the folder its snapshot went to.
+    let replace = |s: &mut Session, n: usize| {
+        let dir = d.join(format!("folder{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.execute("file.saveAs", json!({"path": dir.join("film.fcproj").to_string_lossy()})).unwrap();
+        s.execute("file.newBin", json!({"name": "Edit"})).unwrap();
+        let r = s.execute("file.newProject", json!({"name": "Next"})).unwrap();
+        std::path::PathBuf::from(r["snapshot"].as_str().unwrap()).parent().unwrap().to_path_buf()
+    };
+    let list = |s: &mut Session, dir: &std::path::Path| s.execute("file.listAutoSaves", json!({"name": "film", "dir": dir}));
+    let dirs: Vec<_> = (0..16).map(|n| replace(&mut s, n)).collect();
+    assert_eq!(replace(&mut s, 0), dirs[0], "the first folder again");
+    replace(&mut s, 16);
+    assert_eq!(s.snapshot_dirs.len(), 16, "still limited");
+    assert!(!list(&mut s, &dirs[0]).unwrap()["files"].as_array().unwrap().is_empty(), "the folder just used again is still listed");
+    assert!(list(&mut s, &dirs[1]).is_err(), "the folder left longest is the one dropped");
+}
+
+#[test]
 fn snapshots_in_the_same_second_keep_each_other() {
     let (mut s, _d) = snapshot_session("snap-twice");
     let mut taken = std::collections::BTreeSet::new();
