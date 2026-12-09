@@ -394,6 +394,7 @@ pub fn app_root_env(app: &FilmcraftApp, ctx: &egui::Context) -> RootEnv {
 }
 
 /// FilmCraft's id in the suite.
+#[expect(clippy::expect_used, reason = "a fixed literal in the id form; every app start parses it, so any test that opens the app catches a bad one")]
 pub fn app_id() -> AppId {
     AppId::parse(APP_ID).expect("FilmCraft's app id has the id form")
 }
