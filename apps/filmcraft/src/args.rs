@@ -192,8 +192,9 @@ pub enum Startup {
 
 /// The launch choice: a project on the command line first, then `--demo` / `--empty`, then
 /// Settings ▸ General ▸ At Startup. Show Home, and Open Most Recent with nothing to reopen
-/// (`recent`), show the Home page with no project open; media files given on their own go into a
-/// new project in the editor. The demo opens only when asked for.
+/// (`recent`), show the Home page with no project open. Media files given on their own go into a
+/// new project in the editor whatever At Startup says: a clip opened from the file manager does
+/// not land in the last project. The demo opens only when asked for.
 pub fn startup(project: Option<&str>, media: bool, demo: bool, startup_flag: bool, at_startup: &str, recent: Option<&str>) -> Startup {
     if let Some(p) = project {
         return Startup::Open(p.to_string());
@@ -201,10 +202,12 @@ pub fn startup(project: Option<&str>, media: bool, demo: bool, startup_flag: boo
     if startup_flag {
         return if demo { Startup::Demo } else { Startup::Empty };
     }
+    if media {
+        return Startup::Empty;
+    }
     match (at_startup, recent) {
         ("openMostRecent", Some(p)) => Startup::Open(p.to_string()),
         ("emptyProject", _) => Startup::Empty,
-        _ if media => Startup::Empty,
         _ => Startup::Home,
     }
 }
@@ -243,6 +246,8 @@ mod tests {
         for at_startup in ["showHome", "openMostRecent"] {
             assert_eq!(startup(None, true, false, false, at_startup, None), Startup::Empty, "{at_startup}");
         }
+        // Open Most Recent with a project still there doesn't take the media into it.
+        assert_eq!(startup(None, true, false, false, "openMostRecent", Some("a.fcproj")), Startup::Empty);
     }
 
     /// `filmcraft --help` used to open the app with "--help" as a media file to import.

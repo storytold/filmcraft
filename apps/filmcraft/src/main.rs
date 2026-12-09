@@ -529,7 +529,7 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         // only Open Most Recent looks for a recent project: checking one on an unreachable network
         // share can take a while, and other launches never use the answer
         let at_startup = session.prefs.general.at_startup.clone();
-        let recent = (project.is_none() && !startup_flag && at_startup == "openMostRecent")
+        let recent = (project.is_none() && media.is_empty() && !startup_flag && at_startup == "openMostRecent")
             .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
             .flatten();
         let start = args::startup(project.as_deref(), !media.is_empty(), demo, startup_flag, &at_startup, recent.as_deref());
@@ -544,16 +544,21 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
             }
             args::Startup::Empty | args::Startup::Home => {}
         }
-        // Home with no project open, when nothing else was asked for.
-        let show_home = start == args::Startup::Home;
+        // Home with no project open, when nothing else was asked for (a recovered project below shows instead).
+        let mut show_home = start == args::Startup::Home;
         if !media.is_empty() {
             let _ = session.execute("file.import", json!({"paths": media}));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
+            let before = session.document_epoch;
             match session.execute("file.recover", json!({"id": id})) {
                 Ok(r) => log::info!("recovered {r}"),
                 Err(e) => log::error!("recovery failed: {e}"),
+            }
+            // The recovered project shows, even when recovery installed it and then failed to confirm its new copy.
+            if session.document_epoch != before {
+                show_home = false;
             }
         }
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);

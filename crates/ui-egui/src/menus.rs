@@ -669,8 +669,10 @@ fn route(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     // The menus show a project's commands disabled with no project open; a shortcut or a click that still names one
-    // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it.
-    if !app.engine_call && !app.project_open() && !runs_without_project(id) {
+    // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it, and the edit
+    // commands a focused text field takes (a Settings field) reach the field.
+    let for_text_field = ctx.text_edit_focused() && (text_field_chord(id).is_some() || matches!(id, "edit.selectAll" | "edit.paste"));
+    if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
     let result = route_command(app, ctx, id, params, pasted);

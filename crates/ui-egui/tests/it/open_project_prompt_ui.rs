@@ -407,3 +407,28 @@ fn home_open_project_opens_a_file_and_shows_it_in_the_editor() {
     assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Edit));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn home_open_project_follows_a_file_that_opens_after_the_dialog_closes() {
+    let mut d = Driver::demo();
+    let (dir, current, other) = projects(&mut d, "homeLateOpen");
+    d.click("header.home");
+    // In the browser the picked file is read after the dialog closes, and opens only then: the editor still shows it.
+    d.click("home.file.open");
+    d.answer(Picked::Cancelled);
+    d.frames(2);
+    assert_eq!(d.app().ui.mode, Mode::Home, "nothing opened yet");
+    d.exec("file.open", json!({"path": other}));
+    d.frames(2);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(other), Mode::Edit));
+    // Once Home has been away, a project that opens later isn't the card's: Home stays.
+    d.click("header.home");
+    d.click("home.file.open");
+    d.answer(Picked::Cancelled);
+    d.click("header.mode.edit");
+    d.click("header.home");
+    d.exec("file.open", json!({"path": current}));
+    d.frames(2);
+    assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Home));
+    let _ = std::fs::remove_dir_all(&dir);
+}

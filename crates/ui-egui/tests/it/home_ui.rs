@@ -394,3 +394,29 @@ fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
     assert!(d.recent().contains(&b), "still listed");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn with_no_project_open_a_bin_makes_a_project_and_text_fields_keep_their_edit_commands() {
+    let mut d = Driver::demo();
+    d.exec("file.closeProject", json!({"force": true}));
+    d.frames(3);
+    assert!(!d.app().project_open());
+    // A Settings text field takes Select All and Copy; the project's commands still wait for a project.
+    d.menu("app.settings.labels");
+    d.click("settings.labels.colors.rose.color");
+    d.frames(2);
+    d.click("settings.color.picker.hex");
+    for id in ["edit.selectAll", "edit.copy"] {
+        let reply = d.call("ui.menu.invoke", json!({"id": id}));
+        assert!(reply.get("error").is_none(), "{id} reaches the focused field: {reply}");
+    }
+    d.click("settings.color.cancel");
+    d.click("settings.cancel");
+    d.frames(2);
+    assert!(!d.app().project_open(), "the field's commands leave no project open");
+    // An automation client's bin (no media, no sequence) makes the empty project a project, and the editor shows it.
+    d.exec("file.newBin", json!({"name": "Selects"}));
+    d.frames(2);
+    assert!(d.app().project_open());
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+}

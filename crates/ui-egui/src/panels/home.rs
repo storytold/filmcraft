@@ -86,17 +86,27 @@ const DEMO: &str = "file.openDemoProject";
 /// The card that opens a project file through the Open dialog.
 const OPEN: &str = "file.open";
 
+/// The Open Project… card's wait: the `document_epoch` at the card's click, and the pass Home last showed it.
+const OPEN_WAIT: &str = "filmcraft.home.openProject";
+
 /// After Open Project…, the editor shows the project the dialog opened. Kept from the card's click (holding the
-/// `document_epoch` then) until a project opens, or the dialog and any save prompt after it close with none opened.
+/// `document_epoch` then) until a project opens or Home stops showing. The pick's answer alone doesn't end it: in the
+/// browser the picked file is read after the dialog closes, and only then opens.
 fn follow_open(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let id = egui::Id::unique("filmcraft.home.openProject");
-    let Some(epoch) = ctx.data(|d| d.get_temp::<u64>(id)) else { return };
-    if app.session.document_epoch != epoch && app.project_open() {
-        app.ui.mode = crate::state::Mode::Edit;
-    } else if app.pending_pick() || app.save_prompt.is_some() {
+    let id = egui::Id::unique(OPEN_WAIT);
+    let Some((epoch, seen)) = ctx.data(|d| d.get_temp::<(u64, u64)>(id)) else { return };
+    let pass = ctx.cumulative_pass_nr();
+    // Home was away for a pass: a project opened since was not this card's.
+    if seen + 1 < pass {
+        ctx.data_mut(|d| d.remove::<(u64, u64)>(id));
         return;
     }
-    ctx.data_mut(|d| d.remove::<u64>(id));
+    if app.session.document_epoch != epoch && app.project_open() {
+        app.ui.mode = crate::state::Mode::Edit;
+        ctx.data_mut(|d| d.remove::<(u64, u64)>(id));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(id, (epoch, pass)));
+    }
 }
 
 /// Opens the Open dialog for the Open Project… card; [`follow_open`] shows the project it opens.
@@ -104,7 +114,8 @@ fn open_project(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let epoch = app.session.document_epoch;
     match crate::menus::invoke(app, ctx, OPEN, json!({})) {
         Ok(_) => {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("filmcraft.home.openProject"), epoch));
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OPEN_WAIT), (epoch, pass)));
         }
         Err(e) => app.status(e),
     }

@@ -165,9 +165,11 @@ impl FilmcraftApp {
     }
 
     /// Whether a project is open: false while the session holds only the empty project of the launch screen or of a
-    /// closed project, unchanged.
+    /// closed project, unchanged. Any change to it (media, a bin, a sequence) makes it a project.
     pub fn project_open(&self) -> bool {
-        self.no_project.is_none_or(|epoch| epoch != self.session.document_epoch || !self.session.project.items.is_empty() || self.session.path.is_some())
+        self.no_project.is_none_or(|epoch| {
+            epoch != self.session.document_epoch || !self.session.project.items.is_empty() || self.session.is_dirty() || self.session.path.is_some()
+        })
     }
 
     /// Whether a background job (an export, a render, a media job) is still running.
