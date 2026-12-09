@@ -175,6 +175,12 @@ fn proxies_pair_with_clips_by_name() {
     let pairs = match_by_name(&clips(&["Scene A.mov", "Scene B.mp4", "Café.mov"]), &files(&["CAFÉ_Proxy 2.mov", "scene b_proxy.MOV", "Scene A.mov"])).unwrap();
     let named: Vec<(u64, &str)> = pairs.iter().map(|(i, p)| (i.0, p.rsplit('/').next().unwrap())).collect();
     assert_eq!(named, [(1, "Scene A.mov"), (2, "scene b_proxy.MOV"), (3, "CAFÉ_Proxy 2.mov")]);
+    // a capital sigma is both lowercase sigmas; Turkish's dotless i is not an i, nor ß an s
+    let pairs = match_by_name(&clips(&["ΟΔΟΣ.mov", "Σ.mov"]), &files(&["ς_Proxy.mov", "οδος.mov"])).unwrap();
+    assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/οδος.mov" } else { "/ς_Proxy.mov" })), "{pairs:?}");
+    for (clip, file) in [("ı.mov", "i_Proxy.mov"), ("ß.mov", "s_Proxy.mov")] {
+        assert!(match_by_name(&clips(&[clip]), &files(&[file])).is_err(), "{clip} and {file}");
+    }
     let pairs = match_by_name(&clips(&["Scene.mov", "Scene_Proxy.mov"]), &files(&["Scene_Proxy.mov", "Scene.mov"])).unwrap();
     assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/Scene.mov" } else { "/Scene_Proxy.mov" })), "{pairs:?}");
     // Create Proxies for those two clips writes Scene_Proxy and Scene_Proxy_Proxy: picked in either

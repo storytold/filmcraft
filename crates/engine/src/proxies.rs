@@ -257,7 +257,17 @@ pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[Str
 
 /// The file name without its extension, case folded, as proxy names are compared.
 fn folded_stem(path: &str) -> Option<String> {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase())
+    Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase().chars().map(one_lowercase).collect())
+}
+
+/// The one lowercase form of `c`, a lowercase letter that may have two: `ς` at a word's end and `σ`
+/// are both `Σ`. The dotless `ı` is a letter of its own, though its capital is `I`.
+fn one_lowercase(c: char) -> char {
+    let only = |mut letters: Vec<char>| if letters.len() == 1 { letters.pop() } else { None };
+    if c == 'ı' {
+        return c;
+    }
+    only(c.to_uppercase().collect()).and_then(|capital| only(capital.to_lowercase().collect())).unwrap_or(c)
 }
 
 /// The original's name a proxy named `<stem>_Proxy` or `<stem>_Proxy <n>` (as [`create`] names
