@@ -614,26 +614,36 @@ fn written_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> H
             let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
             let count = u64::try_from(f1.saturating_sub(f0)).unwrap_or(0);
             let frame = |i: u64| filmcraft_export::image_sequence_path(&settings.path, i, count);
-            // Only stills that exist can be media. Where the folder can be listed, its entries
-            // named like one of the export's stills are the ones to check, so a long range costs
-            // nothing more than the folder holds; where it can't, each still is checked by name.
+            // Only stills that exist can be media. Where the folder can be listed, each entry whose
+            // name ends in a still number of this export stands for the still of that number, and
+            // the export's own name for it is resolved: the file system decides whether that name
+            // is the entry, in other case or Unicode spelling. So a long range costs nothing more
+            // than the folder holds. A folder that doesn't exist holds no stills; one that can't be
+            // listed has each still checked by name.
             let dest = Path::new(&settings.path);
             let dir = dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_lowercase();
-            let ext = format!(".{}", dest.extension().and_then(|e| e.to_str()).unwrap_or("png")).to_lowercase();
+            let stem_len = |p: &Path| p.file_stem().map_or(0, |s| s.len());
+            // every still of this export is numbered this wide
+            let width = stem_len(Path::new(&frame(0))).saturating_sub(stem_len(dest));
             match std::fs::read_dir(dir) {
                 Ok(entries) => {
+                    let mut seen = HashSet::new();
                     for entry in entries.flatten() {
-                        let Some(name) = entry.file_name().to_str().map(str::to_lowercase) else { continue };
-                        let Some(i) = name.strip_prefix(&stem).and_then(|r| r.strip_suffix(&ext)).and_then(|n| n.parse::<u64>().ok()) else { continue };
-                        // the export's own name for that still, resolved: in other case it is the
-                        // same file only where the file system says so
-                        let path = frame(i);
-                        if i < count && Path::new(&path).file_name().is_some_and(|f| f.to_string_lossy().to_lowercase() == name) {
-                            add(path);
+                        let path = entry.path();
+                        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                        let Some(number) = stem.len().checked_sub(width).and_then(|at| stem.get(at..)) else { continue };
+                        if !number.bytes().all(|b| b.is_ascii_digit()) {
+                            continue;
+                        }
+                        if let Ok(i) = number.parse::<u64>()
+                            && i < count
+                            && seen.insert(i)
+                        {
+                            add(frame(i));
                         }
                     }
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => (0..count).for_each(|i| add(frame(i))),
             }
         }

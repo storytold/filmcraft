@@ -275,6 +275,19 @@ fn a_long_custom_range_is_checked_by_the_stills_that_exist() {
     long["endSeconds"] = json!(0.1);
     s.execute("file.exportMedia", long).unwrap();
     assert!(std::fs::read(&still).unwrap() == before, "the still changed");
+    // into a folder that doesn't exist yet there is no still to check: the long export starts,
+    // as a job that can be cancelled
+    let fresh = json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 1e7, "path": dir.path("new/shot.png")});
+    let job = s.execute("file.exportMedia", fresh).unwrap()["job"].as_u64().unwrap();
+    s.execute("jobs.cancel", json!({"job": job})).unwrap();
+    let finished = |s: &mut Session| s.execute("jobs.list", json!({})).unwrap().as_array().unwrap().iter().any(|j| j["id"] == job && j["finished"] == true);
+    for _ in 0..1200 {
+        if finished(&mut s) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(finished(&mut s), "the cancelled export stopped");
 }
 
 /// An export reads its own copy of each file, not the source the monitors read: the two would
