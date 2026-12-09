@@ -1348,13 +1348,30 @@ pub(crate) fn present_in(dir: &std::path::Path, m: &'static asr::models::ModelIn
     (bytes, complete && !damaged(m.id))
 }
 
-/// [`selected_model`] without the checksums: the chosen model, its bytes on disk and whether every
-/// file is there by size. Cheap enough for a click handler.
-pub fn selected_model_present(s: &Session) -> Option<(&'static asr::models::ModelInfo, u64, bool)> {
+/// Whether every file of `m` is in `dir` at its size, following symbolic links as loading does.
+/// Not checksummed: loading checks every file's SHA-256.
+pub(crate) fn files_at_size(dir: &std::path::Path, m: &asr::models::ModelInfo) -> bool {
+    let d = asr::models::model_dir(dir, m);
+    m.files.iter().all(|f| std::fs::metadata(d.join(f.name)).is_ok_and(|md| md.is_file() && md.len() == f.size))
+}
+
+/// Whether `m` in `dir` can be loaded without a download, as far as a size check tells: every file
+/// at its size, following links as loading does ([`files_at_size`]), and not found damaged. Unlike
+/// [`present_in`] (what Settings shows), a linked file counts: the engine loads it.
+pub(crate) fn ready_in(dir: &std::path::Path, m: &asr::models::ModelInfo) -> bool {
+    !damaged(m.id) && files_at_size(dir, m)
+}
+
+/// What Transcribe checks before it asks to download a model: model `id` (the one Settings names
+/// when None), and whether it can be loaded without a download ([`ready_in`]). None when a host
+/// installed its own recogniser, for an id outside the catalogue, or without a data directory.
+/// Cheap enough for a click handler.
+pub fn model_ready(s: &Session, id: Option<&str>) -> Option<(&'static asr::models::ModelInfo, bool)> {
     if s.transcriber.is_some() {
         return None;
     }
-    model_status(&s.prefs.media_analysis.whisper_model)
+    let m = asr::models::find(id.unwrap_or(&s.prefs.media_analysis.whisper_model))?;
+    Some((m, ready_in(&models_dir()?, m)))
 }
 
 /// A catalogue speech model by id.

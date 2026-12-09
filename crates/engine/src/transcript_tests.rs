@@ -254,6 +254,34 @@ fn a_damaged_model_is_offered_for_download_again() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// G19 (#5573 review): model files that are symbolic links to files of the right size are ready
+/// for Transcribe, so it doesn't ask to download a model the engine loads (loading follows links).
+/// Settings still counts them as not downloaded, as Remove sees them.
+#[cfg(unix)]
+#[test]
+fn linked_model_files_are_ready_without_a_download() {
+    // not whisper-tiny: another test marks that one damaged meanwhile, and the mark is global
+    let m = crate::transcript::find_model("whisper-base").unwrap();
+    let root = std::env::temp_dir().join(format!("filmcraft-linked-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let elsewhere = root.join("elsewhere");
+    let dir = craft_asr::transcribe::models::model_dir(&root, m);
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!crate::transcript::ready_in(&root, m), "nothing there yet");
+    for f in m.files {
+        let target = elsewhere.join(f.name);
+        std::fs::File::create(&target).unwrap().set_len(f.size).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(f.name)).unwrap();
+    }
+    assert!(crate::transcript::ready_in(&root, m), "linked files of the right size are ready");
+    assert!(!crate::transcript::present_in(&root, m).1, "Settings doesn't count links as downloaded");
+    // a link to a file of the wrong size is not
+    std::fs::File::create(elsewhere.join(m.files[0].name)).unwrap().set_len(m.files[0].size - 1).unwrap();
+    assert!(!crate::transcript::ready_in(&root, m));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// G19 (#5555 review): marking a model damaged, or clearing the mark, bumps the models
 /// generation, so an open Settings page looks at the model again instead of still saying it is
 /// downloaded.

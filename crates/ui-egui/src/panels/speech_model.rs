@@ -32,15 +32,11 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     if !filmcraft_engine::transcript::speech_available() {
         return false;
     }
-    // sizes only: loading the model checks every file's SHA-256 anyway, so hashing a model of up to 1 GB here too would
-    // only freeze the editor twice; the model the command names, else the one Settings names
-    let status = match params.get("model").and_then(Value::as_str) {
-        Some(id) if app.session.transcriber.is_none() => filmcraft_engine::transcript::model_status(id),
-        Some(_) => None,
-        None => filmcraft_engine::transcript::selected_model_present(&app.session),
-    };
-    let Some((m, _, complete)) = status else { return false };
-    if complete {
+    // sizes only, following links as loading does: loading checks every file's SHA-256 anyway, so hashing a model of
+    // up to 1 GB here too would only freeze the editor twice; the model the command names, else the one Settings names
+    let model = params.get("model").and_then(Value::as_str);
+    let Some((m, ready)) = filmcraft_engine::transcript::model_ready(&app.session, model) else { return false };
+    if ready {
         return false;
     }
     // a download already running keeps its notice, progress and Cancel
