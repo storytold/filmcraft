@@ -30,6 +30,8 @@ fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
 
 /// Write embedded audio without replacing an occupied path; return the path used. A numbered
 /// name changes only the file name: the folder keeps its separators as written (`/` or `\`).
+/// An occupied path that already holds exactly this audio is used as it is, so importing a
+/// document again neither rewrites its audio nor leaves a numbered copy of it (#2020).
 fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
     let (folder, name) = path.split_at(path.rfind(['/', '\\']).map_or(0, |i| i + 1));
     if matches!(name, "" | "." | "..") {
@@ -43,11 +45,36 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
         let candidate = if number == 1 { path.to_owned() } else { format!("{folder}{stem} ({number}){extension}") };
         match s.services.write_file_new(&candidate, wav) {
             Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if holds(s, &candidate, wav) {
+                    return Ok(candidate);
+                }
+            }
             Err(e) => return Err(EngineError::Other(format!("{candidate}: {e}"))),
         }
     }
     Err(EngineError::Other(format!("{path}: no unused embedded-audio filename after 1000 attempts")))
+}
+
+/// How much of an existing file [`holds`] reads at a time.
+const COMPARE_CHUNK: usize = 1 << 20;
+
+/// Whether the file at `path` holds exactly `bytes`. The size is asked first, so a file of
+/// another length is not read; a file that cannot be read does not hold them. The file is read
+/// a piece at a time and no further than the first piece that differs, so comparing a long
+/// recording never holds a second copy of it in memory (#4785 review).
+fn holds(s: &Session, path: &str, bytes: &[u8]) -> bool {
+    if !s.services.file_size(path).is_ok_and(|size| size == bytes.len() as u64) {
+        return false;
+    }
+    let mut offset = 0u64;
+    for piece in bytes.chunks(COMPARE_CHUNK) {
+        if !s.services.read_range(path, offset, piece.len()).is_ok_and(|found| found == piece) {
+            return false;
+        }
+        offset = offset.saturating_add(piece.len() as u64);
+    }
+    true
 }
 
 /// Import a document: merge its bins, media and sequences into the project (one undo step), then
@@ -207,10 +234,60 @@ mod embedded_audio_tests {
 
     use crate::{Services, Session};
 
-    use super::write_embedded_audio;
+    use super::{COMPARE_CHUNK, write_embedded_audio};
 
     #[derive(Default)]
     struct VirtualFiles(Mutex<HashMap<String, Vec<u8>>>);
+
+    /// Files that are only read a range at a time: `reads` lists the length of each range, and
+    /// reading a whole file fails.
+    #[derive(Default)]
+    struct RangedFiles {
+        files: VirtualFiles,
+        reads: Mutex<Vec<usize>>,
+    }
+
+    impl Services for RangedFiles {
+        fn read_file(&self, path: &str) -> io::Result<Vec<u8>> {
+            Err(io::Error::other(format!("{path} was read whole")))
+        }
+
+        fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
+            self.files.write_file(path, data)
+        }
+
+        fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
+            self.files.write_file_new(path, data)
+        }
+
+        fn file_size(&self, path: &str) -> io::Result<u64> {
+            self.files.read_file(path).map(|b| b.len() as u64)
+        }
+
+        fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+            self.reads.lock().unwrap().push(len);
+            self.files.read_range(path, offset, len)
+        }
+    }
+
+    /// #4785 review: audio already extracted is compared a piece at a time, never read whole,
+    /// and a file of the same length that differs is read no further than the piece that does.
+    #[test]
+    fn existing_audio_is_compared_in_bounded_pieces() {
+        let audio: Vec<u8> = (0..COMPARE_CHUNK * 2 + 10).map(|i| (i % 251) as u8).collect();
+        let files = Arc::new(RangedFiles::default());
+        files.files.0.lock().unwrap().insert("/files/cut Audio.wav".into(), audio.clone());
+        let session = Session::new(files.clone());
+        assert_eq!(write_embedded_audio(&session, "/files/cut Audio.wav", &audio).unwrap(), "/files/cut Audio.wav");
+        assert_eq!(std::mem::take(&mut *files.reads.lock().unwrap()), [COMPARE_CHUNK, COMPARE_CHUNK, 10]);
+
+        let mut other = audio.clone();
+        other[0] ^= 0xff;
+        assert_eq!(write_embedded_audio(&session, "/files/cut Audio.wav", &other).unwrap(), "/files/cut Audio (2).wav");
+        assert_eq!(*files.reads.lock().unwrap(), [COMPARE_CHUNK], "read past the first piece that differs");
+        let stored = files.files.0.lock().unwrap();
+        assert!(stored["/files/cut Audio.wav"] == audio && stored["/files/cut Audio (2).wav"] == other);
+    }
 
     impl Services for VirtualFiles {
         fn read_file(&self, path: &str) -> io::Result<Vec<u8>> {
