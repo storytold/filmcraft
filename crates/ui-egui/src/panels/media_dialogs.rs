@@ -139,7 +139,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Some(app.pick_by_reference(
                 request,
                 move |app, picked| match picked {
-                    Picked::Paths(_) if app.session.document_epoch != epoch => {}
+                    Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                         if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
@@ -167,10 +167,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 {
                     let command = command.clone();
                     move |app, picked| match picked {
+                        Picked::Paths(_) if app.session.document_epoch != epoch => {
+                            app.pending_relink = None;
+                            app.ui.status = tl!("Nothing attached: another project opened meanwhile").into();
+                        }
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
-                            if app.session.document_epoch == epoch
-                                && let Some(path) = paths.first()
+                            if let Some(path) = paths.first()
                                 && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
                             {
                                 app.ui.status = e.to_string();

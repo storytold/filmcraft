@@ -271,12 +271,11 @@ fn proxy_base(stem: &str) -> Option<&str> {
 /// file with the original's name, or `<name>_Proxy` or `<name>_Proxy <n>`, the names [`create`]
 /// writes. Names compare without their extensions and ignore case (letters beyond ASCII too).
 ///
-/// Every clip gets one file. A file can be named for at most two clips (`Scene_Proxy` is the clip
-/// `Scene_Proxy`'s own name and a proxy name for `Scene`), so a clip with one candidate left takes
-/// it, and what remains are rings of clips with two candidates each, which pair up one way or the
-/// other: the way that gives more clips a file of their own name wins. Refused when the counts
-/// differ, two originals share a name, a clip has no match, or a ring pairs up equally well both
-/// ways.
+/// Every clip gets one file. A file can be named for two clips (`Scene_Proxy` is the clip
+/// `Scene_Proxy`'s own name and a proxy name for `Scene`), so the clips with one file left take it
+/// first, which settles the others. Refused when the counts differ, two originals share a name, a
+/// clip is left without a file, or two files of one name (`Scene_Proxy.mov` and `.mp4`) fit the
+/// same two clips.
 pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::result::Result<Vec<(ItemId, String)>, String> {
     if originals.len() != paths.len() {
         return Err(format!("select one proxy file for each clip: {} clips, {} files", originals.len(), paths.len()));
@@ -291,19 +290,18 @@ pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::r
             return Err(format!("two clips are named {name}; attach their proxies one at a time"));
         }
     }
-    // The clips each file is named for, and whether by the clip's own name.
-    let ends: Vec<Vec<(usize, bool)>> = paths
+    // The clips each file is named for: by the clip's own name, and as its proxy.
+    let ends: Vec<Vec<usize>> = paths
         .iter()
         .map(|p| {
             let Some(stem) = folded_stem(p) else { return Vec::new() };
-            let own = index.get(stem.as_str()).map(|&o| (o, true));
-            let proxy = proxy_base(&stem).and_then(|b| index.get(b)).map(|&o| (o, false));
-            own.into_iter().chain(proxy).collect()
+            let proxy = proxy_base(&stem).and_then(|b| index.get(b));
+            index.get(stem.as_str()).into_iter().chain(proxy).copied().collect()
         })
         .collect();
     let mut candidates = vec![Vec::new(); names.len()];
     for (f, e) in ends.iter().enumerate() {
-        for &(o, _) in e {
+        for &o in e {
             candidates[o].push(f);
         }
     }
@@ -322,45 +320,15 @@ pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::r
             (Some(f), None) => {
                 chosen[o] = Some(f);
                 taken[f] = true;
-                queue.extend(ends[f].iter().map(|&(other, _)| other).filter(|&other| chosen[other].is_none()));
+                queue.extend(ends[f].iter().copied().filter(|&other| chosen[other].is_none()));
             }
             _ => {}
         }
     }
-    // The rest are rings: a clip and file alternate, each clip with two files left.
-    let own = |o: usize, f: usize| ends[f].contains(&(o, true));
-    for start in 0..names.len() {
-        if chosen[start].is_some() {
-            continue;
-        }
-        let ambiguous = || format!("more than one selected file matches {}", names[start]);
-        let Some(first) = candidates[start].iter().copied().find(|&f| !taken[f]) else { return Err(no_match(start)) };
-        // (clip, the file it takes one way round, the file it takes the other way)
-        let mut ring = Vec::new();
-        let (mut o, mut f) = (start, first);
-        loop {
-            let mut free = candidates[o].iter().copied().filter(|&g| !taken[g] && g != f);
-            let (Some(other), None) = (free.next(), free.next()) else { return Err(ambiguous()) };
-            ring.push((o, f, other));
-            let Some(next) = ends[other].iter().map(|&(c, _)| c).find(|&c| c != o) else { return Err(ambiguous()) };
-            if next == start {
-                break;
-            }
-            if ring.len() > names.len() {
-                return Err(ambiguous());
-            }
-            (o, f) = (next, other);
-        }
-        let one_way = ring.iter().filter(|(o, f, _)| own(*o, *f)).count();
-        let other_way = ring.iter().filter(|(o, _, g)| own(*o, *g)).count();
-        if one_way == other_way {
-            return Err(ambiguous());
-        }
-        for (o, f, g) in ring {
-            let pick = if one_way > other_way { f } else { g };
-            chosen[o] = Some(pick);
-            taken[pick] = true;
-        }
+    // Each clip left has two files left, and each file two clips. A name is a proxy name for only one other, so those
+    // are pairs of clips with two files of one name: either clip could have either file.
+    if let Some(o) = chosen.iter().position(Option::is_none) {
+        return Err(format!("more than one selected file matches {}", names[o]));
     }
     originals
         .iter()

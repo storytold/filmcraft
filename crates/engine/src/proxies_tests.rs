@@ -164,8 +164,8 @@ fn attach_proxy_batch_is_atomic_and_rejects_mismatched_item_path_lists() {
 }
 
 /// Proxies picked together come in any order: each pairs with the clip it is named for, by its
-/// name or the `_Proxy` names Create Proxies writes, ignoring case (beyond ASCII too). An exact
-/// name wins, so clips named `Scene` and `Scene_Proxy` each keep their own file.
+/// name or the `_Proxy` names Create Proxies writes, ignoring case (beyond ASCII too). A file
+/// named for two clips goes to the one that leaves the other a file.
 #[test]
 fn proxies_pair_with_clips_by_name() {
     use crate::proxies::match_by_name;
@@ -183,17 +183,20 @@ fn proxies_pair_with_clips_by_name() {
         let pairs = match_by_name(&clips(&["Scene.mov", "Scene_Proxy.mov"]), &files(&picked)).unwrap();
         assert!(pairs.iter().all(|(i, p)| p.ends_with(if i.0 == 1 { "/Scene_Proxy.mov" } else { "/Scene_Proxy_Proxy.mov" })), "{pairs:?}");
     }
-    // refused: two files for one clip (of the same count), no match, different counts, two clips of one name
-    for (c, f) in [
-        (clips(&["A.mov", "B.mov"]), files(&["A_Proxy.mov", "A_Proxy 2.mov"])),
-        (clips(&["A.mov", "B.mov"]), files(&["A.mov", "C.mov"])),
-        (clips(&["A.mov"]), files(&["A.mov", "A_Proxy.mov"])),
-        (clips(&["A.mov", "a.mp4"]), files(&["A.mov", "a_Proxy.mov"])),
-        (clips(&["A.mov"]), files(&["A_Proxyish.mov"])),
-        // two clips, each named for by both files: no way round is better
-        (clips(&["A.mov", "A_Proxy.mov"]), files(&["A_Proxy.mov", "a_proxy.mp4"])),
+    for (c, f, why) in [
+        // two files for one clip, which leaves the other clip none
+        (clips(&["A.mov", "B.mov"]), files(&["A_Proxy.mov", "A_Proxy 2.mov"]), "no selected file matches b"),
+        (clips(&["A.mov", "B.mov"]), files(&["A.mov", "C.mov"]), "no selected file matches b"),
+        (clips(&["A.mov"]), files(&["A.mov", "A_Proxy.mov"]), "1 clips, 2 files"),
+        (clips(&["A.mov", "a.mp4"]), files(&["A.mov", "a_Proxy.mov"]), "two clips are named a"),
+        (clips(&["A.mov"]), files(&["A_Proxyish.mov"]), "no selected file matches a"),
+        // two files of one name, each fit for either clip
+        (clips(&["A.mov", "A_Proxy.mov"]), files(&["A_Proxy.mov", "a_proxy.mp4"]), "more than one selected file matches a"),
+        // and the same beside a clip that has its file
+        (clips(&["B.mov", "A.mov", "A_Proxy.mov"]), files(&["A_Proxy.mov", "a_proxy.mp4", "B.mov"]), "more than one selected file matches a"),
     ] {
-        assert!(match_by_name(&c, &f).is_err(), "{c:?} {f:?}");
+        let refused = match_by_name(&c, &f).expect_err(why);
+        assert!(refused.contains(why), "{c:?} {f:?}: {refused}");
     }
 }
 
