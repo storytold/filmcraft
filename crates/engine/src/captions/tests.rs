@@ -562,8 +562,8 @@ fn select_toggle_removes_a_selected_caption_and_keeps_the_rest() {
 /// same warnings `captions.export` gives for the same captions; an SRT sidecar reports none.
 #[test]
 fn caption_sidecar_reports_what_the_file_could_not_hold() {
-    let dir = std::env::temp_dir().join(format!("fc-cap-sidecar-warn-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let mut s = demo();
     s.execute("sequence.settings", json!({"fps": 29.97})).unwrap();
     s.execute("captions.add", json!({"text": "Привет, мир — ok", "seconds": 1.0, "durationSeconds": 2.0})).unwrap();
@@ -587,5 +587,4 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     }
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
