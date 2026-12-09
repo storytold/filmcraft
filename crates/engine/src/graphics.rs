@@ -12,7 +12,7 @@ use filmcraft_project::graphic::{
     self, LayerContent, SHAPE_OPTS, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
 };
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackKind};
-use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer_quad, text_layout};
+use filmcraft_render::graphic_clip::{item_layer_specs_in_span, layer_local_bounds, layer_quad, responsive_through_span, text_layout};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -433,7 +433,7 @@ fn list_layers(s: &Session, clip: ClipId) -> Result<Value> {
     };
     let ph = s.playhead();
     let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
-    let shown = item_layer_specs(it, mt, size);
+    let shown = item_layer_specs_in_span(it, mt, size, responsive_through_span(seq, it));
     let layers: Vec<Value> = layer_indices(&it.effects)
         .iter()
         .enumerate()
@@ -501,7 +501,7 @@ fn layer_boxes(s: &Session, clip: ClipId, layers: &[usize]) -> Result<(Vec<(usiz
     };
     let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
     let idx = layer_indices(&it.effects);
-    let shown = item_layer_specs(it, mt, size);
+    let shown = item_layer_specs_in_span(it, mt, size, responsive_through_span(seq, it));
     let mut out = Vec::new();
     for &l in layers {
         let ei = *idx.get(l).ok_or_else(|| bad("graphics.align", format!("no layer {l}")))?;

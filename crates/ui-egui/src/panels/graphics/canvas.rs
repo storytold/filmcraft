@@ -1,6 +1,7 @@
 use super::{
     Affine, ClipId, FilmcraftApp, ItemKind, LayerView, Pos2, Rect, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix, pos2, selected_graphic,
 };
+use filmcraft_render::graphic_clip::{graphic_time_in_span, responsive_through_span};
 
 pub(super) fn sp(a: &Affine, x: f32, y: f32) -> Pos2 {
     let v = a.apply(Vec2::new(x as f64, y as f64));
@@ -38,9 +39,10 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
         let size = (*width, *height);
         let mt = it.source_time_at(t);
         let base = screen.then_apply(&filmcraft_render::motion_matrix(seq, it, size, None, mt));
+        let layer_time = responsive_through_span(seq, it).map_or(mt, |span| graphic_time_in_span(it, mt, Some(span)).0);
         let idx = layer_indices(&it.effects);
         for (li, &ei) in idx.iter().enumerate().rev() {
-            if let Some(spec) = eval_layer(&it.effects[ei], mt, size).filter(|s| s.enabled) {
+            if let Some(spec) = eval_layer(&it.effects[ei], layer_time, size).filter(|s| s.enabled) {
                 let local = layer_local_bounds(&spec);
                 out.push(LayerView { clip: it.id, layer: li, to_screen: base.then_apply(&layer_matrix(&spec)), canvas_to_screen: base, spec, local });
             }

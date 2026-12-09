@@ -259,6 +259,70 @@ fn responsive_time_protects_intro_and_outro_when_trimmed() {
 }
 
 #[test]
+fn responsive_graphic_frames_survive_a_through_razor_and_join() {
+    use filmcraft_render::preview::{segment_at, video_segments};
+
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Razor", "fps": 25, "width": 320, "height": 180, "video": 1, "audio": 0})).unwrap();
+    let c = clip_of(&s.execute("graphics.newShape", json!({"shape": "rectangle", "size": [160, 60], "seconds": 4, "time": 0})).unwrap());
+    let rate = s.sequence_rate();
+    let info = s.execute("graphics.list", json!({"clip": c.0})).unwrap();
+    let layer = info["layers"][0]["effectIndex"].as_u64().unwrap();
+    for (frame, value) in [(0, 10), (99, 100)] {
+        let time = rate.tick_of(frame).0;
+        let params = json!({"clip": c.0, "effect": layer, "param": "scale", "value": value, "keyframe": true, "interp": "linear", "time": time});
+        s.execute("effects.setParam", params).unwrap();
+    }
+    s.execute("graphics.setResponsiveTime", json!({"clip": c.0, "introFrames": 25, "outroFrames": 25})).unwrap();
+
+    let pixels = |s: &Session, f| s.render_program_at(1.0, rate.tick_of(f)).unwrap().to_rgba8();
+    let frames = |s: &Session| [24, 25, 49, 50].map(|f| pixels(s, f));
+    let hash = |s: &Session, f| segment_at(&video_segments(&s.project, s.state.active_sequence.unwrap()), f).unwrap().hash.clone();
+    let through = |s: &mut Session| s.execute("sequence.throughEdits", json!({})).unwrap();
+    let inspect = |s: &mut Session, clip: u64| s.execute("graphics.list", json!({"clip": clip})).unwrap()["layers"][0]["scale"].clone();
+    let undo = |s: &mut Session| s.execute("edit.undo", json!({})).unwrap();
+    let baseline = frames(&s);
+    let start = pixels(&s, 0);
+    assert_ne!(baseline[2], baseline[3], "the uncut keyframes change across the cut");
+    s.set_playhead(rate.tick_of(50));
+    let scale_at_cut = inspect(&mut s, c.0);
+    assert_eq!(through(&mut s), json!([]));
+    assert_eq!(s.execute("timeline.razor", json!({"clip": c.0, "time": rate.tick_of(50).0})).unwrap()["cuts"], 1);
+    let cut = through(&mut s);
+    assert_eq!(cut.as_array().unwrap().len(), 1);
+    assert_eq!(cut[0]["time"], rate.tick_of(50).0);
+    let right = cut[0]["right"].as_u64().unwrap();
+    assert!(frames(&s) == baseline, "a plain Razor preserves the four uncut renders");
+    assert_eq!(inspect(&mut s, right), scale_at_cut);
+    let split_hash = hash(&s, 49);
+    let left = item(&s, c);
+
+    s.execute("timeline.trim", json!({"clip": right, "edge": "in", "mode": "regular", "deltaFrames": 1})).unwrap();
+    assert_eq!(through(&mut s), json!([]));
+    assert_eq!(item(&s, c), left, "only the neighbouring piece changed");
+    assert_ne!(hash(&s, 49), split_hash, "the untouched piece cannot reuse its through-edit preview");
+    assert!(pixels(&s, 49) != baseline[2], "the left outro plays at its own end after the span breaks");
+    assert!(pixels(&s, 51) == start, "the trimmed head starts its own intro");
+    undo(&mut s);
+    assert_eq!(hash(&s, 49), split_hash);
+    assert_eq!(through(&mut s), cut);
+
+    assert_eq!(s.execute("sequence.joinThroughEdits", json!({"cut": [c.0, right]})).unwrap()["joined"], 1);
+    assert_eq!(through(&mut s), json!([]));
+    assert!(frames(&s) == baseline, "Join restores the uncut domain");
+    undo(&mut s);
+    assert_eq!(through(&mut s), cut);
+    assert_eq!(hash(&s, 49), split_hash);
+    assert!(frames(&s) == baseline, "Undo Join restores both pieces and their shared domain");
+    undo(&mut s);
+    assert_eq!(through(&mut s), json!([]));
+    assert!(frames(&s) == baseline, "Undo Razor restores the original clip");
+
+    s.execute("timeline.trim", json!({"clip": c.0, "edge": "in", "mode": "regular", "deltaFrames": 25})).unwrap();
+    assert!(pixels(&s, 25) == start, "a standalone head trim still restarts the intro");
+}
+
+#[test]
 fn rolls_at_exact_times() {
     let mut s = demo("gt-roll");
     let c = clip_of(&s.execute("graphics.newShape", json!({"shape": "rectangle", "position": [960, 540], "size": [200, 100], "seconds": 4})).unwrap());
