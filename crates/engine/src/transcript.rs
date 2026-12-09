@@ -138,6 +138,52 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     out
 }
 
+/// The longest media item `transcript.generate` reads. 6 hours of mono 16 kHz audio is about
+/// 1.4 GB here; while Whisper analyses it, the padded copy (about 1.4 GB), the power spectrum
+/// (about 1.7 GB) and the mel spectrogram (about 0.7 GB) are alive too, so the peak is near 5 GB.
+/// Those buffers are reserved fallibly, so a refusal is an error, but a system that
+/// over-commits memory may not refuse.
+const MAX_TRANSCRIBE_SECONDS: i64 = 6 * 3600;
+/// How much audio is decoded at a time. The whole of a long recording in one read is over the
+/// media layer's per-buffer limit (`MAX_AUDIO_BUFFER_BYTES`: a 70-minute stereo file at 16 kHz
+/// already is), so it is read in pieces and downmixed as it goes.
+const AUDIO_CHUNK_SECONDS: i64 = 300;
+const MAX_AUDIO_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
+
+fn audio_chunk_frames(rate: i64, source_rate: u32, channels: u32) -> Option<i64> {
+    audio_chunk_frames_with_usize_limit(rate, source_rate, channels, usize::MAX as u64)
+}
+
+fn audio_chunk_frames_with_usize_limit(rate: i64, source_rate: u32, channels: u32, usize_limit: u64) -> Option<i64> {
+    if channels > filmcraft_media::MAX_AUDIO_CHANNELS {
+        return None;
+    }
+    let channels = channels.max(1);
+    let bytes_per_frame = u64::from(channels).saturating_mul(std::mem::size_of::<f32>() as u64);
+    let max_frames = MAX_AUDIO_CHUNK_BYTES / bytes_per_frame;
+    // Decoders may add two interpolation samples to the source window.
+    let source_frame_budget = max_frames.checked_sub(2)?;
+    let source_rate =
+        if source_rate == 0 || source_rate > filmcraft_media::MAX_AUDIO_SAMPLE_RATE { filmcraft_media::MAX_AUDIO_SAMPLE_RATE } else { source_rate };
+    let rate = u32::try_from(rate).ok()?;
+    if rate == 0 {
+        return None;
+    }
+    let source_limited = (u128::from(source_frame_budget) * u128::from(rate) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
+    let output_limited = i64::try_from(max_frames).unwrap_or(i64::MAX);
+    // resample_source_frames checks `frames * source_rate + output_rate - 1` in usize.
+    let arithmetic_limited = (u128::from(usize_limit).saturating_sub(u128::from(rate - 1)) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
+    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited).min(arithmetic_limited);
+    while frames > 0 {
+        let source_frames = filmcraft_media::resample_source_frames(frames as usize, source_rate, rate).ok()?.saturating_add(2);
+        if u64::try_from(source_frames).ok()?.saturating_mul(bytes_per_frame) <= MAX_AUDIO_CHUNK_BYTES {
+            return Some(frames);
+        }
+        frames -= 1;
+    }
+    None
+}
+
 /// Which audio of the primary stream `transcript.generate` hears (`channel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Channel {
@@ -246,65 +292,136 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
     }
 }
 
-/// The source `transcript.generate` reads `item`'s audio from. `Ok(None)`: the item has no audio.
+/// An item's audio source, checked before the recogniser is loaded: what [`read_audio`] reads.
+struct AudioSource {
+    name: String,
+    src: filmcraft_media::SharedSource,
+    /// Output frames per read.
+    chunk: i64,
+}
+
+/// Puts back a deferral flagged before this read: it is not this read's, and whoever set it still
+/// has to retry.
+struct KeepEarlierDeferral(bool);
+
+impl Drop for KeepEarlierDeferral {
+    fn drop(&mut self) {
+        if self.0 {
+            filmcraft_media::pending::mark();
+        }
+    }
+}
+
+/// Whether a media request since the last check was deferred while the host was still fetching
+/// the file's bytes (the web build). The flag stays set, so the caller still retries.
+fn still_loading() -> bool {
+    let deferred = filmcraft_media::pending::take();
+    if deferred {
+        filmcraft_media::pending::mark();
+    }
+    deferred
+}
+
+/// The source of an item's audio for `channel`: `Ok(None)` when it has no audio, `Err` when its
+/// audio cannot be read (offline, still loading, an unusable format, no such channel, or `ranges`
+/// together longer than [`MAX_TRANSCRIBE_SECONDS`]). Only the file's own audio is returned, never
+/// the offline slate's silence or a deferred read, so whatever is transcribed from it may be cached.
 ///
 /// One channel is read from the original media, never a proxy: a proxy may carry fewer channels
-/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. When
-/// the original can't be read (offline, missing or unreadable) that is an error: the pool would
-/// hand back its slate, whose silence would replace the transcript. A file whose picture alone
-/// fails to decode is still read. The mix reads the source the monitors play, as before.
-fn item_source(s: &Session, item: ItemId, channel: Channel) -> Result<Option<filmcraft_media::SharedSource>> {
-    let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Ok(None) };
+/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. A file
+/// whose picture alone fails to decode is still read. The mix reads the source the monitors play.
+fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange]) -> std::result::Result<Option<AudioSource>, String> {
+    let Some(project_item) = s.project.item(item) else { return Ok(None) };
+    let ItemKind::Media(m) = &project_item.kind else { return Ok(None) };
+    let name = project_item.name.clone();
+    let original_unreadable = || format!("{name}: the original media can't be read, and one channel is read from the original, not a proxy");
+    if m.offline {
+        return Err(match channel {
+            Channel::Mix => format!("{name}: media is offline"),
+            Channel::One(_) => original_unreadable(),
+        });
+    }
+    let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
     let src = match channel {
         Channel::Mix => s.source(item),
         Channel::One(_) => {
             let src = s.media.full_res_source(&s.project, item, &*s.services);
-            let unreadable = || {
-                bad("transcript.generate", format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0))
-            };
-            if m.offline {
-                return Err(unreadable());
-            }
             match s.media.offline_status(item) {
                 None => src,
                 // "Unreadable" is also recorded when only the picture fails to decode, and the
                 // pool's source still reads the file's audio then. So open the original again:
                 // if it opens, read its audio; if not, the pool's source is the silent slate.
                 Some(st) if st.reason == filmcraft_render::offline::OfflineReason::Unreadable => {
-                    let filmcraft_project::MediaRef::File { path } = &m.media else { return Err(unreadable()) };
+                    let filmcraft_project::MediaRef::File { path } = &m.media else { return Err(original_unreadable()) };
                     let fresh = s.media.follow(path).ok().and_then(|file| s.media.open_file(&file, &*s.services).ok());
-                    Some(fresh.ok_or_else(unreadable)?)
+                    Some(fresh.ok_or_else(original_unreadable)?)
                 }
-                Some(_) => return Err(unreadable()),
+                Some(_) => return Err(original_unreadable()),
             }
         }
     };
-    Ok(src.filter(|src| src.info().has_audio()))
+    if still_loading() {
+        return Err(format!("{name}: media is still loading"));
+    }
+    let Some(src) = src else { return Ok(None) };
+    // The recorded status may belong to the missing original even when resolve selected a live
+    // proxy. Only the resolved source tells us whether this read would return the silent slate.
+    if src.is_offline_slate() {
+        let detail = s.media.offline_status(item).map_or_else(|| "offline fallback source".to_string(), |offline| offline.error);
+        return Err(format!("{name}: media is offline: {detail}"));
+    }
+    if !src.info().has_audio() {
+        return Ok(None);
+    }
+    let rate = i64::from(asr::SAMPLE_RATE);
+    let len = ranges.iter().map(|r| (r.end().to_units_floor(rate) - r.start.to_units_floor(rate).max(0)).max(0)).fold(0i64, i64::saturating_add);
+    if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
+        return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
+    }
+    let audio_info = src.audio_info();
+    let channels = audio_info.map_or(1, |audio| audio.channels);
+    if let Channel::One(i) = channel
+        && i >= channels as usize
+    {
+        return Err(no_such_channel(&name, channels as usize));
+    }
+    let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
+    let chunk =
+        audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
+    Ok(Some(AudioSource { name, src, chunk }))
 }
 
-/// Mono speech-rate audio of the media range `range` of `item` from `src`, decoded here (in the
-/// job's thread when in the background); the media time of its first sample; and whether it is the
-/// file's own audio, not a read the host deferred while it was still fetching the file's bytes (the
-/// web build). Decided from where the audio came from, never from the samples, so a recording that
-/// is silent is still the file's own audio. `Ok(None)`: the audio could not be decoded; an error:
-/// the item has no channel `channel`.
-fn decode_audio(src: &filmcraft_media::SharedSource, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick, bool)>> {
+fn no_such_channel(name: &str, n: usize) -> String {
+    format!("{name} has {n} audio channel{} (channels count from 0)", if n == 1 { "" } else { "s" })
+}
+
+/// Mono 16 kHz audio of `channel` over the media range `range` of a checked source, read in
+/// pieces, and the media time of its first sample. `Err` when a read fails or was deferred.
+fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel) -> std::result::Result<(Vec<f32>, Tick), String> {
+    let AudioSource { name, src, chunk } = a;
+    let chunk = *chunk;
     let sr = asr::SAMPLE_RATE;
-    let first = range.start.to_units_floor(sr as i64).max(0);
-    let len = (range.end().to_units_floor(sr as i64) - first).max(0) as usize;
-    // A deferral flagged before this read is not this read's; keep it for whoever set it.
-    let earlier = filmcraft_media::pending::take();
-    let buf = src.audio(first, len, sr).ok();
-    let deferred = filmcraft_media::pending::take();
-    if earlier || deferred {
-        filmcraft_media::pending::mark();
+    let rate = i64::from(sr);
+    let first = range.start.to_units_floor(rate).max(0);
+    let end = range.end().to_units_floor(rate).max(first);
+    let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
+    let mut out: Vec<f32> = Vec::new();
+    out.try_reserve_exact(usize::try_from(end - first).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
+    let mut start = first;
+    while start < end {
+        let frames = usize::try_from(chunk.min(end - start)).unwrap_or(0);
+        if frames == 0 {
+            break;
+        }
+        let buf = src.audio(start, frames, sr).map_err(|e| format!("{name}: cannot read its audio: {e}"))?;
+        out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| no_such_channel(name, buf.channels.len()))?);
+        start = start.saturating_add(chunk);
     }
-    let Some(buf) = buf else { return Ok(None) };
-    let mono = pick_channel(&buf.channels, channel).ok_or_else(|| {
-        let n = buf.channels.len();
-        bad("transcript.generate", format!("item {} has {n} audio channel{} (channels count from 0)", item.0, if n == 1 { "" } else { "s" }))
-    })?;
-    Ok(Some((mono, Tick::from_units(first, sr as i64), !deferred)))
+    // A read made while the host was still fetching the bytes may be incomplete.
+    if still_loading() {
+        return Err(format!("{name}: media is still loading"));
+    }
+    Ok((out, Tick::from_units(first, rate)))
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -504,10 +621,6 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // range or a merge neither reuses the media cache nor stores in it.
     let whole = matches!(span, Span::Whole) && !merge;
     let cache = transcript_cache(s).filter(|_| whole && channel == Channel::Mix);
-    // A read the host deferred while still fetching the file's bytes (the web build) gets the
-    // pool's stand-in, not the file's audio. A channel, a range or a merge would splice it into the
-    // transcript or replace it, so it is refused; a whole-file mix is kept as before, and not cached.
-    let strict = channel != Channel::Mix || !whole;
     let none_msg =
         if matches!(span, Span::Whole) { "none of the clips has audio to transcribe" } else { "none of the clips has audio in the range to transcribe" };
     let mut work = Vec::new();
@@ -516,6 +629,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut done_bases = Vec::new();
     let mut skipped = Vec::new();
     let mut cached = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new();
     for item in items {
         let ranges = media_ranges(s, item, span);
         let key = cache.as_ref().filter(|_| may_use_cache(s, item)).and_then(|_| cache_key(s, item, &model, &opts));
@@ -531,35 +645,34 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             skipped.push(item.0);
             continue;
         }
-        // A deferral flagged before this open is not this one's; keep it for whoever set it.
-        let earlier = filmcraft_media::pending::take();
-        let source = item_source(s, item, channel);
-        let deferred = filmcraft_media::pending::take();
-        if earlier || deferred {
-            filmcraft_media::pending::mark();
-        }
-        if deferred && strict {
-            return Err(still_loading(item));
-        }
-        match source? {
-            Some(src) => {
-                let name = s.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
-                let basis = basis(s, item);
-                // The cache takes the result only if the audio is the file's own: not the offline slate's silence (the
-                // file was missing, unreadable or made offline when the pool opened it, and the pool keeps that
-                // source until the item is refreshed) nor a read the host deferred (the web build).
-                let key = key.filter(|_| !deferred && s.media.offline_status(item).is_none());
-                // With `merge` the words outside the transcribed ranges stay; without it the result replaces the
-                // transcript. The transcript it starts from is the one the basis records, so a change meanwhile keeps
-                // the result out.
-                let base = if merge { s.project.transcripts.get(&item).map(|t| (**t).clone()) } else { None };
-                work.push(TranscribeWork { item, name, src, ranges, channel, whole, strict, base, basis, key });
+        // Checked here, before any recogniser is loaded or job started; the audio itself is read
+        // where the work runs. `audio_source` and `read_audio` refuse the offline slate's silence
+        // and reads the host deferred (the web build), so what is transcribed is the file's own
+        // audio and the cache may take it.
+        let source = match audio_source(s, item, channel, &ranges) {
+            Ok(Some(source)) => source,
+            Ok(None) => {
+                skipped.push(item.0);
+                continue;
             }
-            None => skipped.push(item.0),
-        }
+            Err(e) => {
+                log::warn!("transcript.generate: {e}");
+                skipped.push(item.0);
+                unreadable.push(e);
+                continue;
+            }
+        };
+        let basis = basis(s, item);
+        // With `merge` the words outside the transcribed ranges stay; without it the result replaces the
+        // transcript. The transcript it starts from is the one the basis records, so a change meanwhile keeps
+        // the result out.
+        let base = if merge { s.project.transcripts.get(&item).map(|t| (**t).clone()) } else { None };
+        work.push(TranscribeWork { item, source, ranges, channel, whole, base, basis, key });
     }
+    // say why a clip with audio could not be read, not that there was no audio
+    let nothing = |unreadable: &[String]| EngineError::Other(unreadable.first().map_or(none_msg, String::as_str).to_string());
     if work.is_empty() && done.is_empty() {
-        return Err(EngineError::Other(none_msg.into()));
+        return Err(nothing(&unreadable));
     }
     let item_ranges: Vec<(ItemId, Vec<TimeRange>)> = work.iter().map(|w| (w.item, w.ranges.clone())).collect();
     let report = |done: &[(ItemId, Transcript)]| -> Vec<Value> {
@@ -579,7 +692,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if work.is_empty() {
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
-        return Ok(json!({"items": items, "skipped": skipped, "cached": cached}));
+        return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
     // the model is checked (not loaded) only when something needs recognising
     let t = transcriber(s, &model)?;
@@ -594,16 +707,19 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // panic reaches the caller as it always did
     if bool_p(p, "wait").unwrap_or(true) {
         let t = t.load().map_err(EngineError::Other)?;
-        let (fresh, undecodable) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default())?;
-        skipped.extend(undecodable);
+        let (fresh, failed) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default())?;
+        for (item, e) in failed {
+            skipped.push(item);
+            unreadable.push(e);
+        }
         store_in_cache(s, cache.as_deref(), &keys, &fresh);
         done.extend(fresh.into_iter().map(|d| (d.item, d.transcript)));
         if done.is_empty() {
-            return Err(EngineError::Other(none_msg.into()));
+            return Err(nothing(&unreadable));
         }
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
-        return Ok(json!({"items": items, "skipped": skipped, "cached": cached}));
+        return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
     // in the background (the app): progress and Cancel; `poll` stores the result
     let label = format!("Transcribe ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
@@ -618,20 +734,21 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let t0 = web_time::Instant::now();
         // the model loads here, in the job: a failure ends the job with its reason
         *lock(&prog.status) = "Loading the speech model".into();
-        let r = t.load().and_then(|t| run_transcription(&work, t.as_ref(), &opts, &prog).map_err(|e| e.to_string())).and_then(|(fresh, undecodable)| {
+        let r = t.load().and_then(|t| run_transcription(&work, t.as_ref(), &opts, &prog).map_err(|e| e.to_string())).and_then(|(fresh, failed)| {
             if fresh.is_empty() && !reused {
-                return Err(none_msg.to_string());
+                return Err(failed.first().map_or_else(|| none_msg.to_string(), |(_, e)| e.clone()));
             }
             let words: usize = fresh.iter().map(|d| d.transcript.words.len()).sum();
             *lock(&out) = Some(fresh);
-            Ok(match undecodable.len() {
-                0 => format!("Transcribed {words} word(s)"),
-                n => format!("Transcribed {words} word(s); the audio of {n} clip(s) could not be read"),
+            Ok(match failed.as_slice() {
+                [] => format!("Transcribed {words} word(s)"),
+                [(_, e)] => format!("Transcribed {words} word(s); {e}"),
+                [(_, e), ..] => format!("Transcribed {words} word(s); the audio of {} clips could not be read ({e}, …)", failed.len()),
             })
         });
         crate::narration::finish(&prog, &res, r, t0);
     })?;
-    Ok(json!({"job": id, "skipped": skipped, "cached": cached}))
+    Ok(json!({"job": id, "skipped": skipped, "cached": cached, "errors": unreadable}))
 }
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -645,8 +762,6 @@ const PROGRESS_STEPS: u64 = 1000;
 struct Recognised {
     item: ItemId,
     transcript: Transcript,
-    /// The audio was the file's own, not a read the host deferred: the cache may take it.
-    from_file: bool,
 }
 
 type PendingResults = Arc<std::sync::Mutex<Option<Vec<Recognised>>>>;
@@ -654,15 +769,13 @@ type PendingResults = Arc<std::sync::Mutex<Option<Vec<Recognised>>>>;
 /// One clip's audio to transcribe.
 struct TranscribeWork {
     item: ItemId,
-    name: String,
-    src: filmcraft_media::SharedSource,
+    /// Checked by [`audio_source`]; read by [`read_audio`] where the work runs.
+    source: AudioSource,
     /// Sorted, merged media ranges to read ([`media_ranges`]); the whole item unless `range` or `inOut`.
     ranges: Vec<TimeRange>,
     channel: Channel,
     /// The result replaces the transcript (a whole item, no `merge`); else each range's words are spliced into `base`.
     whole: bool,
-    /// A read the host deferred is refused rather than transcribed (a channel, a range or a merge).
-    strict: bool,
     /// The transcript a `merge` keeps the words outside the ranges of.
     base: Option<Transcript>,
     basis: Basis,
@@ -716,12 +829,12 @@ fn unchanged(s: &Session, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
         }
 }
 
-/// Files freshly recognised transcripts in the media cache (`dir`, when it is on): only audio that was the file's own,
-/// and only while the file still is what its key says after decoding (a cheap guard: the fingerprint covers the size
+/// Files freshly recognised transcripts in the media cache (`dir`, when it is on): the audio was the file's own
+/// ([`read_audio`] refuses the slate and deferred reads), and they are filed only while the file still is what its key says after decoding (a cheap guard: the fingerprint covers the size
 /// and both ends, not every byte).
 fn store_in_cache(s: &Session, dir: Option<&std::path::Path>, keys: &[(ItemId, crate::transcript_cache::Key)], fresh: &[Recognised]) {
     let Some(dir) = dir else { return };
-    for d in fresh.iter().filter(|d| d.from_file) {
+    for d in fresh {
         let Some((_, key)) = keys.iter().find(|(i, _)| *i == d.item) else { continue };
         if current_identity(s, d.item) == Some(key.identity)
             && let Err(e) = crate::transcript_cache::store(dir, key, &d.transcript)
@@ -746,39 +859,35 @@ pub struct PendingTranscribe {
     keys: Vec<(ItemId, crate::transcript_cache::Key)>,
 }
 
-/// The error for a read the host deferred while still fetching the file's bytes (the web build), when a stand-in
-/// can't be used ([`TranscribeWork::strict`]): the caller retries once the bytes are here.
-fn still_loading(item: ItemId) -> EngineError {
-    bad("transcript.generate", format!("item {}: the media is still loading; transcribe it again once it has loaded", item.0))
-}
-
 /// Transcribe every clip of `work` in turn, reporting progress and stopping on cancel. Returns the
-/// transcripts and the items whose audio could not be read.
-fn run_transcription(work: &[TranscribeWork], t: &dyn Transcriber, opts: &Options, prog: &filmcraft_export::Progress) -> Result<(Vec<Recognised>, Vec<u64>)> {
+/// transcripts, and the items whose audio could not be read with the reason ([`read_audio`]).
+fn run_transcription(
+    work: &[TranscribeWork],
+    t: &dyn Transcriber,
+    opts: &Options,
+    prog: &filmcraft_export::Progress,
+) -> Result<(Vec<Recognised>, Vec<(u64, String)>)> {
     use std::sync::atomic::Ordering;
     let mut done = Vec::new();
-    let mut undecodable = Vec::new();
+    let mut failed = Vec::new();
     'work: for (k, w) in work.iter().enumerate() {
         let base = k as u64 * PROGRESS_STEPS;
         let parts = w.ranges.len().max(1);
         let mut out = w.base.clone().unwrap_or_default();
-        let mut heard = false;
-        // whether every read was the file's own audio
-        let mut from_file = true;
         for (n, &range) in w.ranges.iter().enumerate() {
             if prog.cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Other("stopped: nothing was changed".into()));
             }
-            let name = if parts == 1 { w.name.clone() } else { format!("{} ({}/{parts})", w.name, n + 1) };
+            let name = if parts == 1 { w.source.name.clone() } else { format!("{} ({}/{parts})", w.source.name, n + 1) };
             *lock(&prog.status) = format!("Reading the audio of {name}");
-            let Some((audio, offset, own)) = decode_audio(&w.src, w.item, range, w.channel)? else {
-                undecodable.push(w.item.0);
-                continue 'work;
+            let (audio, offset) = match read_audio(&w.source, range, w.channel) {
+                Ok(read) => read,
+                Err(e) => {
+                    log::warn!("transcript.generate: {e}");
+                    failed.push((w.item.0, e));
+                    continue 'work;
+                }
             };
-            if !own && w.strict {
-                return Err(still_loading(w.item));
-            }
-            from_file &= own;
             let mut progress = |f: f32, what: &str| {
                 let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
                 let part = (n as f64 + f64::from(f)) / parts as f64;
@@ -797,16 +906,11 @@ fn run_transcription(work: &[TranscribeWork], t: &dyn Transcriber, opts: &Option
                 }
                 out.splice(range, &tr).map_err(|e| bad("transcript.generate", format!("item {}: {e}", w.item.0)))?;
             }
-            heard = true;
         }
-        if !heard {
-            undecodable.push(w.item.0);
-            continue;
-        }
-        done.push(Recognised { item: w.item, transcript: out, from_file });
+        done.push(Recognised { item: w.item, transcript: out });
         prog.done.store(base + PROGRESS_STEPS, Ordering::Relaxed);
     }
-    Ok((done, undecodable))
+    Ok((done, failed))
 }
 
 /// Store transcripts as one undo step. Items deleted or changed since the transcription started
@@ -1404,4 +1508,91 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames, audio_chunk_frames_with_usize_limit};
+    use filmcraft_media::MediaSource as _;
+
+    #[test]
+    fn audio_chunks_fit_the_buffer_budget_for_wide_sources() {
+        for channels in [0, 32, filmcraft_media::MAX_AUDIO_CHANNELS] {
+            let frames = audio_chunk_frames(16_000, 16_000, channels).unwrap();
+            let bytes_per_frame = u64::from(channels.max(1)) * std::mem::size_of::<f32>() as u64;
+            let bytes = u64::try_from(frames).unwrap().saturating_mul(bytes_per_frame);
+            assert!(frames > 0, "channels={channels}");
+            assert!(bytes <= MAX_AUDIO_CHUNK_BYTES, "channels={channels}, bytes={bytes}");
+        }
+        assert!(audio_chunk_frames(16_000, 16_000, u32::MAX).is_none(), "unrepresentable channel counts are refused safely");
+    }
+
+    #[test]
+    fn high_sample_rate_audio_chunks_fit_the_source_buffer_budget() {
+        for (source_rate, channels) in [(384_000, 32), (384_000, filmcraft_media::MAX_AUDIO_CHANNELS), (0, 2), (384_001, 2)] {
+            let output_frames = audio_chunk_frames(16_000, source_rate, channels).unwrap() as usize;
+            let effective_source_rate =
+                if source_rate == 0 || source_rate > filmcraft_media::MAX_AUDIO_SAMPLE_RATE { filmcraft_media::MAX_AUDIO_SAMPLE_RATE } else { source_rate };
+            let source_frames = filmcraft_media::resample_source_frames(output_frames, effective_source_rate, 16_000).unwrap() + 2;
+            let source_bytes = source_frames * channels.max(1) as usize * std::mem::size_of::<f32>();
+            assert!(source_bytes <= MAX_AUDIO_CHUNK_BYTES as usize, "rate={source_rate}, channels={channels}, source window uses {source_bytes} bytes");
+        }
+    }
+
+    #[test]
+    fn audio_chunks_keep_resampling_arithmetic_within_32_bit_usize() {
+        let frames = audio_chunk_frames_with_usize_limit(16_000, 48_000, 2, u64::from(u32::MAX)).unwrap() as u64;
+        let resample_product = frames * 48_000 + 15_999;
+        assert!(resample_product <= u64::from(u32::MAX), "frames={frames}, checked arithmetic={resample_product}");
+    }
+
+    struct MismatchedAudioSource {
+        original: filmcraft_media::MediaInfo,
+        proxy: filmcraft_media::MediaInfo,
+    }
+
+    impl filmcraft_media::MediaSource for MismatchedAudioSource {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.original
+        }
+
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            let actual = self.proxy.audio().ok_or(filmcraft_media::MediaError::NoStream("audio"))?;
+            let source_frames = filmcraft_media::resample_source_frames(frames, actual.sample_rate, sample_rate)?.saturating_add(2);
+            filmcraft_media::validate_audio_buffer_shape(actual.channels as usize, source_frames)?;
+            filmcraft_media::validate_audio_buffer_shape(actual.channels as usize, frames)?;
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, actual.channels as usize, frames))
+        }
+
+        fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+            self.proxy.audio()
+        }
+    }
+
+    fn audio_info(sample_rate: u32, channels: u32) -> filmcraft_media::MediaInfo {
+        filmcraft_media::MediaInfo {
+            name: "test".into(),
+            kind: filmcraft_media::MediaKind::AudioOnly,
+            duration: filmcraft_time::Tick::ZERO,
+            video: None,
+            audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate, channels, codec: "pcm".into(), bits_per_sample: Some(32) }],
+            container: "test".into(),
+            start_timecode: None,
+            file_size: None,
+        }
+    }
+
+    #[test]
+    fn chunk_sizing_uses_the_active_proxy_audio_dimensions() {
+        let source = MismatchedAudioSource { original: audio_info(48_000, 2), proxy: audio_info(192_000, 8) };
+        let audio = source.audio_info().unwrap();
+        let frames = audio_chunk_frames(16_000, audio.sample_rate, audio.channels).unwrap() as usize;
+        let decoded = source.audio(0, frames, 16_000).unwrap();
+        assert_eq!(decoded.channels.len(), 8);
+        assert_eq!(decoded.channels[0].len(), frames);
+    }
 }
