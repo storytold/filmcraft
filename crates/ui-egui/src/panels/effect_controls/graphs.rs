@@ -50,6 +50,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         None => e.params.get(pd.id),
     };
     let Some(param) = param else { return };
+    let remap_speed = at.is_remap_speed();
+    let velocity_graph = speed && !remap_speed;
     let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
     let range_key = format!("{}:{speed}", rows::graph_key(clip, idx, &pkey));
     let n = (ui.available_width() / 2.0).max(8.0) as usize;
@@ -61,15 +63,16 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let velocity = velocities(&vals, secs, it.reverse);
     let vmax = velocity.iter().filter(|v| v.is_finite()).fold(1e-6_f64, |a, v| a.max(v.abs())) * 1.15;
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
-    range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
+    range.mode = if velocity_graph { GraphMode::Speed } else { GraphMode::Value };
     if cell == Cell::DetailList {
         // The graph's scale beside it: its name and the legend of its curves, and the ends of its range.
-        let scale = if speed {
+        let scale = if velocity_graph {
             GraphScale::new(tl!("Velocity"), range.mode, tlf!("{v}/s", v = format!("{vmax:.1}")))
         } else {
             let decimals = if let ParamKind::Float { decimals, .. } = pd.kind { decimals as usize } else { 1 };
             let legend = if components(&param.value).len() == 2 { vec![tl!("X").to_owned(), tl!("Y").to_owned()] } else { Vec::new() };
-            GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
+            let (label, unit) = if remap_speed { (tl!("Speed"), "%") } else { (tl!("Value"), "") };
+            GraphScale::new(label, range.mode, format!("{:.*}{unit}", decimals, range.high)).low(format!("{:.*}{unit}", decimals, range.low)).legend(legend)
         };
         scale.show(ui);
         return;
@@ -84,8 +87,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let selected = keys::selection(app);
     let count = components(&param.value).len();
     let mut curves = Vec::new();
-    for dimension in 0..if speed { 1 } else { count } {
-        let samples = if speed {
+    for dimension in 0..if velocity_graph { 1 } else { count } {
+        let samples = if velocity_graph {
             velocity.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| (timeline_time_of(it, media((i as f64 + 0.5) / n as f64)), *v)).collect()
         } else {
             vals.iter()
@@ -93,7 +96,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                 .filter_map(|(i, v)| v.get(dimension).filter(|v| v.is_finite()).map(|v| (timeline_time_of(it, media(i as f64 / n as f64)), *v)))
                 .collect()
         };
-        let graph_keys = if speed {
+        let graph_keys = if velocity_graph {
             Vec::new()
         } else {
             param
@@ -145,7 +148,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         .automation_key(format!("effectControls.{}.graph", pd.id))
         .show(ui);
     app.ui.graph_ranges.insert(range_key, range);
-    if !speed {
+    if !velocity_graph {
         insert_on_double_click(app, ui, double, &output.response, at, &curves, range);
     }
     if let Some(change) = &output.selection {
