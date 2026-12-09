@@ -43,8 +43,10 @@ use windows::core::{GUID, HRESULT, Interface};
 use filmcraft_export::ColorSignal;
 use filmcraft_time::FrameRate;
 
+#[cfg(any(target_os = "windows", test))]
+use super::device::INTEL_VENDOR_ID;
 #[cfg(target_os = "windows")]
-use super::device::{INTEL_VENDOR_ID, IntelGpu};
+use super::device::IntelGpu;
 #[cfg(target_os = "windows")]
 use crate::media_foundation::gpu::ensure_com;
 #[cfg(target_os = "windows")]
@@ -1056,6 +1058,22 @@ fn is_key_frame(codec: Codec, data: &[u8]) -> bool {
     }
 }
 
+/// Parse an `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` string into a PCI vendor id.
+///
+/// Hardware MFTs report the vendor in several forms: bare hex (`8086`), with a prefix
+/// (`0x8086`) or as a PCI location string (`VEN_8086`), in any case. Anything else, such as a
+/// non-hex string or a value too large for a vendor id, yields `None`.
+#[cfg(any(target_os = "windows", test))]
+fn parse_vendor_id(vendor: &str) -> Option<u32> {
+    let vendor = vendor.trim();
+    let vendor = match vendor.get(..4) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("VEN_") => &vendor[4..],
+        _ => vendor,
+    };
+    let vendor = vendor.strip_prefix("0x").or_else(|| vendor.strip_prefix("0X")).unwrap_or(vendor);
+    u32::from_str_radix(vendor, 16).ok()
+}
+
 /// Whether `a` is an Intel hardware encoder: its `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` must be
 /// the Intel PCI vendor id. A friendly-name match is not enough, since another vendor's MFT can
 /// mention Intel in its name.
@@ -1071,7 +1089,7 @@ fn is_intel_activate(a: &IMFActivate) -> bool {
         }
         let vendor = s.to_string().ok();
         CoTaskMemFree(Some(s.0 as *const c_void));
-        vendor.is_some_and(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16) == Ok(INTEL_VENDOR_ID))
+        vendor.is_some_and(|v| parse_vendor_id(&v) == Some(INTEL_VENDOR_ID))
     }
 }
 
@@ -1290,5 +1308,30 @@ mod tests {
             .unwrap();
         assert_eq!((inputs, outputs, state.credits), (2, 3, 0));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn vendor_id_accepts_bare_hex() {
+        assert_eq!(parse_vendor_id("8086"), Some(INTEL_VENDOR_ID));
+    }
+
+    #[test]
+    fn vendor_id_accepts_0x_prefix() {
+        assert_eq!(parse_vendor_id("0x8086"), Some(INTEL_VENDOR_ID));
+    }
+
+    #[test]
+    fn vendor_id_accepts_ven_prefix_in_any_case() {
+        for vendor in ["VEN_8086", "ven_8086", "Ven_8086"] {
+            assert_eq!(parse_vendor_id(vendor), Some(INTEL_VENDOR_ID), "{vendor}");
+        }
+    }
+
+    #[test]
+    fn vendor_id_rejects_non_intel_vendors() {
+        // Another vendor's MFT parses, but is not Intel.
+        assert_eq!(parse_vendor_id("VEN_10DE"), Some(0x10DE));
+        assert_ne!(parse_vendor_id("VEN_10DE"), Some(INTEL_VENDOR_ID));
+        assert_ne!(parse_vendor_id("0x10DE"), Some(INTEL_VENDOR_ID));
     }
 }
