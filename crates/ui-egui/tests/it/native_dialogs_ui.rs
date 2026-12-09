@@ -314,7 +314,7 @@ fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
     d.exec("project.select", json!({"items": [second]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "media.attachProxies"}))["ok"], false);
     d.frames(2);
-    assert_eq!(d.app().take_pending_relink(), Some(("media.attachProxies".to_string(), json!({"item": first}))));
+    assert_eq!(d.app().pending_relink(), Some(&("media.attachProxies".to_string(), json!({"item": first}))));
 }
 
 /// A file the OS dropped on the window, as the native integration hands it to egui.

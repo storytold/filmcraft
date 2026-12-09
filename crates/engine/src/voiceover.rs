@@ -49,6 +49,10 @@ pub trait AudioInput: Send {
     fn devices(&self) -> Vec<String>;
     /// Input channels of `device` ("" = the default device).
     fn channels(&self, device: &str) -> u16;
+    /// Channel counts for the settings dialog. Hardware backends can enumerate devices once.
+    fn device_channels(&self, devices: &[String]) -> Vec<(String, u16)> {
+        devices.iter().map(|name| (name.clone(), self.channels(name))).collect()
+    }
     /// Start capturing from `device` ("" = default), preferably at `sample_rate`.
     fn start(&mut self, device: &str, sample_rate: u32) -> std::result::Result<InputFormat, String>;
     /// Up to `frames` captured frames (planar, every device channel), oldest first. A live device

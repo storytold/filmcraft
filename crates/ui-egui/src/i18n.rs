@@ -24,10 +24,10 @@ use craft::i18n::{Embedded, I18n, Lang};
 use craft::ui::fonts::I18nScripts;
 
 /// The languages the interface offers, in menu order: English, then by each language's own name
-/// (Latin, Cyrillic, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
+/// (Latin, Cyrillic, Devanagari, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
 /// and the name shown in its own language; Edit ▸ Language and Settings ▸ Interface Language both
 /// list this table.
-pub const LANGUAGES: [(&str, &str); 17] = [
+pub const LANGUAGES: [(&str, &str); 18] = [
     ("en", "English"),
     ("id", "Bahasa Indonesia"),
     ("bs", "Bosanski"),
@@ -42,6 +42,7 @@ pub const LANGUAGES: [(&str, &str); 17] = [
     ("tr", "Türkçe"),
     ("ru", "Русский"),
     ("uk", "Українська"),
+    ("hi", "हिन्दी"),
     ("ja", "日本語"),
     ("zh-cn", "简体中文"),
     ("ko", "한국어"),
@@ -49,12 +50,13 @@ pub const LANGUAGES: [(&str, &str); 17] = [
 
 /// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
 /// embedded catalogs (no shared catalog yet).
-pub static EMBEDDED: [(&str, &str, &str); 16] = [
+pub static EMBEDDED: [(&str, &str, &str); 17] = [
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
     ("es", "", include_str!("i18n/es.tsv")),
     ("fr", "", include_str!("i18n/fr.tsv")),
+    ("hi", "", include_str!("i18n/hi.tsv")),
     ("id", "", include_str!("i18n/id.tsv")),
     ("it", "", include_str!("i18n/it.tsv")),
     ("ja", "", include_str!("i18n/ja.tsv")),
@@ -195,8 +197,8 @@ pub fn generation() -> u64 {
     GENERATION.with(std::cell::Cell::get)
 }
 
-/// The language of a saved code of [`LANGUAGES`] (`en`, `pt-br`, `zh-cn`); `None` for any other
-/// value, so no code beyond the table (the pseudo locale of debug builds) is ever shown.
+/// The drawing language of a saved code in [`LANGUAGES`], if it has translations or is English.
+/// Codes outside the table and offered languages without a catalog have no drawing language.
 pub fn code_lang(code: &str) -> Option<Lang> {
     if !LANGUAGES.iter().any(|(c, _)| *c == code) {
         return None;
@@ -279,13 +281,17 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     let wanted = pref_lang(code, &app.hooks);
     let wanted_code = self::code(wanted);
     app.font_source.fonts(&I18nScripts, wanted_code).install(ctx);
-    let shown = if crate::appearance::covers_language(ctx, wanted_code) {
-        wanted
-    } else {
-        app.ui.status = refusal(wanted_code).into();
-        Lang::EN
-    };
-    app.ui.language = self::code(shown).to_owned();
+    let save_error = app.hindi_pref_save_error.take().filter(|_| wanted_code == "hi");
+    let covered = crate::appearance::covers_language(ctx, wanted_code);
+    if !covered {
+        let reason = refusal(wanted_code);
+        app.ui.status = match &save_error {
+            Some(error) => format!("{error}. {reason}"),
+            None => reason.into(),
+        };
+    }
+    let (selected, shown) = if covered { (wanted_code, wanted) } else { ("en", Lang::EN) };
+    app.ui.language = selected.to_owned();
     set_lang(ctx, shown);
     crate::dock::retitle(&mut app.workspaces);
     crate::graphics_notice::retranslate(app, ctx);
@@ -297,6 +303,7 @@ fn refusal(code: &str) -> &'static str {
         "ja" => tl!("no Japanese font is installed on this system; the interface stays in English"),
         "zh-cn" => tl!("no Chinese font is installed on this system; the interface stays in English"),
         "ko" => tl!("no Korean font is installed on this system; the interface stays in English"),
+        "hi" => tl!("no Hindi font is installed on this system; the interface stays in English"),
         _ => tl!("the installed fonts cannot draw this language; the interface stays in English"),
     }
 }
@@ -316,11 +323,11 @@ mod tests;
 pub(crate) use tests::English;
 #[cfg(test)]
 mod feature_name_tests {
-    use super::{EMBEDDED, I18N, LANGUAGES, code_lang};
+    use super::{EMBEDDED, I18N, code_lang};
 
     #[test]
     fn renamed_feature_labels_have_translations_in_every_catalog() {
-        for (code, _) in LANGUAGES.iter().filter(|(code, _)| *code != "en") {
+        for (code, _, _) in &EMBEDDED {
             let lang = code_lang(code).unwrap_or_else(|| panic!("{code} is offered"));
             for key in [
                 "List Color Grading Presets",

@@ -5,6 +5,8 @@
 //! name, label, media type, frame rate, duration, video / audio info, file path, or any metadata
 //! field (Description, Scene, Shot, Log Note, Tape Name…). `All` searches every column.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{BinId, ItemId, ItemKind, MediaRef, Project, ProjectItem};
@@ -202,13 +204,11 @@ impl FindQuery {
 
     /// Matching items in Project panel order (bins depth-first, then items not in any bin).
     pub fn find(&self, p: &Project) -> Vec<ItemId> {
+        // Linear: a set of the binned items, not a scan of the order per item (search bins query this every frame).
         let mut order = Vec::new();
         p.root.all_items(&mut order);
-        for id in p.items.keys() {
-            if !order.contains(id) {
-                order.push(*id);
-            }
-        }
+        let binned: HashSet<ItemId> = order.iter().copied().collect();
+        order.extend(p.items.keys().filter(|id| !binned.contains(id)).copied());
         order.into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
     }
 }
@@ -264,5 +264,34 @@ mod tests {
         assert!(FindQuery::default().find(&p).is_empty());
         assert_eq!(FindOp::from_name("Begins With"), Some(FindOp::BeginsWith));
         assert_eq!(FindOp::from_name("doesNotContain"), Some(FindOp::DoesNotContain));
+    }
+    /// Matches come in Project panel order: bins depth-first, then items in no bin, each once.
+    #[test]
+    fn find_lists_binned_items_depth_first_then_unbinned_ones() {
+        let mut p = Project::new("Order");
+        let st = crate::SequenceSettings::default();
+        let top = p.new_sequence("Shot top", st.clone(), 1, 1, None);
+        let sub = p.add_bin("Sub", None);
+        let inner = p.new_sequence("Shot inner", st.clone(), 1, 1, Some(sub));
+        let after = p.new_sequence("Shot after", st.clone(), 1, 1, None);
+        // An item in no bin (a project that lost the item's bin entry) comes last.
+        let loose = p.new_sequence("Shot loose", st, 1, 1, None);
+        p.root.children.retain(|c| !matches!(c, crate::BinEntry::Item(i) if *i == loose));
+        p.new_sequence("Other", crate::SequenceSettings::default(), 1, 1, None);
+        let found = FindQuery::simple("Name", FindOp::BeginsWith, "shot").find(&p);
+        assert_eq!(found, vec![top, inner, after, loose]);
+    }
+
+    /// Many items: the order is built with a set, so a large project is searched in linear time.
+    #[test]
+    fn find_on_a_large_project_matches_each_item_once() {
+        let mut p = Project::new("Large");
+        let st = crate::SequenceSettings::default();
+        let bin = p.add_bin("Bin", None);
+        let ids: Vec<ItemId> = (0..4000).map(|n| p.new_sequence(&format!("Clip {n}"), st.clone(), 0, 0, (n % 2 == 0).then_some(bin))).collect();
+        let found = FindQuery::simple("Name", FindOp::BeginsWith, "clip").find(&p);
+        assert_eq!(found.len(), ids.len());
+        let in_bin: Vec<ItemId> = ids.iter().copied().step_by(2).collect();
+        assert_eq!(&found[..in_bin.len()], in_bin.as_slice());
     }
 }
