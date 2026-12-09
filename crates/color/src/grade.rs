@@ -11,14 +11,21 @@
 //! White (speculars) are values above 1 that pass through instead of clipping:
 //!
 //! - **PQ** (SMPTE ST 2084): `signal = PQ⁻¹(nits / 10000) / PQ⁻¹(white / 10000)`.
-//! - **HLG** (ITU-R BT.2100): the inverse OOTF of a display with peak `white` (system gamma
-//!   γ = 1.2 + 0.42·log10(white / 1000), BT.2100 note 5f), then the HLG OETF; so 203 cd/m²
-//!   (BT.2408 HDR reference white) is signal 0.75 with HDR White = 1000 cd/m².
+//! - **HLG** (ITU-R BT.2100): the inverse OOTF of a display with peak `white`, then the HLG OETF;
+//!   so 203 cd/m² (BT.2408 HDR reference white) is signal 0.75 with HDR White = 1000 cd/m². The
+//!   OOTF is craft-libs' [`Ootf`] of that display, the one FilmCraft's HLG input and export use
+//!   (monitoring an HLG sequence runs craft-libs' OOTFs too, but only with the default HLG → SDR
+//!   conversion), so its system gamma is [`hlg_system_gamma`]`(white)`: 1.2 at 1000 cd/m², and
+//!   Report ITU-R BT.2390's extended model across the whole HDR White range.
 //!
 //! Working units are linear light with 1.0 = 203 cd/m² ([`crate::REFERENCE_WHITE_NITS`]) in HDR
 //! working spaces, as in [`crate::transform`].
+//!
+//! [`hlg_system_gamma`]: craft_color_transform::hlg::hlg_system_gamma
 
-use crate::spaces::{Gamut, WorkingSpace};
+use craft_color_transform::hlg::Ootf;
+
+use crate::spaces::WorkingSpace;
 use crate::{REFERENCE_WHITE_NITS, hlg_inverse_oetf, hlg_oetf, linear_to_srgb, pq_eotf, pq_inverse_eotf, srgb_to_linear};
 
 /// Default HDR White / curve HDR Range (cd/m²): the nominal HLG display peak and the usual PQ
@@ -32,8 +39,8 @@ pub enum GradeSpace {
     Sdr,
     /// PQ signal normalised to `white` cd/m².
     Pq { white: f32, norm: f32 },
-    /// HLG signal of a display with peak `white` cd/m² (`gamma` = its system gamma).
-    Hlg { white: f32, gamma: f32 },
+    /// HLG signal of a display with peak `white` cd/m², through that display's OOTF.
+    Hlg { white: f32, ootf: Ootf },
 }
 
 impl GradeSpace {
@@ -43,7 +50,7 @@ impl GradeSpace {
         match working {
             WorkingSpace::Rec709 => GradeSpace::Sdr,
             WorkingSpace::Rec2100Pq => GradeSpace::Pq { white, norm: pq_inverse_eotf(white / 10_000.0) },
-            WorkingSpace::Rec2100Hlg => GradeSpace::Hlg { white, gamma: 1.2 + 0.42 * (white / 1000.0).log10() },
+            WorkingSpace::Rec2100Hlg => GradeSpace::Hlg { white, ootf: Ootf::new(f64::from(white)) },
         }
     }
 
@@ -65,16 +72,11 @@ impl GradeSpace {
         match *self {
             GradeSpace::Sdr => c.map(|v| linear_to_srgb(v.max(0.0))),
             GradeSpace::Pq { norm, .. } => c.map(|v| pq_inverse_eotf((v.max(0.0) * REFERENCE_WHITE_NITS as f32 / 10_000.0).min(1.0)) / norm),
-            GradeSpace::Hlg { white, gamma } => {
-                // display light normalised to the peak, inverse OOTF (scene light), OETF
+            GradeSpace::Hlg { white, ootf } => {
+                // display light normalised to the peak, inverse OOTF (scene light), OETF; nothing
+                // clips at the peak, so highlights above HDR White stay signals above 1
                 let fd = c.map(|v| v.max(0.0) * REFERENCE_WHITE_NITS as f32 / white);
-                let l = luma2020();
-                let yd = l[0] * fd[0] + l[1] * fd[1] + l[2] * fd[2];
-                if yd <= 0.0 {
-                    return [0.0; 3];
-                }
-                let k = yd.powf((1.0 - gamma) / gamma);
-                fd.map(|v| hlg_oetf(v * k))
+                ootf.apply_inverse(fd).map(hlg_oetf)
             }
         }
     }
@@ -86,17 +88,11 @@ impl GradeSpace {
         match *self {
             GradeSpace::Sdr => v.map(|q| srgb_to_linear(q.clamp(0.0, 1.0))),
             GradeSpace::Pq { norm, .. } => v.map(|q| pq_eotf((q * norm).clamp(0.0, 1.0)) * 10_000.0 / REFERENCE_WHITE_NITS as f32),
-            GradeSpace::Hlg { white, gamma } => {
+            GradeSpace::Hlg { white, ootf } => {
                 // graded highlights may go past signal 1.0 (the display peak); keep them up to
-                // 1.5 (≈ 28× the peak) instead of clipping
+                // 1.5 (≈ 28× the peak at HDR White 1000 cd/m²) instead of clipping
                 let es = v.map(|q| hlg_inverse_oetf(q.clamp(0.0, 1.5)));
-                let l = luma2020();
-                let ys = l[0] * es[0] + l[1] * es[1] + l[2] * es[2];
-                if ys <= 0.0 {
-                    return [0.0; 3];
-                }
-                let k = ys.powf(gamma - 1.0);
-                es.map(|e| e * k * white / REFERENCE_WHITE_NITS as f32)
+                ootf.apply(es).map(|e| e * white / REFERENCE_WHITE_NITS as f32)
             }
         }
     }
@@ -113,14 +109,13 @@ impl GradeSpace {
     }
 }
 
-fn luma2020() -> [f32; 3] {
-    let l = Gamut::Bt2020.luma();
-    [l[0] as f32, l[1] as f32, l[2] as f32]
-}
-
 #[cfg(test)]
 mod tests {
+    use craft_color_transform::hlg::hlg_system_gamma;
+
     use super::*;
+    use crate::spaces::{ColorPipeline, ColorSpace};
+    use crate::transform::{HDR_PEAK_NITS, OutputTransform};
 
     fn grey(nits: f32) -> [f32; 3] {
         [nits / REFERENCE_WHITE_NITS as f32; 3]
@@ -169,8 +164,84 @@ mod tests {
         let c = [2.0f32, 0.5, 0.25];
         let back = g.decode(g.encode(c));
         assert!(c.iter().zip(back).all(|(a, b)| (a - b).abs() < 1e-3 * a.max(1.0)), "{back:?}");
-        // a brighter display has a higher system gamma (BT.2100: 1.2 + 0.42 log10(Lw / 1000))
-        let GradeSpace::Hlg { gamma, .. } = GradeSpace::new(WorkingSpace::Rec2100Hlg, 2000.0) else { panic!() };
-        assert!((gamma - 1.2 - 0.42 * 2f32.log10()).abs() < 1e-5);
+    }
+
+    /// HDR Whites across the slider's range: its ends, the ends of BT.2100's own gamma formula
+    /// (400 and 2000 cd/m²), BT.2100's reference display and a bright mastering peak.
+    const HLG_WHITES: [f32; 6] = [100.0, 400.0, 1000.0, 2000.0, 4000.0, 10_000.0];
+
+    /// The grading signal is the HLG signal of a display at HDR White with the system gamma the
+    /// rest of FilmCraft uses for that display: a grey of display light `Fd` (relative to HDR
+    /// White) is the scene light `E` with `E^γ = Fd`, whatever HDR White is.
+    #[test]
+    fn the_hlg_grading_signal_has_the_shared_system_gamma_of_a_display_at_hdr_white() {
+        for white in HLG_WHITES {
+            let g = GradeSpace::new(WorkingSpace::Rec2100Hlg, white);
+            let gamma = hlg_system_gamma(f64::from(white));
+            for share in [0.001f32, 0.05, 0.2, 0.5, 4.0] {
+                let scene = f64::from(hlg_inverse_oetf(g.signal_of_nits(share * white)));
+                let shown = scene.powf(gamma);
+                assert!((shown - f64::from(share)).abs() <= f64::from(share) * 1e-4, "HDR White {white}: a grey at {share} of it shows at {shown}");
+            }
+        }
+    }
+
+    /// At 1000 cd/m² the grading signal and an HLG export are the same display, so the same light
+    /// gives the same signal (below the display's peak and HLG 100 %, where the export clips). The
+    /// two scale light to the peak in a different order, so they may differ by a few ulps.
+    #[test]
+    fn at_the_reference_peak_the_hlg_grading_signal_is_what_an_hlg_export_writes() {
+        let pipe = ColorPipeline { working: WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 };
+        let export = OutputTransform::new(&pipe, ColorSpace::Rec2100Hlg);
+        let g = GradeSpace::new(WorkingSpace::Rec2100Hlg, HDR_PEAK_NITS as f32);
+        let primary = 400.0 / REFERENCE_WHITE_NITS as f32;
+        // A dim BT.2020 blue lands near signal 0.5, where a change of the luminance weights moves
+        // the signal most.
+        let dim_blue = [0.0, 0.0, 30.0 / REFERENCE_WHITE_NITS as f32];
+        let lights = [
+            [0.0; 3],
+            grey(1.0),
+            grey(26.0),
+            grey(203.0),
+            grey(600.0),
+            grey(1000.0),
+            [2.0, 0.5, 0.25],
+            [primary, 0.0, 0.0],
+            [0.0, primary, 0.0],
+            [0.0, 0.0, primary],
+            dim_blue,
+        ];
+        for c in lights {
+            let (graded, written) = (g.encode(c), export.encode(c));
+            assert!((0..3).all(|i| (graded[i] - written[i]).abs() <= 4e-7), "{c:?}: the grading signal {graded:?}, the export {written:?}");
+        }
+    }
+
+    /// Ungraded light comes back from the grading signal on a display at any HDR White: greys,
+    /// colours, the BT.2020 primaries and highlights above HDR White.
+    #[test]
+    fn hlg_light_comes_back_from_the_grading_signal_at_any_hdr_white() {
+        for white in HLG_WHITES {
+            let g = GradeSpace::new(WorkingSpace::Rec2100Hlg, white);
+            let w = white / REFERENCE_WHITE_NITS as f32;
+            let shares = [
+                [0.0; 3],
+                [0.0005; 3],
+                [0.2; 3],
+                [1.0; 3],
+                [4.0; 3],
+                [0.8, 0.2, 0.1],
+                [0.05, 0.3, 0.9],
+                [3.0, 1.0, 0.5],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ];
+            for c in shares.map(|s| s.map(|v| v * w)) {
+                let back = g.decode(g.encode(c));
+                let tolerance = 1e-5 * c[0].max(c[1]).max(c[2]);
+                assert!((0..3).all(|i| (back[i] - c[i]).abs() <= tolerance), "HDR White {white}: {c:?} comes back as {back:?}");
+            }
+        }
     }
 }
