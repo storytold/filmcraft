@@ -134,6 +134,8 @@ Reading it partially and saving it back would silently drop whatever the newer v
 
 Use the native `project_folder` example to split a saved project into a new directory or
 rebuild a standard project file from that directory. Both destination parents must exist.
+The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
+built for native targets only. The editor doesn't use project folders yet.
 
 ```sh
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
