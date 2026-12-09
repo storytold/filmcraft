@@ -1,6 +1,6 @@
-//! The Media Foundation side of the Windows decoder: finding a Direct3D-aware H.264 / HEVC decoder
-//! MFT, handing it the shared device manager so it decodes with DXVA, and driving it
-//! (`ProcessInput` / `ProcessOutput`, drain, flush) at the level of single access units.
+//! The Media Foundation side of the Windows decoder: finding a Direct3D-aware H.264 / HEVC / VP8 /
+//! VP9 / AV1 decoder MFT, handing it the shared device manager so it decodes with DXVA, and driving
+//! it (`ProcessInput` / `ProcessOutput`, drain, flush) at the level of single access units.
 //!
 //! FFI module (docs/adr/0001-platform-ffi.md): every `unsafe` block has a `// SAFETY:` comment,
 //! the public items are safe and return `Result<_, String>`.
@@ -197,7 +197,7 @@ pub enum Attr {
 
 /// What the decoder MFT is asked to decode.
 pub struct Spec {
-    /// The input subtype (`MFVideoFormat_H264`, `_HEVC`, `_VP90`, `_AV1`).
+    /// The input subtype (`MFVideoFormat_H264`, `_HEVC`, `_VP80`, `_VP90`, `_AV1`).
     pub subtype: GUID,
     /// The codec's name and what is missing when no MFT takes it.
     pub label: &'static str,
