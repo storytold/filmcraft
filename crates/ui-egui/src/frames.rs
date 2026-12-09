@@ -570,12 +570,13 @@ impl Cache {
     /// The newest frame of each picture on screen that has none of its [`Cache::on_screen`] frames
     /// ready: what the monitor shows meanwhile. A value dragged while paused asks for a frame per
     /// pass, so when one takes longer than [`ON_SCREEN_KEPT`] passes it is no longer among those by
-    /// the time it is ready.
+    /// the time it is ready. Jobs for older revisions are left to finish, so a newer revision's may
+    /// be ready first: the newest revision is kept, whichever was cached or shown last.
     fn stand_ins(&self) -> Vec<FrameKey> {
         let picture = |k: &FrameKey| (k.target, k.size, k.draft);
         let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
         let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
-        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(_, (_, clock))| *clock).map(|(k, _)| *k);
+        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock))| (k.revision, *clock)).map(|(k, _)| *k);
         waiting.iter().filter_map(newest).collect()
     }
 
@@ -1806,6 +1807,10 @@ mod tests {
         cache.insert(key(2, 0), rgba());
         cache.insert(FrameKey { size: 100, ..key(1, 29) }, rgba());
         assert_eq!(cache.map.len(), 1);
+        // jobs finish out of order: a newer revision takes its place, an older one does not
+        cache.insert(key(1, 23), rgba());
+        cache.insert(key(1, 22), rgba());
+        assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, 23)], "never an older revision than one ready");
         // the mouse rests: the frame asked for last takes its place
         cache.insert(key(1, 29), rgba());
         assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, 29)]);
