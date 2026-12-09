@@ -1379,7 +1379,7 @@ dependencies = [
 [[package]]
 name = "craft"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-audio",
  "craft-automation",
@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "craft-aaf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-audio",
  "craft-cfb",
@@ -1444,7 +1444,7 @@ dependencies = [
 [[package]]
 name = "craft-appkit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -1456,7 +1456,7 @@ dependencies = [
 [[package]]
 name = "craft-atomic"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "rustix 1.1.6",
  "winapi-util",
@@ -1465,7 +1465,7 @@ dependencies = [
 [[package]]
 name = "craft-audio"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-media",
@@ -1482,7 +1482,7 @@ dependencies = [
 [[package]]
 name = "craft-automation"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "base64 0.23.1",
  "craft-behavior",
@@ -1507,7 +1507,7 @@ dependencies = [
 [[package]]
 name = "craft-behavior"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -1526,7 +1526,7 @@ dependencies = [
 [[package]]
 name = "craft-browse"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-docpath",
@@ -1545,7 +1545,7 @@ dependencies = [
 [[package]]
 name = "craft-captions"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-timeline",
  "craft-xml",
@@ -1555,12 +1555,12 @@ dependencies = [
 [[package]]
 name = "craft-cfb"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "egui",
 ]
@@ -1568,7 +1568,7 @@ dependencies = [
 [[package]]
 name = "craft-cms"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "md-5 0.10.6",
  "rayon",
@@ -1577,12 +1577,12 @@ dependencies = [
 [[package]]
 name = "craft-codepage"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[package]]
 name = "craft-color"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "serde",
 ]
@@ -1590,7 +1590,7 @@ dependencies = [
 [[package]]
 name = "craft-color-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-cms",
@@ -1610,7 +1610,7 @@ dependencies = [
 [[package]]
 name = "craft-control"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-ai-agents",
  "craft-atomic",
@@ -1626,7 +1626,7 @@ dependencies = [
 [[package]]
 name = "craft-control-protocol"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
@@ -1636,7 +1636,7 @@ dependencies = [
 [[package]]
 name = "craft-dialogs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "block2 0.6.2",
  "craft-appkit",
@@ -1662,7 +1662,7 @@ dependencies = [
 [[package]]
 name = "craft-docpath"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "serde",
 ]
@@ -1670,7 +1670,7 @@ dependencies = [
 [[package]]
 name = "craft-dpx"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1678,7 +1678,7 @@ dependencies = [
 [[package]]
 name = "craft-draw"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-color-ui",
@@ -1697,7 +1697,7 @@ dependencies = [
 [[package]]
 name = "craft-exr"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "flate2",
  "serde",
@@ -1707,7 +1707,7 @@ dependencies = [
 [[package]]
 name = "craft-fcproj-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "serde",
  "serde_json",
@@ -1717,7 +1717,7 @@ dependencies = [
 [[package]]
 name = "craft-flags"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-atomic",
  "dirs",
@@ -1727,7 +1727,7 @@ dependencies = [
 [[package]]
 name = "craft-font-catalog"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-font-os-windows",
  "fontique",
@@ -1743,7 +1743,7 @@ dependencies = [
 [[package]]
 name = "craft-font-manager"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
@@ -1762,7 +1762,7 @@ dependencies = [
 [[package]]
 name = "craft-font-os-windows"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "windows",
  "windows-registry",
@@ -1772,7 +1772,7 @@ dependencies = [
 [[package]]
 name = "craft-font-store"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "cap-primitives",
  "craft-atomic",
@@ -1795,12 +1795,12 @@ dependencies = [
 [[package]]
 name = "craft-fonts-build"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[package]]
 name = "craft-frame"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-color",
  "craft-time",
@@ -1811,7 +1811,7 @@ dependencies = [
 [[package]]
 name = "craft-geom"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "kurbo",
  "serde",
@@ -1820,7 +1820,7 @@ dependencies = [
 [[package]]
 name = "craft-gpu"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-atomic",
  "eframe",
@@ -1836,7 +1836,7 @@ dependencies = [
 [[package]]
 name = "craft-hdr"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1844,7 +1844,7 @@ dependencies = [
 [[package]]
 name = "craft-host"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "bitflags 2.13.2",
  "craft-i18n",
@@ -1858,7 +1858,7 @@ dependencies = [
 [[package]]
 name = "craft-i18n"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -1888,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "craft-imaging"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-color",
@@ -1907,7 +1907,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1915,7 +1915,7 @@ dependencies = [
 [[package]]
 name = "craft-jsonrpc"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1924,7 +1924,7 @@ dependencies = [
 [[package]]
 name = "craft-keymap"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-host",
  "craft-i18n",
@@ -1939,7 +1939,7 @@ dependencies = [
 [[package]]
 name = "craft-media"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "chrono",
  "thiserror 2.0.21",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "craft-media-source"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-audio",
  "craft-color",
@@ -1963,7 +1963,7 @@ dependencies = [
 [[package]]
 name = "craft-menu"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -1971,6 +1971,7 @@ dependencies = [
  "craft-keymap",
  "craft-quit",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui",
  "craft-window",
  "egui",
@@ -1981,7 +1982,7 @@ dependencies = [
 [[package]]
 name = "craft-nightly"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "uds_windows",
  "winsafe",
@@ -1990,7 +1991,7 @@ dependencies = [
 [[package]]
 name = "craft-pages"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
@@ -2006,7 +2007,7 @@ dependencies = [
 [[package]]
 name = "craft-pathops"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-geom",
  "kurbo",
@@ -2017,7 +2018,7 @@ dependencies = [
 [[package]]
 name = "craft-pdf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "aes 0.9.4",
  "chrono",
@@ -2037,7 +2038,7 @@ dependencies = [
 [[package]]
 name = "craft-platform"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "arboard",
  "async-channel",
@@ -2052,6 +2053,7 @@ dependencies = [
  "craft-png",
  "craft-theme",
  "craft-win32",
+ "fmv-macos-events",
  "futures-lite",
  "image",
  "js-sys",
@@ -2080,7 +2082,7 @@ dependencies = [
 [[package]]
 name = "craft-plist"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2088,7 +2090,7 @@ dependencies = [
 [[package]]
 name = "craft-png"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
@@ -2097,7 +2099,7 @@ dependencies = [
 [[package]]
 name = "craft-print"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2125,7 +2127,7 @@ dependencies = [
 [[package]]
 name = "craft-psd"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -2136,7 +2138,7 @@ dependencies = [
 [[package]]
 name = "craft-quit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "dispatch2",
  "egui",
@@ -2149,7 +2151,7 @@ dependencies = [
 [[package]]
 name = "craft-raw"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-tiff",
  "miniz_oxide 0.9.1",
@@ -2163,7 +2165,7 @@ dependencies = [
 [[package]]
 name = "craft-review"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "base64 0.23.1",
  "craft-behavior",
@@ -2182,7 +2184,7 @@ dependencies = [
 [[package]]
 name = "craft-settings"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-atomic",
  "craft-host",
@@ -2192,6 +2194,7 @@ dependencies = [
  "serde_json",
  "toml",
  "toml_edit",
+ "wasm-bindgen",
  "web-sys",
  "web-time",
 ]
@@ -2199,12 +2202,12 @@ dependencies = [
 [[package]]
 name = "craft-sniff"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[package]]
 name = "craft-stream-codecs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "fax",
  "hayro-ccitt",
@@ -2215,7 +2218,7 @@ dependencies = [
 [[package]]
 name = "craft-svg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-geom",
  "craft-pathops",
@@ -2232,7 +2235,7 @@ dependencies = [
 [[package]]
 name = "craft-table"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
@@ -2244,7 +2247,7 @@ dependencies = [
 [[package]]
 name = "craft-text"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2264,7 +2267,7 @@ dependencies = [
 [[package]]
 name = "craft-tga"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2272,8 +2275,9 @@ dependencies = [
 [[package]]
 name = "craft-theme"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
+ "base64 0.23.1",
  "bitflags 2.13.2",
  "craft-tracked",
  "craft-ui-macros",
@@ -2287,22 +2291,24 @@ dependencies = [
 [[package]]
 name = "craft-theme-store"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-atomic",
- "craft-behavior",
+ "craft-settings",
  "craft-theme",
- "craft-ui",
+ "craft-tracked",
+ "craft-ui-macros",
  "dirs",
- "egui",
  "serde",
  "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
 name = "craft-tiff"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2312,7 +2318,7 @@ dependencies = [
 [[package]]
 name = "craft-time"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2321,7 +2327,7 @@ dependencies = [
 [[package]]
 name = "craft-timeline"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
@@ -2338,12 +2344,12 @@ dependencies = [
 [[package]]
 name = "craft-tracked"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[package]]
 name = "craft-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-cloud-ui",
  "craft-ui-canvas",
@@ -2357,7 +2363,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-canvas"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
@@ -2374,7 +2380,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-contract"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "accesskit",
  "craft-behavior",
@@ -2412,7 +2418,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-macros"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2423,7 +2429,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-panels"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2441,7 +2447,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-patterns"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2450,6 +2456,7 @@ dependencies = [
  "craft-pdf",
  "craft-platform",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui-macros",
  "craft-ui-panels",
  "egui",
@@ -2463,7 +2470,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-shell"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2471,6 +2478,7 @@ dependencies = [
  "craft-platform",
  "craft-svg",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui-macros",
  "craft-ui-panels",
  "craft-window",
@@ -2486,7 +2494,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-widgets"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2506,7 +2514,7 @@ dependencies = [
 [[package]]
 name = "craft-update"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2517,7 +2525,6 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "egui",
  "flate2",
- "image",
  "log",
  "plist",
  "rustix 1.1.6",
@@ -2538,7 +2545,7 @@ dependencies = [
 [[package]]
 name = "craft-video"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-media",
  "rav1e",
@@ -2549,7 +2556,7 @@ dependencies = [
 [[package]]
 name = "craft-web-api"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "js-sys",
  "serde_json",
@@ -2560,7 +2567,7 @@ dependencies = [
 [[package]]
 name = "craft-web-host"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-host",
  "craft-platform",
@@ -2572,7 +2579,7 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "windows-sys 0.61.2",
  "winsafe",
@@ -2581,7 +2588,7 @@ dependencies = [
 [[package]]
 name = "craft-window"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "craft-appkit",
  "craft-atomic",
@@ -2613,7 +2620,7 @@ dependencies = [
 [[package]]
 name = "craft-xml"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -2623,7 +2630,7 @@ dependencies = [
 [[package]]
 name = "craft-y4m"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -4274,6 +4281,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmv-macos-events"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90642cf66dde7f205dc8b42dfe57b47d0f3a29f571b832742883ef512e23fe55"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4925,7 +4943,7 @@ checksum = "9f4d0e94ddd48749f06bbe4e5389fb9799a0c45bcaf00495042076ef05e3241a"
 [[package]]
 name = "hayro-jbig2"
 version = "0.3.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "hayro-ccitt",
 ]
@@ -4939,7 +4957,7 @@ checksum = "c75ab947623ef4ccaa7acf0579edf7cbb5a73838e3839a7be73335e522f433a1"
 [[package]]
 name = "hayro-syntax"
 version = "0.7.2"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "hayro-jbig2",
  "hayro-jpeg2000",
@@ -5739,7 +5757,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 [[package]]
 name = "linesweeper"
 version = "0.5.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 dependencies = [
  "arrayvec",
  "kurbo",
@@ -11142,34 +11160,34 @@ source = "git+https://github.com/storytold/egui.git?rev=c4550042e06a4bb43b2c4534
 [[patch.unused]]
 name = "hayro"
 version = "0.7.1"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[patch.unused]]
 name = "hayro-cmap"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[patch.unused]]
 name = "hayro-interpret"
 version = "0.7.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[patch.unused]]
 name = "hayro-postscript"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[patch.unused]]
 name = "krilla"
 version = "0.8.2"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[patch.unused]]
 name = "vello_common"
 version = "0.0.8"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"
 
 [[patch.unused]]
 name = "vello_cpu"
 version = "0.0.8"
-source = "git+https://github.com/storytold/craft-libs?rev=e7919cc3a4971303ff58f13340b3f0d1ff86d523#e7919cc3a4971303ff58f13340b3f0d1ff86d523"
+source = "git+https://github.com/aiongg/craft-libs?rev=b408e82cb4da5f28992d400039d6edb485d52742#b408e82cb4da5f28992d400039d6edb485d52742"

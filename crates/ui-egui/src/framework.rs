@@ -17,7 +17,7 @@ use craft::keymap::Overrides;
 use craft::ui::InstallSpec;
 use craft::ui::fonts::{I18nScripts, UiFonts};
 use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
-use craft::ui::runtime::env::{Scale, SystemReader, system_appearance};
+use craft::ui::runtime::env::{Scale, SystemReader};
 use craft::ui::runtime::focus::{KeepKeys, KeyUse};
 use craft::ui::runtime::frame::{FrameInput, WindowInput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
@@ -47,7 +47,7 @@ fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
     if Host::try_of_ctx(ctx).is_none() {
         // The 128 px app icon: the update dialogs show it beside the name, as production did.
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png"))
+            .app_icon(craft::host::AppIconSource::new(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")))
             .files(files)
             .install(ctx);
     }
@@ -190,8 +190,9 @@ pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, ser
 /// the app's `raw_input_hook` drops the main window's.
 pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let host = Host::try_of_ctx(ctx);
-    let system = system_appearance(ctx);
-    embed::before_input(ctx, |output| {
+    embed::before_input(ctx, |mut output| {
+        // `.crafttheme` files dropped on any window go to the suite follow before the app reads the output.
+        app.follow.take_dropped(&mut output);
         app.fired.extend(output.fired);
         // Paste and Paste Insert stay disabled while FilmCraft's own clipboard is empty, as the menu shows them, but
         // their keys still paste files or an image from the system clipboard in the Timeline and the Project panel
@@ -216,10 +217,7 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
             app.command_states.edit(|held| *held = states);
         }
         let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
-        let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor()));
-        if let Some(theme) = app.theme.theme(root.theme_id()) {
-            root = root.library_theme(Arc::new(theme));
-        }
+        let root = appearance::root_env(&app.session.prefs.appearance.highlight_color).scale(Scale::new(ctx.zoom_factor()));
         let mut input = FrameInput::new(root).commands(commands);
         if let Some(host) = host {
             input = input.host(host);
@@ -229,6 +227,8 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         if app.control_input_only || app.dialog_holds_input() {
             input = input.window_input(WindowInput::Dropped);
         }
+        // The followed mode, contrast, motion, size, text size and theme go to the root; the drops are claimed.
+        app.follow.frame(ctx, &mut input);
         input
     });
 }

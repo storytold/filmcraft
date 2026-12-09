@@ -206,7 +206,7 @@ fn prefs_persist_through_the_data_directory() {
     s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
     s.execute(
         "prefs.set",
-        json!({"values": {"timeline.stillImageDuration": 3, "appearance.colorTheme": "light", "labels.colors.rose.name": "Hero", "audioHardware.sampleRate": "96000"}}),
+        json!({"values": {"timeline.stillImageDuration": 3, "appearance.uiScale": "150", "labels.colors.rose.name": "Hero", "audioHardware.sampleRate": "96000"}}),
     )
     .unwrap();
     s.shutdown();
@@ -217,7 +217,7 @@ fn prefs_persist_through_the_data_directory() {
     let mut s2 = Session::default();
     s2.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
     assert_eq!(s2.prefs.timeline.still_image_duration, 3.0);
-    assert_eq!(s2.prefs.appearance.color_theme, "light");
+    assert_eq!(s2.prefs.appearance.ui_scale, "150");
     assert_eq!(s2.prefs.labels.name(Label::Rose), "Hero");
     assert_eq!(s2.prefs.audio_hardware.sample_rate, 96_000);
     let got = s2.execute("prefs.get", json!({"key": "labels.colors.rose.name"})).unwrap();
@@ -960,30 +960,44 @@ fn drop_import_to_timeline_is_in_the_settings_registry() {
     assert_eq!(settings::field("timeline.dropImportToTimeline").map(|f| f.key), Some("timeline.dropImportToTimeline"));
 }
 
-/// New users keep the dark Darkest theme (following the system is opt-in); a file saved before
-/// appearance modes keeps showing its Color Theme as a fixed Dark or Light mode.
+/// The retired appearance keys load into `legacy`, a save before they are taken still writes them, and after
+/// `take_legacy` the file no longer has them; a file with only the oldest `colorTheme` gets the three fields it implies.
 #[test]
-fn appearance_defaults_and_legacy_theme_migrate() {
-    let a = Preferences::default().appearance;
-    assert_eq!((a.appearance_mode.as_str(), a.dark_theme.as_str(), a.light_theme.as_str()), ("dark", "darkest", "light"));
-    assert_eq!(a.shown_theme(Some(true)), "darkest", "Dark mode ignores a light system");
-    let dir = tmp_dir("prefs-appearance-migrate");
+fn legacy_appearance_keys_load_once_and_leave_the_file() {
+    let dir = tmp_dir("prefs-appearance-legacy");
     let path = dir.join("preferences.json");
     for (theme, mode, dark, light) in [("darkest", "dark", "darkest", "light"), ("dark", "dark", "dark", "light"), ("light", "light", "darkest", "light")] {
         std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": theme}}).to_string()).unwrap();
-        let a = Preferences::load(&path).appearance;
-        assert_eq!((a.appearance_mode.as_str(), a.dark_theme.as_str(), a.light_theme.as_str()), (mode, dark, light), "{theme}");
-        assert_eq!(a.shown_theme(None), theme);
+        let legacy = Preferences::load(&path).appearance.legacy;
+        let text = |field: &Option<Value>| settings::LegacyAppearance::text(field).map(str::to_owned);
+        assert_eq!(
+            (text(&legacy.appearance_mode), text(&legacy.dark_theme), text(&legacy.light_theme)),
+            (Some(mode.into()), Some(dark.into()), Some(light.into())),
+            "{theme}"
+        );
     }
-    // a v1 file without an appearance section, and a hostile theme, get the defaults
-    std::fs::write(&path, r#"{"autoSave":{"enabled":true}}"#).unwrap();
-    assert_eq!(Preferences::load(&path).appearance, settings::AppearancePrefs::default());
-    std::fs::write(&path, r#"{"appearance":{"colorTheme":"neon","appearanceMode":7,"darkTheme":"light"}}"#).unwrap();
-    assert_eq!(Preferences::load(&path).appearance, settings::AppearancePrefs::default());
-    // a file with a mode keeps it
-    std::fs::write(&path, r#"{"appearance":{"colorTheme":"darkest","appearanceMode":"auto","lightTheme":"light","darkTheme":"dark"}}"#).unwrap();
-    let a = Preferences::load(&path).appearance;
-    assert_eq!((a.appearance_mode.as_str(), a.shown_theme(Some(true)), a.shown_theme(Some(false)), a.shown_theme(None)), ("auto", "light", "dark", "dark"));
+    std::fs::write(
+        &path,
+        json!({"version": 2, "appearance": {"appearanceMode": "auto", "accessibleContrast": true, "animations": false, "favoriteThemes": ["light", 3], "highlightColor": "#112233"}})
+            .to_string(),
+    )
+    .unwrap();
+    let mut prefs = Preferences::load(&path);
+    assert_eq!(prefs.appearance.legacy.favorites(), vec!["light"], "a favourite of another type is skipped, the file still loads");
+    assert_eq!(prefs.appearance.highlight_color, "#112233");
+    prefs.save(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["appearance"]["appearanceMode"], "auto", "a save before the copy keeps the keys");
+    let taken = prefs.appearance.take_legacy();
+    assert!(!taken.is_empty() && prefs.appearance.legacy.is_empty());
+    prefs.save(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], settings::PREFS_VERSION);
+    assert_eq!(saved["appearance"], json!({"highlightColor": "#112233", "uiScale": "auto", "lastSuite": null}));
+    assert!(
+        Session { prefs, ..Session::default() }.execute("prefs.set", json!({"key": "appearance.appearanceMode", "value": "light"})).is_err(),
+        "a retired key is unknown"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -998,64 +1012,6 @@ fn agents_stay_off_unless_the_file_turns_them_on() {
     std::fs::write(&path, r#"{"integrations":{"controlPort":9886,"connectAgents":true}}"#).unwrap();
     assert!(Preferences::load(&path).integrations.connect_agents);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn appearance_choices_validate_and_legacy_theme_still_selects() {
-    let mut s = Session::default();
-    s.execute("prefs.set", json!({"values": {"appearance.appearanceMode": "auto", "appearance.darkTheme": "dark"}})).unwrap();
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.dark_theme.as_str()), ("auto", "dark"));
-    for (key, value) in [
-        ("appearance.darkTheme", json!("light")),
-        ("appearance.lightTheme", json!("darkest")),
-        ("appearance.appearanceMode", json!("system")),
-        ("appearance.appearanceMode", json!(1)),
-    ] {
-        assert!(s.execute("prefs.set", json!({"key": key, "value": value})).is_err(), "{key} {value}");
-    }
-    // the single Color Theme of older clients selects that theme and fixes the mode to its family
-    set(&mut s, "appearance.colorTheme", json!("light"));
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.light_theme.as_str()), ("light", "light"));
-    assert_eq!(s.prefs.appearance.dark_theme, "dark", "the dark choice is kept");
-    set(&mut s, "appearance.colorTheme", json!("darkest"));
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.dark_theme.as_str()), ("dark", "darkest"));
-    // the legacy Color Theme follows the mode and theme choices, so clients reading it aren't stale
-    assert_eq!(s.prefs.appearance.color_theme, "darkest");
-    set(&mut s, "appearance.appearanceMode", json!("light"));
-    assert_eq!(s.prefs.appearance.color_theme, "light");
-    set(&mut s, "appearance.appearanceMode", json!("dark"));
-    set(&mut s, "appearance.darkTheme", json!("dark"));
-    assert_eq!(s.prefs.appearance.color_theme, "dark");
-    set(&mut s, "appearance.appearanceMode", json!("auto"));
-    assert_eq!(s.prefs.appearance.color_theme, "dark", "Auto: the dark theme");
-    set(&mut s, "appearance.colorTheme", json!("light"));
-    assert_eq!((s.prefs.appearance.appearance_mode.as_str(), s.prefs.appearance.color_theme.as_str()), ("light", "light"));
-    // the header button's cycle
-    let mut a = settings::AppearancePrefs::default();
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        a.appearance_mode = a.next_mode().into();
-        seen.push(a.appearance_mode.clone());
-    }
-    assert_eq!(seen, ["auto", "light", "dark", "auto"]);
-}
-
-#[test]
-fn favorite_themes_validate_and_persist_without_changing_other_settings() {
-    let dir = tmp_dir("theme-favorites");
-    let path = dir.join("preferences.json");
-    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
-    set(&mut s, "appearance.favoriteThemes", json!(["dark", "light"]));
-    assert_eq!(Preferences::load(&path).appearance.favorite_themes, vec!["dark", "light"]);
-    for value in [json!("light"), json!(["unknown"]), json!(["dark", "dark"]), json!([3]), json!(null)] {
-        assert!(s.execute("prefs.set", json!({"key": "appearance.favoriteThemes", "value": value})).is_err());
-        assert_eq!(s.prefs.appearance.favorite_themes, vec!["dark", "light"]);
-    }
-    let mut corrupt = s.prefs.to_value();
-    corrupt["appearance"]["favoriteThemes"] = json!(["invalid", "invalid"]);
-    let repaired = Preferences::from_value(corrupt);
-    assert!(repaired.appearance.favorite_themes.is_empty());
-    assert_eq!(repaired.appearance.dark_theme, s.prefs.appearance.dark_theme);
 }
 
 fn preset_json(name: &str, n: usize, color: &str) -> Vec<u8> {
@@ -1328,7 +1284,7 @@ fn selection_follows_playhead_is_in_the_settings_registry() {
 }
 
 /// The saved suite theme selection rides the preferences file whole: a file from before it loads
-/// with none (and keeps the old appearance values that seed the store), a written selection comes
+/// with none (and keeps the old appearance values that the interface copies once), a written selection comes
 /// back as written, and a later write the way the interface makes it (assign, then save) replaces it.
 #[test]
 fn a_saved_suite_selection_round_trips_and_older_files_load() {
@@ -1337,7 +1293,7 @@ fn a_saved_suite_selection_round_trips_and_older_files_load() {
     std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": "dark"}}).to_string()).unwrap();
     let older = Preferences::load(&path);
     assert_eq!(older.appearance.last_suite, Value::Null, "a file without the key has no saved selection");
-    assert_eq!(older.appearance.dark_theme, "dark", "and keeps the values that seed the store");
+    assert!(!older.appearance.legacy.is_empty(), "and keeps the values the interface copies once");
 
     let mut prefs = Preferences::default();
     let first = json!({"theme": "studio", "mode": "dark", "accent": [47, 107, 223, 255]});

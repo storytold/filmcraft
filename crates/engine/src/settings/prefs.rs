@@ -1,4 +1,4 @@
-use super::schema::{DARK_THEMES, LIGHT_THEMES, UI_SCALES};
+use super::schema::UI_SCALES;
 use super::{Deserialize, FrameRate, Serialize, Tick};
 
 // ------------------------------------------------------------------ category values
@@ -58,57 +58,80 @@ impl Default for GeneralPrefs {
     }
 }
 
-/// Settings ▸ Appearance.
+/// Settings ▸ Appearance: the rows FilmCraft keeps for itself. Mode, themes, contrast, motion, size and text size are
+/// the suite's (`craft::theme_store`), edited in the shared Appearance group.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearancePrefs {
-    /// Legacy single "Color Theme": `darkest` | `dark` | `light`. Setting it (old settings files,
-    /// `prefs.set`) sets the mode and theme fields below to that theme and its family. It is kept in
-    /// line with them ([`AppearancePrefs::sync_color_theme`]): the light or dark theme of a fixed
-    /// mode, and the dark theme in Auto. Like them it only seeds the suite theme store, once, while
-    /// no selection is saved ([`AppearancePrefs::last_suite`]); after that the store's selection is
-    /// the theme shown, and the theme is chosen with View ▸ Appearance or `ui.set` `theme`.
-    pub color_theme: String,
-    /// "Appearance Mode": `auto` (follow the operating system) | `dark` (default) | `light`.
-    pub appearance_mode: String,
-    /// The theme shown in dark mode: `darkest` (default) | `dark`.
-    pub dark_theme: String,
-    /// The theme shown in light mode: `light`.
-    pub light_theme: String,
-    /// Theme shortcuts for the header context menu.
-    pub favorite_themes: Vec<String>,
-    /// "Accessible color contrast": brighter secondary text and borders.
-    pub accessible_contrast: bool,
     /// Highlight (accent) colour of selections, focus and primary buttons (`#rrggbb`).
     pub highlight_color: String,
     /// "UI Scale": `auto` (default: the scale the operating system reports) or a fixed
     /// percentage of [`UI_SCALES`] (`100` = one point per physical pixel).
     pub ui_scale: String,
-    /// "Animate zoom, scrolling and menus" (#2325): off, the Timeline zooms and scrolls in one
-    /// step and menus, collapsing sections and tooltips appear without a fade.
-    pub animations: bool,
-    /// The app's saved copy of the suite theme store's accepted selection (`theme_store::Accepted`),
-    /// which the store opens over; `Null` until the store accepts a first selection. Opaque here: the
-    /// interface reads and writes it whole and saves the file itself, never through `prefs.set`, which
-    /// refuses this slot and every key under it ([`is_last_suite_key`]). The fields above stay as the
-    /// one-time seed of that store.
+    /// The app's saved copy of the suite theme store's accepted selection (`theme_store::Accepted`). The store shows it
+    /// until `selection.json` has been read and while that file is damaged or from a newer build
+    /// (`StoreOptions::last_accepted`); its being unset marks a profile that has not yet copied [`legacy`](Self::legacy).
+    /// Opaque here: the interface reads and writes it whole and saves the file itself, never through `prefs.set`,
+    /// which refuses this slot and every key under it ([`is_last_suite_key`]).
     pub last_suite: serde_json::Value,
+    /// The keys of the retired appearance rows, held from the file until the interface has copied them into the suite
+    /// ([`LegacyAppearance`]); empty afterwards, so the next save drops them.
+    #[serde(flatten, skip_serializing_if = "LegacyAppearance::is_empty")]
+    pub legacy: LegacyAppearance,
 }
 
 impl Default for AppearancePrefs {
     fn default() -> Self {
-        Self {
-            color_theme: "darkest".into(),
-            appearance_mode: "dark".into(),
-            dark_theme: "darkest".into(),
-            light_theme: "light".into(),
-            favorite_themes: Vec::new(),
-            accessible_contrast: false,
-            highlight_color: DEFAULT_HIGHLIGHT.into(),
-            ui_scale: "auto".into(),
-            animations: true,
-            last_suite: serde_json::Value::Null,
-        }
+        Self { highlight_color: DEFAULT_HIGHLIGHT.into(), ui_scale: "auto".into(), last_suite: serde_json::Value::Null, legacy: LegacyAppearance::default() }
+    }
+}
+
+/// What older preferences files held under `appearance` for what the suite now owns. Every field keeps the JSON as
+/// written, so a value of an unexpected type never fails the whole file; the reader takes what it understands.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LegacyAppearance {
+    /// The single "Color Theme" of the oldest files (`schema::migrate` turns it into the three fields below).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_theme: Option<serde_json::Value>,
+    /// "Appearance Mode": `auto` | `dark` | `light`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance_mode: Option<serde_json::Value>,
+    /// The theme shown in dark mode: `darkest` | `dark`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_theme: Option<serde_json::Value>,
+    /// The theme shown in light mode: `light`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_theme: Option<serde_json::Value>,
+    /// Theme shortcuts for the header context menu: saved theme names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite_themes: Option<serde_json::Value>,
+    /// "Accessible color contrast".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accessible_contrast: Option<serde_json::Value>,
+    /// "Animate zoom, scrolling and menus".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animations: Option<serde_json::Value>,
+}
+
+impl LegacyAppearance {
+    /// Whether the file held none of the retired keys.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The saved string of a field, if it is one.
+    pub fn text(field: &Option<serde_json::Value>) -> Option<&str> {
+        field.as_ref().and_then(serde_json::Value::as_str)
+    }
+
+    /// The saved theme names under `favoriteThemes`.
+    pub fn favorites(&self) -> Vec<String> {
+        self.favorite_themes
+            .as_ref()
+            .and_then(serde_json::Value::as_array)
+            .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -120,43 +143,9 @@ impl AppearancePrefs {
         UI_SCALES.iter().any(|(k, _)| *k == self.ui_scale).then(|| self.ui_scale.parse::<f32>().ok()).flatten().map(|pct| pct / 100.0)
     }
 
-    /// The theme to show (`darkest` | `dark` | `light`): the light or dark theme of the mode. Auto
-    /// follows `system_light` (the operating system's appearance) and is dark without an answer.
-    pub fn shown_theme(&self, system_light: Option<bool>) -> &str {
-        let light = match self.appearance_mode.as_str() {
-            "light" => true,
-            "auto" => system_light == Some(true),
-            _ => false,
-        };
-        if light { &self.light_theme } else { &self.dark_theme }
-    }
-
-    /// Select `theme` (a Color Theme value) as the theme of its family and fix the mode to that
-    /// family. Unknown names are ignored.
-    pub fn select_theme(&mut self, theme: &str) {
-        if LIGHT_THEMES.iter().any(|(v, _)| *v == theme) {
-            self.light_theme = theme.into();
-            self.appearance_mode = "light".into();
-        } else if DARK_THEMES.iter().any(|(v, _)| *v == theme) {
-            self.dark_theme = theme.into();
-            self.appearance_mode = "dark".into();
-        }
-    }
-
-    /// Bring the legacy `color_theme` in line with the mode and theme choices, so clients that
-    /// still read it get the theme a fixed mode shows (the dark theme in Auto).
-    pub fn sync_color_theme(&mut self) {
-        let theme = self.shown_theme(None).to_string();
-        self.color_theme = theme;
-    }
-
-    /// The mode after this one in the header button's cycle: Auto, Light, Dark, Auto…
-    pub fn next_mode(&self) -> &'static str {
-        match self.appearance_mode.as_str() {
-            "auto" => "light",
-            "light" => "dark",
-            _ => "auto",
-        }
+    /// Takes the retired keys out, once: the next save no longer writes them.
+    pub fn take_legacy(&mut self) -> LegacyAppearance {
+        std::mem::take(&mut self.legacy)
     }
 }
 

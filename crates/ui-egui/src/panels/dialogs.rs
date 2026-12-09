@@ -122,7 +122,6 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
 /// Route dialog events once per pass; queued events are consumed only on the pass that receives them.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     dialog_looks(ctx);
-    crate::appearance::follow_mode_pref(app, ctx);
     if std::mem::take(&mut app.offer_recovery) {
         super::recovery::offer(app, ctx);
     }

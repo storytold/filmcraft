@@ -272,8 +272,8 @@ pub struct FilmcraftApp {
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.
     pub(crate) graphics_tools: panels::graphics::GraphicsTools,
-    /// The suite's theme store.
-    pub(crate) theme: craft::theme_store::SuiteClient,
+    /// The suite's selection as FilmCraft shows it: its own choice over the suite's, its defaults for the rest.
+    pub(crate) follow: craft::ui::shell::SuiteFollow,
     /// The command catalog last handed to the runtime and its `menus::catalog_generation`: rebuilt only when that moves.
     pub(crate) catalog_cache: Option<(u64, craft::ui::runtime::commands::AppCatalog)>,
     /// The app-scope command states handed to the runtime; rewritten only when they differ, so the

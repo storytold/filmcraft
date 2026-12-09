@@ -359,44 +359,32 @@ fn reset_by_control_input_is_not_saved_by_the_persons_ok() {
     assert!(!draft["message"].as_str().unwrap_or_default().is_empty(), "and says why: {draft}");
 }
 
-/// Reset Section on Appearance keeps the saved copy of the suite's selection (`appearance.lastSuite`, which the
-/// preferences refuse to replace), so OK saves and closes, and it drops a mode picked before it: OK shows the default
-/// appearance, not the discarded pick.
+/// Reset Section on Appearance makes FilmCraft follow the suite again: OK saves and closes, FilmCraft's own mode goes,
+/// and a mode picked in the open draft before it is dropped.
 #[test]
-fn reset_appearance_saves_and_drops_a_pending_pick() {
+fn reset_appearance_follows_the_suite_and_drops_a_pending_pick() {
     use craft::theme::ModeChoice;
+    use craft::theme_store::SelectionChange;
     let mut d = Driver::demo();
-    d.wait_until("the suite accepted a selection", |d| d.harness.state().session.prefs.appearance.last_suite.is_object());
+    let shown = |d: &mut Driver| {
+        d.frames(3);
+        filmcraft_ui_egui::appearance::app_root_env(d.harness.state(), &d.harness.ctx).mode
+    };
+    assert_eq!(shown(&mut d), ModeChoice::Dark, "the premise: the default appearance");
+    let ctx = d.harness.ctx.clone();
+    filmcraft_ui_egui::panels::settings::set_theme(d.harness.state_mut(), &ctx, "light");
+    assert_eq!(shown(&mut d), ModeChoice::Light, "the premise: FilmCraft's own pick shows");
     d.menu("app.settings.appearance");
     d.click("settings.reset");
     d.click("settings.ok");
     assert!(d.draft().is_null(), "OK saves the reset and closes: {}", d.draft());
-    assert!(d.harness.state().session.prefs.appearance.last_suite.is_object(), "the saved selection stays");
-
-    let pick_light = |d: &mut Driver| {
-        d.menu("app.settings.appearance");
-        d.harness.get_by_label("Appearance Mode").click();
-        d.frames(3);
-        d.harness.get_by_label("Light").click();
-        d.frames(3);
-    };
-    let shown = |d: &mut Driver| {
-        d.frames(3);
-        let system = craft::ui::runtime::env::system_appearance(&d.harness.ctx);
-        filmcraft_ui_egui::appearance::app_root_env(d.harness.state(), &system).mode
-    };
-    assert_eq!(shown(&mut d), ModeChoice::Dark, "the premise: the default appearance");
-    // a pick that OK applies, then the same pick discarded by Reset
-    pick_light(&mut d);
-    d.click("settings.ok");
-    assert_eq!(shown(&mut d), ModeChoice::Light, "the premise: the pick reaches the suite on OK");
+    assert_eq!(shown(&mut d), ModeChoice::Dark, "Reset puts FilmCraft back on the suite's choice");
+    // a pick in the open draft, then Reset: OK shows the suite's choice, not the discarded pick
     d.menu("app.settings.appearance");
-    d.click("settings.reset");
-    d.click("settings.ok");
-    assert_eq!(shown(&mut d), ModeChoice::Dark, "Reset alone puts the default appearance back");
-    pick_light(&mut d);
+    d.harness.state_mut().ui.settings.as_mut().expect("the window is open").appearance.change = SelectionChange::mode(ModeChoice::Light);
+    assert_eq!(shown(&mut d), ModeChoice::Light, "the open window previews the pick");
     d.click("settings.reset");
     d.click("settings.ok");
     assert!(d.draft().is_null(), "OK closes");
-    assert_eq!(shown(&mut d), ModeChoice::Dark, "the default appearance, not the discarded Light");
+    assert_eq!(shown(&mut d), ModeChoice::Dark, "the suite's choice, not the discarded Light");
 }

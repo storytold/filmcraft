@@ -43,12 +43,11 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
 fn track_sizes(d: &Driver) -> craft::timeline::ui::stack::TrackSizes {
     let ctx = &d.harness.ctx;
     let app = d.harness.state();
-    let system = craft::ui::runtime::env::system_appearance(ctx);
-    let root = filmcraft_ui_egui::appearance::app_root_env(app, &system);
+    let root = filmcraft_ui_egui::appearance::app_root_env(app, ctx);
     let themes = craft::theme::builtins();
     let theme = themes.iter().find(|theme| &theme.id == root.theme_id()).expect("the app shows a built-in theme");
     // the headless window installs no app id, so no app's pins
-    let tokens = craft::ui::style::UiTokens::of_theme(theme, root.appearance(ctx), None, &root.sizes);
+    let tokens = craft::ui::style::UiTokens::of_theme(theme, root.appearance(ctx), None, &root.sizes, &Default::default(), &Default::default());
     craft::timeline::ui::stack::TrackSizes::of(&tokens)
 }
 

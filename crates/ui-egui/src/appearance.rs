@@ -1,15 +1,16 @@
-//! The window's theme, fonts and root environment, from the suite's accepted selection.
+//! The window's theme, fonts and root environment, from the suite's selection.
 //!
-//! The suite theme store is the one theme source: [`open_store`] opens it over the copy the app
-//! saved in its preferences (`appearance.lastSuite`), [`save_accepted`] keeps that copy current,
-//! and [`root_env`] turns the accepted selection into the window's [`RootEnv`]. The old appearance
-//! preferences (`appearanceMode`, `darkTheme`, `lightTheme`, `accessibleContrast`) are read once,
-//! as the seed of a store that holds no choice yet.
+//! The suite theme store is the one theme source: [`open_follow`] opens FilmCraft's [`SuiteFollow`] over the copy the
+//! app saved in its preferences (`appearance.lastSuite`, which the store shows until it has read the suite folder),
+//! [`save_accepted`] keeps that copy current, and [`root_env`] builds the window's [`RootEnv`] with what stays the
+//! app's own; the follow puts mode, theme, contrast, motion, size and text size on it. The retired appearance
+//! preferences pin the look the app showed before as its own choice through [`SuiteFollow::adopt`] ([`shown_before`]); [`drop_legacy`] removes them once the suite holds that.
 
 use std::sync::{Arc, LazyLock};
 
-use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
-use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::theme::SuiteChoice;
+use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
+use craft::theme_store::{Accepted, AppearanceAction, ShownBefore, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
@@ -24,14 +25,15 @@ use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::rails::FlyoutReleaseAway;
-use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
+use craft::ui::runtime::env::{RootEnv, SignSpacing};
 use craft::ui::runtime::focus::DialogFocus;
 use craft::ui::sections::{DialogButtonLook, DialogFooterLook, SectionHeaderLook};
+use craft::ui::shell::SuiteFollow;
 use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
 use craft::ui::value_drag::DialLook;
-use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
+use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT, LegacyAppearance};
 use serde::Deserialize as _;
 
 use crate::FilmcraftApp;
@@ -72,9 +74,8 @@ fn theme_id(id: &str) -> ThemeId {
 }
 
 /// What FilmCraft shows for every field the suite has not chosen: FilmCraft Dark in dark mode,
-/// the light look in light mode, dark mode, the compact sizes and the creative component set (the
-/// defaults of the old `darkTheme`, `lightTheme` and `appearanceMode`).
-fn defaults() -> AppDefaults {
+/// the light look in light mode, dark mode, the compact sizes and the creative component set.
+pub(crate) fn defaults() -> AppDefaults {
     AppDefaults {
         theme: ThemePair { light: theme_id(PRO), dark: theme_id(STUDIO) },
         mode: ModeChoice::Dark,
@@ -84,27 +85,14 @@ fn defaults() -> AppDefaults {
     }
 }
 
-/// The root environment for the suite store's accepted selection, the system's appearance and the
-/// saved highlight colour (`appearance.highlightColor`): the chosen fields over FilmCraft's
-/// defaults, the theme of the mode shown (a `System` mode with no answer from the OS shows light,
-/// as `RootEnv::resolved_for` resolves it), the highlight as the accent ([`accent`]), the app's
-/// sizes, held shortcut keys that repeat, FilmCraft's document tabs (the Timeline's sequence
-/// tabs): labels on the panel surface, the shown one underlined, as production drew them, and
-/// number fields that write their step's decimals in full ("0.0", "1.00"), and marker flags whose
-/// names show in their tooltips, as production did.
-pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> RootEnv {
-    let defaults = defaults();
-    let chosen = selection.suite.with_defaults(&defaults);
-    let mode = match chosen.mode {
-        ModeChoice::Light => Mode::Light,
-        ModeChoice::Dark => Mode::Dark,
-        ModeChoice::System => system.appearance.mode.unwrap_or(Mode::Light),
-    };
-    let slot = chosen.theme.slot(mode);
-    let theme = if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() };
-    let mut env = RootEnv::new().mode(chosen.mode).contrast(chosen.contrast).density(chosen.size).theme(theme).set(chosen.set).accent(accent(highlight));
-    env.motion = chosen.motion;
-    env.text_size = chosen.text_size;
+/// The root environment's parts that stay FilmCraft's own, with the saved highlight colour
+/// (`appearance.highlightColor`) as the accent ([`accent`]), the app's component set and sizes, held shortcut keys
+/// that repeat, FilmCraft's document tabs (the Timeline's sequence tabs): labels on the panel surface, the shown one
+/// underlined, as production drew them, and number fields that write their step's decimals in full ("0.0", "1.00"),
+/// and marker flags whose names show in their tooltips, as production did. The mode, theme, contrast, motion, size and
+/// text size are the suite follow's ([`SuiteFollow::apply`]).
+pub fn root_env(highlight: &str) -> RootEnv {
+    let mut env = RootEnv::new().set(defaults().set).accent(accent(highlight));
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
     // Production's dialogs open with nothing focused, except the few that ask for their field (a rename).
@@ -366,15 +354,13 @@ pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
     craft::ui::fonts::covers_language(ctx, code, true)
 }
 
-/// The Color Themes FilmCraft offers, in menu order: the `view.theme.<suffix>` command suffix, the
-/// saved name (`appearance.darkTheme`, `appearance.lightTheme`, `appearance.favoriteThemes`) and the
-/// English label. View ▸ Appearance and Settings ▸ Appearance list this table; [`theme_for`] gives
-/// each name's suite theme and mode.
+/// FilmCraft's three looks as the control channel's `ui.set {theme}` names them: the command suffix, the saved name
+/// the retired preferences used ([`shown_before`] reads it) and the English label. [`theme_for`] gives each
+/// name's suite theme and mode.
 pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
 
 /// The saved Color Theme name a theme's given name stands for: a [`COLOR_THEMES`] command suffix
-/// (`dark`, `medium`, `light`, as the control channel's `ui.set {theme}` and `view.theme.<suffix>`
-/// name them), or one of production's other names for them (`darkest`, `grey`, `gray`), in any case.
+/// (`dark`, `medium`, `light`, as the control channel's `ui.set {theme}` names them), or one of production's other names for them (`darkest`, `grey`, `gray`), in any case.
 pub fn saved_theme_name(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     let suffix = match name.as_str() {
@@ -401,112 +387,116 @@ fn saved_accepted(saved: &serde_json::Value) -> Accepted {
     Accepted::deserialize(saved).unwrap_or_default()
 }
 
-/// Opens the suite theme store over the app's saved copy of its selection (`appearance.lastSuite`),
-/// which it shows until the suite folder has been read. The store's worker repaints `ctx` when the
-/// suite's selection changes, so a theme another suite app picks shows in an idle window too.
-///
-/// An `isolated` app (one whose preferences are not persisted, such as a test harness's) keeps its
-/// selection in memory: it neither follows the suite folder nor writes its own theme picks there,
-/// where every other suite app on the machine would take them up.
-pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) -> SuiteClient {
+/// The root environment as the window shows it: [`root_env`] with the followed values applied.
+pub fn app_root_env(app: &FilmcraftApp, ctx: &egui::Context) -> RootEnv {
+    let mut env = root_env(&app.session.prefs.appearance.highlight_color);
+    app.follow.apply(ctx, &mut env);
+    env
+}
+
+/// FilmCraft's id in the suite.
+#[expect(clippy::expect_used, reason = "a fixed literal in the id form; every app start parses it, so any test that opens the app catches a bad one")]
+pub fn app_id() -> AppId {
+    AppId::parse(APP_ID).expect("FilmCraft's app id has the id form")
+}
+
+/// Opens the suite store over the app's saved copy of its selection (`appearance.lastSuite`), which the store shows
+/// until the suite folder has been read and while that file is damaged or from a newer build. `isolated`: a session
+/// with no persisted preferences keeps its selection in memory.
+fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) -> SuiteClient {
     let options = StoreOptions::new(concat!("filmcraft ", env!("CARGO_PKG_VERSION"))).last_accepted(saved_accepted(saved));
     let ctx = ctx.clone();
     SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(isolated), options, move || ctx.request_repaint()))
 }
 
-/// Takes a change of the `appearanceMode` preference that came after the start (a script's `prefs.set`) to the
-/// suite's mode, as production's header and theme followed that preference: Auto syncs with the system.
-pub fn follow_mode_pref(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let id = egui::Id::unique("filmcraft.appearanceModePref");
-    let now = app.session.prefs.appearance.appearance_mode.clone();
-    let last: Option<String> = ctx.data(|d| d.get_temp(id));
-    if last.as_deref() == Some(now.as_str()) {
+/// FilmCraft's follow of the suite: its own choice over the suite's, its [`defaults`] for the rest. Every start
+/// adopts the suite with what the app showed before ([`shown_before`]); `prefs_file_existed`: the preferences file was
+/// on disk when the app started.
+pub fn open_follow(prefs: &AppearancePrefs, prefs_file_existed: bool, ctx: &egui::Context, isolated: bool) -> SuiteFollow {
+    start_follow(open_store(&prefs.last_suite, ctx, isolated), prefs, prefs_file_existed)
+}
+
+/// The follow over `client`, adopted with what the app showed before.
+fn start_follow(client: SuiteClient, prefs: &AppearancePrefs, prefs_file_existed: bool) -> SuiteFollow {
+    let mut follow = SuiteFollow::new(client, app_id(), defaults());
+    follow.adopt(shown_before(prefs, prefs_file_existed));
+    follow
+}
+
+/// What FilmCraft showed before it followed the suite. A profile with a saved selection (`lastSuite`) showed the
+/// suite's choice. Otherwise the retired preferences chose the look: the mode, the dark theme, contrast and motion
+/// they name, the rest FilmCraft's defaults; a preferences file with none of them showed the defaults. No file: the
+/// app never ran here and follows the suite.
+fn shown_before(prefs: &AppearancePrefs, prefs_file_existed: bool) -> ShownBefore {
+    let legacy = &prefs.legacy;
+    if !prefs.last_suite.is_null() {
+        return ShownBefore::Suite;
+    }
+    if legacy.is_empty() {
+        return if prefs_file_existed { ShownBefore::Own(SuiteChoice::default()) } else { ShownBefore::Nothing };
+    }
+    let mode = LegacyAppearance::text(&legacy.appearance_mode).and_then(|mode| match mode {
+        "auto" => Some(ModeChoice::System),
+        "light" => Some(ModeChoice::Light),
+        "dark" => Some(ModeChoice::Dark),
+        _ => None,
+    });
+    let theme_dark = LegacyAppearance::text(&legacy.dark_theme).map(|name| theme_for(name).0);
+    let flag = |field: &Option<serde_json::Value>| field.as_ref().and_then(serde_json::Value::as_bool);
+    ShownBefore::Own(SuiteChoice {
+        mode,
+        theme_dark,
+        contrast: flag(&legacy.accessible_contrast).map(|high| if high { ContrastChoice::High } else { ContrastChoice::Standard }),
+        motion: flag(&legacy.animations).map(|full| if full { MotionChoice::Full } else { MotionChoice::Reduced }),
+        ..SuiteChoice::default()
+    })
+}
+
+/// Removes the retired appearance keys once the suite holds the adoption ([`SuiteFollow::adopted`]): until then the
+/// file keeps them, so a start that did not reach the suite adopts again from them. The favourites go into the
+/// suite's. The preferences are saved at once, so the keys leave the file.
+pub fn drop_legacy(app: &mut FilmcraftApp) {
+    if app.session.prefs.appearance.legacy.is_empty() || !app.follow.adopted() {
         return;
     }
-    ctx.data_mut(|d| d.insert_temp(id, now.clone()));
-    if last.is_none() {
-        return;
+    let legacy = app.session.prefs.appearance.take_legacy();
+    for name in legacy.favorites() {
+        let id = theme_for(&name).0;
+        if !app.follow.client().accepted().favorites.contains(&id) {
+            app.follow.run(AppearanceAction::Favorite(id, true));
+        }
     }
-    let mode = match now.as_str() {
-        "auto" => ModeChoice::System,
-        "light" => ModeChoice::Light,
-        _ => ModeChoice::Dark,
-    };
-    app.theme.change(SelectionChange::mode(mode));
-    ctx.request_repaint();
-}
-
-/// The change that seeds a store with no choice from the old appearance prefs: `appearanceMode`
-/// (`auto`, `light`, `dark`), the dark and light themes through [`theme_for`],
-/// `accessibleContrast`, and `animations` off as reduced motion (on, the old default, leaves the
-/// suite's default, which follows the OS).
-fn seed_change(prefs: &AppearancePrefs) -> SelectionChange {
-    let mode = match prefs.appearance_mode.as_str() {
-        "auto" => ModeChoice::System,
-        "light" => ModeChoice::Light,
-        _ => ModeChoice::Dark,
-    };
-    let dark = match theme_for(&prefs.dark_theme) {
-        (id, Mode::Dark) => id,
-        _ => theme_id(STUDIO),
-    };
-    let light = match theme_for(&prefs.light_theme) {
-        (id, Mode::Light) => id,
-        _ => theme_id(PRO),
-    };
-    let contrast = if prefs.accessible_contrast { ContrastChoice::High } else { ContrastChoice::Standard };
-    let change =
-        SelectionChange::mode(mode).then(SelectionChange::theme_dark(dark)).then(SelectionChange::theme_light(light)).then(SelectionChange::contrast(contrast));
-    if prefs.animations { change } else { change.then(SelectionChange::motion(MotionChoice::Reduced)) }
-}
-
-/// The root values `app`'s window installs each frame ([`root_env`] of the suite's accepted selection and the
-/// saved highlight), before its scale and library theme.
-pub fn app_root_env(app: &FilmcraftApp, system: &SystemState) -> RootEnv {
-    root_env(app.theme.accepted(), system, &app.session.prefs.appearance.highlight_color)
-}
-
-/// The suite selection of the default appearance prefs, motion following the system: what Settings ▸ Appearance's
-/// Reset Section puts back.
-pub(crate) fn default_selection() -> SelectionChange {
-    seed_change(&AppearancePrefs::default()).then(SelectionChange::motion(MotionChoice::System))
+    if let Some(path) = &app.session.prefs_path
+        && let Err(e) = app.session.prefs.save(path)
+    {
+        log::warn!("the preferences could not be saved after the appearance keys were dropped: {e}");
+    }
 }
 
 /// Writes the app's saved copy of the suite selection (`appearance.lastSuite`) when the store
-/// accepted one it does not hold, and saves the preferences file itself: `prefs.set` refuses an
-/// object slot. While neither the store nor the saved copy holds a choice, it seeds the store once
-/// from the old appearance prefs; the seed's acceptance then fills the saved copy, which ends the
-/// seeding. A failed seed is not sent again. Called once per frame, after the client is synced.
+/// accepted a different one.
 pub fn save_accepted(app: &mut FilmcraftApp) {
-    let accepted = app.theme.accepted();
-    let appearance = &app.session.prefs.appearance;
-    if *accepted != saved_accepted(&appearance.last_suite) {
-        match serde_json::to_value(accepted) {
-            Ok(value) => app.session.prefs.appearance.last_suite = value,
-            Err(e) => {
-                log::warn!("the suite theme selection could not be saved: {e}");
-                return;
-            }
-        }
-        if let Some(path) = &app.session.prefs_path
-            && let Err(e) = app.session.prefs.save(path)
-        {
-            log::warn!("the suite theme selection could not be saved: {e}");
-        }
+    let accepted = app.follow.client().accepted();
+    if *accepted == saved_accepted(&app.session.prefs.appearance.last_suite) {
         return;
     }
-    let client = &app.theme;
-    let unseeded = appearance.last_suite.is_null() && accepted.suite.is_empty();
-    if unseeded && client.selection_read() && !client.is_pending() && client.failure().is_none() {
-        let change = seed_change(appearance);
-        app.theme.change(change);
+    match serde_json::to_value(accepted) {
+        Ok(value) => app.session.prefs.appearance.last_suite = value,
+        Err(e) => {
+            log::warn!("the suite theme selection could not be saved: {e}");
+            return;
+        }
+    }
+    if let Some(path) = &app.session.prefs_path
+        && let Err(e) = app.session.prefs.save(path)
+    {
+        log::warn!("the suite theme selection could not be saved: {e}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::theme::SuiteChoice;
     use craft::ui::fonts::SystemFonts;
 
     /// A selection of `theme` for `mode`, both chosen.
@@ -573,11 +563,10 @@ mod tests {
 
     /// The tokens of `theme` in `mode` with FilmCraft's pins, resolved as the window resolves them.
     fn tokens(theme: &str, mode: Mode) -> craft::theme::Tokens {
-        use craft::theme::{AppId, Appearance, Contrast, TextSize, builtins, resolve};
-        let app = AppId::parse(APP_ID).expect("FilmCraft's app id has the id form");
+        use craft::theme::{Appearance, Contrast, TextSize, builtins, resolve};
+        let app = app_id();
         let themes = builtins();
-        let system = craft::ui::runtime::env::system_appearance(&egui::Context::default());
-        let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
+        let env = root_env(DEFAULT_HIGHLIGHT).theme(theme_id(theme));
         let def = themes.iter().find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
         let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
         resolve(def, appearance, Some(&app)).tokens
@@ -633,5 +622,80 @@ mod tests {
         for damaged in [serde_json::Value::Null, serde_json::json!("pro"), serde_json::json!({"suite": 3})] {
             assert_eq!(saved_accepted(&damaged), Accepted::default(), "{damaged}");
         }
+    }
+
+    /// The retired keys pin the look FilmCraft showed as its own choice, every field set; the favourites go into the
+    /// suite's and the keys leave the preferences once the suite holds the adoption.
+    #[test]
+    fn legacy_values_become_the_apps_own_choice() {
+        use filmcraft_engine::Session;
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut session = Session::default();
+        session.prefs.appearance.legacy = LegacyAppearance {
+            appearance_mode: Some(json!("light")),
+            dark_theme: Some(json!("dark")),
+            accessible_contrast: Some(json!(true)),
+            animations: Some(json!(false)),
+            favorite_themes: Some(json!(["light"])),
+            ..LegacyAppearance::default()
+        };
+        let mut app = FilmcraftApp::new(session, &ctx);
+        for _ in 0..200 {
+            app.follow.sync();
+            drop_legacy(&mut app);
+            if app.session.prefs.appearance.legacy.is_empty() && !app.follow.client().is_pending() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.follow.sync();
+        let selection = app.follow.selection();
+        assert_eq!((selection.mode, selection.contrast, selection.motion), (ModeChoice::Light, ContrastChoice::High, MotionChoice::Reduced));
+        assert_eq!(selection.theme.dark, theme_for("dark").0);
+        assert_eq!(app.follow.view().own, SuiteChoice::from(selection.clone()), "every field is the app's own");
+        assert!(app.follow.view().suite.is_empty(), "the suite's own choice is untouched");
+        assert!(app.follow.client().accepted().favorites.contains(&theme_for("light").0));
+        assert!(app.session.prefs.appearance.legacy.is_empty(), "the keys are taken, so the next save drops them");
+    }
+
+    /// A follow of the suite in `dir` as FilmCraft starts it, over `prefs`.
+    fn follow_in(dir: &std::path::Path, prefs: &AppearancePrefs, prefs_file_existed: bool) -> SuiteFollow {
+        use craft::theme_store::Store;
+        let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir), StoreOptions::new("filmcraft test")), || {});
+        let mut follow = start_follow(SuiteClient::new(watch), prefs, prefs_file_existed);
+        follow.sync();
+        follow
+    }
+
+    /// Another app's All Apps pick in the shared selection doesn't change what FilmCraft showed before: its saved
+    /// suite copy (a build that followed the suite) or its retired keys.
+    #[test]
+    fn another_apps_all_apps_pick_keeps_filmcrafts_earlier_look() {
+        use craft::theme_store::{Scope, SelectionChange, Store};
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mut other = Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("another app"));
+        other.load_selection().expect("a readable selection");
+        let base = other.accepted().clone();
+        other
+            .update(&base, Scope::Suite, SelectionChange { mode: Some(ModeChoice::Light), size: Some(Size::Comfortable), ..SelectionChange::default() })
+            .expect("the selection written");
+
+        let mut prefs = AppearancePrefs::default();
+        prefs.legacy.appearance_mode = Some(serde_json::json!("dark"));
+        let follow = follow_in(dir.path(), &prefs, true);
+        let shown = follow.selection();
+        assert_eq!((shown.mode, shown.size), (ModeChoice::Dark, Size::Compact), "FilmCraft's earlier mode and its default size");
+        assert!(follow.adopted());
+    }
+
+    /// A fresh profile shows the shipped defaults and holds no choice of its own.
+    #[test]
+    fn a_fresh_profile_shows_the_shipped_defaults() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let follow = follow_in(dir.path(), &AppearancePrefs::default(), false);
+        assert_eq!(follow.selection().mode, ModeChoice::Dark);
+        assert!(follow.view().own.is_empty());
+        assert!(follow.adopted());
     }
 }

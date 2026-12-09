@@ -138,11 +138,6 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("multicam.editCamerasDialog", "Edit Cameras…", [], None),
     uic!("voiceover.recordToggle", "Voice-over Record", [], None),
     uic!("voiceover.settingsDialog", "Voice-Over Record Settings…", [], None),
-    // ids follow `ThemeKind`, labels follow Settings ▸ Appearance ▸ Color Theme (`darkest`, `dark`, `light`)
-    uic!("view.theme.dark", "Darkest", ["View", "Appearance"], None),
-    uic!("view.theme.medium", "Dark", ["View", "Appearance"], None),
-    uic!("view.theme.light", "Light", ["View", "Appearance"], None),
-    uic!("view.appearanceMode.next", "Next Appearance Mode", ["View", "Appearance"], None),
     uic!("window.workspace.editing", "Editing", ["Window", "Workspaces"], Some("Alt+Shift+1")),
     uic!("window.workspace.assembly", "Assembly", ["Window", "Workspaces"], Some("Alt+Shift+2")),
     uic!("window.workspace.color", "Color", ["Window", "Workspaces"], Some("Alt+Shift+3")),
@@ -576,12 +571,6 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     Ok(json!(app.ui.language))
 }
 
-/// The saved theme name whose theme and mode are `id` in `dark`.
-fn saved_theme(id: &craft::theme::ThemeId, dark: bool) -> Option<&'static str> {
-    let mode = if dark { craft::theme::Mode::Dark } else { craft::theme::Mode::Light };
-    crate::appearance::COLOR_THEMES.iter().map(|(_, saved, _)| *saved).find(|saved| crate::appearance::theme_for(saved) == (id.clone(), mode))
-}
-
 /// The Lined Script's hold on Source (#5364): a take's Play or Record pass, and Help's private example monitor. Gives
 /// the result of a command it ran; `None` leaves the command to `route`, with `params` aimed at Source while a pass runs.
 fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &mut Value) -> Option<Result<Value, String>> {
@@ -802,16 +791,17 @@ fn route(
     }
     if let Some(choice) = ThemeChoice::from_command(&as_command) {
         return match choice {
-            ThemeChoice::NextMode => {
-                crate::panels::settings::cycle_appearance(app, ctx);
-                Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}))
+            ThemeChoice::Import => {
+                app.follow.run(craft::theme_store::AppearanceAction::Import);
+                Ok(json!({"dialog": "importTheme"}))
             }
-            ThemeChoice::Theme { id, dark, .. } => {
-                let saved = saved_theme(&id, dark).ok_or_else(|| format!("unknown theme `{}`", id.as_str()))?;
-                crate::panels::settings::set_theme(app, ctx, saved);
-                Ok(Value::Null)
+            ThemeChoice::Settings => crate::panels::settings::open(app, "appearance"),
+            choice => {
+                let change = choice.change(app.follow.selection()).ok_or("this appearance choice has no change")?;
+                app.follow.choose(change);
+                ctx.request_repaint();
+                Ok(json!({"mode": app.follow.selection().mode}))
             }
-            _ => Err("following the system appearance is chosen in Preferences ▸ Appearance".into()),
         };
     }
     if id == "file.exportFrame" {
@@ -1201,15 +1191,6 @@ fn route(
             return Ok(json!({"dialog": "recovery"}));
         }
         _ => {}
-    }
-    if id == "view.appearanceMode.next" {
-        crate::panels::settings::cycle_appearance(app, ctx);
-        return Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}));
-    }
-    if let Some(th) = id.strip_prefix("view.theme.") {
-        let saved = crate::appearance::saved_theme_name(th).ok_or("unknown theme")?;
-        crate::panels::settings::set_theme(app, ctx, saved);
-        return Ok(Value::Null);
     }
     // File ▸ Open Recent
     if let Some(i) = id.strip_prefix("file.openRecent.") {
