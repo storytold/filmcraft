@@ -3,7 +3,7 @@ use crate::dock::LayoutExt;
 
 struct ShortcutPress {
     id: String,
-    from_clipboard: bool,
+    allow_playhead_delete: bool,
 }
 
 impl FilmcraftApp {
@@ -214,7 +214,9 @@ impl FilmcraftApp {
             // Windows sends Shift+Delete as Cut with no repeat or Delete release. Never use an
             // ambiguous clipboard event to delete a clip that was not selected explicitly.
             if pressed || (clipboard_pressed && !playhead_delete) {
-                fire.push(ShortcutPress { id: id.clone(), from_clipboard: !pressed });
+                // Commands earlier in this batch can clear the selection. Only a fresh direct
+                // press matched with no selection may then fall back to the playhead.
+                fire.push(ShortcutPress { id: id.clone(), allow_playhead_delete: playhead_delete && pressed });
             }
         }
         i.events.extend(clipboard_keys);
@@ -223,7 +225,7 @@ impl FilmcraftApp {
 
     /// Run the commands of the bindings `match_shortcuts` fired, as the focused panel scopes them.
     fn fire_shortcuts(&mut self, ctx: &egui::Context, fire: Vec<ShortcutPress>, text_focused: bool) {
-        for ShortcutPress { id, from_clipboard } in fire {
+        for ShortcutPress { id, allow_playhead_delete } in fire {
             // Clear in the Project panel removes the selected bin when no item is selected (#587).
             let clear = if self.ui.focused == PanelKind::Project && id == "project.delete" {
                 self.ui.project_panel.rename = None;
@@ -272,8 +274,7 @@ impl FilmcraftApp {
             }
             let params = if let Some(p) = clear {
                 p
-            } else if id == "edit.rippleDelete"
-                && !from_clipboard
+            } else if allow_playhead_delete
                 && self.playhead_ripple_delete_enabled()
                 && !text_focused
                 && !self.dialog_open(ctx)
@@ -518,7 +519,7 @@ mod key_repeat_tests {
         let presses = app.match_shortcuts(&mut input, false, false, false);
         assert_eq!(presses.len(), 1);
         assert_eq!(presses[0].id, "edit.rippleDelete");
-        assert!(!presses[0].from_clipboard);
+        assert!(!presses[0].allow_playhead_delete);
 
         app.session.prefs.timeline.ripple_delete_clip_under_playhead = true;
         input.events = vec![event];
@@ -527,7 +528,7 @@ mod key_repeat_tests {
     }
 
     #[test]
-    fn clipboard_ripple_delete_cannot_fall_back_if_the_selection_changes_after_matching() {
+    fn clipboard_and_repeat_ripple_delete_cannot_fall_back_after_deselecting() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", super::json!({})).unwrap();
         for track in ["V2", "V3", "A2", "A3"] {
@@ -542,14 +543,18 @@ mod key_repeat_tests {
         app.ui.focused = crate::dock::PanelKind::Timeline;
         let mut input = egui::InputState::default();
         input.modifiers = Modifiers::SHIFT;
-        input.events = vec![Event::Cut];
-        let presses = app.match_shortcuts(&mut input, false, false, false);
-        assert_eq!(presses.len(), 1);
-        assert!(presses[0].from_clipboard);
+        let repeat = Event::Key { key: Key::Delete, physical_key: Some(Key::Delete), pressed: true, repeat: true, modifiers: Modifiers::SHIFT };
+        for event in [Event::Cut, repeat] {
+            app.session.state.selection = vec![clip];
+            input.events = vec![event];
+            let presses = app.match_shortcuts(&mut input, false, false, false);
+            assert_eq!(presses.len(), 1);
+            assert!(!presses[0].allow_playhead_delete);
 
-        app.session.state.selection.clear();
-        app.fire_shortcuts(&egui::Context::default(), presses, false);
-        assert!(app.session.active_sequence().unwrap().find_item(clip).is_some());
+            app.session.state.selection.clear();
+            app.fire_shortcuts(&egui::Context::default(), presses, false);
+            assert!(app.session.active_sequence().unwrap().find_item(clip).is_some());
+        }
     }
 
     /// Frame stepping is meant to be held: its repeats keep firing.
