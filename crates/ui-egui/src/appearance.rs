@@ -176,6 +176,12 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(BreadcrumbLook::Plain);
     // Production's Import page stands a page margin from the window's edges (q842).
     env.values.set(craft::ui::shell::GreetingInset::PageMargin);
+    // Production's menus and pick lists opened from the status bar's and the monitors' small controls had the rows of
+    // every other menu, not the small controls' (row 1832).
+    env.values.set(craft::ui::runtime::env::LayerSize::Root);
+    // A point picker beside its fields takes the width they leave, down to the square that grabs the point, as the
+    // mixer's 5.1 pad stays a strip wide.
+    env.values.set(craft::ui::value_drag::PointPickerLeast::Grab);
     // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
     // column's whole width.
     env.values.set(craft::ui::table::LabelChips::Strip);
