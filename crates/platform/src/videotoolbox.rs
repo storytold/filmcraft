@@ -455,7 +455,8 @@ fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRet
             let key = unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
             let extensions = CFDictionary::<CFString, CFType>::from_slices(&[key], &[atoms.as_ref()]);
             let mut out: *const CMFormatDescription = std::ptr::null();
-            // SAFETY: dimensions are nonzero; CoreMedia copies the extensions dictionary.
+            // SAFETY: dimensions are nonzero, the extensions dictionary outlives the call (CoreMedia
+            // copies it), and `out` is a valid local for the returned description.
             let status = unsafe {
                 CMVideoFormatDescriptionCreate(None, kCMVideoCodecType_VP9, w as i32, h as i32, Some(extensions.as_opaque()), NonNull::from(&mut out))
             };
@@ -576,7 +577,8 @@ impl VtDecoder {
     /// A decoder for the stream, or why VideoToolbox does not take it (unsupported format, no
     /// hardware decoder, session creation failed). NAL and AV1 streams create their session here;
     /// VP9 defers session creation until the first key frame supplies its authoritative format and
-    /// colour (a WebM without `CodecPrivate` carries provisional defaults).
+    /// colour (a WebM without `CodecPrivate` carries provisional defaults), so a VP9 session
+    /// VideoToolbox rejects is reported by the first `decode`, not here.
     pub fn new(info: StreamInfo) -> std::result::Result<Self, String> {
         if let StreamInfo::Nal(info) = &info {
             validate_reorder_depth(info.reorder)?;

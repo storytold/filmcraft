@@ -119,8 +119,9 @@ impl HybridDecoder {
         Ok(())
     }
 
-    /// In-band parameter sets (sequence header, key frame format) that differ from the sample
-    /// entry's (the hardware session was set up from those).
+    /// In-band parameter sets (sequence header, key frame format) that differ from the baseline
+    /// the hardware session was set up from: the sample entry's, or for VP9 the first key frame's
+    /// (whose header is authoritative when the entry carries only provisional defaults).
     fn parameter_sets_changed(&self, sample: &[u8]) -> bool {
         self.info.parameters_changed(sample)
     }

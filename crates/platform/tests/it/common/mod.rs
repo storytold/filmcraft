@@ -13,9 +13,9 @@ use filmcraft_isobmff::SampleEntry;
 /// process-wide: one NVENC test at a time across every module of the binary.
 pub static NVENC_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The parity fixtures: (file, ffmpeg arguments). B-frames everywhere (reordering), a 360-line
-/// picture (coded 368: cropping), two GOPs or more (seeks), and an open-GOP HEVC stream (CRA with
-/// RASL pictures).
+/// The parity fixtures: (file, ffmpeg arguments). The NAL fixtures have B-frames (reordering), a
+/// 360-line picture (coded 368: cropping), two GOPs or more (seeks) and an open-GOP HEVC stream
+/// (CRA with RASL pictures); the VP9 / AV1 fixtures exercise the frame-codec path.
 pub const FIXTURES: &[(&str, &[&str])] = &[
     (
         "h264_high.mp4",

@@ -3,7 +3,8 @@
 //!
 //! [`register`] puts the platform's hardware decoder factory in front of FilmCraft's own decoders
 //! (`filmcraft_codecs::register_video_decoder`). Today that is VideoToolbox on macOS for H.264
-//! (`avcC`) and HEVC (`hvcC`) streams, 8- and 10-bit, 4:2:0 and 4:2:2; Media Foundation / DXVA on
+//! (`avcC`) and HEVC (`hvcC`) streams, 8- and 10-bit, 4:2:0 and 4:2:2, and VP9 (`vpcC`) / AV1
+//! (`av1C`) at 4:2:0; Media Foundation / DXVA on
 //! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264 and HEVC; on other systems (and on
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
@@ -201,7 +202,8 @@ pub fn registered() -> bool {
 }
 
 /// Whether this system's hardware decoder takes the stream of `entry` (whatever the Hardware
-/// decoding setting says): diagnostics and tests.
+/// decoding setting says): diagnostics and tests. For VP9 this is the codec-level probe and
+/// layout check: its session is made at the first key frame (see [`videotoolbox::VtDecoder::new`]).
 pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
     #[cfg(target_os = "macos")]
     {

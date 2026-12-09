@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use common::*;
 use filmcraft_codecs::VideoDecoder;
-use filmcraft_codecs::hw::NalStreamInfo;
+use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo, StreamInfo};
 use filmcraft_platform::HybridDecoder;
 use filmcraft_platform::videotoolbox::VtDecoder;
 
@@ -34,6 +34,19 @@ fn hardware(s: &Stream) -> Option<Box<dyn VideoDecoder>> {
 
 fn software(s: &Stream) -> Box<dyn VideoDecoder> {
     filmcraft_codecs::software_video_decoder(&s.entry).unwrap()
+}
+
+/// The stream info the decoder factories would make for `entry`: NAL codecs first, then the
+/// frame codecs (`vp09` / `av01`).
+fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> StreamInfo {
+    if let Some(info) = NalStreamInfo::from_entry(entry).transpose().expect("a NAL sample entry parses") {
+        return StreamInfo::Nal(info);
+    }
+    match FrameStreamInfo::from_entry(entry) {
+        Some(Ok(info)) => StreamInfo::Frame(info),
+        Some(Err(e)) => panic!("frame stream info: {e}"),
+        None => panic!("no stream info for {}", entry.codec.name()),
+    }
 }
 
 #[test]
@@ -106,10 +119,8 @@ fn mid_stream_failure_continues_in_software() {
     for (name, _) in FIXTURES {
         let Some(path) = named(&ff, name) else { continue };
         let s = read_stream(&path);
-        let Some(info) = NalStreamInfo::from_entry(&s.entry).transpose().unwrap() else {
-            continue;
-        };
-        let Ok(_) = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())) else {
+        let info = stream_info(&s.entry);
+        let Ok(_) = VtDecoder::new(info.clone()) else {
             eprintln!("SKIPPED: no VideoToolbox hardware decoder for {name}");
             continue;
         };
@@ -117,7 +128,7 @@ fn mid_stream_failure_continues_in_software() {
         // fail at the first sample, inside the first GOP, at a sync sample and just after one
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
         for fail_at in [0, 5, k, k + 1, k + 9] {
-            let mut vt = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())).unwrap();
+            let mut vt = VtDecoder::new(info.clone()).unwrap();
             vt.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone());
             let before = filmcraft_codecs::hw::hw_stats().fallbacks;
