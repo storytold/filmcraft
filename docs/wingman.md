@@ -1,6 +1,10 @@
 # Wingman in FilmCraft
 
-Save as .fcproj projects to retain chats, drafts, earlier threads and context summaries. **Threads** reopens or deletes them; save afterward. Sharing a project also shares its chat text and tool receipts. Credentials, provider configuration, approvals and preview pixels are not automatically embedded, and reopening never runs an action. Rendered or lossy exports do not retain conversations.
+Desktop chats, drafts, earlier threads, context summaries and tool receipts are saved as `<project filename>-wingman.json` beside the project, not inside it. The session loads when Wingman first opens; Save As follows the new project filename. Untitled projects retain chats in this window until saved. Browser builds use **Threads → Session JSON** to export or import chats explicitly. Session files contain private chat text, not credentials, provider configuration, approvals or preview pixels; reopening never runs an action.
+
+New chats leave the native project format unchanged, so stock apps can open and save the project without touching its separate session. Older embedded chats migrate to the session file before their embedded copy is removed; save the project afterward to finish migration.
+
+Legacy projects containing embedded extensions still need an enabled open/save to migrate their chats. New sidecar-only saves keep the stock schema; no newer project reader is needed just for Wingman conversations.
 
 Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/pull/226), so long as `../craft-ai-integrations/integrations/wingman/.cargo/editor.toml` exists, the build includes the wingman bridge, similar to how `craft-fonts` works when the adjacent folder is present for craft-related fonts' inclusion in the build, the ai-integrations layer must be cloned adjacently, the build will automatically include this layer thereafter.
 
