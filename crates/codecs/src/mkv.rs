@@ -150,7 +150,9 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
             }
         };
         let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
-        let packets = t.samples.iter().zip(vorbis_packet_samples(blocks)).map(|(s, n)| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: n });
+        let mut packets: Vec<PacketTime> =
+            t.samples.iter().zip(vorbis_packet_samples(blocks)).map(|(s, n)| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: n }).collect();
+        vorbis_first_packet(&mut packets);
         return Ok(contiguous_starts(packets, stamp_tolerance(t, rate)));
     }
     let first = || file.read_sample(bytes, ti, 0).unwrap_or_default();
@@ -173,8 +175,9 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
 /// I specification §4.3.8): a quarter of the previous packet's block plus a quarter of its own. The
 /// first packet returns nothing, but stands for half its block, as if the block before it were as
 /// long: ffmpeg stamps it that much before the second, and stores that half block as the track's
-/// `CodecDelay`. A packet whose block size is unknown has no known length, nor has the packet after
-/// it.
+/// `CodecDelay` (a first packet stamped with the second stands for nothing: see
+/// [`vorbis_first_packet`]). A packet whose block size is unknown has no known length, nor has the
+/// packet after it.
 fn vorbis_packet_samples(blocks: impl IntoIterator<Item = Option<u32>>) -> impl Iterator<Item = Option<i64>> {
     let mut prev: Option<Option<u32>> = None;
     blocks.into_iter().map(move |block| {
@@ -182,6 +185,23 @@ fn vorbis_packet_samples(blocks: impl IntoIterator<Item = Option<u32>>) -> impl 
         prev = Some(block);
         n
     })
+}
+
+/// How long the first Vorbis packet stands for is up to the muxer, as it returns nothing (Vorbis I
+/// specification §4.3.8): ffmpeg stamps it half its block before the second packet, a muxer that
+/// stamps each packet where its output begins stamps it with the second. Its length becomes nothing
+/// when the second packet's own stamp is nearer the first's than half a block after it, so that the
+/// second packet starts where the first is stamped; it stays half its block otherwise (also when the
+/// second packet has no stamp of its own). The two-tick tolerance alone can't tell the two apart:
+/// at 96 kHz it is 193 samples, more than half a short block of 256.
+fn vorbis_first_packet(packets: &mut [crate::audio::PacketTime]) {
+    if let [first, second, ..] = packets
+        && second.stamped
+        && let Some(half) = first.samples
+        && second.stamp.abs_diff(first.stamp) < second.stamp.abs_diff(first.stamp.saturating_add(half))
+    {
+        first.samples = Some(0);
+    }
 }
 
 /// Sample-exact Opus packet start positions (48 kHz frames, pre-skip removed).
