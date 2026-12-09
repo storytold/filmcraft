@@ -1,6 +1,6 @@
 //! Local writer serialization and optimistic revision checks. The manifest rename is the
 //! commit point. Older manifests and payloads stay available by digest.
-use super::{MANIFEST_LIMIT, Manifest, ROOT, assemble, digest, invalid, is_digest, materialize, read_member, records_from};
+use super::{MANIFEST_LIMIT, Manifest, ROOT, assemble, check_record_count, digest, invalid, is_digest, materialize, read_member, records_from};
 use crate::atomic_write_new;
 use craft_fcproj_format::records::ProjectRecords;
 use serde::{Deserialize, Serialize};
@@ -79,12 +79,14 @@ pub fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> 
     save_records(folder, expected, records_from(source, folder)?)
 }
 
-/// [`save`] for records already in memory.
+/// [`save`] for records already in memory, as [`records_from`] makes them: a relative media or proxy
+/// path in them starts at `folder`, not at the project file they came from.
 pub fn save_records(folder: &Path, expected: &str, records: ProjectRecords) -> io::Result<String> {
     save_with(folder, expected, records, publish)
 }
 
 /// [`save_records`] with `write` in place of [`publish`], to watch or interrupt each publication.
+/// Its `records` are the same, relative paths included.
 ///
 /// `write` gets the path and bytes of each new member, then of the archived manifest, then of
 /// [`ROOT`], which commits the revision. It must do what [`publish`] does, best by calling it:
@@ -94,6 +96,8 @@ pub fn save_records(folder: &Path, expected: &str, records: ProjectRecords) -> i
 /// - Any other path is an immutable member named by its digest. Create it whole, or fail if it
 ///   exists.
 pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {
+    // Before `write` gets any payload: a save refused later leaves the ones it wrote behind.
+    check_record_count(records.bins.len(), records.items.len())?;
     let _guard = writer(folder)?;
     let root = folder.join(ROOT);
     let previous_bytes = read_member(&root, MANIFEST_LIMIT)?;

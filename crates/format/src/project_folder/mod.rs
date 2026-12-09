@@ -92,7 +92,11 @@ fn check_manifest(manifest: &Manifest) -> io::Result<()> {
     if let Some(revision) = &manifest.revision {
         revision.validate()?;
     }
-    if manifest.bins.len().saturating_add(manifest.items.len()) > RECORD_LIMIT {
+    check_record_count(manifest.bins.len(), manifest.items.len())
+}
+
+fn check_record_count(bins: usize, items: usize) -> io::Result<()> {
+    if bins.saturating_add(items) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
     }
     Ok(())
@@ -146,9 +150,7 @@ pub fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> 
         crate::decode(&bytes).map_err(invalid)?;
         ProjectRecords::split(&bytes).map_err(invalid)?
     };
-    if records.bins.len().saturating_add(records.items.len()) > RECORD_LIMIT {
-        return Err(invalid("too many project records"));
-    }
+    check_record_count(records.bins.len(), records.items.len())?;
     let root = folder.join(ROOT);
     paths::rebase(&mut records, source, &root)?;
     Ok(records)

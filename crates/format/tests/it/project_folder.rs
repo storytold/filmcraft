@@ -402,6 +402,35 @@ fn records_in_memory_save_one_revision_after_another() {
 }
 
 #[test]
+fn too_many_records_in_memory_are_refused_before_anything_is_written() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let folder = tmp.path().join("folder");
+    write_doc(&src, &current());
+    pack(&src, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("edit.fcproj")).unwrap();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    // bins and items each within the limit of 100,000, and over it together
+    let records = || {
+        let mut records = records_from(&src, &folder).unwrap();
+        for id in 0..50_001 {
+            records.bins.insert(1_000_000 + id, json!({"id": 1_000_000 + id}));
+            records.items.insert(2_000_000 + id, json!({"id": 2_000_000 + id}));
+        }
+        records
+    };
+    let refused = save_with(&folder, &base, records(), |path, _| panic!("wrote {}", path.display()));
+    assert!(refused.unwrap_err().to_string().contains("too many project records"));
+    assert!(save_records(&folder, &base, records()).unwrap_err().to_string().contains("too many project records"));
+    assert_eq!(names(), before);
+}
+
+#[test]
 fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
     // The subprocess exits without running any Rust destructors, including the writer guard.
     const CHILD: &str = "FILMCRAFT_FOLDER_MOVE_EXIT_TEST";
