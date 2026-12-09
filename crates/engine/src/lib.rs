@@ -65,6 +65,7 @@ pub mod shortcuts;
 pub mod slip;
 pub mod source_monitor;
 pub mod speech_models;
+pub mod stabilizer;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
@@ -613,6 +614,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// Warp Stabilizer analyses still running (the effect's Stabilize button).
+    pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -767,6 +770,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            stabilizer_jobs: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
@@ -871,6 +875,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        stabilizer::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
         let Some(p) = self.persistence.as_mut() else { return };

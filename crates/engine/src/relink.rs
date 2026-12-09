@@ -453,6 +453,8 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("media.relink", "need `path`"))?.to_string();
     let force = bool_p(p, "force").unwrap_or(false);
     let o = MatchOptions::from_params(p);
+    // the footage under the clips changes: a Warp Stabilizer analysis in memory is of the old one
+    filmcraft_render::vfx::clear_stabilizer_cache();
     let old = match s.project.item(item).and_then(|i| i.as_media()).map(|m| m.media.clone()) {
         Some(MediaRef::File { path }) => path,
         _ => return Err(bad("media.relink", format!("item {} is not file media", item.0))),

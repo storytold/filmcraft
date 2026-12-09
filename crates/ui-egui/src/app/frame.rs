@@ -110,6 +110,8 @@ impl FilmcraftApp {
                             } else if job.label.starts_with("Downloading ") {
                                 // a speech model download (G19): it is not an export
                                 tl!("Downloading").to_string()
+                            } else if let Some(clip) = job.label.strip_prefix("Stabilizing ") {
+                                format!("{} {clip}", tl!("Stabilizing"))
                             } else {
                                 tl!("Exporting").to_string()
                             };
