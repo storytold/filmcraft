@@ -127,7 +127,7 @@ impl Default for SegInfo {
 /// Parses each frame's uncompressed header (profile, size, bit depth, reference slots, tiles,
 /// show_existing_frame), fills the VA-API picture / slice buffers and hands them to an [`Accel`].
 /// What the hardware path does not take is an error, so the hybrid decoder replays the run in
-/// software: show_existing_frame, resolution changes, damaged packets.
+/// software: resolution changes, damaged packets.
 pub struct Front<A: Accel> {
     accel: A,
     /// VP9 profile (0..=3) from the key frame's uncompressed header.
@@ -135,7 +135,7 @@ pub struct Front<A: Accel> {
     /// Coded size (luma samples) and bit depth the surfaces were made for.
     size: (u32, u32),
     bits: u32,
-    /// Reference slot -> surface index mapping (8 slots, VA_INVALID_SURFACE = empty).
+    /// Reference slot -> VA surface ID mapping (8 slots, VA_INVALID_SURFACE = empty).
     refs: [VASurfaceID; 8],
     /// The last decoded frame's surface per slot (for show_existing_frame and DPB management).
     slot_surfaces: [Option<usize>; 8],
@@ -779,10 +779,9 @@ mod tests {
         // byte 0: marker(2)=10b | profile_lo(1)=0 | profile_hi(1)=0 | show_existing(1)=0
         //         | frame_type(1)=0 | show_frame(1)=0 | error_resilient(1)=0 | pad(1)=0 → 0x80
         // bytes 1-3: frame sync code 0x49, 0x83, 0x42
-        // byte 4: color config: color_space(3)=000 | color_range(1)=0 | pad(4) → 0x00
-        // bytes 5-6: width-1 = 319 → 0x01, 0x3F
-        // bytes 7-8: height-1 = 183 → 0x00, 0xB7
-        // byte 9: render size flag = 0 → 0x00
+        // byte 4: color config: color_space(3)=000 | color_range(1)=0 | width-1 bits 0-3
+        // width-1 (16 bits) and height-1 (16 bits) follow bit-shifted, then render size: see
+        // the byte-by-byte notes before the data below.
         // then loop filter, quantisation, segmentation, tile info (skipped, all zeros)
         // then header_size_in_bytes (16 bits) = 15, ending the 14-byte uncompressed header
         let mut sample = vec![
@@ -930,8 +929,12 @@ mod tests {
         assert_eq!(ffi::pack_bits(&[(1, 32)]), 1);
         // Zero-width fields are skipped without shifting by 32 bits
         assert_eq!(ffi::pack_bits(&[(1, 1), (0, 0), (1, 1)]), 0b11);
+        // ... even right after an exact 32-bit fill
+        assert_eq!(ffi::pack_bits(&[(1, 32), (0, 0)]), 1);
         // A field that no longer fits is dropped (no overflow panic)
         assert_eq!(ffi::pack_bits(&[(1, 32), (1, 1)]), 1);
+        // An oversized width is dropped instead of overflowing the position
+        assert_eq!(ffi::pack_bits(&[(1, 1), (1, u32::MAX)]), 1);
     }
 
     #[test]

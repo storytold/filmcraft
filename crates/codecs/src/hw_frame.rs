@@ -325,7 +325,8 @@ mod tests {
     }
 
     /// A minimal VP9 key frame uncompressed header (Profile 0, 8-bit, 320x184, lossless, one
-    /// tile, a one-byte compressed header): a complete header `vp9::decode::keyframe_info` reads.
+    /// tile) declaring a one-byte compressed header: the complete header
+    /// `vp9::decode::keyframe_info` reads (the compressed byte itself is not part of it).
     const VP9_KEYFRAME: [u8; 14] = [0x82, 0x49, 0x83, 0x42, 0x00, 0x13, 0xF0, 0x0B, 0x72, 0x00, 0x00, 0x00, 0x00, 0x01];
 
     #[test]

@@ -29,9 +29,8 @@ pub use linux::VaDecoder;
 
 use filmcraft_frame::VideoFrame;
 
-/// The hardware a front end ([`h264::Front`], [`hevc::Front`], [`vp9::Front`], [`av1::Front`])
-/// drives: a fixed set of surfaces, picture decoding into one of them, and reading one back or
-/// filling it.
+/// The hardware a front end ([`h264::Front`], [`hevc::Front`], [`vp9::Front`]) drives: a fixed
+/// set of surfaces, picture decoding into one of them, and reading one back or filling it.
 pub trait Accel: Send {
     /// The VA surface ids of the decoder's surfaces; front ends refer to them by index.
     fn surfaces(&self) -> &[ffi::VASurfaceID];
@@ -125,7 +124,7 @@ mod linux {
         info: FrameStreamInfo,
     }
 
-    /// A VA-API decoder for one H.264, HEVC, VP9 or AV1 stream.
+    /// A VA-API decoder for one H.264, HEVC or VP9 stream.
     pub struct VaDecoder {
         front: Front,
         info: StreamInfo,
