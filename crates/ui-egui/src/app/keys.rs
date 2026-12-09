@@ -1,5 +1,6 @@
 use super::{Dialog, FilmcraftApp, PanelKind, dock, json, menus, panels};
 use crate::dock::LayoutExt;
+use craft_ui::docking::{HidePanels, frame};
 
 struct ShortcutPress {
     id: String,
@@ -95,8 +96,11 @@ impl FilmcraftApp {
     /// visible selection, so it must not act on the timeline behind any of them.
     fn dialog_open(&self, ctx: &egui::Context) -> bool {
         let ui = &self.ui;
-        let panel_visible =
-            |panel| ui.dock.is_visible(panel) && ui.keys.maximized.is_none_or(|max| max == panel || !ui.dock.is_docked(max) || !ui.dock.is_docked(panel));
+        let panel_visible = |panel| {
+            // Use the dock renderer's view: a maximized frame can switch tabs, and it hides floating windows.
+            let shown = frame::maximize(&ui.dock, ui.keys.maximized.as_ref(), HidePanels::None, &|_| false);
+            shown.layout.is_visible(panel)
+        };
         self.dialog.is_some()
             || self.ui_error.is_some()
             || self.native_dialog_open()
