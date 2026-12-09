@@ -330,6 +330,20 @@ fn abbreviations() {
 }
 
 #[test]
+fn no_before_a_number_reads_as_number_and_does_not_end_the_sentence() {
+    for text in ["No. 5", "no. 5", "NO. 5", "No.5", "No.\u{a0}5", "No.\u{202f}5"] {
+        assert_eq!(flat(&normalize(text, Lang::EnUs).unwrap()), "number five", "{text:?}");
+    }
+    assert_eq!(flat(&normalize("Track No. 3 plays next.", Lang::EnUs).unwrap()), "Track number three plays next |");
+    assert!(words("Nocturne No. 1", Lang::EnGb).ends_with("number one"));
+    // Without a number right after it, the dot after "no" is still a full stop.
+    assert_eq!(flat(&normalize("I said no. Then I left.", Lang::EnUs).unwrap()), "I said no | Then I left |");
+    assert_eq!(flat(&normalize("Yes or no.  5 people voted.", Lang::EnUs).unwrap()), "Yes or no | five people voted |");
+    assert_eq!(flat(&normalize("No.\n5 people voted.", Lang::EnUs).unwrap()), "No | five people voted |");
+    assert_eq!(flat(&normalize("No.", Lang::EnUs).unwrap()), "No |");
+}
+
+#[test]
 fn acronyms() {
     assert_eq!(words("TDA", Lang::EnUs), "T D A");
     assert_eq!(words("NBC", Lang::EnUs), "N B C");

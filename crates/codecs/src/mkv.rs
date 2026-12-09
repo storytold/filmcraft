@@ -9,8 +9,9 @@
 //! read; random access decodes `SeekPreRoll` (at least [`crate::audio::OPUS_PRE_ROLL`]) of preceding
 //! packets before the target. Packet starts are accumulated from TOC durations (see [`opus_starts`]).
 //!
-//! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, which millisecond
-//! timestamps can't express: their packets run on from one another (see [`audio_starts`]).
+//! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, and a PCM block lasts
+//! its size in sample frames, which millisecond timestamps can't express: their packets run on from
+//! one another (see [`audio_starts`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -75,15 +76,29 @@ pub struct MkvSource {
 /// tick: a 1024-sample AAC frame at 48 kHz lasts 21.33 ms. Packets that all decode to the same
 /// length (AAC, MPEG audio, AC-3, E-AC-3) therefore run on from one another, resynchronising to the
 /// timestamp only across gaps of more than half a packet (and more than two ticks); see
-/// [`crate::audio::contiguous_starts`]. Opus packets: [`opus_starts`]. Other codecs start at their
+/// [`crate::audio::contiguous_starts`]. PCM blocks last their size in sample frames and run on the
+/// same way, resynchronising across gaps of more than two ticks (ffmpeg writes 1024-frame blocks,
+/// stamped 0, 21, 43… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their
 /// timestamps. Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
-fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64) -> Vec<i64> {
+///
+/// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
+fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channels: u32) -> Vec<i64> {
     use crate::audio::{FixedFrames, PacketTime, contiguous_starts, fixed_packet_samples};
     let Some(t) = file.tracks.get(ti) else { return Vec::new() };
     if let Some(h) = opus_head(&t.codec) {
         return opus_starts(file, bytes, ti, &h, rate);
     }
     let at = stamp_to_samples(t, rate, codec_delay_samples(t, rate));
+    if let Codec::Pcm { bits, .. } = t.codec {
+        // whole sample frames, as `decode_pcm` reads them; zero bits leave every block at its stamp
+        let frame_bytes = u64::from(bits.div_ceil(8)) * u64::from(channels.max(1));
+        let packets = t.samples.iter().enumerate().map(|(i, s)| PacketTime {
+            stamp: at(s.pts),
+            stamped: own_stamp(s),
+            samples: t.sample_size(i).and_then(|n| n.checked_div(frame_bytes)).and_then(|k| i64::try_from(k).ok()),
+        });
+        return contiguous_starts(packets, stamp_tolerance(t, rate));
+    }
     let first = || file.read_sample(bytes, ti, 0).unwrap_or_default();
     let out_rate = u32::try_from(rate).unwrap_or(0);
     let frame = match &t.codec {
@@ -460,7 +475,7 @@ impl MkvSource {
             .filter_map(|(&i, ainfo)| {
                 let t = file.tracks.get(i)?;
                 let rate = ainfo.sample_rate as i64;
-                let starts = audio_starts(&file, &bytes, i, rate);
+                let starts = audio_starts(&file, &bytes, i, rate, ainfo.channels);
                 let preroll = match t.codec {
                     Codec::Opus { .. } => {
                         let container = (t.seek_pre_roll_ns as u128 * rate as u128).div_ceil(1_000_000_000) as i64;

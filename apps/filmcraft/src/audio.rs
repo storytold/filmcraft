@@ -82,13 +82,13 @@ fn needs_rate_search(default_rate: u32, want: u32) -> bool {
 fn stream_config(hw: &AudioHardwarePrefs, document_rate: Option<u32>, dev: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
     let default = dev.default_output_config().map_err(|e| e.to_string())?;
     let want = if hw.force_document_rate { document_rate.unwrap_or(hw.sample_rate) } else { hw.sample_rate };
-    if !needs_rate_search(default.sample_rate().0, want) {
+    if !needs_rate_search(default.sample_rate(), want) {
         return Ok(default);
     }
     let exact = dev.supported_output_configs().ok().and_then(|it| {
-        it.filter(|c| c.channels() > 0 && (c.min_sample_rate().0..=c.max_sample_rate().0).contains(&want))
+        it.filter(|c| c.channels() > 0 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&want))
             .max_by_key(|c| (c.channels() == default.channels(), c.sample_format() == cpal::SampleFormat::F32, c.sample_format() == default.sample_format()))
-            .and_then(|c| c.try_with_sample_rate(cpal::SampleRate(want)))
+            .and_then(|c| c.try_with_sample_rate(want))
     });
     Ok(exact.unwrap_or(default))
 }
@@ -107,7 +107,7 @@ fn stream_for(
         cpal::SampleFormat::F32 => {
             let error_health = health.clone();
             dev.build_output_stream(
-                config,
+                *config,
                 move |buf: &mut [f32], _| render(&fill, buf, channels, &played, &health),
                 move |e| stream_error(&error_health, e),
                 None,
@@ -134,7 +134,7 @@ fn converted_stream<T>(
     fill: Arc<Mutex<Fill>>,
     played: Arc<AtomicU64>,
     health: Arc<Health>,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
+) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
@@ -142,7 +142,7 @@ where
     let error_health = health.clone();
     let mut scratch = Vec::new();
     dev.build_output_stream(
-        config,
+        *config,
         move |buf: &mut [T], _| {
             // Reuse the conversion buffer. A pathological driver buffer must not panic the audio thread.
             if buf.len() > 1_048_576 || scratch.try_reserve(buf.len().saturating_sub(scratch.len())).is_err() {
@@ -179,7 +179,95 @@ struct DeviceChoice {
     fallback: Option<Note>,
 }
 
-/// Fallback order when the default device cannot be opened: the sound-server bridges first
+/// An enumerated device with the label Settings shows and stores for it.
+pub(crate) struct Listed {
+    /// Unique within its list, so each entry can be told apart and chosen.
+    pub(crate) label: String,
+    name: String,
+    /// The backend's identifier (the ALSA PCM id, e.g. `pulse` or `hw:CARD=PCH,DEV=0`), if any.
+    driver: Option<String>,
+    pub(crate) device: cpal::Device,
+}
+
+impl Listed {
+    /// The identifier [`fallback_rank`] ranks: the backend id, else the name.
+    fn id(&self) -> &str {
+        self.driver.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// Unique labels for devices given as (name, backend id). A name several devices share (ALSA lists
+/// a card's `hw:` and `plughw:` PCMs under one description) gets its backend id appended; labels
+/// that are still equal are numbered.
+fn unique_labels(entries: &[(String, Option<String>)]) -> Vec<String> {
+    let labels: Vec<String> = entries
+        .iter()
+        .map(|(name, driver)| match driver {
+            Some(driver) if entries.iter().filter(|(n, _)| n == name).count() > 1 => format!("{name} ({driver})"),
+            _ => name.clone(),
+        })
+        .collect();
+    let mut used = std::collections::HashSet::new();
+    let reserved: std::collections::HashSet<_> = labels.iter().map(String::as_str).chain(entries.iter().map(|(name, _)| name.as_str())).collect();
+    labels
+        .iter()
+        .map(|label| {
+            if used.insert(label.clone()) {
+                return label.clone();
+            }
+            let mut number = 2;
+            loop {
+                let candidate = format!("{label} #{number}");
+                if !reserved.contains(candidate.as_str()) && used.insert(candidate.clone()) {
+                    return candidate;
+                }
+                number += 1;
+            }
+        })
+        .collect()
+}
+
+/// The devices of one enumeration with their unique labels.
+pub(crate) fn list_devices(devs: impl Iterator<Item = cpal::Device>) -> Vec<Listed> {
+    let described: Vec<(String, Option<String>, cpal::Device)> = devs
+        .filter_map(|d| {
+            let desc = d.description().ok()?;
+            Some((desc.name().to_owned(), desc.driver().map(str::to_owned), d))
+        })
+        .collect();
+    let keys: Vec<(String, Option<String>)> = described.iter().map(|(n, dr, _)| (n.clone(), dr.clone())).collect();
+    unique_labels(&keys).into_iter().zip(described).map(|(label, (name, driver, device))| Listed { label, name, driver, device }).collect()
+}
+
+/// Where in `entries` (label, name, backend id) the saved choice `saved` is: the label Settings
+/// stores, else a backend id (what CPAL 0.16 stored on ALSA: `default`, `pulse`, ...), else a name,
+/// else a card name (the part of a "Card, Device" name before the comma).
+fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<usize> {
+    entries
+        .iter()
+        .position(|(label, ..)| *label == saved)
+        .or_else(|| entries.iter().position(|(.., driver)| *driver == Some(saved)))
+        // A "name (id)" label from [`unique_labels`] whose name is no longer shared. The name has to
+        // match too: Windows names are "Endpoint (Adapter)" with the adapter as the id.
+        .or_else(|| entries.iter().position(|(_, name, driver)| driver.is_some_and(|id| saved == format!("{name} ({id})"))))
+        .or_else(|| entries.iter().position(|(_, name, _)| *name == saved))
+        // CPAL 0.16 stored a card by its card name alone; CPAL 0.18 names its devices "Card, Device".
+        .or_else(|| entries.iter().position(|(_, name, _)| name.split_once(", ").is_some_and(|(card, _)| card == saved)))
+}
+
+/// The listed device a saved Settings choice stands for.
+pub(crate) fn device_index(devs: &[Listed], saved: &str) -> Option<usize> {
+    let entries: Vec<(&str, &str, Option<&str>)> = devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect();
+    position_of(&entries, saved)
+}
+
+pub(crate) fn pick_device(mut devs: Vec<Listed>, saved: &str) -> Option<Listed> {
+    let index = device_index(&devs, saved)?;
+    Some(devs.swap_remove(index))
+}
+
+/// Fallback order when the default device cannot be opened, keyed on the backend id (the ALSA PCM
+/// id, or the device name where a backend has none): the sound-server bridges first
 /// (`pipewire`, `pulse`: they share the card with every other app), then other named PCMs, and
 /// raw `hw:`/`plughw:` devices last (opening one takes the card exclusively and silences the
 /// rest of the desktop).
@@ -202,10 +290,13 @@ fn fallback_rank(name: &str) -> u8 {
 /// only after the default fails, in [`fallback_rank`] order, and the pick is cached in `cache`.
 fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, String)>>) -> Option<DeviceChoice> {
     if !name.is_empty()
-        && let Ok(mut devs) = h.output_devices()
-        && let Some(d) = devs.find(|d| d.name().is_ok_and(|n| n == name))
+        && let Ok(devs) = h.output_devices()
+        && let Some(l) = pick_device(list_devices(devs), name)
     {
-        return Some(DeviceChoice { device: d, fallback: None });
+        return Some(DeviceChoice { device: l.device, fallback: None });
+    }
+    if !name.is_empty() {
+        log::warn!("the saved audio output device '{name}' was not found; using the default device");
     }
     if let Some(d) = h.default_output_device()
         && d.default_output_config().is_ok()
@@ -214,16 +305,18 @@ fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, Strin
     }
     let host_name = h.id().name().to_string();
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut devs: Vec<(String, cpal::Device)> = h.output_devices().ok()?.filter_map(|d| d.name().ok().map(|n| (n, d))).collect();
+    let mut devs = list_devices(h.output_devices().ok()?);
+    // ALSA's `null` PCM opens fine and discards everything: never a fallback.
+    devs.retain(|l| !l.id().eq_ignore_ascii_case("null"));
     if let Some((cached_host, cached)) = cache.as_ref()
         && *cached_host == host_name
-        && let Some(i) = devs.iter().position(|(n, _)| n == cached)
+        && let Some(i) = devs.iter().position(|l| l.label == *cached)
     {
-        let (found, d) = devs.swap_remove(i);
-        return Some(DeviceChoice { device: d, fallback: Some(Note::Fallback(found)) });
+        let l = devs.swap_remove(i);
+        return Some(DeviceChoice { device: l.device, fallback: Some(Note::Fallback(l.label)) });
     }
-    devs.sort_by_key(|(n, _)| fallback_rank(n));
-    let (found, d) = devs.into_iter().find(|(_, d)| d.default_output_config().is_ok())?;
+    devs.sort_by_key(|l| fallback_rank(l.id()));
+    let Listed { label: found, device: d, .. } = devs.into_iter().find(|l| l.device.default_output_config().is_ok())?;
     log::warn!("the default audio output device cannot be opened; falling back to '{found}'");
     *cache = Some((host_name, found.clone()));
     Some(DeviceChoice { device: d, fallback: Some(Note::Fallback(found)) })
@@ -249,7 +342,7 @@ impl CpalOut {
             health: Arc::new(Health::default()),
             watchdog: Watchdog::default(),
             epoch: Instant::now(),
-            rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate().0),
+            rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate()),
             channels: cfg.as_ref().map_or(2, |c| c.channels()),
             hw: AudioHardwarePrefs::default(),
             document_rate: None,
@@ -272,22 +365,23 @@ impl CpalOut {
         self.note = fallback;
         let cfg = self.config(&dev)?;
         let channels = cfg.channels() as usize;
-        if channels == 0 || cfg.sample_rate().0 == 0 {
+        if channels == 0 || cfg.sample_rate() == 0 {
             return Err("the output device returned an invalid channel count or sample rate".into());
         }
+        // A retry builds a fresh mixer from these values even if this mixer can no longer run.
+        self.rate = cfg.sample_rate();
+        self.channels = cfg.channels();
         if let Some((rate, ch)) = expect
-            && (rate, ch) != (cfg.sample_rate().0, cfg.channels())
+            && (rate, ch) != (cfg.sample_rate(), cfg.channels())
         {
-            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate().0, cfg.channels()));
+            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
         }
-        let mut config: cpal::StreamConfig = cfg.clone().into();
+        let mut config: cpal::StreamConfig = cfg.into();
         if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
             && (*min..=*max).contains(&self.hw.buffer_size)
         {
             config.buffer_size = cpal::BufferSize::Fixed(self.hw.buffer_size);
         }
-        self.rate = cfg.sample_rate().0;
-        self.channels = cfg.channels();
         let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
         self.stream = Some(stream);
@@ -403,10 +497,11 @@ fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU
     played.fetch_add((buf.len() / channels.max(1)) as u64, Ordering::SeqCst);
 }
 
-fn stream_error(health: &Health, e: cpal::StreamError) {
-    match e {
-        cpal::StreamError::DeviceNotAvailable => health.lost.store(true, Ordering::SeqCst),
-        cpal::StreamError::BackendSpecific { .. } => health.errored.store(true, Ordering::SeqCst),
+fn stream_error(health: &Health, e: cpal::Error) {
+    match e.kind() {
+        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => health.lost.store(true, Ordering::SeqCst),
+        cpal::ErrorKind::DeviceChanged => return,
+        _ => health.errored.store(true, Ordering::SeqCst),
     }
     if !health.reported.swap(true, Ordering::SeqCst) {
         eprintln!("filmcraft: audio stream error: {e}");
@@ -469,8 +564,8 @@ impl AudioOut for CpalOut {
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
-        let outputs = h.output_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
-        let inputs = h.input_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
+        let outputs = h.output_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
+        let inputs = h.input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
         let output_channels =
             output_device(&h, &self.hw.default_output, &self.fallback).and_then(|c| self.config(&c.device).ok()).map(|cfg| cfg.channels()).unwrap_or(0);
         AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels }
@@ -483,7 +578,7 @@ impl AudioOut for CpalOut {
         if let Some(choice) = output_device(&host, &self.hw.default_output, &self.fallback)
             && let Ok(cfg) = self.config(&choice.device)
         {
-            self.rate = cfg.sample_rate().0;
+            self.rate = cfg.sample_rate();
             self.channels = cfg.channels();
             self.note = choice.fallback;
         }
@@ -640,14 +735,14 @@ fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
     let host = host(&hw.device_class);
     output_device(&host, &hw.default_output, &Mutex::new(None))
         .and_then(|c| stream_config(hw, document_rate, &c.device).ok())
-        .map_or(48_000, |c| c.sample_rate().0)
+        .map_or(48_000, |c| c.sample_rate())
 }
 
 fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
     let host = host(&hw.device_class);
     let dev = output_device(&host, &hw.default_output, &Mutex::new(None)).ok_or("no output device")?.device;
     let cfg = stream_config(hw, document_rate, &dev)?;
-    let mut config: cpal::StreamConfig = cfg.clone().into();
+    let mut config: cpal::StreamConfig = cfg.into();
     if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
         && (*min..=*max).contains(&hw.buffer_size)
     {
@@ -669,6 +764,37 @@ mod tests {
         let mut names = vec!["plughw:CARD=PCH,DEV=0", "hw:CARD=PCH,DEV=0", "sysdefault:CARD=PCH", "pulse", "pipewire"];
         names.sort_by_key(|n| fallback_rank(n));
         assert_eq!(names, ["pipewire", "pulse", "sysdefault:CARD=PCH", "plughw:CARD=PCH,DEV=0", "hw:CARD=PCH,DEV=0"]);
+    }
+
+    #[test]
+    fn shared_names_get_their_backend_id_so_every_entry_can_be_chosen() {
+        let e = |n: &str, d: &str| (n.to_string(), Some(d.to_string()));
+        let entries = [e("HDA Intel PCH", "hw:CARD=PCH,DEV=0"), e("HDA Intel PCH", "plughw:CARD=PCH,DEV=0"), e("PipeWire Sound Server", "pipewire")];
+        assert_eq!(unique_labels(&entries), ["HDA Intel PCH (hw:CARD=PCH,DEV=0)", "HDA Intel PCH (plughw:CARD=PCH,DEV=0)", "PipeWire Sound Server"]);
+        let collision = [("Mic".into(), None), ("Mic".into(), None), ("Mic #2".into(), None)];
+        assert_eq!(unique_labels(&collision), ["Mic", "Mic #3", "Mic #2"]);
+        let same = [e("Card", "x"), e("Card", "x"), ("Mic".into(), None), ("Mic".into(), None)];
+        assert_eq!(unique_labels(&same), ["Card (x)", "Card (x) #2", "Mic", "Mic #2"]);
+    }
+
+    #[test]
+    fn saved_choices_match_label_then_backend_id_then_name() {
+        let entries = [
+            ("PipeWire Sound Server", "PipeWire Sound Server", Some("pipewire")),
+            ("Card (hw:0)", "Card", Some("hw:0")),
+            ("Card (hw:1)", "Card", Some("hw:1")),
+        ];
+        assert_eq!(position_of(&entries, "Card (hw:1)"), Some(2));
+        assert_eq!(position_of(&entries, "pipewire"), Some(0), "a CPAL 0.16 PCM id");
+        assert_eq!(position_of(&entries, "hw:1"), Some(2));
+        assert_eq!(position_of(&entries, "Card"), Some(1), "a bare name takes the first");
+        let cards = [("HDA Intel PCH, ALC3232 Analog", "HDA Intel PCH, ALC3232 Analog", Some("hw:CARD=PCH,DEV=0"))];
+        assert_eq!(position_of(&cards, "HDA Intel PCH"), Some(0), "a CPAL 0.16 card name");
+        let remaining = [("Card", "Card", Some("hw:1"))];
+        assert_eq!(position_of(&remaining, "Card (hw:1)"), Some(0));
+        let adapter = [("Line In (Realtek Audio)", "Line In (Realtek Audio)", Some("Realtek Audio"))];
+        assert_eq!(position_of(&adapter, "Headphones (Realtek Audio)"), None, "another endpoint of the same adapter");
+        assert_eq!(position_of(&entries, "missing"), None);
     }
 
     #[test]
@@ -706,9 +832,9 @@ mod tests {
     #[test]
     fn stream_errors_ask_for_a_restart_instead_of_failing_playback() {
         let health = Health::default();
-        stream_error(&health, cpal::StreamError::BackendSpecific { err: cpal::BackendSpecificError { description: "`alsa::poll()` returned POLLERR".into() } });
+        stream_error(&health, cpal::Error::with_message(cpal::ErrorKind::BackendError, "poll error"));
         assert!(health.errored.load(Ordering::SeqCst) && !health.lost.load(Ordering::SeqCst));
-        stream_error(&health, cpal::StreamError::DeviceNotAvailable);
+        stream_error(&health, cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(health.lost.load(Ordering::SeqCst));
         assert!(!health.failed.load(Ordering::SeqCst), "a stream error alone must not silence playback");
         let output = CpalOut::new();

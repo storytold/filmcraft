@@ -99,10 +99,13 @@ impl FilmcraftApp {
     }
 
     /// A relink pick's answer by reference (the browser's): the file goes through the window intake,
-    /// which relinks it with the pending relink hint.
+    /// which relinks it with the pick's relink hint, now bound to the file that answered.
     pub(crate) fn relink_handles(&mut self, handles: Vec<FileHandle>) {
-        if self.intake.is_none() {
-            self.pending_relink = None;
+        let hint = self.pending_relink.take();
+        if self.intake.is_some()
+            && let (Some(handle), Some((command, params))) = (handles.first(), hint)
+        {
+            self.relink_pick = Some((handle.key, command, params));
         }
         forward_handles(self, handles);
     }
@@ -252,5 +255,21 @@ mod tests {
         assert_eq!(app.take_pending_import(8), None, "a dropped file is no pick");
         assert_eq!(app.take_pending_import(7), Some(filmcraft_project::BinId(bin)));
         assert_eq!(app.take_pending_import(7), None, "taken once");
+    }
+
+    /// A Locate pick's relink hint belongs to the file that answers the pick: a file dropped while the pick is open
+    /// imports (its batch leaves the hint alone), and the answer relinks once.
+    #[test]
+    fn locate_hint_relinks_only_the_file_that_answered() {
+        let (_intake, sender) = FileIntake::new(Wake::new(|| {}));
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default()).with_intake(sender);
+        app.pending_relink = Some(("media.relink".into(), json!({"item": 3})));
+        assert_eq!(app.take_relink_pick(8), None, "a drop while the pick is open is no answer");
+        assert!(app.pending_relink.is_some(), "the open pick keeps its hint");
+        app.relink_handles(vec![FileHandle { name: "clip.mp4".into(), size: 1, key: 7 }]);
+        assert_eq!(app.pending_relink, None, "the pick is answered");
+        assert_eq!(app.take_relink_pick(8), None, "another file of the same or a later batch imports");
+        assert_eq!(app.take_relink_pick(7), Some(("media.relink".into(), json!({"item": 3}))));
+        assert_eq!(app.take_relink_pick(7), None, "taken once");
     }
 }
