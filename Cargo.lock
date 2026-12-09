@@ -967,6 +967,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "candle-transformers"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b1e1abeac23d7df4f94e8a3852b3dbb661d332e37c3bef479507bac867187b2"
+dependencies = [
+ "byteorder",
+ "candle-core",
+ "candle-nn",
+ "fancy-regex 0.19.2",
+ "num-traits",
+ "rand 0.9.5",
+ "rayon",
+ "serde",
+ "serde_json",
+ "serde_plain",
+ "tracing",
+]
+
+[[package]]
 name = "cap-primitives"
 version = "4.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1451,6 +1470,24 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "craft-asr"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=e67d135970fa7295d76de3743a37c3b067c2d689#e67d135970fa7295d76de3743a37c3b067c2d689"
+dependencies = [
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "craft-time",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokenizers",
+ "ureq",
 ]
 
 [[package]]
@@ -3548,6 +3585,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3773,6 +3821,7 @@ version = "0.21.1"
 dependencies = [
  "chrono",
  "craft",
+ "craft-asr",
  "craft-docpath",
  "craft-media",
  "filmcraft-audio-dsp",
@@ -3791,7 +3840,6 @@ dependencies = [
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-scopes",
- "filmcraft-speech",
  "filmcraft-testkit",
  "filmcraft-text",
  "filmcraft-time",
@@ -4057,25 +4105,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filmcraft-speech"
-version = "0.21.1"
-dependencies = [
- "candle-core",
- "candle-nn",
- "filmcraft-project",
- "filmcraft-time",
- "rayon",
- "rustls",
- "rustls-rustcrypto",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
 name = "filmcraft-testkit"
 version = "0.21.1"
 dependencies = [
@@ -4114,10 +4143,14 @@ dependencies = [
  "candle-nn",
  "filmcraft-audio-dsp",
  "filmcraft-tts-text",
+ "rustls",
+ "rustls-rustcrypto",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
+ "ureq",
  "zip",
 ]
 
@@ -4135,6 +4168,7 @@ version = "0.21.1"
 dependencies = [
  "cpu-time",
  "craft",
+ "craft-asr",
  "craft-behavior",
  "craft-ui",
  "eframe",
@@ -4157,7 +4191,6 @@ dependencies = [
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-scopes",
- "filmcraft-speech",
  "filmcraft-testkit",
  "filmcraft-text",
  "filmcraft-time",
@@ -6799,6 +6832,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "onig"
+version = "6.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cc3cbf698f9438986c11a880c90a6d04b9de27575afd28bbf45b154b6c709e2"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "once_cell",
+ "onig_sys",
+]
+
+[[package]]
+name = "onig_sys"
+version = "69.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
+
+[[package]]
 name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8348,6 +8403,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_plain"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce1fc6db65a611022b23a0dec6975d63fb80a302cb3388835ff02c097258d50"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "serde_repr"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9349,12 +9413,13 @@ dependencies = [
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
- "fancy-regex",
+ "fancy-regex 0.17.0",
  "getrandom 0.3.4",
  "itertools 0.14.0",
  "log",
  "macro_rules_attribute",
  "monostate",
+ "onig",
  "paste",
  "rand 0.9.5",
  "rayon",
