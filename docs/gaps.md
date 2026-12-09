@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-07 · **Change:** minor (G3: HEVC 4:2:2 10 decodes in software; only H.264 High 10 / 4:2:2 is left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-09 · **Change:** minor (G14: Hindi catalog; previously minor: G3: HEVC 4:2:2 10 decodes in software; only H.264 High 10 / 4:2:2 is left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -279,16 +279,16 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   [export README](../crates/export/README.md). No readiness estimate changes.
 - **Estimate:** 60–110 h. Doc: [file-format-parity.md](file-format-parity.md).
 
-## G14. Localization: 3 of the 12 key languages missing (Hindi, Arabic, Vietnamese)
+## G14. Localization: 2 of the 12 key languages missing (Arabic, Vietnamese)
 
 - **Have:** Spanish, Japanese, Simplified Chinese, French (#498, #804), Portuguese (Brazil) (#859,
   #866), Indonesian (#867, #878), Korean (#508), Italian, German (#630), Russian, Czech, Polish,
-  Swedish, Turkish and Bosnian catalogs cover the whole interface (about 99–100% of the cataloged
+  Swedish, Turkish, Bosnian and Hindi catalogs cover the whole interface (about 99–100% of the cataloged
   strings); Ukrainian is menus only (~10%).
-- **Missing:** Hindi, Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
+- **Missing:** Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
   fallback fonts and shows captions in reading order, but other names and fields keep egui's
   left-to-right run order; Arabic titles reported broken, #395),
-  Vietnamese (no catalog on main). These three are the languages with no catalog at all, which
+  Vietnamese (no catalog on main). These two are the languages with no catalog at all, which
   is what the heading counts. Engine errors,
   CLI and MCP stay English. Apart from the German menus (#630), no language has a recorded
   native-speaker review.
@@ -381,6 +381,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |
 | 2026-10-12 | minor | Removed shipped items: AVI import (#598), FLAC in MP4 (#603), multicam paging, deselect on empty space (#683), Project marquee (#578), image-sequence downloads in Chrome (#378), slow interchange import (#461) |
 | 2026-10-10 | major | Created from ROADMAP.md's "Where we are lacking" (2026-10-05); re-ranked against Premiere 26.5.2 and the 188 open issues; added `.prproj`, 10-bit / 4:2:2 camera decode, launch crashes and missing PR CI, localization, delivery formats |

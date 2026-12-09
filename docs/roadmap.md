@@ -1,6 +1,6 @@
 # Roadmap detail
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-07 · **Change:** minor (G3: HEVC Main 4:2:2 10 decodes in software, so item 3, the alpha gate, B3 and M9 name only H.264 High 10 / 4:2:2 as left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-09 · **Change:** minor (G14: Hindi catalog; previously minor: G3: HEVC Main 4:2:2 10 decodes in software, so item 3, the alpha gate, B3 and M9 name only H.264 High 10 / 4:2:2 as left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -85,19 +85,20 @@ Status: ✅ done · 🟡 in progress · ⬜ not started. Estimates are remaining
 | M11 | Interchange & project management | ✅ | `.fcproj` schema versions + migrations, atomic saves, Save a Copy/Revert, auto-save ring + crash-recovery journal (Preferences ▸ Auto Save, recovery prompt), FCP7 XML, FCPXML, EDL, OTIO; offline media (own slate) + Link Media (fingerprint-checked relink, folder remap, search, Align Timecode, Make Offline); proxies (ProRes Proxy/LT, H.264 ¼/½ background jobs, attach/detach/reconnect, monitor toggle, export full-res) + ingest (copy/transcode/proxies); Project Manager (collect, consolidate + transcode with handles, size estimate) | Rename media to clip names, image-sequence conversion, Media Browser-driven relink, smart (cross-drive) path tracking | 1–2 |
 | M12–M16 | Multicam, web (WASM), platform, long tail | 🟡 | Multicam: audio sync (GCC-PHAT, sub-sample), Merge Clips, multi-camera source sequences, Multi-Camera view with live switching (1–9); L0–L4 crates compile to wasm32 | Web app shell (file access, WebCodecs, audio), scene detection, auto reframe, ~800 remaining commands and dialogs, performance hardening | 35–55 |
 | HW | Hardware acceleration (#30) | 🟡 | Blend modes and 34 effect ids on the GPU incl. Color Grading basic / creative / vignette (#32, GPU2–GPU7); GPU export rendering (#421); decode: VideoToolbox (#33, #41), Media Foundation / D3D11 H.264 / HEVC / VP9 / AV1 (HW2, HW3), VA-API H.264 / HEVC (#358), NVDEC H.264 / HEVC (#549); encode: VideoToolbox H.264 / HEVC, NVENC H.264 (Windows, Linux) and HEVC incl. Main 10 HDR (#328, #360) | Zero-copy, remaining GPU effects, VideoToolbox Main 10, Quick Sync / AMF, VA-API VP9 / AV1 and encode | 120–200 |
-| L10N | Localization | 🟡 | Whole interface: Spanish, Japanese, Simplified Chinese, French, Portuguese (Brazil), Indonesian, Italian, Korean, German, Russian, Czech, Polish, Swedish, Turkish, Bosnian; Ukrainian the core menus | Hindi, Arabic (RTL), Vietnamese; native review of every language | 150–230 |
+| L10N | Localization | 🟡 | Whole interface: Spanish, Japanese, Simplified Chinese, French, Portuguese (Brazil), Indonesian, Italian, Korean, German, Russian, Czech, Polish, Swedish, Turkish, Bosnian, Hindi; Ukrainian the core menus | Arabic (RTL), Vietnamese; native review of every language | 150–230 |
 
 ## After beta
 
 Plugin hosting (VST3 / AU, then OpenFX; owner decision, [G11](gaps.md#g11-no-plugin-hosting)),
 AI features with openly licensed models ([G12](gaps.md#g12-ai-features)), delivery formats
-([G13](gaps.md#g13-delivery-formats)), localization ([G14](gaps.md#g14-localization-3-of-the-12-key-languages-missing-hindi-arabic-vietnamese)),
+([G13](gaps.md#g13-delivery-formats)), localization ([G14](gaps.md#g14-localization-2-of-the-12-key-languages-missing-arabic-vietnamese)),
 the web app shell ([G20](gaps.md#g20-the-web-app-shell)).
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | G14: Hindi (hi) interface catalog (#5745); the L10N row lists Hindi among the whole-interface languages and leaves Arabic and Vietnamese missing |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); item 3, the alpha-gate row, B3 and M9 updated, G3 estimate 30–50 h to 15–25 h (B3's 50–90 h total not re-summed) |
 | 2026-10-30 | minor | E-AC-3 (#788), AVI (#650), Russian (#610), French (#804), Indonesian (#878), pt-BR (#866) and German (#630) moved from open to done in the Alpha gate row, B3, M9 and L10N; hour estimates and statuses not re-measured |
 | 2026-10-10 | minor | Alpha gate table added (core-workflow gate): six core workflows, all pass on macOS; stage stays alpha |
