@@ -313,11 +313,12 @@ Notes:
   nearest frame.
 - `sequence.inspect` reports `durationFrames` as the number of frames, at the sequence's frame
   rate, that an Entire Sequence export renders: a sequence that ends partway through a frame
-  counts that frame. When the sequence has video or audio, captions that run past the last clip
-  are left out, so they count in `duration` (the timeline's length) but not in `durationFrames`;
-  a sequence of only captions counts them. An export at another frame rate (the Animated GIF
-  preset runs at 15 fps) renders a different number of frames; `export.resolve` reports `frames`
-  for the chosen settings and range. Entire Sequence ignores In and Out points. The default
+  counts that frame. An empty sequence is the exception: it reports 0, and its export renders one
+  frame. When the sequence has video or audio, captions that run past the last clip are left out,
+  so they count in `duration` (the timeline's length) but not in `durationFrames`; a sequence of
+  only captions counts them. An export at another frame rate (the Animated GIF preset runs at 15
+  fps) can render a different number of frames; `export.resolve` reports `frames` for the chosen
+  settings and range. Entire Sequence ignores In and Out points. The default
   In/Out range takes in the Out point's frame when there is an Out point, captions past the
   media included, and a custom range ends where it says. With an In point past the media and no
   Out point, the export runs to the end of the captions, or for one frame when the In point is
