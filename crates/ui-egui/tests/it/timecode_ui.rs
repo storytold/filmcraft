@@ -110,6 +110,40 @@ fn the_program_and_source_timecodes_move_their_own_playheads() {
 }
 
 #[test]
+fn program_target_compares_in_out_duration_without_following_the_playhead() {
+    let mut d = Driver::with_source();
+    let set_out = |d: &mut Driver, out| {
+        let s = &mut d.harness.state_mut().session;
+        let rate = s.sequence_rate();
+        let id = s.state.active_sequence.unwrap();
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap();
+        q.mark_in = Some(rate.tick_of(100));
+        q.mark_out = Some(rate.tick_of(out));
+        d.frames(2);
+    };
+    set_out(&mut d, 350);
+    d.set_frame(120);
+    d.ok("engine.execute", json!({"command": "window.floatPanel", "params": {"panel": "Timecode", "rect": [80, 100, 430, 330]}}));
+    d.wait_for("timecode.targetFrames");
+    let project = d.harness.state().session.project.clone();
+    let difference = |d: &mut Driver| {
+        let id = "timecode.targetDifference";
+        let elements = d.ok("ui.elements", json!({"prefix": id}));
+        elements.as_array().unwrap().iter().find(|element| element["id"] == id).unwrap()["label"].as_str().unwrap().to_owned()
+    };
+    d.type_into("timecode.targetFrames", "240", "Enter");
+    assert_eq!(difference(&mut d), "+10");
+    assert_eq!(d.frame(), 120);
+    assert!(std::sync::Arc::ptr_eq(&project, &d.harness.state().session.project));
+    set_out(&mut d, 340);
+    assert_eq!(difference(&mut d), "0");
+    set_out(&mut d, 335);
+    assert_eq!(difference(&mut d), "-5");
+    d.set_frame(200);
+    assert_eq!(difference(&mut d), "-5");
+}
+
+#[test]
 fn compact_floating_monitor_timecodes_keep_drag_typing_escape_and_caret_routing() {
     let mut d = Driver::with_source();
     d.harness.ctx.set_pixels_per_point(2.0);

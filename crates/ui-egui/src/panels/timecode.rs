@@ -1,14 +1,20 @@
 //! Timecode readouts for the active, program and source monitors.
 
 use craft::timeline::ui::{TimecodePanel, TimecodePanelSettings, TimecodeShown, TimecodeSource, TimecodeText};
-use craft::ui::contract::Bind;
-use egui::Rect;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::display::Text;
+use craft::ui::text::TextField;
+use egui::{Rect, pos2};
 use filmcraft_project::ItemKind;
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::panels::panel_state::{TcMode, TcSource, TimecodeRow};
+
+fn in_out_duration(marks: (Option<Tick>, Option<Tick>), duration: Tick) -> Tick {
+    (marks.1.unwrap_or(duration) - marks.0.unwrap_or(Tick::ZERO)).max(Tick::ZERO)
+}
 
 /// Resolves the monitor and media under its playhead for one readout.
 pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
@@ -76,12 +82,12 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
     let monitor = if source == TcSource::Source { TimecodeSource::Source } else { TimecodeSource::Program };
     let display = row.display.unwrap_or_else(|| s.active_sequence().map_or(TimeDisplay::Timecode, |q| q.settings.display));
     let fmt = |t: Tick, rate: FrameRate, df: bool| format_time(t, rate, df, display, v.sample_rate);
-    let (a, b) = (v.marks.0.unwrap_or(Tick::ZERO), v.marks.1.unwrap_or(v.dur));
+    let b = v.marks.1.unwrap_or(v.dur);
     let value = match row.mode {
         TcMode::Current => fmt(v.t, v.rate, v.df),
         TcMode::Media => v.media.map_or_else(|| "--:--:--:--".into(), |(t, r)| fmt(t, r, false)),
         TcMode::Duration => fmt(v.dur, v.rate, v.df),
-        TcMode::InOut => fmt((b - a).max(Tick::ZERO), v.rate, v.df),
+        TcMode::InOut => fmt(in_out_duration(v.marks, v.dur), v.rate, v.df),
         TcMode::Remaining => fmt((b - v.t).max(Tick::ZERO), v.rate, v.df),
     };
     TimecodeShown::new(value).subject(v.name).monitor(Some(monitor))
@@ -91,7 +97,13 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut settings = TimecodePanelSettings::new(app.ui.panels.timecode.rows.iter().copied().map(Into::into).collect());
     settings.captions = app.ui.panels.timecode.show_name;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let (panel_rect, target_rect) = if rect.height() >= 56.0 {
+        let boundary = rect.max.y - 30.0;
+        (Rect::from_min_max(rect.min, pos2(rect.max.x, boundary)), Some(Rect::from_min_max(pos2(rect.min.x + 8.0, boundary), rect.max)))
+    } else {
+        (rect, None)
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(panel_rect));
     let output = TimecodePanel::new(tl!("Timecode"), Bind::bound(&mut settings), TimecodeText::new(|row| row_text(app, &(*row).into())))
         .automation_key("timecode")
         // Production's first row fills the panel's width.
@@ -101,4 +113,34 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.panels.timecode.rows = settings.rows.into_iter().map(Into::into).collect();
         app.ui.panels.timecode.show_name = settings.captions;
     }
+    if let Some(rect) = target_rect {
+        let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("target-frames"));
+        footer.set_clip_rect(ui.clip_rect().intersect(rect));
+        show_target(app, &mut footer);
+    }
+}
+
+fn show_target(app: &FilmcraftApp, ui: &mut egui::Ui) {
+    let target_id = egui::Id::new("timecode-program-target-frames");
+    let mut target = ui.ctx().data_mut(|data| data.get_temp::<String>(target_id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let old_target = target.clone();
+        TextField::new(tl!("Target frames"), Bind::bound(&mut target))
+            .placeholder(tl!("Target frames"))
+            .tooltip(tl!("Target duration in Program frames"))
+            .width_chars(12)
+            .automation_key("timecode.targetFrames")
+            .show(ui);
+        if target != old_target {
+            ui.ctx().data_mut(|data| data.insert_temp(target_id, target.clone()));
+        }
+        if let (Ok(goal), Some(q)) = (target.trim().parse::<i64>(), app.session.active_sequence())
+            && goal >= 0
+        {
+            let frames = q.settings.frame_rate.frame_at(in_out_duration((q.mark_in, q.mark_out), q.duration()));
+            let diff = frames - goal;
+            let text = if diff > 0 { format!("+{diff}") } else { diff.to_string() };
+            Text::new(text).tooltip(tl!("Program In/Out duration minus target, in frames")).automation_key("timecode.targetDifference").show(ui);
+        }
+    });
 }
