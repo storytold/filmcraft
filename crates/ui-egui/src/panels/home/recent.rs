@@ -2,7 +2,8 @@
 //!
 //! The rows are File ▸ Open Recent's list (`file.recentProjects` gives the same details to the automation interface).
 //! A click or Enter opens a project, Delete takes it off the list, and the row menu also shows it in its folder or
-//! clears the list. The open project's row says so, and its menu closes it (File ▸ Close Project). The files' details are read from the host off the UI thread, at most every [`REFRESH`].
+//! clears the list. The open project's row says so, and its menu closes it (File ▸ Close Project).
+//! The files' details are read from the host off the UI thread, and kept for [`REFRESH`] once read.
 
 use std::time::Duration;
 
@@ -47,11 +48,24 @@ pub(super) enum RecentAction {
 struct Read {
     /// The list the rows were read for.
     paths: Vec<String>,
-    /// When that read started; `None` before any.
+    /// When that read landed; `None` before any. Not when it started: a read of a share that answers slower than
+    /// [`REFRESH`] would land stale and start the next one at once, for as long as Home shows.
     at: Option<web_time::Instant>,
     rows: Vec<RecentProject>,
     /// A read is running.
     busy: bool,
+}
+
+impl Read {
+    /// Whether the details of `paths` need reading at `now`.
+    fn stale(&self, paths: &[String], now: web_time::Instant) -> bool {
+        self.paths != paths || self.at.is_none_or(|at| now.duration_since(at) >= REFRESH)
+    }
+
+    /// Takes a finished read of `paths`.
+    fn land(&mut self, paths: Vec<String>, rows: Vec<RecentProject>, now: web_time::Instant) {
+        *self = Self { paths, at: Some(now), rows, busy: false };
+    }
 }
 
 /// The recent projects with their details. The details are read off the UI thread when the list changed or the last
@@ -63,16 +77,13 @@ pub(super) fn rows(ctx: &egui::Context, paths: &[String], services: &std::sync::
     let id = egui::Id::unique("filmcraft.home.recentProjects");
     let state = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Read>>>(id).clone());
     let Ok(mut read) = state.lock() else { return names_only(paths) };
-    let now = web_time::Instant::now();
-    let stale = read.paths != paths || read.at.is_none_or(|at| now.duration_since(at) >= REFRESH);
-    if stale && !read.busy {
+    if !read.busy && read.stale(paths, web_time::Instant::now()) {
         read.busy = true;
-        read.at = Some(now);
         let (list, services, shared, ctx) = (paths.to_vec(), services.clone(), state.clone(), ctx.clone());
         let work = move || {
             let rows = filmcraft_engine::recent_projects::recent_projects(&list, &*services);
             if let Ok(mut read) = shared.lock() {
-                (read.paths, read.rows, read.busy) = (list, rows, false);
+                read.land(list, rows, web_time::Instant::now());
             }
             ctx.request_repaint();
         };
@@ -80,7 +91,9 @@ pub(super) fn rows(ctx: &egui::Context, paths: &[String], services: &std::sync::
         // read there returns at once.
         #[cfg(not(target_arch = "wasm32"))]
         if std::thread::Builder::new().name("filmcraft-recent-projects".into()).spawn(work).is_err() {
-            read.busy = false;
+            // Tried again after a while, not on every pass.
+            let rows = names_only(paths);
+            read.land(paths.to_vec(), rows, web_time::Instant::now());
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -245,4 +258,25 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
         }
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A read that took longer than [`REFRESH`] still leaves that long before the next one, so a slow share isn't read
+    /// without a break.
+    #[test]
+    fn details_are_kept_from_when_they_landed() {
+        let paths = vec!["/share/a.fcproj".to_string()];
+        let started = web_time::Instant::now();
+        let landed = started + REFRESH * 3;
+        let mut read = Read { busy: true, ..Read::default() };
+        assert!(read.stale(&paths, started));
+        read.land(paths.clone(), names_only(&paths), landed);
+        assert!(!read.busy && !read.stale(&paths, landed));
+        assert!(!read.stale(&paths, landed + REFRESH / 2));
+        assert!(read.stale(&paths, landed + REFRESH));
+        assert!(read.stale(&[], landed), "a changed list is read at once");
+    }
 }

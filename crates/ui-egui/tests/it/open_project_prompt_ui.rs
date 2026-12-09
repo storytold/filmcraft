@@ -1,6 +1,6 @@
 //! Headless UI tests of File ▸ Open Project, File ▸ Open Recent and Home's Recent list with unsaved
 //! changes: once the project to open is chosen, the Save Project prompt asks Cancel / Don't Save /
-//! Save before it opens.
+//! Save before it opens. Home's New Project and Demo cards ask it before they replace the project.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -430,5 +430,77 @@ fn home_open_project_follows_a_file_that_opens_after_the_dialog_closes() {
     d.exec("file.open", json!({"path": current}));
     d.frames(2);
     assert_eq!((d.path(), d.app().ui.mode), (Some(current), Mode::Home));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn home_s_new_project_and_demo_cards_ask_to_save_first() {
+    for command in ["newProject", "openDemoProject"] {
+        let card = format!("home.file.{command}");
+        let mut d = Driver::demo();
+        let (dir, current, _) = projects(&mut d, command);
+        let clip = d.edit();
+        let epoch = d.app().session.document_epoch;
+        d.click("header.home");
+        // Cancel keeps the project and the page.
+        d.click(&card);
+        assert!(d.prompt_keyed(command), "the card asks");
+        d.confirm("cancel");
+        assert!(!d.prompt_keyed(command));
+        assert_eq!((d.app().session.document_epoch, d.app().ui.mode, d.path()), (epoch, Mode::Home, Some(current.clone())));
+        assert!(d.app().session.is_dirty());
+        assert_eq!(d.label(clip), Label::Yellow);
+        // Save writes the change, then the card's project opens in the editor.
+        d.click(&card);
+        d.confirm("save");
+        assert!(!d.prompt_keyed(command));
+        assert_ne!(d.app().session.document_epoch, epoch);
+        assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
+        assert_eq!(d.app().session.demo_open(), command == "openDemoProject");
+        d.exec("file.open", json!({"path": current}));
+        assert_eq!(d.label(clip), Label::Yellow, "the change was saved");
+        // Don't Save drops it.
+        d.exec("file.newBin", json!({"name": "Dropped"}));
+        let saved = std::fs::read(&current).unwrap();
+        d.click("header.home");
+        d.click(&card);
+        d.confirm("dontSave");
+        assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
+        assert!(!d.app().session.is_dirty());
+        assert_eq!(std::fs::read(&current).unwrap(), saved, "the file is as it was");
+        // With nothing to save, nothing asks.
+        d.exec("file.open", json!({"path": current}));
+        let epoch = d.app().session.document_epoch;
+        d.click("header.home");
+        d.click(&card);
+        assert!(!d.prompt_keyed(command));
+        assert_ne!(d.app().session.document_epoch, epoch);
+        assert_eq!(d.app().ui.mode, Mode::Edit);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_never_saved_project_is_saved_before_home_starts_a_new_one() {
+    let mut d = Driver::demo();
+    let (dir, _, _) = projects(&mut d, "newUnsaved");
+    d.app().session.path = None;
+    let clip = d.edit();
+    let epoch = d.app().session.document_epoch;
+    d.click("header.home");
+    // A cancelled Save dialog keeps the prompt and the project.
+    d.click("home.file.newProject");
+    d.confirm("save");
+    d.answer(Picked::Cancelled);
+    assert!(d.prompt_keyed("newProject"));
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
+    let saved = dir.join("first.fcproj");
+    d.confirm("save");
+    d.answer(Picked::Saved { path: saved.clone(), file_type: None });
+    assert!(!d.prompt_keyed("newProject"));
+    assert_eq!((d.path(), d.app().ui.mode), (None, Mode::Edit));
+    assert_eq!(d.app().session.project.sequences().count(), 0, "the new project is empty");
+    d.exec("file.open", json!({"path": saved.to_string_lossy()}));
+    assert_eq!(d.label(clip), Label::Yellow);
     let _ = std::fs::remove_dir_all(&dir);
 }
