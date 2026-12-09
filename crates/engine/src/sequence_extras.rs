@@ -186,27 +186,36 @@ fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'stati
 
 /// Apply a transition at each (track kind, clip, edge) with `settings`, as one undo step `label`.
 fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, label: &str) -> Result<Value> {
-    // `edit_group`, not `collapse_history`: with the undo history at its limit each edge's step
-    // pushed out the oldest one, the steps were never collapsed and undo removed one transition at
-    // a time (#4825). A failed edge is reported, not rolled back, so the closure never fails.
-    let (ids, errors) = s.edit_group(label, |s| {
+    // Plan every edge against the current sequence, then commit them in one `edit_sequence` so a
+    // large selection keeps only one pre-action project snapshot instead of one per edge (#4825).
+    // A failed edge is reported rather than rolling back the others.
+    let mut planned = Vec::new();
+    let mut errors = Vec::new();
+    for (kind, clip, edge) in edges {
+        let mut args = settings.as_object().cloned().unwrap_or_default();
+        args.insert("clip".into(), json!(clip.0));
+        args.insert("edge".into(), json!(edge));
+        match crate::commands::preview_transition(s, &Value::Object(args), kind) {
+            Ok(plan) => planned.push(plan),
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    if planned.is_empty() {
+        return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
+    }
+    let ids = s.edit_sequence(label, |q, ctx, _| {
         let mut ids = Vec::new();
-        let mut errors = Vec::new();
-        for (kind, clip, edge) in edges {
-            let cmd = if kind == TrackKind::Video { "sequence.applyVideoTransition" } else { "sequence.applyAudioTransition" };
-            let mut args = settings.as_object().cloned().unwrap_or_default();
-            args.insert("clip".into(), json!(clip.0));
-            args.insert("edge".into(), json!(edge));
-            match s.execute(cmd, Value::Object(args)) {
-                Ok(r) => ids.push(r["transition"].clone()),
+        for (track, tr) in planned {
+            match edit::add_transition(q, track, tr, ctx) {
+                Ok(id) => ids.push(json!(id.0)),
                 Err(e) => errors.push(e.to_string()),
             }
         }
-        Ok((ids, errors))
+        if ids.is_empty() {
+            return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
+        }
+        Ok(ids)
     })?;
-    if ids.is_empty() {
-        return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
-    }
     Ok(json!({"transitions": ids}))
 }
 
