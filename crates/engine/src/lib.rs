@@ -941,8 +941,9 @@ impl Session {
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
         }
-        // and finished background transcriptions
-        if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() {
+        // and finished background transcriptions, except before `jobs.cancel`: a Cancel that reaches
+        // the session before a transcription's result is stored wins, so the next poll stores nothing
+        if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() && id != "jobs.cancel" {
             transcript::poll(self);
         }
         let journal = spec.journal && !commands::reports_only(id, &params);

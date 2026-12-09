@@ -550,6 +550,22 @@ fn a_cancel_after_recognition_says_nothing_was_stored() {
     assert!(jobs.contains("nothing was stored"), "{jobs}");
 }
 
+/// The same through `jobs.cancel` in a headless session (CLI, MCP, control channel), which stores
+/// finished background transcriptions before each command: a Cancel that reaches the session before
+/// the transcript is stored still wins (#5573 review).
+#[test]
+fn jobs_cancel_after_recognition_stores_nothing() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    wait_finished(&progress_of(&s, id));
+    s.execute("jobs.cancel", json!({"job": id})).unwrap();
+    assert!(!s.project.transcripts.contains_key(&item), "the cancel came first");
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(!s.project.transcripts.contains_key(&item), "and the next command stores nothing");
+    assert!(jobs.contains("nothing was stored"), "{jobs}");
+}
+
 /// A transcription that finishes during a dynamic trim is stored once the trim is committed: the
 /// trim's live updates re-apply the project from before it and would drop it.
 #[test]
