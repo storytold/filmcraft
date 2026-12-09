@@ -52,6 +52,7 @@ pub mod raw_settings;
 pub mod recent_projects;
 pub mod relink;
 pub mod remix;
+pub mod rolls;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;

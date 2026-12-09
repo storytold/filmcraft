@@ -1,11 +1,13 @@
 //! The sequence the Timeline panel shows: [`SequenceModel`] implements the framework's
 //! `TimelineModel` over the active sequence, the live gesture preview and the saved view values.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use craft::timeline as ct;
 use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
 use craft::timeline::{ClipEdit, ClipInfo, TimeFormat, TimeRange, TimeView, TrackInfo, TrackKind as CKind};
+use filmcraft_engine::rolls::RollLimits;
 use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
@@ -173,6 +175,8 @@ pub(super) struct SequenceModel<'a> {
     v_scroll: f32,
     a_scroll: f32,
     actions: Vec<Vec<ct::TrackAction<'a>>>,
+    /// How far the cuts under transitions may roll, read from the sequence once a pass.
+    roll_limits: OnceCell<RollLimits<'a>>,
 }
 
 impl<'a> SequenceModel<'a> {
@@ -193,7 +197,7 @@ impl<'a> SequenceModel<'a> {
                 v
             })
             .collect();
-        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions }
+        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions, roll_limits: OnceCell::new() }
     }
 
     /// The view and the video and audio pane scrolls the panel left.
@@ -244,7 +248,8 @@ impl<'a> SequenceModel<'a> {
         };
         let roll = match (trn.from, trn.to) {
             (Some(a), Some(b)) => {
-                let probe = |d: Tick| filmcraft_engine::commands::roll_delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
+                let limits = self.roll_limits.get_or_init(|| RollLimits::new(self.seq, self.app.session.state.linked_selection));
+                let probe = |d: Tick| limits.delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
                 TimeRange::from_bounds(cut + probe(-FAR), cut + probe(FAR))
             }
             _ => reach,
