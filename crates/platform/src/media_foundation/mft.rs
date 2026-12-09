@@ -196,6 +196,26 @@ pub enum Attr {
     Blob(Vec<u8>),
 }
 
+/// The colour hint attributes: optional, so an MFT that refuses them is retried without them
+/// rather than losing the decoder. Kept in step with the keys `stream::color_attrs` sets.
+pub(super) const COLOR_GUIDS: [GUID; 4] = [
+    windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_PRIMARIES,
+    windows::Win32::Media::MediaFoundation::MF_MT_TRANSFER_FUNCTION,
+    windows::Win32::Media::MediaFoundation::MF_MT_YUV_MATRIX,
+    windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_NOMINAL_RANGE,
+];
+
+/// Delete the colour hints from `input`, keeping every other attribute: the retry after an MFT
+/// refuses them.
+fn strip_color_hints(input: &IMFMediaType) {
+    // SAFETY: plain COM calls on a live interface.
+    unsafe {
+        for g in COLOR_GUIDS {
+            let _ = input.DeleteItem(&g);
+        }
+    }
+}
+
 /// What the decoder MFT is asked to decode.
 pub struct Spec {
     /// The input subtype (`MFVideoFormat_H264`, `_HEVC`, `_VP90`, `_AV1`).
@@ -263,15 +283,7 @@ impl Mft {
         }
         let mft = Mft { transform, format, name };
         let input = api.media_type()?;
-        // The optional colour hints: if they are what an MFT refuses, they are dropped and the
-        // same MFT is tried once more rather than losing the decoder.
-        let color_guids = [
-            windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_PRIMARIES,
-            windows::Win32::Media::MediaFoundation::MF_MT_TRANSFER_FUNCTION,
-            windows::Win32::Media::MediaFoundation::MF_MT_YUV_MATRIX,
-            windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_NOMINAL_RANGE,
-        ];
-        let had_color = spec.attrs.iter().any(|(k, _)| color_guids.contains(k));
+        let had_color = spec.attrs.iter().any(|(k, _)| COLOR_GUIDS.contains(k));
         let mut color_hints = false;
         // SAFETY: plain COM calls on live interfaces.
         unsafe {
@@ -290,9 +302,7 @@ impl Mft {
                 if !had_color {
                     return Err(format!("{}: does not take this stream: {first_err}", mft.name));
                 }
-                for g in &color_guids {
-                    let _ = input.DeleteItem(g);
-                }
+                strip_color_hints(&input);
                 if let Err(second_err) = mft.transform.SetInputType(0, &input, 0) {
                     return Err(format!("{}: does not take this stream: {first_err}; without the colour hints: {second_err}", mft.name));
                 }
@@ -307,11 +317,9 @@ impl Mft {
             }
             // The hints may be what the output negotiation refuses too: retry the same MFT once
             // without them, keeping the error that made the hinted attempt fail.
-            // SAFETY: plain COM calls on live interfaces.
+            strip_color_hints(&input);
+            // SAFETY: plain COM call on a live interface.
             unsafe {
-                for g in &color_guids {
-                    let _ = input.DeleteItem(g);
-                }
                 mft.transform
                     .SetInputType(0, &input, 0)
                     .map_err(|e| format!("{}: does not take this stream without the colour hints: {e} (with them: {out_err})", mft.name))?;
@@ -463,5 +471,36 @@ fn friendly_name(a: &IMFActivate) -> Option<String> {
         let name = s.to_string().ok();
         CoTaskMemFree(Some(s.0 as *const c_void));
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The retry drops every colour hint and keeps the attributes the decoder needs to take the
+    /// stream at all (a media type, no decoder MFT).
+    #[test]
+    fn stripping_the_colour_hints_keeps_the_rest_of_the_input_type() {
+        let Ok(api) = api() else { return };
+        let Ok(input) = api.media_type() else { return };
+        // SAFETY: plain COM calls on a live media type.
+        unsafe {
+            input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
+            input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).unwrap();
+            input.SetUINT64(&MF_MT_FRAME_SIZE, (1920u64 << 32) | 1080).unwrap();
+            for g in COLOR_GUIDS {
+                input.SetUINT32(&g, 1).unwrap();
+            }
+        }
+        strip_color_hints(&input);
+        // SAFETY: plain COM calls on a live media type.
+        unsafe {
+            for g in COLOR_GUIDS {
+                assert!(input.GetUINT32(&g).is_err(), "{g:?} was not stripped");
+            }
+            assert_eq!(input.GetGUID(&MF_MT_SUBTYPE).ok(), Some(MFVideoFormat_NV12));
+            assert_eq!(input.GetUINT64(&MF_MT_FRAME_SIZE).ok(), Some((1920u64 << 32) | 1080));
+        }
     }
 }

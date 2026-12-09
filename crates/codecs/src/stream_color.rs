@@ -7,7 +7,7 @@
 //! what the container signals, which wins.
 
 use filmcraft_color::{ColorAssumed, ColorInfo, Matrix, Range, Transfer};
-use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig};
+use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig, SampleEntry};
 
 use crate::video::primaries_from_code;
 
@@ -69,6 +69,41 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
     let (_, payload) = crate::hw_frame::obus(config_obus).into_iter().find(|(t, _)| *t == 1)?;
     let c = craft_video::av1::decode::SequenceHeader::parse(payload).ok()?.color;
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
+}
+
+/// The colour a video sample entry describes: its `colr` box first, then the stream's own
+/// description (`vpcC` / `apvC`, the SPS VUI in `avcC` / `hvcC`, the sequence header in `av1C`),
+/// resolved by [`resolve`], and which values that left as defaults ([`assumed`]). `w`x`h` is the
+/// displayed picture size.
+pub fn from_entry(entry: &SampleEntry, w: u32, h: u32) -> (ColorInfo, ColorAssumed) {
+    use filmcraft_isobmff::ColorInfo as Colr;
+    let colr = match entry.video.as_ref().and_then(|v| v.color.as_ref()) {
+        Some(Colr::Nclx { primaries, transfer, matrix, full_range }) => {
+            Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), Some(*full_range)))
+        }
+        // QuickTime `nclc` has no range flag
+        Some(Colr::Nclc { primaries, transfer, matrix }) => Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), None)),
+        // an ICC profile, or no `colr`: no code points
+        _ => None,
+    };
+    let stream = match &entry.codec {
+        CodecConfig::Vp9(v) => Some(ColorCodes {
+            primaries: v.colour_primaries,
+            transfer: v.transfer_characteristics,
+            matrix: v.matrix_coefficients,
+            full_range: Some(v.full_range),
+        }),
+        CodecConfig::Apv(a) if a.color_description_present => Some(ColorCodes {
+            primaries: a.color_primaries,
+            transfer: a.transfer_characteristics,
+            matrix: a.matrix_coefficients,
+            full_range: Some(a.full_range),
+        }),
+        CodecConfig::Apv(_) => None,
+        codec => from_codec_config(codec),
+    };
+    let sources: Vec<ColorCodes> = [colr, stream].into_iter().flatten().collect();
+    (resolve(w, h, &sources), assumed(&sources))
 }
 
 /// Colour from the code points a file signals, most authoritative first (the container's colour

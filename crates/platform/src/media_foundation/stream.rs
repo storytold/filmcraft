@@ -18,7 +18,7 @@ use super::gpu::SurfaceFormat;
 use super::mft::{Attr, Spec};
 use crate::annexb::to_annex_b;
 use crate::biplanar::Geometry;
-use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
+use filmcraft_color::{ColorAssumed, ColorInfo, Matrix, Primaries, Range, Transfer};
 
 /// Convert filmcraft_color::Transfer to Media Foundation MFVideoTransferFunction.
 fn mf_transfer(t: Transfer) -> MFVideoTransferFunction {
@@ -69,14 +69,23 @@ fn mf_nominal_range(r: Range) -> MFNominalRange {
     }
 }
 
-/// Build the color metadata attributes for the Media Foundation input type.
-fn color_attrs(color: &ColorInfo) -> Vec<(GUID, Attr)> {
+/// Build the color metadata attributes for the Media Foundation input type, leaving out the
+/// values no tag in the file gives: the decoder then keeps its own defaults instead of being told
+/// a made-up BT.709 / limited range.
+fn color_attrs(color: &ColorInfo, assumed: ColorAssumed) -> Vec<(GUID, Attr)> {
     let mut attrs = Vec::with_capacity(4);
-    if let Some(p) = mf_primaries(color.primaries) {
+    if !assumed.primaries
+        && let Some(p) = mf_primaries(color.primaries)
+    {
         attrs.push((MF_MT_VIDEO_PRIMARIES, Attr::U32(p.0 as u32)));
     }
-    attrs.push((MF_MT_TRANSFER_FUNCTION, Attr::U32(mf_transfer(color.transfer).0 as u32)));
-    attrs.push((MF_MT_YUV_MATRIX, Attr::U32(mf_matrix(color.matrix).0 as u32)));
+    if !assumed.transfer {
+        attrs.push((MF_MT_TRANSFER_FUNCTION, Attr::U32(mf_transfer(color.transfer).0 as u32)));
+    }
+    if !assumed.matrix {
+        attrs.push((MF_MT_YUV_MATRIX, Attr::U32(mf_matrix(color.matrix).0 as u32)));
+    }
+    // ColorAssumed has no range: a stream's range is limited unless it says otherwise.
     attrs.push((MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(mf_nominal_range(color.range).0 as u32)));
     attrs
 }
@@ -201,7 +210,7 @@ impl Stream {
         match self {
             Self::Nal(info) => {
                 let (_, _, w, h) = info.crop;
-                let mut base_attrs = color_attrs(&info.color);
+                let mut base_attrs = color_attrs(&info.color, info.color_assumed);
                 match info.codec {
                     NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: base_attrs },
                     NalCodec::Hevc => {
@@ -220,7 +229,7 @@ impl Stream {
                 }
             }
             Self::Frame(info) => {
-                let base_attrs = info.color.as_ref().map_or_else(Vec::new, color_attrs);
+                let base_attrs = info.color.as_ref().map_or_else(Vec::new, |c| color_attrs(c, info.color_assumed));
                 match info.codec {
                     FrameCodec::Vp9 => Spec {
                         subtype: MFVideoFormat_VP90,
@@ -320,6 +329,7 @@ mod tests {
             interlaced: false,
             profile_idc,
             color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
             par: (1, 1),
             reorder: 2,
         }
@@ -474,7 +484,7 @@ mod tests {
             ),
         ];
         for (color, exp_prim, exp_tr, exp_mat, exp_rng) in cases {
-            let attrs = color_attrs(&color);
+            let attrs = color_attrs(&color, ColorAssumed::default());
             let prim = attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES).map(|(_, v)| v);
             assert_eq!(prim, exp_prim.map(Attr::U32).as_ref(), "{color:?}");
             assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION), Some(&(MF_MT_TRANSFER_FUNCTION, Attr::U32(exp_tr))), "{color:?}");
@@ -483,50 +493,44 @@ mod tests {
         }
     }
 
+    /// The input type is given the colour the file signals and nothing more: a value no tag
+    /// gives stays the decoder's default instead of a made-up BT.709 / limited range, and a
+    /// frame stream whose colour is not known yet is sent with no colour hints at all.
     #[test]
-    fn spec_includes_color_attrs_for_nal_streams() {
-        let info = nal(NalCodec::H264, 100, 8, 1);
-        let stream: Stream = info.into();
-        let spec = stream.spec(SurfaceFormat::Nv12);
-        // Should have 4 color attributes (H.264 omits MPEG2_PROFILE so MFT parses SPS)
-        assert_eq!(spec.attrs.len(), 4);
-        assert!(!spec.attrs.iter().any(|(k, _)| *k == MF_MT_MPEG2_PROFILE));
-    }
+    fn spec_carries_only_signalled_colour_hints() {
+        let bt709 = filmcraft_color::ColorInfo::REC709;
+        let nothing_assumed = ColorAssumed::default();
+        let stream: Stream = nal(NalCodec::H264, 100, 8, 1).into();
+        assert_eq!(stream.spec(SurfaceFormat::Nv12).attrs, color_attrs(&bt709, nothing_assumed));
 
-    #[test]
-    fn spec_includes_color_attrs_for_hevc_streams() {
-        let info = nal(NalCodec::Hevc, 2, 10, 1);
-        let stream: Stream = info.into();
-        let spec = stream.spec(SurfaceFormat::P010);
-        // Should have 5 attributes: 4 color + 1 MPEG2_PROFILE
-        assert_eq!(spec.attrs.len(), 5);
-        // Check MPEG2_PROFILE for HEVC Main 10 is 2
-        let mpeg2 = spec.attrs.iter().find(|(k, _)| *k == MF_MT_MPEG2_PROFILE).unwrap();
-        assert_eq!(mpeg2, &(MF_MT_MPEG2_PROFILE, Attr::U32(2)));
-    }
+        // a VUI that signals neither transfer nor primaries: those hints are left out
+        let mut bare = nal(NalCodec::H264, 100, 8, 1);
+        bare.color_assumed = ColorAssumed { matrix: false, transfer: true, primaries: true };
+        let attrs = Stream::Nal(bare).spec(SurfaceFormat::Nv12).attrs;
+        assert!(!attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION || *k == MF_MT_VIDEO_PRIMARIES));
+        assert!(attrs.iter().any(|(k, _)| *k == MF_MT_YUV_MATRIX));
 
-    #[test]
-    fn spec_includes_color_attrs_for_frame_streams() {
-        let mut info = FrameStreamInfo::for_tests(FrameCodec::Vp9, 0, 8, (1, 1), (1920, 1080));
+        // HEVC also asks for its profile (the decoder lists P010 only for Main 10)
+        let hevc = Stream::Nal(nal(NalCodec::Hevc, 2, 10, 1)).spec(SurfaceFormat::P010);
+        assert!(hevc.attrs.contains(&(MF_MT_MPEG2_PROFILE, Attr::U32(2))));
+
+        // frame streams: colour hints once their colour is known
+        let mut info = frame(FrameCodec::Vp9, 0, 8, (1, 1));
         assert!(Stream::Frame(info.clone()).spec(SurfaceFormat::Nv12).attrs.is_empty());
-        info.color = Some(filmcraft_color::ColorInfo::REC709);
-        let spec = Stream::Frame(info).spec(SurfaceFormat::Nv12);
-        assert_eq!(spec.attrs.len(), 4);
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES));
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION));
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_YUV_MATRIX));
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE));
+        info.color = Some(bt709);
+        info.color_assumed = nothing_assumed;
+        assert_eq!(Stream::Frame(info).spec(SurfaceFormat::Nv12).attrs, color_attrs(&bt709, nothing_assumed));
     }
 
+    /// The MFT retry deletes exactly the attributes the colour hints set: the two lists must not
+    /// drift apart, or a refused hint would be retried unchanged or a needed attribute dropped.
     #[test]
-    fn spec_includes_color_attrs_for_av1_streams() {
-        let mut info = FrameStreamInfo::for_tests(FrameCodec::Av1, 0, 10, (1, 1), (1920, 1080));
-        info.color = Some(filmcraft_color::ColorInfo::REC709);
-        let spec = Stream::Frame(info).spec(SurfaceFormat::P010);
-        assert_eq!(spec.attrs.len(), 4);
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES));
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_TRANSFER_FUNCTION));
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_YUV_MATRIX));
-        assert!(spec.attrs.iter().any(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE));
+    fn the_retry_strips_every_colour_hint() {
+        let keys: Vec<GUID> = color_attrs(&filmcraft_color::ColorInfo::REC709, ColorAssumed::default()).into_iter().map(|(k, _)| k).collect();
+        let guids = super::super::mft::COLOR_GUIDS;
+        assert_eq!(keys.len(), guids.len());
+        for g in guids {
+            assert!(keys.contains(&g), "{g:?}");
+        }
     }
 }
