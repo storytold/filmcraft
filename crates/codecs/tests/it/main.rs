@@ -1,6 +1,7 @@
 mod aac_channels_oracle;
 mod ac3_mp4_layout;
 mod adts_file;
+mod avi_aspect_oracle;
 mod common;
 mod draft_decoders;
 mod eac3_oracle;

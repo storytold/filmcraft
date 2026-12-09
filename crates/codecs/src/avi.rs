@@ -3,7 +3,9 @@
 //! Video: Motion JPEG (frames without their own Huffman tables get the standard ones), H.264 and
 //! HEVC (Annex B byte streams, our decoders), and uncompressed RGB / YUV ([`RawFormat`]). A frame
 //! slot with an empty chunk (a "drop frame") repeats the picture before it. MPEG-4 Part 2
-//! (DivX / Xvid) and DV have no decoder yet: their streams are listed and report the codec.
+//! (DivX / Xvid) and DV have no decoder yet: their streams are listed and report the codec. The
+//! pixel aspect is the frame aspect ratio of the stream's OpenDML video properties header
+//! (`vprp`), where the file has one; without it pixels are square.
 //!
 //! Audio: PCM (integer and float) straight from the chunks; MPEG audio (MP3, MP2) and AC-3 frames,
 //! which AVI chunks need not follow, are found again across chunk boundaries
@@ -62,6 +64,63 @@ fn video_codec(b: &BitmapInfo) -> (VCodec, String) {
             (VCodec::Unsupported(format!("\"{name}\"")), name)
         }
     }
+}
+
+/// Most bytes of the `hdrl` header list read for a video properties header: a real list is a few
+/// KiB, plus the index space writers reserve in each stream's list.
+const MAX_HDRL: usize = 1 << 20;
+
+/// The chunks of a RIFF list body: (id, data). A size that runs past the end is cut to what is
+/// there; every step moves at least 8 bytes on.
+fn riff_chunks(mut b: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    std::iter::from_fn(move || {
+        let id: [u8; 4] = b.get(..4)?.try_into().ok()?;
+        let size = usize::try_from(u32::from_le_bytes(b.get(4..8)?.try_into().ok()?)).ok()?;
+        let rest = b.get(8..)?;
+        let data = rest.get(..size.min(rest.len()))?;
+        // chunks are padded to an even size
+        b = rest.get(size.saturating_add(size & 1)..).unwrap_or_default();
+        Some((id, data))
+    })
+}
+
+/// The OpenDML video properties header (`vprp`) of stream `stream`: a chunk of the stream's `strl`
+/// list, the `stream`-th in the `hdrl` header list (the order the demuxer numbers the streams in),
+/// which AVI places among the first chunks of the `RIFF AVI ` form.
+fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) -> Option<Vec<u8>> {
+    let mut at = 12u64;
+    for _ in 0..16 {
+        let h = filmcraft_media::reader::read_range(r, at, 12).ok()?;
+        let size = u32::from_le_bytes(h.get(4..8)?.try_into().ok()?);
+        if h.get(..4)? == b"LIST" && h.get(8..12)? == b"hdrl" {
+            let len = usize::try_from(size).ok()?.saturating_sub(4).min(MAX_HDRL);
+            let hdrl = filmcraft_media::reader::read_range(r, at.checked_add(12)?, len).ok()?;
+            let strl = riff_chunks(&hdrl).filter(|(id, d)| id == b"LIST" && d.get(..4) == Some(b"strl")).nth(stream)?.1;
+            return riff_chunks(strl.get(4..)?).find(|(id, _)| id == b"vprp").map(|(_, d)| d.to_vec());
+        }
+        at = at.checked_add(8 + u64::from(size) + u64::from(size & 1))?;
+    }
+    None
+}
+
+/// The pixel aspect a video properties header declares (OpenDML AVI File Format Extensions 1.02,
+/// `VideoPropHeader`): `dwFrameAspectRatio` (bytes 20..24) is the frame's display width : height
+/// as two 16-bit halves, width in the high one (`0x00040003` is 4:3), for a frame of
+/// `dwFrameWidthInPixels` × `dwFrameHeightInLines` (bytes 24..32; the picture's `width` ×
+/// `height` where those are 0). `None` when it says nothing usable.
+fn vprp_par(vprp: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
+    let le32 = |at: usize| -> Option<u32> { Some(u32::from_le_bytes(vprp.get(at..at + 4)?.try_into().ok()?)) };
+    let aspect = le32(20)?;
+    let (x, y) = (u64::from(aspect >> 16), u64::from(aspect & 0xffff));
+    let w = le32(24).filter(|v| *v > 0).unwrap_or(width);
+    let h = le32(28).filter(|v| *v > 0).unwrap_or(height);
+    // pixel width : height = (x / y) / (w / h)
+    let (n, d) = (x * u64::from(h), y * u64::from(w));
+    if n == 0 || d == 0 {
+        return None;
+    }
+    let g = crate::mxf::gcd(n, d);
+    Some((u32::try_from(n / g).ok()?, u32::try_from(d / g).ok()?))
 }
 
 /// One picture of the video stream: its frame slot (in `scale / rate` units) and chunk.
@@ -324,11 +383,12 @@ impl AviSource {
                 rate
             };
             let bitrate = (secs > 0.0).then(|| (vs.chunks.iter().map(|c| u64::from(c.size)).sum::<u64>() as f64 * 8.0 / secs) as u64);
+            let par = vstream.and_then(|i| video_properties(&*bytes.0, i)).and_then(|p| vprp_par(&p, w, h)).unwrap_or((1, 1));
             video = Some(VideoStreamInfo {
                 width: w,
                 height: h,
                 frame_rate: shown,
-                par: (1, 1),
+                par,
                 codec: label,
                 pixel_format: String::new(),
                 color: crate::stream_color::resolve(w, h, &[]),
