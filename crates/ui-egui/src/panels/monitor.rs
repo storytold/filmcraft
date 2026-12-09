@@ -377,6 +377,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
             }
+            if mv.center_grid && !reference && !cinema {
+                crate::panels::monitor_view::center_grid(ui.painter(), body.rect, mv.center_grid_pattern);
+            }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {
                     DisplayMode::Alpha => tl!("Alpha"),
@@ -480,6 +483,7 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
         mv.display = DisplayMode::Composite;
         mv.multicam = false;
         mv.safe_margins = false;
+        mv.center_grid = false;
         mv.transparency_grid = false;
         mv.zoom = None;
         mv.show_rulers = false;
