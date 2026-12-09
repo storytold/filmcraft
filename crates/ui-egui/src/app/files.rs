@@ -182,7 +182,12 @@ impl FilmcraftApp {
             }
             "captions.import" => {
                 let request = PickRequest::open("captions").filter(tl!("Captions"), &["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "captions.import"))
+                self.pick(request, |app, picked| {
+                    if let Some(path) = picked_paths(&picked).into_iter().next() {
+                        let r = panels::caption_import::import(app, &path);
+                        report(app, r);
+                    }
+                })
             }
             _ => match EXPORT_SAVE_DIALOGS.iter().find(|(c, ..)| *c == id) {
                 Some(&(_, filter, ext)) => self.export_save_dialog(ctx, id, filter, ext, params),
