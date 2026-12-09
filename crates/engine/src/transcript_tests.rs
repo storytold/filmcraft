@@ -256,7 +256,8 @@ fn a_damaged_model_is_offered_for_download_again() {
 
 /// G19 (#5573 review): model files that are symbolic links to files of the right size are ready
 /// for Transcribe, so it doesn't ask to download a model the engine loads (loading follows links).
-/// Settings still counts them as not downloaded, as Remove sees them.
+/// Settings still counts them as not downloaded, as Remove sees them. A linked file that fails its
+/// checksum is damaged, as a regular one is, so Transcribe offers the download.
 #[cfg(unix)]
 #[test]
 fn linked_model_files_are_ready_without_a_download() {
@@ -276,6 +277,14 @@ fn linked_model_files_are_ready_without_a_download() {
     }
     assert!(crate::transcript::ready_in(&root, m), "linked files of the right size are ready");
     assert!(!crate::transcript::present_in(&root, m).1, "Settings doesn't count links as downloaded");
+    // the linked files fail their checksums (zeros): loading says the model is damaged and marks it,
+    // so Transcribe offers the download instead of counting it ready again (#5573 review)
+    let not_installed = craft_asr::transcribe::SpeechError::NotInstalled(m.id.into());
+    let e = crate::transcript::load_error(&root, not_installed).to_string();
+    assert!(e.contains("damaged"), "{e}");
+    assert!(!crate::transcript::ready_in(&root, m), "marked damaged: Transcribe offers the download");
+    crate::transcript::set_damaged(m.id, false);
+    assert!(crate::transcript::ready_in(&root, m));
     // a link to a file of the wrong size is not
     std::fs::File::create(elsewhere.join(m.files[0].name)).unwrap().set_len(m.files[0].size - 1).unwrap();
     assert!(!crate::transcript::ready_in(&root, m));

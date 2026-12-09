@@ -529,7 +529,9 @@ pub(crate) fn damaged(id: &str) -> bool {
 /// still not installed means a checksum failed: the model is marked damaged (see [`DAMAGED`]).
 pub(crate) fn load_error(dir: &std::path::Path, e: SpeechError) -> String {
     let SpeechError::NotInstalled(id) = e else { return e.to_string() };
-    if let Some(m) = asr::models::find(&id).filter(|m| crate::speech_models::present(dir, m).1) {
+    // every file at its size, following links as loading does: a linked file that fails its checksum
+    // is damaged too, or Transcribe ([`model_ready`]) would count it ready and never offer the download
+    if let Some(m) = asr::models::find(&id).filter(|m| files_at_size(dir, m)) {
         set_damaged(m.id, true);
         return format!(
             "a file of the speech model `{id}` is damaged (its checksum does not match): Transcribe again to download it again, or run transcript.downloadModel"
