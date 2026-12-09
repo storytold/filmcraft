@@ -397,3 +397,14 @@ Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
 Source: EffectCraft eb5108786b90bf994a6abe4e6c0b2614c6aeaa29, Icon::Comp.
 Converted from the existing three-rectangle drawing to SVG for the shared icon registry.
 Used under the MIT License (LICENSE-MIT); upstream also offers Apache-2.0.
+
+Audio uses CPAL 0.18.2, adapted by Storytold from RustAudio/cpal under the
+Apache License, Version 2.0 (see LICENSE-APACHE). FreeBSD also uses pulseaudio 0.3.2 (MIT), https://github.com/colinmarc/pulseaudio-rs.
+
+Copyright 2023 Colin Marc <hi@colinmarc.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -53,6 +53,7 @@ impl FilmcraftApp {
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
+            relink_pick: None,
             pending_import: Vec::new(),
             offer_recovery,
             control: None,
@@ -147,6 +148,7 @@ impl FilmcraftApp {
             watched_render: None,
             steady_texts: Default::default(),
             applied_prefs: None,
+            hindi_pref_save_error: None,
             applied_ui_scale: None,
             workspace_restored: false,
             unrestored_layout,
@@ -154,9 +156,16 @@ impl FilmcraftApp {
         }
     }
 
-    /// The relink command and params that a web Locate pick left, taken once.
-    pub fn take_pending_relink(&mut self) -> Option<(String, serde_json::Value)> {
-        self.pending_relink.take()
+    /// The relink command and params of the relink pick that is open, waiting for its answer.
+    pub fn pending_relink(&self) -> Option<&(String, serde_json::Value)> {
+        self.pending_relink.as_ref()
+    }
+
+    /// The relink command and params of the web Locate pick that the browser file with handle `key` answered (taken
+    /// once); `None` for any other file, such as one dropped while the pick was open.
+    pub fn take_relink_pick(&mut self, key: u64) -> Option<(String, serde_json::Value)> {
+        let (_, command, params) = self.relink_pick.take_if(|(picked, _, _)| *picked == key)?;
+        Some((command, params))
     }
 
     /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);
@@ -275,7 +284,7 @@ impl FilmcraftApp {
         if self.fonts_ready {
             return;
         }
-        let code = self.ui.language.clone();
+        let code = self.session.prefs.general.interface_language.clone();
         i18n::apply_language(self, ctx, &code);
         self.fonts_ready = true;
         ctx.request_repaint();

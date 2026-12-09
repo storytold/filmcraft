@@ -1239,7 +1239,10 @@ fn h264_high10_and_all_intra_export() {
             .args(["-v", "warning", "-i", &path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-"])
             .output()
             .unwrap();
-        assert!(out.status.success() && out.stderr.is_empty(), "{path}: {}", String::from_utf8_lossy(&out.stderr));
+        // ffmpeg 9.1 notes that it drops the MOV vendor_id when it writes raw video; that note is not a decode problem.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let messages = stderr.lines().filter(|l| !l.contains("Discarding stream metadata 'vendor_id'")).count();
+        assert!(out.status.success() && messages == 0, "{path}: {stderr}");
         // 50 % grey renders as RGBA 127 or 128: Y = 64 + 876 * 127/255 = 500 .. 64 + 876 * 128/255 = 504
         let y0 = u16::from_le_bytes([out.stdout[2 * (90 * 320 + 160)], out.stdout[2 * (90 * 320 + 160) + 1]]);
         assert!((499..=505).contains(&y0), "{path}: Y {y0}");
