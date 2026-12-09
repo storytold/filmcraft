@@ -34,6 +34,8 @@ pub(crate) struct SavePrompt {
     pub(crate) id: DialogId,
     /// The operation awaiting the answer.
     pub(crate) after: After,
+    /// The project was just saved to a new file; the next pass goes on with `after`.
+    saved: bool,
 }
 
 fn scope_of(after: &After) -> CloseScope {
@@ -81,7 +83,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         });
     }
     let id = host.with(|h| h.open(HostedUnsavedChangesDialog::new(dialog)));
-    app.save_prompt = Some(SavePrompt { guard, after, id });
+    app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
 }
 
 /// Routes commands that require a save decision.
@@ -189,6 +191,16 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         });
         return;
     }
+    if prompt.saved {
+        // Something changed it again since.
+        if app.session.is_dirty() {
+            retry(app, ctx, prompt, None);
+        } else {
+            prompt.guard.saved();
+            finish(app, ctx, prompt.after);
+        }
+        return;
+    }
     let blocked = if app.session.path.is_some() {
         None
     } else if app.pending_pick() {
@@ -231,9 +243,12 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     None
                 };
                 match result {
+                    // A web page hosting the app hears between passes of the file the project now saves to, so the
+                    // project stays open until the next one.
                     Some(Ok(_)) if !app.session.is_dirty() => {
-                        prompt.guard.saved();
-                        finish(app, &context, prompt.after);
+                        prompt.saved = true;
+                        app.save_prompt = Some(prompt);
+                        context.request_repaint();
                     }
                     Some(Err(e)) => retry(app, &context, prompt, Some(e)),
                     _ => {

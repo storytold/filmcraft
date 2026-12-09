@@ -14,6 +14,7 @@ use craft::window::system::NoWindows;
 use filmcraft_engine::{Services, Session};
 use filmcraft_ui_egui::{
     FilmcraftApp,
+    control::ControlRequest,
     framework::{self, HostServices},
     state::Mode,
 };
@@ -126,7 +127,15 @@ fn the_save_prompt_saves_a_never_saved_project_in_a_browser() {
         assert!(d.app().session.is_dirty());
         // one that succeeds goes on
         table.1.store(false, Ordering::Relaxed);
-        save(&mut d);
+        let (confirm, _reply) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": "top", "choice": "save"}));
+        d.tx.send(confirm).unwrap();
+        // the project keeps its file for a pass, when the web app tells a hosting page of it (`saveAs: true`)
+        let mut adopted = 0;
+        for _ in 0..10 {
+            d.frames(1);
+            adopted += usize::from(d.app().session.path.as_deref() == Some(project.as_str()));
+        }
+        assert_eq!(adopted, 1, "{command}");
         assert!(!prompt(&mut d), "{command}");
         assert_ne!(d.app().session.document_epoch, epoch, "{command} goes on");
         assert_eq!(d.app().session.path, None);
