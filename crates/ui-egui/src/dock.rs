@@ -489,11 +489,13 @@ pub fn read_saved(saved: &SavedWorkspace) -> Option<Workspace> {
 }
 
 /// `workspace` with each Tools panel still at the old built-in width at the present one. A Tools
-/// panel the user resized, or grouped with other panels, keeps its size.
+/// panel the user resized, grouped with other panels, or docked above another, where the size is
+/// its height, keeps its size.
 fn fit_tools(workspace: Workspace) -> Workspace {
     fn fit(node: &mut Node<PanelKind>) {
-        let Node::Split { size, first, second, .. } = node else { return };
-        if *size == SplitSize::FixedFirst(OLD_TOOLS_WIDTH) && matches!(&**first, Node::Tabs { panels, .. } if panels.as_slice() == [PanelKind::Tools]) {
+        let Node::Split { axis, size, first, second, .. } = node else { return };
+        let tools_first = matches!(&**first, Node::Tabs { panels, .. } if panels.as_slice() == [PanelKind::Tools]);
+        if *axis == Axis::X && *size == SplitSize::FixedFirst(OLD_TOOLS_WIDTH) && tools_first {
             *size = SplitSize::FixedFirst(TOOLS_WIDTH);
         }
         fit(first);
@@ -1159,6 +1161,21 @@ mod tests {
         };
         marked.keep_custom_lined_script();
         assert_eq!(marked.saved[0].name, "Lined Script");
+    }
+
+    /// The old built-in size of the Tools panel is fitted to its tools where it is a width. Where it is the height of a
+    /// panel docked above another, it is the user's.
+    #[test]
+    fn only_a_tools_panel_beside_another_is_fitted() {
+        let old = SplitSize::FixedFirst(OLD_TOOLS_WIDTH);
+        let beside = || hsplit(old, tabs(&[PanelKind::Tools], 0), tabs(&[PanelKind::Timeline], 0));
+        let above = || vsplit(old, tabs(&[PanelKind::Tools], 0), tabs(&[PanelKind::Timeline], 0));
+        let fitted = |root| fit_tools(Workspace::new(Layout::new(Some(root), Vec::new()))).layout().root.clone();
+        assert_ne!(fitted(beside()), Some(beside()));
+        assert_eq!(fitted(above()), Some(above()));
+        // a side-by-side pair inside a stacked split is still reached
+        let nested = vsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), beside());
+        assert_ne!(fitted(nested.clone()), Some(nested));
     }
 
     #[test]
