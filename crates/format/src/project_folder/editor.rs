@@ -443,11 +443,14 @@ impl RecordWriter {
         let (sequence, revision) = (departure.sequence, live.revision.as_str());
         let snapshot = match departure.cut {
             DepartureCut::Archived(hash) => hash.to_owned(),
-            DepartureCut::Working(project) => match changed_sources(before, project, sequence)? {
-                // The manifest this save replaces is archived with it.
-                None => revision.to_owned(),
-                Some(sources) => self.archive_cut(base, before, project, live.media_paths_after(before, project), &sources)?,
-            },
+            DepartureCut::Working(project) => {
+                let media_paths = live.media_paths_after(before, project);
+                match changed_sources((before, &live.saved_media_paths), (project, &media_paths), sequence)? {
+                    // The manifest this save replaces is archived with it.
+                    None => revision.to_owned(),
+                    Some(sources) => self.archive_cut(base, before, project, media_paths, &sources)?,
+                }
+            }
         };
         let mut check = BTreeSet::from([departure.saved_source]);
         if matches!(departure.cut, DepartureCut::Archived(_)) {
@@ -608,8 +611,13 @@ fn surviving_copies(stored: &[BinCopy], added: &[BinCopy], new: &BTreeMap<u64, V
     copies
 }
 
-/// The items `sequence` needs in `after`, itself included, unless they are all as in `before`.
-fn changed_sources(before: &Project, after: &Project, sequence: ItemId) -> io::Result<Option<BTreeSet<ItemId>>> {
+/// The items `sequence` needs in `after`, itself included, unless they are all as in `before`. Each
+/// project comes with the fallback media paths a folder stores for it.
+fn changed_sources(
+    (before, before_paths): (&Project, &BTreeMap<ItemId, SavedMediaPaths>),
+    (after, after_paths): (&Project, &BTreeMap<ItemId, SavedMediaPaths>),
+    sequence: ItemId,
+) -> io::Result<Option<BTreeSet<ItemId>>> {
     let mut same = before.luts == after.luts && before.settings == after.settings;
     let mut seen = BTreeSet::new();
     let mut found = BTreeSet::new();
@@ -626,7 +634,8 @@ fn changed_sources(before: &Project, after: &Project, sequence: ItemId) -> io::R
         same &= before.item(id).is_some_and(|old| same_item(old, item))
             && before.transcripts.get(&id) == after.transcripts.get(&id)
             && before.narrations.get(&id) == after.narrations.get(&id)
-            && before.source_graphics.get(&id) == after.source_graphics.get(&id);
+            && before.source_graphics.get(&id) == after.source_graphics.get(&id)
+            && before_paths.get(&id) == after_paths.get(&id);
         found.insert(id);
         item.visit_source_items(|source| pending.push(source));
     }

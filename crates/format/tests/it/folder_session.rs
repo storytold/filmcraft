@@ -310,6 +310,35 @@ fn the_cut_a_move_keeps_has_its_media_fallbacks() {
 }
 
 #[test]
+fn a_cut_whose_media_was_found_elsewhere_is_kept_with_the_new_fallback() {
+    let (tmp, folder, mut session, mut project) = with_fallbacks();
+    let view = ProjectView::default();
+    let cut = ItemId(73);
+    let revision = session.revision().to_owned();
+    // A fallback path the editor has, and whether the cut plays that file.
+    for (n, (id, plays)) in [(74, false), (5, true)].into_iter().enumerate() {
+        let mut left = project.clone();
+        let mut paths = opened(&folder).saved_media_paths[&ItemId(id)].clone();
+        paths.media = Some(format!("/new/media/{id}.mov"));
+        left.saved_media_paths.insert(ItemId(id), paths);
+        let mut after = project.clone();
+        after.notes = format!("Save {n}");
+        let live = session.revision().to_owned();
+        let departure = Departure { sequence: cut, source: BinId(0), destination: BinId(1), saved_source: &revision, cut: DepartureCut::Working(&left) };
+        let transfers = TransferSave { copies: Vec::new(), departures: vec![departure] };
+        let snapshot = session.save_transfers(&project, &view, &after, &view, &transfers).unwrap().move_backups.remove(0).snapshot;
+        assert_eq!(snapshot != live, plays);
+        let out = tmp.path().join(format!("rescued-{n}.fcproj"));
+        rescue(&folder, &snapshot, cut.0, &out).unwrap();
+        let rescued = filmcraft_format::decode(&fs::read(out).unwrap()).unwrap().project;
+        let saved = &rescued.saved_media_paths[&ItemId(5)];
+        let media = if plays { "/new/media/5.mov" } else { "/old/media/5.mov" };
+        assert_eq!((saved.media.as_deref(), saved.proxy.as_deref()), (Some(media), Some("/old/proxy/5.mov")));
+        project = after;
+    }
+}
+
+#[test]
 fn an_edit_that_replaces_a_legacy_field_keeps_the_media_path_as_stored() {
     let mut doc: Value = serde_json::from_slice(&fixture("v1-edit.fcproj")).unwrap();
     doc["items"]["5"]["kind"]["Media"]["media"] = json!({"File": {"path": "media/5.mov"}});
