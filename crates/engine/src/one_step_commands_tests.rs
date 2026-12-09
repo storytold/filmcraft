@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use filmcraft_project::ClipId;
+use filmcraft_project::{ClipId, Project};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -66,18 +66,25 @@ fn one_step(label: &str, cmd: &str, setup: impl Fn(&mut Session) -> Value) {
     }
 }
 
-/// `cmd`, run on what `setup` makes, fails part-way and takes back what it did before that.
+/// `cmd`, run on what `setup` makes, fails part-way: the project and all of the history are as
+/// before it, with the history full and with a step to redo.
 fn fails_whole(cmd: &str, setup: impl Fn(&mut Session) -> Value) {
-    for room in [0, 1] {
+    let steps = |h: &[(String, Arc<Project>, Option<String>)]| -> Vec<_> { h.iter().map(|h| (h.0.clone(), Arc::as_ptr(&h.1))).collect() };
+    for redo in [false, true] {
         let mut s = demo();
         let p = setup(&mut s);
-        fill(&mut s, room);
+        fill(&mut s, 0);
+        if redo {
+            run(&mut s, "edit.undo", json!({}));
+        }
         let before = Arc::clone(&s.project);
+        let history = (steps(&s.history.undo), steps(&s.history.redo));
+        assert_eq!((history.0.len(), history.1.len()), if redo { (LIMIT - 1, 1) } else { (LIMIT, 0) });
         s.execute(cmd, p).expect_err(cmd);
-        assert!(*s.project == *before, "{cmd} with room for {room}: nothing is left of it");
-        assert!(labels(&s).iter().all(|l| l == "Rename") && s.history.redo.is_empty(), "{cmd} with room for {room}: {:?}", labels(&s));
+        assert!(*s.project == *before, "{cmd}, redo {redo}: nothing is left of it");
+        assert_eq!((steps(&s.history.undo), steps(&s.history.redo)), history, "{cmd}, redo {redo}");
         run(&mut s, "edit.undo", json!({}));
-        assert!(s.project.root.name != before.root.name, "{cmd} with room for {room}: the edit before it can be undone");
+        assert!(s.project.root.name != before.root.name, "{cmd}, redo {redo}: the edit before it can be undone");
     }
 }
 

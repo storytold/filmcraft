@@ -1257,13 +1257,7 @@ fn generate_waveform(s: &mut Session, p: &Value) -> Result<Value> {
 /// (taken from the outgoing clip's tail) and get the default transitions over the overlap. One
 /// undo step.
 fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
-    let mark = s.undo_mark();
-    let r = s.one_undo_step("Automate to Sequence", |s| place_selection(s, p));
-    if r.is_err() {
-        // take back what it placed before it failed
-        s.revert_to(mark);
-    }
-    r
+    s.one_undo_step_or_none("Automate to Sequence", |s| place_selection(s, p))
 }
 
 fn place_selection(s: &mut Session, p: &Value) -> Result<Value> {

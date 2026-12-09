@@ -331,13 +331,8 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
 }
 
 fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
-    let mark = s.undo_mark();
-    let r = s.one_undo_step("Apply Graphics Template", |s| place_template(s, p));
-    if r.is_err() {
-        // a value may be wrong after the template was placed
-        s.revert_to(mark);
-    }
-    r
+    // a value may be wrong after the template was placed
+    s.one_undo_step_or_none("Apply Graphics Template", |s| place_template(s, p))
 }
 
 fn place_template(s: &mut Session, p: &Value) -> Result<Value> {
