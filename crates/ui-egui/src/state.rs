@@ -564,6 +564,10 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
+    /// What the last caption export could not write as it is (`captions.export`'s `warnings`),
+    /// shown until closed ([`crate::panels::caption_export::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_export_warnings: Option<crate::panels::caption_export::ExportWarnings>,
     /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
@@ -776,6 +780,7 @@ impl Default for UiState {
             dark: true,
             status: String::new(),
             failed_link: None,
+            caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
