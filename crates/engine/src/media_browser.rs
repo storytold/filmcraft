@@ -646,7 +646,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
-        return match s.execute("file.import", q) {
+        // named after what was chosen: for an image sequence, `files` holds a frame of the folder
+        return match s.one_undo_step(&label, |s| s.execute("file.import", q)) {
             Ok(r) if folder_errors.is_empty() => Ok(r),
             // `file.import`'s result keeps its shape (an Ingest result stays an object); the folder
             // errors are added to its `errors`

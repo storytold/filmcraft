@@ -466,13 +466,18 @@ fn a_failed_file_import_still_reports_the_empty_folders() {
     assert!(e.to_string().contains("/Shoot/Empty: no media files"), "{e}");
 }
 
-/// A session on a shoot folder with more clips than its history holds steps, after two edits that
-/// fill that history: the older one renames the project, the newer one its root bin.
+/// A session on a shoot folder with more clips than its history holds steps, and a folder of numbered
+/// frames, after two edits that fill that history: the older one renames the project, the newer one its root bin.
 fn full_history_and_a_shoot() -> Session {
     let mut fs = FakeFs::new();
     let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
-    fs.dirs.extend(["/Shoot", "/Shoot/Day 1"].map(String::from));
+    fs.dirs.extend(["/Shoot", "/Shoot/Day 1", "/Frames"].map(String::from));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let files = fs.files.get_mut().unwrap();
+    for f in ["/Frames/shot_0001.png", "/Frames/shot_0002.png"] {
+        files.insert(f.into(), png.get_ref().clone());
+    }
     for f in ["/Shoot/slate.wav", "/Shoot/Day 1/take1.wav", "/Shoot/Day 1/take2.wav", "/Shoot/Day 1/take3.wav"] {
         files.insert(f.into(), wav.clone());
     }
@@ -526,6 +531,20 @@ fn a_folder_imports_as_one_undo_step() {
     let before = s.project.clone();
     s.execute("mediaBrowser.import", json!({"paths": ["/Shoot"]})).unwrap();
     check_one_undo_step(&mut s, &before, "Import Shoot");
+}
+
+/// As an image sequence too, the step is named after the folder chosen, not its first frame, and a
+/// document chosen with the frames is part of it.
+#[test]
+fn a_folder_of_frames_imports_as_one_undo_step() {
+    for (chosen, documents, label) in [(&["/Frames"][..], 0, "Import Frames"), (&["/Frames", "/Shoot/Day 1/lines.srt"], 1, "Import")] {
+        let mut s = full_history_and_a_shoot();
+        let before = s.project.clone();
+        let r = s.execute("mediaBrowser.import", json!({"paths": chosen, "imageSequence": true})).unwrap();
+        assert_eq!(r["imageSequences"][0]["frames"], 2, "{r}");
+        assert_eq!(r["documents"].as_array().map_or(0, Vec::len), documents, "{r}");
+        check_one_undo_step(&mut s, &before, label);
+    }
 }
 
 /// One undo step also when a file fails (the others stay) and when one is a document, whose import
