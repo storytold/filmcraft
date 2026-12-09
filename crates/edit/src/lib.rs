@@ -1278,6 +1278,7 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
             }
             tr.sort();
         }
+        captions_follow_ripple(&mut work, Edge::Out, main_from, shift, ctx);
     }
     if ripple {
         transitions_follow_cuts(seq, &mut work);

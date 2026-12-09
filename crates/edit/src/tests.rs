@@ -985,6 +985,26 @@ fn rate_stretch_and_speed() {
 }
 
 #[test]
+fn speed_change_with_ripple_moves_sync_locked_captions() {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for speed in [2.0, 0.5] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        let later = fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let clip_moved = fx.seq.find_item(later).unwrap().1.start - f(10);
+        assert_ne!(clip_moved, Tick::ZERO);
+        let caption_moved = fx.seq.find_caption(ClipId(1)).unwrap().1.start - f(12);
+        assert_eq!(caption_moved, clip_moved, "speed {speed}: the caption did not move with the later clip");
+    }
+}
+
+#[test]
 fn linked_rate_stretch_uses_the_tighter_neighbour() {
     // picture and sound are 60 frames; a later clip on A1 starts at 70, so the sound has only 10
     // frames of room. Stretching the pair +20 must not leave the picture at 80f / 0.75x and the
