@@ -185,6 +185,12 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a name is a project, timeline document or caption file, which is never a frame of an image
+/// sequence.
+pub(crate) fn is_document(name: &str) -> bool {
+    matches!(kind_of(name), Some("project" | "caption"))
+}
+
 /// Does a file of `kind` and extension pass the file-type filter?
 pub fn passes(filter: &str, kind: &str, name: &str) -> bool {
     match filter {
@@ -482,6 +488,12 @@ fn skipped_in_folder(path: &str) -> bool {
     ext_of(path) == "prproj"
 }
 
+/// The message for a folder import that left `n` files out ([`skipped_in_folder`]).
+fn skipped_message(dir: &str, n: usize) -> String {
+    let projects = if n == 1 { "1 Premiere project".into() } else { format!("{n} Premiere projects") };
+    format!("{dir}: {projects} in the folder not imported (choose a project file to import it)")
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
 /// to `errors` rather than silently left out of the import, and `skipped` counts the files left
@@ -567,7 +579,8 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
 /// Premiere; the result then also lists the new `bins`. Premiere projects in a folder are left out
 /// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
-/// file instead. `includeProjects: false` is used by drags, which carry media clips.
+/// image instead, and any project, timeline document or caption file given with it imports as
+/// itself. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
     if paths.is_empty() {
@@ -588,14 +601,20 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 files.push(path);
             }
         } else if seq {
-            // an image sequence: the folder's frames
+            // an image sequence: the folder's frames, not a document or an unnumbered image beside them
             match list(&*s.services, &path, "all") {
-                Ok(entries) => files.extend(
-                    entries
-                        .into_iter()
-                        .filter(|e| !e.is_dir && !skipped_in_folder(&e.path) && (include_projects || !crate::project_import::is_project_file(&e.path)))
-                        .map(|e| e.path),
-                ),
+                Ok(entries) => {
+                    let skipped = entries.iter().filter(|e| !e.is_dir && skipped_in_folder(&e.path)).count();
+                    if skipped > 0 {
+                        walk_errors.push(skipped_message(&path, skipped));
+                    }
+                    let numbered = |e: &Entry| !e.is_dir && filmcraft_media::sequence::Numbered::parse(&e.path).is_some();
+                    let frames: Vec<String> = entries.into_iter().filter(numbered).map(|e| e.path).collect();
+                    if frames.is_empty() {
+                        walk_errors.push(format!("{path}: no numbered images"));
+                    }
+                    files.extend(frames);
+                }
                 Err(_) => files.push(path),
             }
         } else {
@@ -605,14 +624,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 None => empty.push(path.clone()),
             }
             if skipped > 0 {
-                let projects = if skipped == 1 { "1 Premiere project".into() } else { format!("{skipped} Premiere projects") };
-                walk_errors.push(format!("{path}: {projects} in the folder not imported (choose a project file to import it)"));
+                walk_errors.push(skipped_message(&path, skipped));
             }
         }
     }
-    // an image sequence imports from its first selected frame only
+    // an image sequence imports from its first selected frame only; the documents selected with it
+    // import as they are
     if seq {
-        files.truncate(1);
+        let mut framed = false;
+        files.retain(|f| is_document(f) || !std::mem::replace(&mut framed, true));
     }
     // folders without media, or with sub-folders that could not be listed: reported alongside
     // whatever did import, not silently skipped

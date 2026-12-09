@@ -1882,7 +1882,8 @@ fn build() -> Vec<CommandSpec> {
                     }
                     continue;
                 }
-                if as_sequence || (detect && detect_image_sequence(s, &path)) {
+                // So does a timeline document or a caption file: neither is a frame.
+                if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
                     let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
                     match imported {
                         Ok((id, frames, missing)) => {
