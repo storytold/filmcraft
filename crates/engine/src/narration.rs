@@ -485,15 +485,13 @@ fn download_voices(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(feature = "neural-voices")]
 fn download_package(dir: &std::path::Path, prog: &filmcraft_export::Progress) -> std::result::Result<(), String> {
     use std::sync::atomic::Ordering;
-    let files: Vec<filmcraft_speech::models::ModelFile> =
-        tts::catalog::FILES.iter().map(|f| filmcraft_speech::models::ModelFile { name: f.name, url: f.url, sha256: f.sha256, size: f.size }).collect();
     let mut progress = |done: u64, total: u64, file: &str| {
         prog.done.store(done, Ordering::Relaxed);
         prog.total.store(total, Ordering::Relaxed);
         *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("Downloading {file}");
         !prog.cancel.load(Ordering::Relaxed)
     };
-    filmcraft_speech::models::download_files(&tts::catalog::package_dir(dir), &files, &mut progress).map_err(|e| e.to_string())
+    tts::download::download_files(&tts::catalog::package_dir(dir), tts::catalog::FILES, &mut progress).map_err(|e| e.to_string())
 }
 
 #[cfg(not(feature = "neural-voices"))]
