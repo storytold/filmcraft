@@ -67,7 +67,7 @@ against 793 s with our software encoder (SSIM 0.990). NVENC HEVC round trip 48.9
 
 | Hardware | Premiere | Ours | % |
 |---|---|---|---|
-| Audio interfaces | CoreAudio, ASIO, WASAPI; multichannel mapping | cpal (CoreAudio, WASAPI, ALSA); no ASIO; device reports #605, #602 | 60% |
+| Audio interfaces | CoreAudio, ASIO, WASAPI; multichannel mapping | cpal (CoreAudio, WASAPI, ALSA, FreeBSD PulseAudio); no ASIO; device reports #605, #602 | 60% |
 | Voice-over microphone | yes | yes (punch-in); macOS privacy declaration missing (#659) | 80% |
 | External video monitoring (Mercury Transmit, Blackmagic DeckLink, AJA) | yes | no | 0% |
 | Second computer monitor full-screen playback | yes | full screen inside the app window; no separate-display output or floating windows on other screens (#466) | 40% |
