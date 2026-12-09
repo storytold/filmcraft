@@ -90,7 +90,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
     use crate::audio::{FixedFrames, PacketTime, contiguous_starts, fixed_packet_samples};
     let Some(t) = file.tracks.get(ti) else { return Ok(Vec::new()) };
     if let Some(h) = opus_head(&t.codec) {
-        return Ok(opus_starts(file, bytes, ti, &h, rate));
+        return opus_starts(file, bytes, ti, &h, rate);
     }
     let at = stamp_to_samples(t, rate, codec_delay_samples(t, rate));
     if let Codec::Pcm { bits, .. } = t.codec {
