@@ -224,7 +224,7 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     s.document_epoch = s.document_epoch.wrapping_add(1);
     s.history = Default::default();
     s.history.limit = 200;
-    s.state = Session::default().state;
+    s.reset_state_for_new_document();
     if s.path.take().is_some() {
         s.previews.reset_temp();
     }
