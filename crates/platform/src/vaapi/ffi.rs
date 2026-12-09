@@ -23,13 +23,15 @@
 // TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-//! VA-API (`va.h`, `va_dec_hevc.h`, `va_drm.h`; MIT-licensed headers by Intel) as `libva.so.2` /
-//! `libva-drm.so.2` expect it: the H.264 and HEVC decode buffers this backend fills in, the image structures it reads back
-//! through, and the entry points it calls. Written from the public header; sizes and field offsets
-//! are checked against a C compiler's by `abi_tests.rs`.
+//! VA-API (`va.h`, `va_dec_hevc.h`, `va_dec_vp8.h`, `va_drm.h`; MIT-licensed headers by Intel) as
+//! `libva.so.2` / `libva-drm.so.2` expect it: the H.264, HEVC and VP8 decode buffers this backend
+//! fills in, the image structures it reads back through, and the entry points it calls. Written
+//! from the public header; sizes and field offsets are checked against a C compiler's by
+//! `abi_tests.rs`.
 //!
 //! The structures are plain data and compile on every target, so the code that fills them in
-//! (`vaapi::h264`) is tested everywhere; only `vaapi::va` loads the library (Linux).
+//! (`vaapi::h264`, `vaapi::hevc`, `vaapi::vp8`) is tested everywhere; only `vaapi::va` loads the
+//! library (Linux).
 //!
 //! FFI module (docs/adr/0001-platform-ffi.md): plain `repr(C)` data, no logic.
 
@@ -631,4 +633,21 @@ pub struct VASliceParameterBufferVP8 {
     pub num_of_partitions: u8,
     pub partition_size: [u32; 9],
     pub va_reserved: [u32; 4],
+}
+
+/// Bit positions of `VAPictureParameterBufferVP8::pic_fields` (va_dec_vp8.h).
+pub mod vp8_pic_bits {
+    pub const KEY_FRAME: u32 = 0;
+    pub const VERSION: u32 = 1;
+    pub const SEGMENTATION_ENABLED: u32 = 4;
+    pub const UPDATE_MB_SEGMENTATION_MAP: u32 = 5;
+    pub const UPDATE_SEGMENT_FEATURE_DATA: u32 = 6;
+    pub const FILTER_TYPE: u32 = 7;
+    pub const SHARPNESS_LEVEL: u32 = 8;
+    pub const LOOP_FILTER_ADJ_ENABLE: u32 = 11;
+    pub const MODE_REF_LF_DELTA_UPDATE: u32 = 12;
+    pub const SIGN_BIAS_GOLDEN: u32 = 13;
+    pub const SIGN_BIAS_ALTERNATE: u32 = 14;
+    pub const MB_NO_COEFF_SKIP: u32 = 15;
+    pub const LOOP_FILTER_DISABLE: u32 = 16;
 }

@@ -49,12 +49,17 @@ const MAX_IN_FLIGHT: usize = 64;
 const MAX_OUTPUTS_PER_CALL: usize = 4096;
 
 /// The stream description of a sample entry this backend could take (`avcC` / `hvcC` / `vpcC` /
-/// `av1C`), or `None` for other codecs and unreadable configuration records.
+/// `av1C`), or `None` for other codecs (VP8 included) and unreadable configuration records.
 pub fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
-    use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo};
+    use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalStreamInfo};
     match NalStreamInfo::from_entry(entry) {
         Some(r) => r.ok().map(StreamInfo::Nal),
-        None => FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame),
+        None => {
+            let frame = FrameStreamInfo::from_entry(entry)?.ok()?;
+            // There is no Media Foundation VP8 decoder: leaving VP8 out here keeps it from being
+            // logged and counted as a hardware decline on every VP8 file.
+            (frame.codec != FrameCodec::Vp8).then_some(StreamInfo::Frame(frame))
+        }
     }
 }
 
@@ -365,5 +370,32 @@ impl Drop for MfDecoder {
     fn drop(&mut self) {
         // the decoder MFT is released on whichever thread drops the decoder: it needs COM
         let _ = gpu::ensure_com();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo};
+    use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry, VideoParams};
+
+    fn vp8_entry() -> SampleEntry {
+        SampleEntry {
+            format: FourCc(*b"vp08"),
+            data_reference_index: 1,
+            codec: CodecConfig::Unknown { fourcc: FourCc(*b"vp08"), raw: Vec::new() },
+            video: Some(VideoParams { width: 320, height: 240, ..VideoParams::default() }),
+            audio: None,
+            bitrate: None,
+        }
+    }
+
+    #[test]
+    fn vp8_is_not_offered_to_the_windows_decoder() {
+        // the stream description exists (Linux VA-API takes VP8)...
+        let info = FrameStreamInfo::from_entry(&vp8_entry()).unwrap().unwrap();
+        assert_eq!(info.codec, FrameCodec::Vp8);
+        // ...but Media Foundation never takes it, so it is not a hardware decline on Windows
+        assert!(stream_info(&vp8_entry()).is_none());
     }
 }

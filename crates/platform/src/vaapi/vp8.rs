@@ -9,7 +9,7 @@ use filmcraft_frame::VideoFrame;
 use super::Accel;
 use super::ffi::{
     VA_INVALID_SURFACE, VABoolCoderContextVPX, VAIQMatrixBufferVP8, VAPictureParameterBufferVP8, VAProbabilityDataBufferVP8, VASliceParameterBufferVP8,
-    VASurfaceID,
+    VASurfaceID, vp8_pic_bits,
 };
 
 const COEFF_UPDATE_PROBS: [u8; 1056] = [
@@ -543,19 +543,19 @@ impl Front {
         let target = self.pick_target();
         let target_surface = *accel.surfaces().get(target).ok_or_else(|| "missing target VA surface".to_string())?;
 
-        let pic_fields = u32::from(!key_frame)
-            | (version << 1)
-            | (u32::from(seg_enabled) << 4)
-            | (u32::from(update_mb_seg_map) << 5)
-            | (u32::from(update_seg_data) << 6)
-            | (filter_type << 7)
-            | (sharpness_level << 8)
-            | (u32::from(lf_adj_enable) << 11)
-            | (u32::from(lf_delta_update) << 12)
-            | (u32::from(sign_bias_golden) << 13)
-            | (u32::from(sign_bias_altref) << 14)
-            | (u32::from(mb_no_coeff_skip) << 15)
-            | (u32::from(loop_filter_level == 0) << 16);
+        let pic_fields = u32::from(!key_frame) << vp8_pic_bits::KEY_FRAME
+            | version << vp8_pic_bits::VERSION
+            | u32::from(seg_enabled) << vp8_pic_bits::SEGMENTATION_ENABLED
+            | u32::from(update_mb_seg_map) << vp8_pic_bits::UPDATE_MB_SEGMENTATION_MAP
+            | u32::from(update_seg_data) << vp8_pic_bits::UPDATE_SEGMENT_FEATURE_DATA
+            | filter_type << vp8_pic_bits::FILTER_TYPE
+            | sharpness_level << vp8_pic_bits::SHARPNESS_LEVEL
+            | u32::from(lf_adj_enable) << vp8_pic_bits::LOOP_FILTER_ADJ_ENABLE
+            | u32::from(lf_delta_update) << vp8_pic_bits::MODE_REF_LF_DELTA_UPDATE
+            | u32::from(sign_bias_golden) << vp8_pic_bits::SIGN_BIAS_GOLDEN
+            | u32::from(sign_bias_altref) << vp8_pic_bits::SIGN_BIAS_ALTERNATE
+            | u32::from(mb_no_coeff_skip) << vp8_pic_bits::MB_NO_COEFF_SKIP
+            | u32::from(loop_filter_level == 0) << vp8_pic_bits::LOOP_FILTER_DISABLE;
 
         let mut lf_levels = [loop_filter_level; 4];
         for seg in 0..4 {
@@ -671,7 +671,11 @@ mod tests {
             Ok(())
         }
         fn read(&mut self, _index: usize) -> Result<VideoFrame, String> {
-            Err("mock".into())
+            use filmcraft_frame::{Chroma, PixelData};
+            use std::sync::Arc;
+            let plane = |len: usize| Arc::new(vec![128u8; len]);
+            let data = PixelData::Yuv8 { planes: [plane(4), plane(1), plane(1)], chroma: Chroma::C420, alpha: None };
+            Ok(VideoFrame { width: 2, height: 2, data, color: filmcraft_color::ColorInfo::REC709, par: (1, 1), pts: filmcraft_time::Tick::ZERO })
         }
         fn fill(&mut self, _index: usize, _from: Option<usize>) -> Result<(), String> {
             Ok(())
@@ -839,5 +843,28 @@ mod tests {
         );
         assert_eq!(submitted_inter.data.as_slice(), &inter[3..], "the slice data starts after the frame tag");
         assert_eq!((front.last, front.golden, front.altref), (Some(0), Some(0), Some(0)), "no refresh flags: the references stay");
+    }
+
+    /// A real key frame from craft-video's VP8 encoder: the buffers submitted to the driver agree
+    /// with what the encoder wrote (quantizer, loop filter, partition sizes and slice data).
+    #[test]
+    fn a_real_encoded_key_frame_submits_consistent_buffers() {
+        let (w, h) = (33u32, 17u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, (i * 7) as u8, (i * 13) as u8, 255]).collect();
+        let params = craft_video::vp8::Vp8Params { quality: 60, loop_filter: Some(17) };
+        let encoded = craft_video::vp8::encode_rgba(&rgba, w, h, &params).unwrap();
+        let first_part_size = (u32::from(encoded.data[0]) | u32::from(encoded.data[1]) << 8 | u32::from(encoded.data[2]) << 16) >> 5;
+
+        let mut front = Front::new(w, h);
+        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0, submitted: Vec::new() };
+        assert!(front.decode_frame(&mut accel, &encoded.data).unwrap().is_some(), "a shown key frame");
+        let s = &accel.submitted[0];
+        assert_eq!((s.pic.frame_width, s.pic.frame_height), (w, h));
+        assert_eq!(s.pic.pic_fields & 1, 0, "key frame flag");
+        assert_eq!(s.iq.quantization_index[0], [u16::from(encoded.q_index); 6], "the encoder's quantizer, no plane deltas");
+        assert_eq!(s.pic.loop_filter_level, [encoded.loop_filter; 4], "the encoder's loop filter level");
+        assert_eq!(s.slice.partition_size[0] as usize + s.slice.macroblock_offset.div_ceil(8) as usize, first_part_size as usize);
+        assert_eq!(s.slice.partition_size[1] as usize, encoded.data.len() - 10 - first_part_size as usize, "the token partition is the rest");
+        assert_eq!(s.data.as_slice(), &encoded.data[10..], "the slice data starts after the key frame header");
     }
 }
