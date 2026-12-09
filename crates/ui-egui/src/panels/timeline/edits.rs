@@ -26,6 +26,11 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
         ctx.request_discard("the timeline preview follows the gesture");
     }
+    // A dropped marker: the strip let go of its drag this pass and drew the marker at its old place, before
+    // `markers.edit` below moved it. The pass runs again to draw it where it landed, with no flash back.
+    if edits.iter().any(|edit| matches!(edit, TimelineEdit::MarkerSpan(event) if committed(event).is_some())) {
+        ctx.request_discard("a dropped marker is drawn where it landed");
+    }
     for edit in &edits {
         apply_one(app, ctx, edit);
     }
