@@ -2001,6 +2001,13 @@ fn webm_av1_refuses_a_non_square_pixel_aspect() {
 }
 
 #[test]
+fn webm_av1_is_named_by_its_extension() {
+    // The extension is the only WebM format's name: `webm` selects it like `mp4` selects H.264.
+    assert_eq!(Format::from_name("webm"), Some(Format::WebmAv1));
+    assert_eq!(Format::from_name(".webm"), Some(Format::WebmAv1));
+}
+
+#[test]
 fn sample_format_settings_round_trip_summary_and_estimate() {
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "wav", "audio": {"bits": 32, "float": true}})).unwrap();
     assert_eq!(s.audio.sample_format(), SampleFormat::Float32);
