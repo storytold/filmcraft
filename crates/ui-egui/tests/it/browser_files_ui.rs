@@ -147,6 +147,19 @@ fn the_save_prompt_saves_a_never_saved_project_in_a_browser() {
     }
 }
 
+/// File ▸ Import offers every timeline document the importer reads, Premiere projects included.
+#[test]
+fn import_offers_every_document_the_importer_reads() {
+    let mut d = Driver::new(Arc::new(Table::default()));
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    let offered = d.files.requests()[0].filters[0].extensions.clone();
+    for ext in filmcraft_engine::interchange::EXTENSIONS.into_iter().chain(["fcproj", "srt", "mp4"]) {
+        assert!(offered.iter().any(|o| o == ext), "{ext}: {offered:?}");
+    }
+    assert!(offered.iter().any(|o| o == "prproj"));
+}
+
 /// File ▸ Open and the relink pickers answered by reference reach the window intake, which opens
 /// the project or relinks the file with the pending hint.
 #[test]

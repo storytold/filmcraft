@@ -71,6 +71,7 @@ pub fn adjust_range(bounds: TimeRange, range: TimeRange, rate: FrameRate, edge: 
 
 pub fn source_command(id: &str) -> bool {
     id.starts_with("markers.markSplit")
+        || id.starts_with(crate::marker_color_commands::PREFIX)
         || id.starts_with("markers.goToSplit")
         || matches!(
             id,

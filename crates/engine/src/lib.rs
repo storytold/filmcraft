@@ -25,6 +25,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
 pub mod masks;
@@ -1661,6 +1662,8 @@ mod project_manager_tests;
 mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
+#[cfg(test)]
+mod prproj_import_tests;
 #[cfg(test)]
 mod raw_settings_tests;
 #[cfg(test)]
