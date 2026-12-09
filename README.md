@@ -258,7 +258,7 @@ The trailer and the grades in these screenshots were built exactly this way, by 
 New to editing in FilmCraft? Follow [Getting started: video fades and audio volume keyframes](docs/getting-started-fades.md).
 
 ```sh
-cargo run --release -p filmcraft                           # the desktop app, with a demo project
+cargo run --release -p filmcraft                           # the desktop app (--demo for the demo project)
 cargo run --release -p filmcraft -- --control 9886         # plus the JSON-lines control server
 cargo run --release -p filmcraft-cli -- commands           # list every engine command
 cargo run --release -p filmcraft-cli -- mcp --headless     # MCP server without a window

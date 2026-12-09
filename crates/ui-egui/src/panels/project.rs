@@ -820,7 +820,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let (zoom_min, zoom_max) = zoom_range();
     let out = {
         let durations = state.settings.view != BinView::Freeform || prefs.freeform.show_durations;
-        let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List, durations };
+        let model = FilmBins::new(app, top, panel == Panel::Main && state.settings.view == BinView::List, durations);
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
         let (end_actions, other_actions) = footer_actions(app);
@@ -1531,5 +1531,92 @@ mod tests {
         let mut descending = main.clone();
         descending.reverse();
         assert_eq!(visible_items(&app, Panel::Bin(n)), descending);
+    }
+
+    /// An app whose project holds one clip per `(name, bytes)`, in that order, shown in the List view sorted by File
+    /// Size ascending.
+    fn app_with_sizes(clips: &[(&str, u64)]) -> (FilmcraftApp, Vec<ItemId>) {
+        let mut session = filmcraft_engine::Session::default();
+        let mut project = (*session.project).clone();
+        let ids: Vec<ItemId> = clips
+            .iter()
+            .map(|(name, bytes)| {
+                let info = filmcraft_media::MediaInfo {
+                    name: format!("{name}.mov"),
+                    kind: filmcraft_media::MediaKind::Movie,
+                    duration: filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND),
+                    video: None,
+                    audio_streams: Vec::new(),
+                    container: "mov".into(),
+                    start_timecode: None,
+                    file_size: Some(*bytes),
+                };
+                let clip = filmcraft_project::MediaClip {
+                    media: filmcraft_project::MediaRef::File { path: format!("{name}.mov") },
+                    info,
+                    interpret: Default::default(),
+                    mark_in: None,
+                    mark_out: None,
+                    markers: vec![],
+                    offline: false,
+                    proxy: None,
+                    identity: None,
+                };
+                project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
+            })
+            .collect();
+        session.project = std::sync::Arc::new(project);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": false})).unwrap();
+        (app, ids)
+    }
+
+    /// The premise of the File Size tests: the sizes' shown texts, in the order of their bytes, do not sort as text
+    /// in that order, so only a sort by value gives it.
+    fn assert_text_order_differs_from_byte_order(app: &FilmcraftApp, by_bytes: &[ItemId]) {
+        let texts: Vec<String> = by_bytes.iter().map(|id| pp::cell(&app.session.project, app.session.project.item(*id).unwrap(), "File Size").0).collect();
+        let collator = craft::i18n::Collator::new("en");
+        let mut as_text = texts.clone();
+        as_text.sort_by(|a, b| collator.compare(a, b));
+        assert_ne!(as_text, texts, "the premise: the shown sizes sort differently as text");
+    }
+
+    /// Sorted by File Size, the List view orders items by their bytes, not by the text it shows (`1.5 MB` before
+    /// `12.0 KB` before `900 bytes` as text), and keyboard stepping walks that order (AutoCraft review on #5581).
+    #[test]
+    fn file_size_sorts_by_bytes_and_keyboard_steps_follow() {
+        // names in the opposite order, so neither the shown text nor the name gives the bytes' order
+        let (mut app, ids) = app_with_sizes(&[("a", 1_572_864), ("b", 12 * 1024), ("c", 900)]);
+        let [mb, kb, bytes] = ids[..] else { unreachable!() };
+        assert_text_order_differs_from_byte_order(&app, &[bytes, kb, mb]);
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, kb, mb]);
+        app.session.execute("project.select", json!({"items": [bytes.0]})).unwrap();
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [kb]);
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [mb]);
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": true})).unwrap();
+        assert_eq!(visible_items(&app, Panel::Main), [mb, kb, bytes]);
+    }
+
+    /// With a search typed, the matches keep the sort the panel draws (by bytes), not the order of the bin, and the
+    /// items whose names do not match stay out.
+    #[test]
+    fn a_search_keeps_the_file_size_order_for_keyboard_steps_and_select_all() {
+        let (mut app, ids) = app_with_sizes(&[("clip a", 1_572_864), ("clip b", 12 * 1024), ("clip c", 900), ("other", 2_000)]);
+        let [mb, kb, bytes, other] = ids[..] else { unreachable!() };
+        assert_text_order_differs_from_byte_order(&app, &[bytes, kb, mb]);
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, other, kb, mb]);
+        app.ui.project_panel.main.search = "clip".into();
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, kb, mb]);
+        let (command, params) = select_all_command(&app);
+        assert_eq!(command, "project.select");
+        assert_eq!(params["items"], json!([bytes.0, kb.0, mb.0]));
+        app.session.execute("project.select", json!({"items": [bytes.0]})).unwrap();
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [kb]);
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": true})).unwrap();
+        assert_eq!(visible_items(&app, Panel::Main), [mb, kb, bytes]);
     }
 }
