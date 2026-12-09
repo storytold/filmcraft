@@ -74,7 +74,6 @@ fn translate(text: &str) -> String {
 
 /// The rows of every menu but the language and appearance submenus.
 fn rows(app: &FilmcraftApp) -> Vec<Row> {
-    use filmcraft_project::Label;
     let prefs = &app.session.prefs;
     let hint = |row: Row| match crate::links::menu_hint(&row.command.id) {
         Some(text) => row.tooltip(text),
@@ -92,11 +91,16 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         if c.menu.is_empty() {
             continue;
         }
-        let row = match c.id.strip_prefix("edit.label.").and_then(Label::from_name) {
-            // Edit ▸ Label items carry the names and colours from Settings ▸ Labels
+        let row = match label_choice_of(c.id) {
+            // Edit ▸ Label and Markers ▸ Add Colored Marker items carry the names and colours from Settings ▸ Labels:
+            // a name the user typed is shown as typed, a name FilmCraft ships is translated
             Some(l) => {
                 let name = prefs.labels.name(l);
-                Row::new(c.menu, c.id, translate(&name)).english(name.clone()).swatch(crate::panels::labels::rgba(&prefs.labels, l, None))
+                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
+                    &prefs.labels,
+                    l,
+                    None,
+                ))
             }
             // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
             None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
@@ -133,6 +137,11 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     let actions = rows.iter().position(|r| r.path == ["Window", "Workspaces"]).unwrap_or(rows.len());
     rows.splice(actions..actions, workspaces);
     rows
+}
+
+/// The label an Edit ▸ Label or Markers ▸ Add Colored Marker command stands for.
+fn label_choice_of(id: &str) -> Option<filmcraft_project::Label> {
+    id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name).or_else(|| filmcraft_engine::marker_color_commands::color_of(id))
 }
 
 /// The Appearance choice the theme client shows: the system mode, or the theme of the shown mode's slot.

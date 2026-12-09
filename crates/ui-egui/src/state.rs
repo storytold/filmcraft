@@ -170,9 +170,12 @@ impl PlaybackRes {
     }
 }
 
-/// Header mode (Import / Edit / Export).
+/// Header mode: the Home page behind the house, or the Import / Edit / Export tabs of an open project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
+    /// The start page: New Project, the demo, the recent projects. The launch screen while no project is open.
+    Home,
+    /// The open project's media sources.
     Import,
     #[default]
     Edit,
@@ -561,6 +564,14 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
+    /// What the last caption import skipped or changed (`captions.import`'s `warnings`), shown
+    /// until closed ([`crate::panels::caption_import::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_import_warnings: Option<crate::panels::caption_import::ImportWarnings>,
+    /// What the last caption export could not write as it is (`captions.export`'s `warnings`),
+    /// shown until closed ([`crate::panels::caption_export::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_export_warnings: Option<crate::panels::caption_export::ExportWarnings>,
     /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
@@ -773,6 +784,8 @@ impl Default for UiState {
             dark: true,
             status: String::new(),
             failed_link: None,
+            caption_import_warnings: None,
+            caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
