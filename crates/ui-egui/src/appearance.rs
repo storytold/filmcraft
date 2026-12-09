@@ -4,12 +4,13 @@
 //! app saved in its preferences (`appearance.lastSuite`, which the store shows until it has read the suite folder),
 //! [`save_accepted`] keeps that copy current, and [`root_env`] builds the window's [`RootEnv`] with what stays the
 //! app's own; the follow puts mode, theme, contrast, motion, size and text size on it. The retired appearance
-//! preferences are copied once into the app's own choice by [`copy_legacy`].
+//! preferences pin the look the app showed before as its own choice through [`SuiteFollow::adopt`] ([`shown_before`]); [`drop_legacy`] removes them once the suite holds that.
 
 use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
-use craft::theme_store::{Accepted, AppearanceAction, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::theme::SuiteChoice;
+use craft::theme_store::{Accepted, AppearanceAction, ShownBefore, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
@@ -32,7 +33,7 @@ use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
 use craft::ui::value_drag::DialLook;
-use filmcraft_engine::settings::{DEFAULT_HIGHLIGHT, LegacyAppearance};
+use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT, LegacyAppearance};
 use serde::Deserialize as _;
 
 use crate::FilmcraftApp;
@@ -354,7 +355,7 @@ pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
 }
 
 /// FilmCraft's three looks as the control channel's `ui.set {theme}` names them: the command suffix, the saved name
-/// the retired preferences used (the copy in [`copy_legacy`] reads it) and the English label. [`theme_for`] gives each
+/// the retired preferences used ([`shown_before`] reads it) and the English label. [`theme_for`] gives each
 /// name's suite theme and mode.
 pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
 
@@ -408,51 +409,56 @@ fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) ->
     SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(isolated), options, move || ctx.request_repaint()))
 }
 
-/// FilmCraft's follow of the suite: its own choice over the suite's, its [`defaults`] for the rest.
-pub fn open_follow(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) -> SuiteFollow {
-    SuiteFollow::new(open_store(saved, ctx, isolated), app_id(), defaults())
+/// FilmCraft's follow of the suite: its own choice over the suite's, its [`defaults`] for the rest. Every start
+/// adopts the suite with what the app showed before ([`shown_before`]); `prefs_file_existed`: the preferences file was
+/// on disk when the app started.
+pub fn open_follow(prefs: &AppearancePrefs, prefs_file_existed: bool, ctx: &egui::Context, isolated: bool) -> SuiteFollow {
+    start_follow(open_store(&prefs.last_suite, ctx, isolated), prefs, prefs_file_existed)
 }
 
-/// What the retired appearance preferences chose that differs from FilmCraft's defaults, as a change to its own
-/// choice: a mode other than Dark, the Dark theme, High contrast, Reduced motion. What equals a default stays unset, so
-/// the field follows the suite.
-fn legacy_change(legacy: &LegacyAppearance) -> SelectionChange {
-    let mut change = SelectionChange::default();
-    match LegacyAppearance::text(&legacy.appearance_mode) {
-        Some("auto") => change = change.then(SelectionChange::mode(ModeChoice::System)),
-        Some("light") => change = change.then(SelectionChange::mode(ModeChoice::Light)),
-        _ => {}
-    }
-    if let Some(name) = LegacyAppearance::text(&legacy.dark_theme)
-        && let (id, Mode::Dark) = theme_for(name)
-        && id != theme_id(STUDIO)
-    {
-        change = change.then(SelectionChange::theme_dark(id));
-    }
-    if legacy.accessible_contrast.as_ref().and_then(serde_json::Value::as_bool) == Some(true) {
-        change = change.then(SelectionChange::contrast(ContrastChoice::High));
-    }
-    if legacy.animations.as_ref().and_then(serde_json::Value::as_bool) == Some(false) {
-        change = change.then(SelectionChange::motion(MotionChoice::Reduced));
-    }
-    change
+/// The follow over `client`, adopted with what the app showed before.
+fn start_follow(client: SuiteClient, prefs: &AppearancePrefs, prefs_file_existed: bool) -> SuiteFollow {
+    let mut follow = SuiteFollow::new(client, app_id(), defaults());
+    follow.adopt(shown_before(prefs, prefs_file_existed));
+    follow
 }
 
-/// Copies the retired appearance keys once: the favourites into the suite's, and, for a profile that has not saved a
-/// selection yet (`lastSuite` unset) whose own choice is empty, what they chose into FilmCraft's own choice. A profile
-/// with a saved selection already holds its choices in the suite; copying the older values over them would undo later
-/// picks. The keys leave the file with the next save: they are taken here and the preferences saved at once. Waits
-/// until the suite has been read.
-pub fn copy_legacy(app: &mut FilmcraftApp) {
-    if app.session.prefs.appearance.legacy.is_empty() {
+/// What FilmCraft showed before it followed the suite. A profile with a saved selection (`lastSuite`) showed the
+/// suite's choice. Otherwise the retired preferences chose the look: the mode, the dark theme, contrast and motion
+/// they name, the rest FilmCraft's defaults; a preferences file with none of them showed the defaults. No file: the
+/// app never ran here and follows the suite.
+fn shown_before(prefs: &AppearancePrefs, prefs_file_existed: bool) -> ShownBefore {
+    let legacy = &prefs.legacy;
+    if !prefs.last_suite.is_null() {
+        return ShownBefore::Suite;
+    }
+    if legacy.is_empty() {
+        return if prefs_file_existed { ShownBefore::Own(SuiteChoice::default()) } else { ShownBefore::Nothing };
+    }
+    let mode = LegacyAppearance::text(&legacy.appearance_mode).and_then(|mode| match mode {
+        "auto" => Some(ModeChoice::System),
+        "light" => Some(ModeChoice::Light),
+        "dark" => Some(ModeChoice::Dark),
+        _ => None,
+    });
+    let theme_dark = LegacyAppearance::text(&legacy.dark_theme).map(|name| theme_for(name).0);
+    let flag = |field: &Option<serde_json::Value>| field.as_ref().and_then(serde_json::Value::as_bool);
+    ShownBefore::Own(SuiteChoice {
+        mode,
+        theme_dark,
+        contrast: flag(&legacy.accessible_contrast).map(|high| if high { ContrastChoice::High } else { ContrastChoice::Standard }),
+        motion: flag(&legacy.animations).map(|full| if full { MotionChoice::Full } else { MotionChoice::Reduced }),
+        ..SuiteChoice::default()
+    })
+}
+
+/// Removes the retired appearance keys once the suite holds the adoption ([`SuiteFollow::adopted`]): until then the
+/// file keeps them, so a start that did not reach the suite adopts again from them. The favourites go into the
+/// suite's. The preferences are saved at once, so the keys leave the file.
+pub fn drop_legacy(app: &mut FilmcraftApp) {
+    if app.session.prefs.appearance.legacy.is_empty() || !app.follow.adopted() {
         return;
     }
-    let client = app.follow.client();
-    if !client.selection_read() || client.is_pending() || client.failure().is_some() {
-        return;
-    }
-    let unsaved = app.session.prefs.appearance.last_suite.is_null();
-    let own_empty = app.follow.view().own.is_empty();
     let legacy = app.session.prefs.appearance.take_legacy();
     for name in legacy.favorites() {
         let id = theme_for(&name).0;
@@ -460,16 +466,10 @@ pub fn copy_legacy(app: &mut FilmcraftApp) {
             app.follow.run(AppearanceAction::Favorite(id, true));
         }
     }
-    if unsaved && own_empty {
-        let change = legacy_change(&legacy);
-        if !change.is_empty() {
-            app.follow.choose(change);
-        }
-    }
     if let Some(path) = &app.session.prefs_path
         && let Err(e) = app.session.prefs.save(path)
     {
-        log::warn!("the preferences could not be saved after the appearance keys were copied: {e}");
+        log::warn!("the preferences could not be saved after the appearance keys were dropped: {e}");
     }
 }
 
@@ -497,7 +497,6 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::theme::SuiteChoice;
     use craft::ui::fonts::SystemFonts;
 
     /// A selection of `theme` for `mode`, both chosen.
@@ -625,13 +624,15 @@ mod tests {
         }
     }
 
-    /// The retired keys copy once into FilmCraft's own choice (only what differs from its defaults) and its
-    /// favourites into the suite's; a profile that already saved a selection copies only the favourites.
+    /// The retired keys pin the look FilmCraft showed as its own choice, every field set; the favourites go into the
+    /// suite's and the keys leave the preferences once the suite holds the adoption.
     #[test]
-    fn legacy_values_copy_once_into_the_apps_own_entry() {
+    fn legacy_values_become_the_apps_own_choice() {
         use filmcraft_engine::Session;
         use serde_json::json;
-        let legacy = || LegacyAppearance {
+        let ctx = egui::Context::default();
+        let mut session = Session::default();
+        session.prefs.appearance.legacy = LegacyAppearance {
             appearance_mode: Some(json!("light")),
             dark_theme: Some(json!("dark")),
             accessible_contrast: Some(json!(true)),
@@ -639,36 +640,62 @@ mod tests {
             favorite_themes: Some(json!(["light"])),
             ..LegacyAppearance::default()
         };
-        let settle = |app: &mut FilmcraftApp| {
-            for _ in 0..200 {
-                app.follow.sync();
-                copy_legacy(app);
-                if app.session.prefs.appearance.legacy.is_empty() && app.follow.client().selection_read() && !app.follow.client().is_pending() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            app.follow.sync();
-        };
-        let ctx = egui::Context::default();
-        let mut session = Session::default();
-        session.prefs.appearance.legacy = legacy();
         let mut app = FilmcraftApp::new(session, &ctx);
-        settle(&mut app);
+        for _ in 0..200 {
+            app.follow.sync();
+            drop_legacy(&mut app);
+            if app.session.prefs.appearance.legacy.is_empty() && !app.follow.client().is_pending() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.follow.sync();
         let selection = app.follow.selection();
         assert_eq!((selection.mode, selection.contrast, selection.motion), (ModeChoice::Light, ContrastChoice::High, MotionChoice::Reduced));
         assert_eq!(selection.theme.dark, theme_for("dark").0);
+        assert_eq!(app.follow.view().own, SuiteChoice::from(selection.clone()), "every field is the app's own");
         assert!(app.follow.view().suite.is_empty(), "the suite's own choice is untouched");
         assert!(app.follow.client().accepted().favorites.contains(&theme_for("light").0));
         assert!(app.session.prefs.appearance.legacy.is_empty(), "the keys are taken, so the next save drops them");
+    }
 
-        let mut session = Session::default();
-        session.prefs.appearance.legacy = legacy();
-        session.prefs.appearance.last_suite = json!({"schema_version": 2});
-        let mut saved = FilmcraftApp::new(session, &ctx);
-        settle(&mut saved);
-        assert_eq!(saved.follow.selection().mode, ModeChoice::Dark, "a saved selection already holds the choices");
-        assert!(saved.follow.view().own.is_empty());
-        assert!(saved.follow.client().accepted().favorites.contains(&theme_for("light").0));
+    /// A follow of the suite in `dir` as FilmCraft starts it, over `prefs`.
+    fn follow_in(dir: &std::path::Path, prefs: &AppearancePrefs, prefs_file_existed: bool) -> SuiteFollow {
+        use craft::theme_store::Store;
+        let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir), StoreOptions::new("filmcraft test")), || {});
+        let mut follow = start_follow(SuiteClient::new(watch), prefs, prefs_file_existed);
+        follow.sync();
+        follow
+    }
+
+    /// Another app's All Apps pick in the shared selection doesn't change what FilmCraft showed before: its saved
+    /// suite copy (a build that followed the suite) or its retired keys.
+    #[test]
+    fn another_apps_all_apps_pick_keeps_filmcrafts_earlier_look() {
+        use craft::theme_store::{Scope, SelectionChange, Store};
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mut other = Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("another app"));
+        other.load_selection().expect("a readable selection");
+        let base = other.accepted().clone();
+        other
+            .update(&base, Scope::Suite, SelectionChange { mode: Some(ModeChoice::Light), size: Some(Size::Comfortable), ..SelectionChange::default() })
+            .expect("the selection written");
+
+        let mut prefs = AppearancePrefs::default();
+        prefs.legacy.appearance_mode = Some(serde_json::json!("dark"));
+        let follow = follow_in(dir.path(), &prefs, true);
+        let shown = follow.selection();
+        assert_eq!((shown.mode, shown.size), (ModeChoice::Dark, Size::Compact), "FilmCraft's earlier mode and its default size");
+        assert!(follow.adopted());
+    }
+
+    /// A fresh profile shows the shipped defaults and holds no choice of its own.
+    #[test]
+    fn a_fresh_profile_shows_the_shipped_defaults() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let follow = follow_in(dir.path(), &AppearancePrefs::default(), false);
+        assert_eq!(follow.selection().mode, ModeChoice::Dark);
+        assert!(follow.view().own.is_empty());
+        assert!(follow.adopted());
     }
 }

@@ -43,7 +43,7 @@ impl FilmcraftApp {
         let language = i18n::code(i18n::pref_lang(&session.prefs.general.interface_language, &HostHooks::default())).to_owned();
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
-        let follow = appearance::open_follow(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
+        let follow = appearance::open_follow(&session.prefs.appearance, session.prefs_path.as_ref().is_some_and(|path| path.exists()), ctx, session.prefs_path.is_none());
         Self {
             session,
             script_practice: None,
@@ -270,12 +270,12 @@ impl FilmcraftApp {
 }
 
 impl FilmcraftApp {
-    /// Each pass: takes the suite's latest state, copies the retired appearance keys once, keeps the saved copy of the
+    /// Each pass: takes the suite's latest state, drops the retired appearance keys once the suite holds the adoption, keeps the saved copy of the
     /// selection current and carries the Preferences window's Appearance draft: it shows while the window is open (any
     /// way of closing it clears the preview), the group's actions run and an imported theme lands in the draft.
     pub(crate) fn follow_appearance(&mut self) {
         self.follow.sync();
-        appearance::copy_legacy(self);
+        appearance::drop_legacy(self);
         appearance::save_accepted(self);
         self.follow.preview(self.ui.settings.as_ref().map(|draft| &draft.appearance));
         for action in self.ui.settings.as_mut().map(|draft| std::mem::take(&mut draft.appearance_actions)).unwrap_or_default() {
