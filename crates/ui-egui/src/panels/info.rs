@@ -5,7 +5,6 @@ use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::with_env;
-use filmcraft_project::ItemKind;
 use filmcraft_time::{TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
@@ -35,11 +34,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     if let Some(item) = &item {
                         Text::new(item.name.clone()).elide(Elide::End).automation_key("info.item").show(ui);
                         line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
-                        let media = match &item.kind {
-                            ItemKind::Subclip { parent, .. } => app.session.project.item(*parent).and_then(|parent| parent.as_media()),
-                            _ => item.as_media(),
-                        };
-                        if let Some(media) = media {
+                        if let Some((_, media, _)) = app.session.project.resolve_media(item.id) {
                             if let Some(video) = &media.info.video {
                                 line(
                                     ui,

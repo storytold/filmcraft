@@ -512,8 +512,8 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
 #[test]
 fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
     use filmcraft_media::{DemoScene, Generator, generators::GeneratorSource};
-    use filmcraft_project::Label;
-    use filmcraft_time::{FrameRate, TimeDisplay, format_time};
+    use filmcraft_project::{ItemId, ItemKind, Label};
+    use filmcraft_time::{FrameRate, TimeDisplay, TimeRange, format_time};
 
     let mut session = Session::default();
     session.execute("file.newSequence", json!({"name":"Non-media control"})).unwrap();
@@ -527,8 +527,24 @@ fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
     let subclip = session.execute("clip.makeSubclip", json!({"item":parent.0,"name":"Info excerpt","startFrame":start,"endFrame":end})).unwrap()["item"]
         .as_u64()
         .unwrap();
+    // Make Subclip flattens its parent, so store the nested parent link explicitly.
+    let nested_range = TimeRange::from_bounds(rate.tick_of(20), rate.tick_of(37));
+    let project = Arc::make_mut(&mut session.project);
+    let nested = project.add_item(
+        "Nested Info excerpt",
+        Label::Iris,
+        ItemKind::Subclip { parent: ItemId(subclip), range: nested_range, restrict_trims: false },
+        None,
+    );
+    let orphan = project.add_item(
+        "Missing Info source",
+        Label::Iris,
+        ItemKind::Subclip { parent: ItemId(u64::MAX), range: nested_range, restrict_trims: false },
+        None,
+    );
     let parent_timecode = format_time(media_duration, rate, false, TimeDisplay::Timecode, 48000);
     let subclip_timecode = format_time(rate.tick_of(end) - rate.tick_of(start), rate, false, TimeDisplay::Timecode, 48000);
+    let nested_timecode = format_time(nested_range.duration, rate, false, TimeDisplay::Timecode, 48000);
     let media_rows = [
         ("Video", format!("{} fps, 32 x 18 (1.0000)", rate.label())),
         ("Codec", "H.264 (synthetic)".to_owned()),
@@ -538,7 +554,12 @@ fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
     let mut d = Driver::with(session);
     d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
     d.click("panel.tab.Info");
-    for (item, name, duration) in [(parent.0, "Info source", &parent_timecode), (subclip, "Info excerpt", &subclip_timecode)] {
+    let cases = [
+        (parent.0, "Info source", &parent_timecode),
+        (subclip, "Info excerpt", &subclip_timecode),
+        (nested.0, "Nested Info excerpt", &nested_timecode),
+    ];
+    for (item, name, duration) in cases {
         d.exec("project.select", json!({"items":[item]}));
         d.frames(2);
         assert_eq!(d.label("info.item"), name);
@@ -550,12 +571,15 @@ fn info_shows_parent_media_rows_and_the_selected_subclip_duration() {
     }
     assert!(d.harness.query_all_by_label("Subclip").next().is_some());
     assert!(d.harness.query_all_by_label(parent_timecode.as_str()).next().is_none(), "the subclip does not show the full source duration");
+    assert!(d.harness.query_all_by_label(subclip_timecode.as_str()).next().is_none(), "the nested subclip does not show its parent's duration");
 
-    d.exec("project.select", json!({"items":[sequence.0]}));
-    d.frames(2);
-    assert_eq!(d.label("info.item"), "Non-media control");
-    for (row, value) in &media_rows {
-        assert!(d.harness.query_all_by_label(value.as_str()).next().is_none(), "the sequence does not inherit the previous {row} value");
+    for (item, name) in [(orphan.0, "Missing Info source"), (sequence.0, "Non-media control")] {
+        d.exec("project.select", json!({"items":[item]}));
+        d.frames(2);
+        assert_eq!(d.label("info.item"), name);
+        for (row, value) in &media_rows {
+            assert!(d.harness.query_all_by_label(value.as_str()).next().is_none(), "{name}: no inherited {row} value");
+        }
     }
 }
 
