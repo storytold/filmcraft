@@ -342,6 +342,9 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
     if let Some(v) = str_p(p, "captionSidecar") {
         settings.caption_sidecar = (!v.is_empty() && v != "none").then(|| v.to_ascii_lowercase());
     }
+    if let Some(v) = bool_p(p, "captionSidecarEveryFrame") {
+        settings.caption_sidecar_every_frame = v;
+    }
     if let Some(v) = f64_p(p, "loudnessLufs") {
         settings.effects.loudness.enabled = true;
         settings.effects.loudness.target_lufs = v;
@@ -515,17 +518,21 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         cue.end = cue.end.min(filmcraft_captions::Tick(range.duration.0));
         cue.start < cue.end
     });
-    let bytes = filmcraft_captions::write(
-        &doc,
-        format,
-        filmcraft_captions::write_options(
-            q.settings.drop_frame,
-            Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
-        ),
+    let mut opts = filmcraft_captions::write_options(
+        q.settings.drop_frame,
+        Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
     );
+    if settings.caption_sidecar_every_frame {
+        // one packet per frame of the exported video, at the rate it is written at; the range may
+        // start inside a frame, so count the frames the export writes, not the range's length
+        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
+        let (f0, f1) = filmcraft_export::frame_span(rate, range);
+        let until = rate.tick_of(f1 - f0);
+        opts.every_frame_until = Some(crate::captions::every_frame_until("export", "captionSidecarEveryFrame", format, rate, until)?);
+    }
     let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
     let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    crate::captions::write_streamed(s, &path, &doc, format, opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(path))
 }
 

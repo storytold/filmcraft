@@ -372,6 +372,9 @@ pub struct ExportSettings {
     pub multiplexer: Multiplexer,
     /// Captions ▸ Create Sidecar File: `srt` or `vtt` next to the output (written by the engine).
     pub caption_sidecar: Option<String>,
+    /// An MCC sidecar has a packet on every frame of the export, as SDI and frame-wrapped MXF
+    /// carry them, rather than only on the frames with caption data (needs 29.97 fps output).
+    pub caption_sidecar_every_frame: bool,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
     /// Two-pass state (set by the exporter).
@@ -485,6 +488,7 @@ impl Default for ExportSettings {
             audio: AudioSettings::default(),
             multiplexer: Multiplexer::Mp4,
             caption_sidecar: None,
+            caption_sidecar_every_frame: false,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
             h264_pass: H264Pass::Single,
