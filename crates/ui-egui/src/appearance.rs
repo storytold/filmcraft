@@ -182,6 +182,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // A point picker beside its fields takes the width they leave, down to the square that grabs the point, as the
     // mixer's 5.1 pad stays a strip wide.
     env.values.set(craft::ui::value_drag::PointPickerLeast::Grab);
+    // A row counts a column or a captioned field in it at the width it asks for, so a narrow bin footer moves its
+    // actions below its view modes and slider rather than past the panel's edge.
+    env.values.set(craft::ui::layout::RowUnitCount::Asked);
     // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
     // column's whole width.
     env.values.set(craft::ui::table::LabelChips::Strip);
