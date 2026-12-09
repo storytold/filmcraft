@@ -667,29 +667,21 @@ mod search_bin_tests {
 }
 
 #[cfg(test)]
-pub(crate) mod subclip_tests {
+mod badge_tests {
     use super::*;
     use filmcraft_project::Label;
     use filmcraft_time::TimeRange;
 
-    /// A session holding Bars and Tone, a subclip of it and a subclip of that subclip, both over
-    /// the whole media: (session, media, subclip, subclip of the subclip). Make Subclip always
-    /// parents the media itself, so the chain is built as a loaded project holds one.
-    pub(crate) fn subclip_chain() -> (filmcraft_engine::Session, ItemId, ItemId, ItemId) {
+    /// Every subclip in a chain over missing media shows the badge its media shows: the badge reads
+    /// the media the chain ends in, and the missing state recorded for that media item.
+    #[test]
+    fn a_subclip_of_a_subclip_of_missing_media_shows_its_media_badge() {
         let mut session = filmcraft_engine::Session::default();
         let media = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
         let project = std::sync::Arc::make_mut(&mut session.project);
         let range = TimeRange::new(Tick::ZERO, project.item(media).unwrap().duration());
         let subclip = project.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: true }, None);
         let nested = project.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: subclip, range, restrict_trims: true }, None);
-        (session, media, subclip, nested)
-    }
-
-    /// Every subclip in a chain over missing media shows the badge its media shows: the badge reads
-    /// the media the chain ends in, and the missing state recorded for that media item.
-    #[test]
-    fn a_subclip_of_a_subclip_of_missing_media_shows_its_media_badge() {
-        let (mut session, media, subclip, nested) = subclip_chain();
         session.offline.missing.push(media);
         let app = FilmcraftApp::new(session, &egui::Context::default());
         let model = FilmBins::new(&app, app.session.project.root.id, true, true);
