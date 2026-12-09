@@ -1468,6 +1468,47 @@ fn av1_is_an_mp4_format_with_builtin_encoder() {
     assert!(decoded.iter().all(|picture| picture.frame.width == 160 && picture.frame.height == 96));
 }
 
+/// A software AV1 export is a real MP4 stream, not just muxed packets: every sample decodes
+/// with the AV1 decoder at the sequence size, and its luma matches the source matte's.
+#[test]
+fn av1_export_decodes_every_frame_with_the_source_luma() {
+    let (w, h) = (160u32, 96u32);
+    let (p, seq, m) = matte([1.0, 0.0, 0.0, 1.0], w, h, None);
+    let sc = Scratch::new("av1-decode");
+    let out_path = sc.path("x.mp4");
+    let mut s = ExportSettings { format: Format::Av1, path: out_path.clone(), include_audio: false, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(3)));
+    assert_eq!(export(&p, seq, &s, &m, &Progress::default()).unwrap().frames, 3);
+
+    // The luma the encoder was fed: the source frame the export renders, through the export's
+    // own RGBA -> limited-range BT.709 4:2:0 conversion.
+    let item = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+    let rgba = m.0.get(&item).unwrap().video_frame(FrameRequest::full(Tick::ZERO)).unwrap().to_rgba8();
+    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+    rgba_to_yuv420_8(&rgba, w as usize, h as usize, &mut y, &mut u, &mut v);
+    let want = y[0];
+
+    let data = std::fs::read(&out_path).unwrap();
+    let mp4 = filmcraft_isobmff::open(&data).unwrap();
+    assert_eq!(mp4.tracks.len(), 1);
+    assert_eq!(mp4.tracks[0].samples.len(), 3, "one sample per exported frame");
+    let mut decoder = craft_video::av1::decode::Decoder::new();
+    let mut pictures = Vec::new();
+    for i in 0..mp4.tracks[0].samples.len() {
+        let sample = mp4.read_sample(&data, 0, i).unwrap();
+        pictures.extend(decoder.decode(&sample).unwrap());
+    }
+    pictures.extend(decoder.flush());
+    assert_eq!(pictures.len(), 3, "every muxed sample decoded to one shown frame");
+    for (i, pic) in pictures.iter().enumerate() {
+        assert_eq!((pic.width, pic.height), (w, h), "frame {i}");
+        for (x, row) in [(0, 0), (w / 2, h / 2), (w - 1, h - 1)] {
+            let got = pic.planes[0][(row * w + x) as usize];
+            assert!(got.abs_diff(want.into()) <= 6, "frame {i} luma at {x},{row}: {got} vs source {want}");
+        }
+    }
+}
+
 #[test]
 fn h265_is_a_format_that_needs_a_registered_encoder() {
     use std::sync::atomic::{AtomicBool, Ordering};
