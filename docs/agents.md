@@ -311,9 +311,12 @@ Notes:
   an audio track given as `track` places the sound alone, on that track.
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
-- `sequence.inspect` reports `durationFrames` as the number of frames export renders: a sequence
-  that ends partway through a frame counts that frame. Captions that run past the last clip are
-  not exported, so they count in `duration` (the timeline's length) but not in `durationFrames`.
+- `sequence.inspect` reports `durationFrames` as the number of frames a whole-sequence export
+  renders: a sequence that ends partway through a frame counts that frame. When the sequence has
+  video or audio, captions that run past the last clip are left out, so they count in `duration`
+  (the timeline's length) but not in `durationFrames`; a sequence of only captions counts them.
+  An export with an Out point or a custom range ends where that says, captions past the media
+  included, and one with an In point past the media and no Out point ends with the captions.
 - `engine.execute` also runs UI-only commands (`tool.razor`, `playback.toggle`,
   `window.workspace.color`, `window.panel.<name>`).
 - A command that works on the selection is disabled ("no clips selected", "select a clip in the
