@@ -52,11 +52,22 @@ fn signal_key(k: FrameKey, pq: bool) -> u64 {
     hash_of((k, pq))
 }
 
-/// The newest candidate whose image is still cached, the scopes' own render (`own`) on a tie.
+/// The newest candidate whose image is still cached and improves on `current` (if `current` is a
+/// measurement of the same sequence and frame), the scopes' own render (`own`) on a tie.
 /// A key can outlive its image: the Program monitor keeps a texture key after its CPU image is
-/// evicted, so a newer key with nothing behind it does not hide an available older render.
-fn newest_cached<T>(shown: Option<FrameKey>, own: Option<FrameKey>, get: impl Fn(&FrameKey) -> Option<T>) -> Option<(FrameKey, T)> {
-    [shown, own].into_iter().flatten().filter_map(|k| get(&k).map(|v| (k, v))).max_by_key(|(k, _)| k.revision)
+/// evicted, so a newer key with nothing behind it does not hide an available older render, while an
+/// older cached render must not replace a newer signal already measured for the same frame.
+fn newest_cached<T>(shown: Option<FrameKey>, own: Option<FrameKey>, current: Option<FrameKey>, get: impl Fn(&FrameKey) -> Option<T>) -> Option<(FrameKey, T)> {
+    let improves = |k: FrameKey, is_own: bool| match current {
+        Some(c) if c.target == k.target && c.frame == k.frame => k.revision > c.revision || (is_own && k.revision == c.revision && k != c),
+        _ => true,
+    };
+    [(shown, false), (own, true)]
+        .into_iter()
+        .filter_map(|(k, is_own)| k.filter(|&k| improves(k, is_own)).map(|k| (k, is_own)))
+        .filter_map(|(k, is_own)| get(&k).map(|v| (k, is_own, v)))
+        .max_by_key(|(k, is_own, _)| (k.revision, *is_own))
+        .map(|(k, _, v)| (k, v))
 }
 
 /// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
@@ -72,16 +83,16 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
     let rate = q.settings.frame_rate;
     let rev = app.session.revision;
     let id = egui::Id::unique(("scope-signal", slot));
-    let cached: Option<(u64, Arc<Signal>, bool)> = ctx.data(|d| d.get_temp(id));
+    let cached: Option<(FrameKey, Arc<Signal>, bool)> = ctx.data(|d| d.get_temp(id));
     let fkey = FrameKey { target: Target::Sequence(seq_id), frame, size: 250, revision: rev, draft: false };
-    let key = signal_key(fkey, pq);
-    if let Some((k, s, p)) = &cached
-        && *k == key
+    if let Some((ck, s, cpq)) = &cached
+        && *ck == fkey
+        && *cpq == pq
     {
-        return Some(ScopeFrame { signal: s.clone(), key, pq: *p, space });
+        return Some(ScopeFrame { signal: s.clone(), key: signal_key(*ck, *cpq), pq: *cpq, space });
     }
-    let (fresh, key) = if pq {
-        (filmcraft_engine::scopes::scope_signal(&app.session, rate.tick_of(frame), 0.125, true), key)
+    let (fresh, measured) = if pq {
+        (filmcraft_engine::scopes::scope_signal(&app.session, rate.tick_of(frame), 0.125, true), fkey)
     } else {
         let project = app.session.project.clone();
         app.frames.request(fkey, rate.tick_of(frame), 0.25, &project, prio);
@@ -92,27 +103,20 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
         // a pass the scopes' own ones wait for the mouse to rest.
         let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG);
         let shown = app.program_shown.filter(|k| k.target == fkey.target && k.frame == frame && !k.draft && k.revision <= rev);
-        let ready = newest_cached(shown, own, |k| app.frames.get(k));
-        match ready {
-            Some((k, img)) => {
-                let key = signal_key(k, pq);
-                if let Some((ck, s, p)) = &cached
-                    && *ck == key
-                {
-                    return Some(ScopeFrame { signal: s.clone(), key, pq: *p, space });
-                }
-                (Some(Signal::from_rgba8(img.w, img.h, &img.px)), key)
-            }
-            None => (None, key),
+        let current = cached.as_ref().filter(|(ck, _, cpq)| *cpq == pq && ck.revision <= rev).map(|(ck, _, _)| *ck);
+        match newest_cached(shown, own, current, |k| app.frames.get(k)) {
+            Some((k, img)) => (Some(Signal::from_rgba8(img.w, img.h, &img.px)), k),
+            None => (None, fkey),
         }
     };
     match fresh {
         Some(s) => {
             let s = Arc::new(s);
-            ctx.data_mut(|d| d.insert_temp(id, (key, s.clone(), pq)));
+            let key = signal_key(measured, pq);
+            ctx.data_mut(|d| d.insert_temp(id, (measured, s.clone(), pq)));
             Some(ScopeFrame { signal: s, key, pq, space })
         }
-        None => cached.filter(|c| c.2 == pq).map(|(k, s, p)| ScopeFrame { signal: s, key: k, pq: p, space }),
+        None => cached.filter(|c| c.2 == pq).map(|(k, s, p)| ScopeFrame { signal: s, key: signal_key(k, p), pq: p, space }),
     }
 }
 
@@ -593,7 +597,7 @@ mod tests {
     fn a_newer_key_without_an_image_does_not_hide_a_cached_one() {
         let (shown, own) = (key(2, 500), key(1, 250));
         let cache = HashMap::from([(own, ())]);
-        assert_eq!(newest_cached(Some(shown), Some(own), |k| cache.get(k).copied()), Some((own, ())));
+        assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((own, ())));
     }
 
     /// Two renders of the same frame and revision at the same size are the same signal.
@@ -615,13 +619,57 @@ mod tests {
     fn the_own_render_wins_a_tie() {
         let (shown, own) = (key(2, 500), key(2, 250));
         let cache = HashMap::from([(shown, ()), (own, ())]);
-        assert_eq!(newest_cached(Some(shown), Some(own), |k| cache.get(k).copied()), Some((own, ())));
+        assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((own, ())));
     }
 
     #[test]
     fn a_newer_cached_render_wins() {
         let (shown, own) = (key(2, 500), key(1, 250));
         let cache = HashMap::from([(shown, ()), (own, ())]);
-        assert_eq!(newest_cached(Some(shown), Some(own), |k| cache.get(k).copied()), Some((shown, ())));
+        assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((shown, ())));
+    }
+
+    /// Once the scopes have measured a newer Program render, evicting its CPU image must not let
+    /// an older cached `own` render replace that signal for the same sequence and frame.
+    #[test]
+    fn evicting_a_measured_program_image_keeps_it_over_an_older_own_render() {
+        let (shown, own) = (key(2, 500), key(1, 250));
+        let cache = HashMap::from([(own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), Some(shown), |k| cache.get(k).copied()), None);
+
+        let newer_evicted_shown = key(3, 500);
+        assert_eq!(newest_cached(Some(newer_evicted_shown), Some(own), Some(shown), |k| cache.get(k).copied()), None);
+
+        let newer_own = key(2, 250);
+        let cache_with_newer_own = HashMap::from([(newer_own, ())]);
+        assert_eq!(
+            newest_cached(Some(newer_evicted_shown), Some(newer_own), Some(key(1, 500)), |k| cache_with_newer_own.get(k).copied()),
+            Some((newer_own, ())),
+        );
+    }
+
+    /// On a revision tie, the scopes' own render still replaces an already-measured Program render,
+    /// whereas a Program render does not replace an already-measured own render or re-select itself.
+    #[test]
+    fn the_own_render_replaces_a_measured_program_render_on_a_tie() {
+        let (shown, own) = (key(2, 500), key(2, 250));
+        let cache_own = HashMap::from([(own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), Some(shown), |k| cache_own.get(k).copied()), Some((own, ())));
+
+        let cache_shown = HashMap::from([(shown, ())]);
+        assert_eq!(newest_cached(Some(shown), None, Some(own), |k| cache_shown.get(k).copied()), None);
+        assert_eq!(newest_cached(Some(shown), Some(own), Some(own), |k| cache_own.get(k).copied()), None);
+    }
+
+    /// Moving to another frame or sequence accepts an older revision than the previous frame's
+    /// measurement.
+    #[test]
+    fn an_older_revision_replaces_a_measurement_from_another_frame_or_sequence() {
+        let current = key(5, 500);
+        let own_other_frame = FrameKey { frame: 1, ..key(1, 250) };
+        let own_other_seq = FrameKey { target: Target::Sequence(filmcraft_project::ItemId(2)), ..key(1, 250) };
+        let cache = HashMap::from([(own_other_frame, ()), (own_other_seq, ())]);
+        assert_eq!(newest_cached(None, Some(own_other_frame), Some(current), |k| cache.get(k).copied()), Some((own_other_frame, ())));
+        assert_eq!(newest_cached(None, Some(own_other_seq), Some(current), |k| cache.get(k).copied()), Some((own_other_seq, ())));
     }
 }

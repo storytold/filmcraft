@@ -662,7 +662,7 @@ fn lumetri_index(d: &mut Driver, clip: u64) -> usize {
 fn scope_mean(d: &mut Driver) -> Option<[f32; 3]> {
     let ctx = d.harness.ctx.clone();
     let id = egui::Id::unique(("scope-signal", "program"));
-    let cached: Option<(u64, std::sync::Arc<filmcraft_scopes::Signal>, bool)> = ctx.data(|m| m.get_temp(id));
+    let cached: Option<(filmcraft_ui_egui::frames::FrameKey, std::sync::Arc<filmcraft_scopes::Signal>, bool)> = ctx.data(|m| m.get_temp(id));
     let (_, s, _) = cached?;
     let n = s.rgb.len().max(1) as f32;
     let sum = s.rgb.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
