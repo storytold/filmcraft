@@ -55,10 +55,9 @@ pub struct PendingStabilizer {
 fn effect_identity(e: &EffectInstance) -> EffectInstance {
     let mut c = e.clone();
     c.analysis = None;
-    if let Some(p) = c.params.get_mut("stabilize") {
-        p.value = ParamValue::Bool(false);
-        p.keyframes.clear();
-    }
+    // The flag is what the job sets, not part of the effect's identity: a sparse instance has no
+    // parameter before `set_flag` inserts it, and both must still match the same effect.
+    c.params.remove("stabilize");
     c
 }
 
@@ -423,6 +422,14 @@ pub fn poll(s: &mut Session) {
         // The job belongs to the project that started it: a saved copy opened meanwhile may hold
         // the same ids, and must not receive this analysis.
         if epoch != s.document_epoch {
+            // The worker may still be running for the old document, but nothing will collect its
+            // outcome once this pending entry is gone: publish a terminal result first so
+            // `jobs.list` and the Progress panel see it finish instead of staying in Running.
+            let pj = &s.stabilizer_jobs[i];
+            pj.stop.store(true, Ordering::Relaxed);
+            if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
+                *job.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("the document changed while its analysis ran".to_string()));
+            }
             s.stabilizer_jobs.remove(i);
             continue;
         }

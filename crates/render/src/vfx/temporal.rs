@@ -401,7 +401,9 @@ fn usable_steps(a: &StabilizerAnalysis, clip_key: u64, method: TrackMethod, deta
     let mut cum = Affine::IDENTITY;
     for p in &packed {
         cum = compose([p[0] as f64, p[1] as f64, p[2] as f64, p[3] as f64]).then_apply(&cum);
-        if !(cum.a.is_finite() && cum.b.is_finite() && cum.c.is_finite() && cum.d.is_finite() && cum.e.is_finite() && cum.f.is_finite()) {
+        if !(cum.a.is_finite() && cum.b.is_finite() && cum.c.is_finite() && cum.d.is_finite() && cum.e.is_finite() && cum.f.is_finite())
+            || decompose(&cum).iter().any(|v| !v.is_finite())
+        {
             return None;
         }
     }
