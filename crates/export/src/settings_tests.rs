@@ -2004,10 +2004,14 @@ fn webm_av1_refuses_a_non_square_pixel_aspect() {
 }
 
 #[test]
-fn webm_av1_is_named_by_its_extension() {
-    // The extension is the only WebM format's name: `webm` selects it like `mp4` selects H.264.
-    assert_eq!(Format::from_name("webm"), Some(Format::WebmAv1));
-    assert_eq!(Format::from_name(".webm"), Some(Format::WebmAv1));
+fn webm_av1_is_not_named_by_the_bare_webm_name() {
+    // The bare name `webm` belongs to the VP9 WebM format, not this AV1 one: only the qualified
+    // names select it, and its stable id round-trips through `from_name`.
+    assert_eq!(Format::from_name("webm"), None);
+    assert_eq!(Format::from_name(".webm"), None);
+    assert_eq!(Format::from_name("webmav1"), Some(Format::WebmAv1));
+    assert_eq!(Format::from_name("av1webm"), Some(Format::WebmAv1));
+    assert_eq!(Format::from_name(Format::WebmAv1.id()), Some(Format::WebmAv1));
 }
 
 #[test]
