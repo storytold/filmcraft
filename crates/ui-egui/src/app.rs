@@ -67,6 +67,7 @@ impl FilmcraftApp {
             native_menu: None,
             intake: None,
             os_requests: None,
+            os_files: Default::default(),
             color_panel: Default::default(),
             color_panel_slot: None,
             hosted_color_panel: Default::default(),

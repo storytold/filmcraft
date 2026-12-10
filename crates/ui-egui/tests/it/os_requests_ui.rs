@@ -12,6 +12,7 @@ use craft::platform::open::{FileIntake, IntakeSender};
 use filmcraft_engine::Session;
 use filmcraft_engine::project::BinEntry;
 use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::panels::project::ProjectKey;
 use filmcraft_ui_egui::state::Mode;
 use serde_json::json;
 
@@ -55,9 +56,14 @@ impl Driver {
     }
 
     fn answer(&mut self, choice: &str) {
+        self.choose(choice);
+        assert!(!self.prompt("openProject"));
+    }
+
+    /// Answer the prompt with `choice`, which another prompt may follow.
+    fn choose(&mut self, choice: &str) {
         self.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": choice}));
         self.frames(3);
-        assert!(!self.prompt("openProject"));
     }
 
     /// Make an unsaved change: a bin named `Unsaved`.
@@ -202,6 +208,73 @@ fn a_project_from_the_os_that_fails_to_open_keeps_the_open_project() {
     }
 }
 
+/// One request at a time: files opened from the OS while the save prompt is open wait for its answer, so nothing that
+/// was asked for is lost. So do those that come in the same pass.
+#[test]
+fn files_opened_from_the_os_wait_for_the_save_prompt() {
+    let (dir, cut, _, wav) = files();
+    let next = dir.path().join("Next.fcproj");
+    std::fs::copy(&cut, &next).unwrap();
+    for (together, first) in [(false, "dontSave"), (true, "dontSave"), (false, "cancel")] {
+        let mut d = Driver::new(demo_session());
+        d.edit();
+        d.os.open(vec![cut.clone(), wav.clone()]);
+        if !together {
+            d.frames(3);
+            assert!(d.prompt("openProject"));
+        }
+        d.os_open(&[&next]);
+        assert!(d.sent(&egui::ViewportCommand::Focus), "the window comes forward to show the prompt");
+        d.frames(3);
+        assert_eq!(d.path(), None, "nothing opens before the answer");
+        d.choose(first);
+        if first == "cancel" {
+            assert_eq!(d.path(), None);
+            assert!(d.has_unsaved_bin() && !d.has_item("Room Tone"));
+        } else {
+            assert_eq!(d.path(), Some(cut.clone()), "the first project opens");
+            assert!(d.has_item("Room Tone"), "with its media");
+        }
+        // which is unsaved, so the second one asks too
+        assert!(d.prompt("openProject"));
+        d.answer("dontSave");
+        assert_eq!(d.path(), Some(next.clone()));
+        assert!(!d.has_item("Room Tone") && !d.has_unsaved_bin());
+    }
+}
+
+/// Media opened from the OS with a project goes to the top of that project, even when a bin of the one that was open
+/// showed and has the number of one of its own.
+#[test]
+fn media_opened_from_the_os_with_a_project_goes_to_the_top_of_that_project() {
+    let (dir, cut, _, wav) = files();
+    let next = dir.path().join("Next.fcproj");
+    std::fs::copy(&cut, &next).unwrap();
+    for unsaved in [false, true] {
+        let mut d = Driver::new(Session::default());
+        d.os_open(&[&cut]);
+        let bin = d.app().session.project.root.children.iter().find_map(|entry| if let BinEntry::Bin(bin) = entry { Some(bin.id) } else { None });
+        d.app().ui.project_panel.main.shown = Some(ProjectKey::Bin(bin.expect("the project has a bin").0));
+        assert_eq!(Some(d.app().import_bin()), bin, "its panel shows a bin");
+        if unsaved {
+            d.edit();
+        }
+        d.os_open(&[&next, &wav]);
+        d.frames(2);
+        if unsaved {
+            d.answer("dontSave");
+        }
+        assert_eq!(d.path(), Some(next.clone()));
+        let project = &d.app().session.project;
+        let top = project
+            .root
+            .children
+            .iter()
+            .any(|entry| matches!(entry, BinEntry::Item(id) if project.item(*id).is_some_and(|item| item.name.starts_with("Room Tone"))));
+        assert!(top, "unsaved: {unsaved}");
+    }
+}
+
 #[test]
 fn quit_from_the_os_asks_about_unsaved_changes() {
     let mut d = Driver::new(demo_session());
@@ -213,6 +286,23 @@ fn quit_from_the_os_asks_about_unsaved_changes() {
     d.frames(3);
     assert!(d.prompt("quit"));
     assert!(!d.app().quit_confirmed);
+}
+
+/// A file that comes with Quit waits for what Quit asks, and opens if the app stays.
+#[test]
+fn a_project_from_the_os_waits_for_the_question_quit_asks() {
+    let (_dir, cut, _, _) = files();
+    let mut d = Driver::new(demo_session());
+    d.edit();
+    d.os.quit();
+    d.os_open(&[&cut]);
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    d.frames(3);
+    assert!(d.prompt("quit") && !d.prompt("openProject"));
+    d.choose("cancel");
+    assert!(d.prompt("openProject"));
+    d.answer("dontSave");
+    assert_eq!(d.path(), Some(cut));
 }
 
 /// A window that takes control input only takes no files from outside, and still quits.

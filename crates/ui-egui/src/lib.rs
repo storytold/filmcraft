@@ -261,6 +261,8 @@ pub struct FilmcraftApp {
     /// What the OS asks of the desktop app from outside (macOS: files opened from Finder, the Dock's Quit), read every
     /// logic pass.
     pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
+    /// The files of each request to open some, waiting for the save prompt's answer.
+    pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.

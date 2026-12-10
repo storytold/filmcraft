@@ -606,7 +606,8 @@ fn app_creator(
         }
         // Home with no project open, when nothing else was asked for (a recovered project below shows instead).
         let mut show_home = start == args::Startup::Home;
-        if !media.is_empty() {
+        // what came with a project that can't be opened isn't for another one
+        if !media.is_empty() && open_error.is_none() {
             let _ = session.execute("file.import", json!({"paths": media}));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {

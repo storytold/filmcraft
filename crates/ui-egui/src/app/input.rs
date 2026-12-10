@@ -1,6 +1,6 @@
 use craft::platform::open::{Intake, same_file};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
-use filmcraft_engine::project::ItemId;
+use filmcraft_engine::project::{BinId, ItemId};
 
 use super::{FilmcraftApp, json, panels, state::Mode};
 
@@ -13,26 +13,41 @@ impl FilmcraftApp {
             return;
         }
         let Some(requests) = self.os_requests.as_ref().map(|intake| intake.take()) else { return };
+        let windows = WindowHost::of(ctx);
+        let mut quitting = ctx.input(|i| i.viewport().close_requested());
         for request in requests {
             match request {
                 // a window that takes control input only takes no files from outside either
                 Intake::Open(_) if self.control_input_only => {}
-                Intake::Open(paths) => self.open_from_os(ctx, &paths),
-                Intake::Quit => _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close),
+                Intake::Open(paths) => {
+                    // bring the window forward: another app asked
+                    if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                        windows.act(egui::ViewportId::ROOT, WindowAction::Restore);
+                    }
+                    windows.act(egui::ViewportId::ROOT, WindowAction::Focus);
+                    self.os_files.push_back(paths);
+                }
+                Intake::Quit => {
+                    windows.act(egui::ViewportId::ROOT, WindowAction::Close);
+                    quitting = true;
+                }
                 // nothing feeds these to the desktop app: its drops go to `handle_drops`
                 Intake::Dropped { .. } | Intake::OpenFor { .. } | Intake::Bytes { .. } => {}
             }
         }
+        // A new save prompt replaces the one that is open, and what that one was for: files wait for its answer, and
+        // for the one Quit asks for.
+        while !quitting
+            && self.save_prompt.is_none()
+            && let Some(paths) = self.os_files.pop_front()
+        {
+            self.open_from_os(ctx, &paths);
+        }
     }
 
-    /// Open the first project in `paths` as Home's Recent list does, import the media beside it, and bring the window
-    /// forward: another app asked. A project that can't be opened leaves the open one as it was, with nothing imported.
+    /// Open the first project in `paths` as Home's Recent list does, and import the media beside it. A project that
+    /// can't be opened leaves the open one as it was, with nothing imported.
     fn open_from_os(&mut self, ctx: &egui::Context, paths: &[std::path::PathBuf]) {
-        let windows = WindowHost::of(ctx);
-        if ctx.input(|i| i.viewport().minimized) == Some(true) {
-            windows.act(egui::ViewportId::ROOT, WindowAction::Restore);
-        }
-        windows.act(egui::ViewportId::ROOT, WindowAction::Focus);
         let (projects, media): (Vec<String>, Vec<String>) =
             paths.iter().map(|path| path.to_string_lossy().into_owned()).partition(|path| is_project_file(path));
         // the project that is open shows as it stands, not as its file last saved it
@@ -46,7 +61,9 @@ impl FilmcraftApp {
                 return;
             }
         }
-        let imported = !media.is_empty() && !self.import_paths(ctx, media).is_empty();
+        // the Project panel may still show a bin of the project that was open
+        let bin = if other.is_some() { self.session.project.root.id } else { self.import_bin() };
+        let imported = !media.is_empty() && !self.import_paths_into(ctx, media, bin).is_empty();
         if other.is_some() || self.ui.mode == Mode::Home && (!projects.is_empty() || imported) {
             self.ui.mode = Mode::Edit;
         }
@@ -84,6 +101,12 @@ impl FilmcraftApp {
     /// opens instead, as File ▸ Open would (asking first about unsaved changes, #3843), and makes
     /// no items.
     pub(crate) fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) -> Vec<ItemId> {
+        let bin = self.import_bin();
+        self.import_paths_into(ctx, paths, bin)
+    }
+
+    /// [`Self::import_paths`], into `bin`.
+    pub(crate) fn import_paths_into(&mut self, ctx: &egui::Context, paths: Vec<String>, bin: BinId) -> Vec<ItemId> {
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either
@@ -97,7 +120,7 @@ impl FilmcraftApp {
         // (Premiere's behaviour): `mediaBrowser.import` walks it with the Media Browser's depth and
         // folder budgets. Plain files import exactly as before: `imageSequence: false` keeps
         // `file.import`'s single-file behaviour.
-        let imported = self.session.execute("mediaBrowser.import", json!({"paths": paths, "bin": self.import_bin().0, "imageSequence": false}));
+        let imported = self.session.execute("mediaBrowser.import", json!({"paths": paths, "bin": bin.0, "imageSequence": false}));
         // Say why a drop did not fully import (a folder without media, an unsupported file), as the
         // Import dialog does.
         match imported {

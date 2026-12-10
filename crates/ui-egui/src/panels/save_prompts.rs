@@ -182,7 +182,9 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
             if edit_after_open {
                 app.ui.mode = Mode::Edit;
             }
-            app.import_paths(ctx, media);
+            // the Project panel may still show a bin of the project that was open
+            let root = app.session.project.root.id;
+            app.import_paths_into(ctx, media, root);
         }
         // From Home, the editor shows the project.
         (Ok(_), After::Start(_)) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
@@ -194,6 +196,14 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
 
 /// Takes this pass's answer and advances the pending operation once.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let asked = app.save_prompt.is_some();
+    advance(app, ctx);
+    if asked && app.save_prompt.is_none() && !app.os_files.is_empty() {
+        ctx.request_repaint(); // the next pass opens the files that waited for the answer
+    }
+}
+
+fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut prompt) = app.save_prompt.take() else { return };
     let host = super::dialogs::host(ctx);
     if prompt.guard.current().is_some_and(|epoch: &u64| *epoch != app.session.document_epoch) {
