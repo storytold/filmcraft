@@ -14,8 +14,8 @@ use craft::ui::patterns::panels::Inspector;
 use craft::ui::pickers::Select;
 use craft::ui::sections::Section;
 use craft::ui::text::{SelectableText, TextField};
-use filmcraft_engine::panels::metadata_fields;
-use filmcraft_project::{ItemId, Label};
+use filmcraft_engine::panels::metadata_fields_of;
+use filmcraft_project::{ClipId, ItemId, Label};
 use serde_json::json;
 
 use super::{labels, panel_state::InspectorSource};
@@ -36,10 +36,20 @@ pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
 /// The item Metadata and Info show. Keep the preferred source while entering either inspector;
 /// an empty selection falls back to the other panel, as Metadata did before source retention.
 pub fn target(app: &FilmcraftApp) -> Option<ItemId> {
+    target_clip(app).map(|(item, _)| item)
+}
+
+/// [`target`] and, when it is the selected timeline clip, that clip.
+fn target_clip(app: &FilmcraftApp) -> Option<(ItemId, Option<ClipId>)> {
     let s = &app.session;
     let exists = |id: &ItemId| s.project.item(*id).is_some();
-    let project = s.state.project_selection.first().copied().filter(exists);
-    let timeline = s.state.selection.first().and_then(|clip| s.active_sequence()?.find_item(*clip).map(|(_, item)| item.item)).filter(exists);
+    let project = s.state.project_selection.first().copied().filter(exists).map(|item| (item, None));
+    let timeline = s
+        .state
+        .selection
+        .first()
+        .and_then(|clip| s.active_sequence()?.find_item(*clip).map(|(_, item)| (item.item, Some(*clip))))
+        .filter(|(item, _)| exists(item));
     match app.ui.panels.inspector_source {
         InspectorSource::Project => project.or(timeline),
         InspectorSource::Timeline => timeline.or(project),
@@ -55,14 +65,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     // Production's metadata form stood inside the panel padding, off the panel's edges.
     let mut child = super::padded_body(ui, rect);
     let ui = &mut child;
-    let item = target(app);
+    let (item, clip) = target_clip(app).map_or((None, None), |(item, clip)| (Some(item), clip));
     let mut inspector =
         Inspector::new(tl!("Metadata")).empty(tl!("Select a clip to view its metadata.")).header_key("metadata.header").empty_key("metadata.empty");
     if let Some(item) = item {
         let name = app.session.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
         inspector = inspector.target(item.0).header(tlf!("Clip: {name}", name));
     }
-    let fields = item.map(|item| metadata_fields(&app.session.project, item)).unwrap_or_default();
+    let clip = clip.and_then(|c| app.session.active_sequence()?.find_item(c)).map(|(_, t)| t);
+    let fields = item.map(|item| metadata_fields_of(&app.session.project, item, clip)).unwrap_or_default();
     let prefs = &app.session.prefs.labels;
     let mut commit = None;
     inspector.show(ui, |ui, _| {

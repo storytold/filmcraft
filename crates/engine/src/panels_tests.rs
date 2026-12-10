@@ -1,6 +1,9 @@
 //! Tests of the panel commands (`panels`): Events log, Metadata edits with undo.
 
+use std::sync::Arc;
+
 use filmcraft_project::{ItemId, Label};
+use filmcraft_time::{Tick, TimeDisplay, TimeRange, format_time};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -92,6 +95,39 @@ fn metadata_out_point_is_the_last_frame_kept() {
     let (_, range) = crate::commands::source_range(&s).unwrap();
     let rate = it.frame_rate();
     assert_eq!((rate.frame_at(range.start), rate.frame_at(range.end())), (24, 72), "a Source edit places frames 24 to 71");
+}
+
+/// A clip on the timeline shows the media range it uses, not the whole file (#4305): two clips cut
+/// from one file read different durations, and neither reads the file's.
+#[test]
+fn metadata_of_a_timeline_clip_shows_the_range_it_uses() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let (item, clip_id, rate) = {
+        let c = &s.active_sequence().unwrap().video_tracks[0].items[0];
+        (c.item, c.id, s.project.item_rate(c.item))
+    };
+    let whole = metadata_fields(&s.project, item);
+    let value = |fs: &[crate::panels::Field], name: &str| fs.iter().find(|f| f.name == name).map(|f| f.value.clone()).unwrap();
+    let file_duration = s.project.item(item).unwrap().duration();
+    assert!(file_duration > rate.tick_of(36), "the demo clip is long enough to cut");
+    {
+        let c = &mut Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        c.source_in = rate.tick_of(12);
+        c.duration = rate.tick_of(24);
+        c.speed = 1.0;
+    }
+    let g = s.execute("metadata.get", json!({"clip": clip_id.0})).unwrap();
+    let used = TimeRange::new(rate.tick_of(12), rate.tick_of(24));
+    let tc = |t| format_time(t, rate, false, TimeDisplay::Timecode, 48000);
+    let start = s.project.resolve_media(item).map_or(Tick::ZERO, |(_, m, _)| m.timecode_start());
+    assert_eq!(field(&g, "Media Duration")["value"], json!(tc(used.duration)));
+    assert_eq!(field(&g, "Media Start")["value"], json!(tc(start + used.start)));
+    assert_eq!(field(&g, "Media End")["value"], json!(tc(start + used.end() - rate.frame_duration())));
+    assert_ne!(field(&g, "Media Duration")["value"], json!(value(&whole, "Media Duration")), "not the whole file");
+    // the same item picked from the Project panel is still the whole file
+    let g = s.execute("metadata.get", json!({"item": item.0})).unwrap();
+    assert_eq!(field(&g, "Media Duration")["value"], json!(value(&whole, "Media Duration")));
 }
 
 #[test]
