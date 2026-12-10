@@ -61,6 +61,14 @@ fn transcript_tab_selects_and_extracts_words() {
             .unwrap()
     };
     assert!(!edit_copy_enabled(&mut d), "Copy is disabled without a transcript selection");
+    let export = d
+        .ok("ui.elements", json!({"prefix": "text.transcript.export"}))
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == "text.transcript.export"))
+        .cloned()
+        .expect("Export Transcript toolbar button");
+    assert_ne!(export["label"], "transcript.export", "the toolbar uses the command title");
+    assert!(export["rect"][2].as_f64().is_some_and(|width| width < 60.0), "the command renders as an icon-sized button: {export}");
     let ids = d.ids("text.transcript.word.");
     assert_eq!(ids.len(), 4, "{ids:?}");
     d.snapshot("words");
