@@ -341,7 +341,14 @@ pub struct QsvSession {
 }
 
 #[cfg(target_os = "windows")]
-// SAFETY: IMFTransform encoder MFT is free-threaded COM object, operated through &mut methods.
+// SAFETY: the session is used by one thread at a time: `encode_nv12`, `encode_p010`,
+// `flush` and `Drop` take `&mut self`, there is no `Sync` impl, and the only public
+// `&self` method, `sequence_header`, touches only the plain `Vec<u8>`. The COM fields are
+// smart pointers to free-threaded Media Foundation objects (the `IMFTransform`, its
+// `IMFMediaEventGenerator` cast for an async MFT, and the reused `IMFSample`), and no
+// apartment or thread affinity is set on the transform by this code; `_gpu` is an
+// `Arc<IntelGpu>`, whose device is verified multithread-protected at creation (see
+// `device.rs`). Every other field is plain data.
 unsafe impl Send for QsvSession {}
 
 #[cfg(target_os = "windows")]

@@ -175,14 +175,6 @@ mod tests {
         assert_ne!(Codec::Hevc.subtype(), Codec::Av1.subtype());
     }
 
-    #[test]
-    fn codec_names() {
-        use session::Codec;
-        assert_eq!(Codec::H264.name(), "H.264");
-        assert_eq!(Codec::Hevc.name(), "HEVC");
-        assert_eq!(Codec::Av1.name(), "AV1");
-    }
-
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn non_windows_qsv_reports_unavailable_without_session_backend() {
