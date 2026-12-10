@@ -120,6 +120,24 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     validate_loaded(loaded(env, found))
 }
 
+/// Refuse an item that can't be opened.
+fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> {
+    let name = &item.name;
+    match &item.kind {
+        filmcraft_project::ItemKind::Media(media) => match &media.info.video {
+            Some(video) if (video.width, video.height) != (0, 0) => {
+                filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
+            }
+            _ => Ok(()),
+        },
+        filmcraft_project::ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Script(doc) => doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Subclip { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::AdjustmentLayer { .. } => {
+            Ok(())
+        }
+    }
+}
+
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
@@ -145,11 +163,6 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         let name = item.name.clone();
         match &mut item.kind {
             filmcraft_project::ItemKind::Media(m) => {
-                if let Some(video) = &m.info.video
-                    && (video.width, video.height) != (0, 0)
-                {
-                    filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))?;
-                }
                 if m.info.audio_streams.len() > max {
                     log::warn!("media `{name}`: {} audio streams, keeping the first {max}", m.info.audio_streams.len());
                     m.info.audio_streams.truncate(max);
@@ -167,16 +180,7 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             _ => {}
         }
     }
-    for item in loaded.project.sequences() {
-        if let filmcraft_project::ItemKind::Sequence(sequence) = &item.kind {
-            sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{}`: {e}", item.name)))?;
-        }
-    }
-    for item in loaded.project.items.values() {
-        if let filmcraft_project::ItemKind::Script(doc) = &item.kind {
-            doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{}`: {e}", item.name)))?;
-        }
-    }
+    loaded.project.items.values().try_for_each(check_item)?;
     // A missing linked clip must not make an otherwise sound project impossible to open.
     let valid_take_sources: std::collections::HashSet<_> = loaded
         .project
@@ -203,19 +207,25 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
         }
     }
-    // Every new id is `next_id`, read from the file as is. One that lags behind the ids in it (an
-    // older build, a hand edit) would hand out an id in use, and the new item replace the old (#2809).
-    let project = &mut loaded.project;
-    let max = project.max_id();
-    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
-    if project.next_id < past {
-        log::warn!("next id {} is not past the largest id in the project, raised to {past}", project.next_id);
-        project.next_id = past;
-    }
-    if project.next_id > Project::MAX_NEXT_ID {
-        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {})", project.next_id)));
+    let next_id = next_id(&loaded.project)?;
+    if next_id > loaded.project.next_id {
+        log::warn!("next id {} is not past the largest id in the project, raised to {next_id}", loaded.project.next_id);
+        loaded.project.next_id = next_id;
     }
     Ok(loaded)
+}
+
+/// The id `project` should hand out next. Every new id is `next_id`, read from the file as is. One
+/// that lags behind the ids in it (an older build, a hand edit) would hand out an id in use, and
+/// the new item replace the old (#2809).
+fn next_id(project: &Project) -> Result<u64, FormatError> {
+    let max = project.max_id();
+    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
+    let next_id = project.next_id.max(past);
+    if next_id > Project::MAX_NEXT_ID {
+        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {next_id})")));
+    }
+    Ok(next_id)
 }
 
 #[cfg(test)]

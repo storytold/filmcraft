@@ -586,6 +586,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     if paths.is_empty() {
         return Err(bad("mediaBrowser.import", "select files in the Media Browser"));
     }
+    let label = crate::commands::import_label(&paths);
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
@@ -645,7 +646,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
-        return match s.execute("file.import", q) {
+        // named after what was chosen: for an image sequence, `files` holds a frame of the folder
+        return match s.one_undo_step(&label, |s| s.execute("file.import", q)) {
             Ok(r) if folder_errors.is_empty() => Ok(r),
             // `file.import`'s result keeps its shape (an Ingest result stays an object); the folder
             // errors are added to its `errors`
@@ -666,13 +668,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut out = serde_json::Map::new();
     merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
-    if !files.is_empty() {
-        import_into(s, &files, bin, &mut out);
-    }
-    for f in &folders {
-        import_folder(s, f, bin, &mut out)?;
-    }
-    Ok(Value::Object(out))
+    s.one_undo_step(&label, |s| {
+        if !files.is_empty() {
+            import_into(s, &files, bin, &mut out);
+        }
+        for f in &folders {
+            import_folder(s, f, bin, &mut out)?;
+        }
+        Ok(Value::Object(out))
+    })
 }
 
 /// The project item that already references a file. Items loaded from a project file carry stored

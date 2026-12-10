@@ -9,7 +9,7 @@ work. This is the work list: agents should prefer it over adding checklist items
 [target-app-parity.md](target-app-parity.md); estimates are Opus 5.5 agent-hours, calibrated there.
 When you close or shrink a gap, update its entry, its parity doc and the revision history.
 
-Summary by kind: **feature gaps** G1, G2, G12, G13, G18, G19; **UI / UX** G8; **file formats**
+Summary by kind: **feature gaps** G1, G2, G12, G13, G18; **UI / UX** G8; **file formats**
 G2, G10, G13, G15; **codecs** G3, G10; **hardware** G5; **localization** G14; **stability and
 platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement** G1, G6, G7;
 **web** G20.
@@ -34,7 +34,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G16 | Performance reports on 0.5.0 | performance | partly | 30–60 h |
 | G17 | Audio device and playback reliability | stability | partly | 20–40 h |
 | G18 | Effects depth: approximations and missing behaviour | feature | no | 60–110 h |
-| G19 | Speech to text off in release builds | feature, AI | no | 5–10 h |
+| G19 | ~~Speech to text off in release builds~~ (closed: on in releases, download notice) | feature, AI | no | 0 h |
 | G20 | The web app shell | platforms | no | 40–80 h |
 
 ## G1. Nothing compares our output with Premiere's
@@ -117,9 +117,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   looked up at run time (#673, #661). Pull-request CI: `cargo xtask ci` on Linux for every pull
   request (`ci.yml`), clippy and the tests of the crates with Windows-only code on Windows for pull
   requests that touch them (`ci-windows.yml`, #4649), and with the `full-ci` label the unsigned
-  Nightly built and checked on all three platforms (`nightly-build.yml`).
-- **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
-  the crates with Windows-only code.
+  Nightly built and checked on all three platforms (`nightly-build.yml`) and the tests of the crates
+  with macOS-only code on macOS (`ci-macos.yml`, #5543), which `main` also runs after merges.
+- **Missing:** a launch that never fails; tests on macOS for pull requests without the label, and on
+  Windows beyond the crates with Windows-only code.
 - **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582), Intel HD
   graphics (#2205), crash on new project + import (#439), "it just keeps crashing" (#687); the
   Windows start-up reports date from before the fallbacks above, and several are waiting on their
@@ -261,7 +262,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Missing:** Object Mask (Premiere 26.0, #406, #694), Generative Extend (needs a large video
   model; not reachable locally), media-intelligence search, caption translation, model-based
   Enhance Speech, Auto Reframe beyond heuristics, auto colour, Auto-Tag Audio Types.
-- **Have:** local Whisper transcription (off in releases, G19), Kokoro-82M text-to-speech
+- **Have:** local Whisper transcription (in releases since G19), Kokoro-82M text-to-speech
   narration (#278), scene edit detection, colour match.
 - **Needs:** openly licensed models we can ship. **150–300 h.**
 
@@ -377,11 +378,23 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   them moves them all in one undo step (#3150).
 - **Estimate:** 60–110 h.
 
-## G19. Speech to text off in release builds
+## G19. Speech to text off in release builds (closed)
 
-- **Missing:** the `whisper` feature is off by default and in releases, so Transcribe Sequence,
-  text-based editing and auto captions need a source build.
-- **Estimate:** 5–10 h (model download UX, licence check).
+- **Done:** `whisper` is a default feature of the `filmcraft` and `filmcraft-cli` apps, so
+  release builds transcribe. Transcribe without the model asks first (size, source, licence, the
+  audio stays local), downloads it as a cancellable background job and then transcribes. Settings
+  ▸ Media Analysis & Transcription removes a downloaded model. The licences are disclosed, not
+  cleared: see [transcripts.md](transcripts.md#models).
+- **Limits:** the release configuration was only built on macOS arm64 (riscv64, FreeBSD and
+  Windows-ARM now compile candle too). Measured on an Apple M1 Ultra (clean
+  `cargo build --release -p filmcraft -p filmcraft-cli`, #2507, with FilmCraft's own engine before
+  craft-asr): Whisper added about 7 s (4%) to the build, 2.8 MB (5.5%) to `filmcraft` and 2.8 MB
+  (7.5%) to `filmcraft-cli`. craft-asr also builds `tokenizers` with Oniguruma (C); not
+  remeasured. The
+  transcription itself runs on the UI thread until the background-job change (#2517) lands. The
+  catalogue and the guarded downloader are craft-asr's; the licence labels stay a FilmCraft table
+  until craft-asr carries them.
+- **Estimate:** 0 h.
 
 ## G20. The web app shell
 
@@ -405,5 +418,6 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
 | 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |
+| 2026-12-05 | minor | G19 closed: speech-to-text on in release builds, with a model download notice and the licence check (from #2507) |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software since storytold/craft-libs#1087, so the gap is H.264 High 10 / High 4:2:2 only (storytold/craft-libs#1567 in review); estimate 30–50 h to 15–25 h |
 | 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |

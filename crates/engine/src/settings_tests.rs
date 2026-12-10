@@ -863,7 +863,7 @@ fn auto_transcribe_sequence_clips_do_not_change_opened_documents() {
     let saved = s.project.to_json();
     let path = dir.join("project.fcproj");
     std::fs::write(&path, &saved).unwrap();
-    s.execute("file.newProject", json!({})).unwrap();
+    s.execute("file.newProject", json!({"force": true})).unwrap();
     set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
     s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(s.project.to_json(), saved);
