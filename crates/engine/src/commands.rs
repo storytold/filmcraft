@@ -1782,25 +1782,7 @@ fn build() -> Vec<CommandSpec> {
         r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
         // ================= File =================
-        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str,"force":bool?}"#, always, |s, p| {
-            let name = str_p(p, "name").unwrap_or("Untitled").to_string();
-            let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
-            crate::masks::discard_jobs(s);
-            s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
-            s.project_instance = std::sync::Arc::new(());
-            s.document_epoch = s.document_epoch.wrapping_add(1);
-            s.history = Default::default();
-            s.history.limit = 200;
-            s.state = crate::Session::default().state;
-            if s.path.take().is_some() {
-                s.previews.reset_temp();
-            }
-            s.revision += 1;
-            s.saved_revision = s.revision;
-            s.events.push(crate::Event::ProjectChanged { revision: s.revision });
-            // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
-            Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot}))
-        }),
+        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
@@ -5593,6 +5575,58 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+}
+
+/// `file.newProject`. With a `path`, the project starts saved there: named after the file, which must be new, in a folder
+/// that exists. The open project stays until that file is written.
+fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = str_p(p, "path").map(str::to_string);
+    let name = match &path {
+        Some(path) => project_name_for(path).ok_or_else(|| bad("file.newProject", "`path` needs a file name"))?,
+        None => str_p(p, "name").unwrap_or("Untitled").to_string(),
+    };
+    let project = filmcraft_project::Project::new(&name);
+    let taken = |path: &str| EngineError::Other(format!("{path}: a file with this name already exists"));
+    if let Some(path) = &path {
+        // Checked before the open project's unsaved changes are copied. A folder the host can't list is left to the write.
+        if s.services.file_size(path).is_ok() {
+            return Err(taken(path));
+        }
+        let folder = std::path::Path::new(path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(Err(e)) = s.services.list_dir(&folder)
+            && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+        {
+            return Err(EngineError::Other(format!("{folder}: there is no folder here")));
+        }
+    }
+    let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
+    if let Some(path) = &path {
+        s.services.write_file_new(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => taken(path),
+            _ => EngineError::Other(format!("{path}: {e}")),
+        })?;
+    }
+    crate::masks::discard_jobs(s);
+    if path.is_some() {
+        // as opening the file does
+        install_project(s, project, path.clone(), true);
+        s.note_recent_project();
+    } else {
+        s.project = std::sync::Arc::new(project);
+        s.project_instance = std::sync::Arc::new(());
+        s.document_epoch = s.document_epoch.wrapping_add(1);
+        s.history = Default::default();
+        s.history.limit = 200;
+        s.state = crate::Session::default().state;
+        if s.path.take().is_some() {
+            s.previews.reset_temp();
+        }
+        s.revision += 1;
+        s.saved_revision = s.revision;
+        s.events.push(crate::Event::ProjectChanged { revision: s.revision });
+    }
+    // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
+    Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot, "path": path}))
 }
 
 fn schema_backup_path(path: &str, schema: u32) -> String {

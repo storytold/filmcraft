@@ -891,10 +891,14 @@ fn route_command(
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
     }
-    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. New
-    // Project's and Demo Project's are only for the interface.
+    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. Demo
+    // Project's is only for the interface.
     if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params, menu) {
         return r;
+    }
+    // New Project's form asks for what a script passes.
+    if menu && id == "file.newProject" && params.as_object().is_none_or(|p| p.is_empty()) {
+        return crate::panels::new_project::open(app, ctx);
     }
     if let Some(r) = crate::panels::menu_commands::route(app, ctx, id, &params, menu) {
         if let Err(e) = &r {

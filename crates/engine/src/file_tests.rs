@@ -135,6 +135,67 @@ fn new_project_answers_with_its_name_and_revision() {
     assert_eq!(r["name"], "Untitled", "the default name");
 }
 
+/// `file.newProject` with a `path` starts a project that is saved there.
+#[test]
+fn new_project_with_a_path_starts_saved() {
+    let d = temp_dir("new-path");
+    let path = d.join("Trailer v1.2.fcproj").to_string_lossy().to_string();
+    let mut s = demo();
+    let r = s.execute("file.newProject", json!({"path": path, "name": "Ignored"})).unwrap();
+    assert_eq!((&r["name"], &r["path"]), (&json!("Trailer v1.2"), &json!(path)), "named after its file");
+    assert_eq!(s.path.as_deref(), Some(path.as_str()));
+    assert!(!s.is_dirty());
+    assert_eq!(s.project.sequences().count(), 0);
+    assert_eq!(s.prefs.general.recent_projects, std::slice::from_ref(&path));
+    // The file opens as the project it made.
+    let made = s.project.clone();
+    s.execute("file.newBin", json!({"name": "Footage"})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("file.newProject", json!({})).unwrap();
+    assert!(s.path.is_none());
+    s.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!((s.project.name.as_str(), s.project.root.children.len()), (made.name.as_str(), made.root.children.len() + 1));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A `path` that is taken or has no folder keeps the open project and what is on disk.
+#[test]
+fn new_project_at_a_path_it_cannot_use_changes_nothing() {
+    let (mut s, d) = snapshot_session("new-refused");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let taken = d.join("taken.fcproj");
+    std::fs::write(&taken, b"keep me").unwrap();
+    std::fs::create_dir_all(d.join("folder.fcproj")).unwrap();
+    let before = (s.document_epoch, s.revision);
+    for (path, why) in [(taken.clone(), "already exists"), (d.join("folder.fcproj"), "already exists"), (d.join("missing/new.fcproj"), "no folder")] {
+        for force in [false, true] {
+            let e = s.execute("file.newProject", json!({"path": path, "force": force})).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(((s.document_epoch, s.revision), s.project.name.as_str()), (before, DEMO));
+            assert!(s.is_dirty() && s.path.is_none());
+        }
+    }
+    assert_eq!(std::fs::read(&taken).unwrap(), b"keep me");
+    assert!(!d.join("missing").exists(), "no folder is made");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An unsaved project's previews don't move into the folder of the project that replaces it.
+#[test]
+fn new_project_with_a_path_leaves_the_old_previews() {
+    let (mut s, d) = snapshot_session("new-previews");
+    let old = s.previews.dir().unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    let name = "0123456789abcdef0123456789abcdef-0-10.mov";
+    std::fs::write(old.join(name), b"preview").unwrap();
+    s.previews.set_dir(Some(old.clone()));
+    s.execute("file.newProject", json!({"path": d.join("new.fcproj")})).unwrap();
+    assert_ne!(s.previews.dir().unwrap(), old);
+    assert!(old.join(name).exists() && !s.previews.dir().unwrap().join(name).exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Media paths are stored relative to the project file, so the project and the media beside it
 /// keep working when the folder moves to another drive, share or machine (#3067). Files from
 /// older builds hold absolute paths and open the same as before.
