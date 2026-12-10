@@ -989,9 +989,11 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = clip_p(p, "clip").ok_or_else(|| bad("presets.applyEffect", "need `clip`"))?;
     let index = u64_p(p, "index").ok_or_else(|| bad("presets.applyEffect", "need `index`"))? as usize;
     let preset = s.presets.find(name).ok_or_else(|| bad("presets.applyEffect", format!("no preset `{name}`")))?;
-    let target = {
+    let (target, is_audio_track) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-        seq.find_item(clip).map(|(_, it)| it.clone()).ok_or_else(|| bad("presets.applyEffect", "no such clip"))?
+        let (track, it) = seq.find_item(clip).ok_or_else(|| bad("presets.applyEffect", "no such clip"))?;
+        let is_audio = seq.track(track).is_some_and(|t| t.kind == TrackKind::Audio);
+        (it.clone(), is_audio)
     };
     let current = target.effects.get(index).ok_or_else(|| bad("presets.applyEffect", "no such effect on the clip"))?;
     let effect = current.effect.clone();
@@ -999,11 +1001,22 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let size = clip_size(s, &target);
     // prepare the preset for this clip (keyframes re-timed, geometry scaled), then use the effect of
     // the type clicked and let the rest be added like `presets.apply`
-    let mut effects = instantiate(&preset, &target, size);
+    // An imported preset can carry effects of the other kind (audio on a video clip): drop them
+    // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
+    let mut effects: Vec<_> = instantiate(&preset, &target, size)
+        .into_iter()
+        .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
+        .collect();
     let Some(pos) = effects.iter().position(|e| e.effect == effect) else {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
     };
     let replacement = effects.remove(pos);
+    // A preset that repeats the clicked intrinsic effect would send the extra copy through
+    // `put_effects`, which replaces the same intrinsic slot and undoes the enabled state kept
+    // below; refuse the ambiguous preset instead.
+    if replacement.def().is_some_and(|d| d.intrinsic) && effects.iter().any(|e| e.effect == effect) {
+        return Err(bad("presets.applyEffect", format!("the preset `{name}` has more than one {effect_name} effect")));
+    }
     let extra = effects.len();
     let label = format!("Apply Preset {}", preset.name);
     s.edit_sequence(&label, |q, _, _| {
