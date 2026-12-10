@@ -777,7 +777,9 @@ impl VideoDecoder for ProResDecoder {
             craft_video::prores::ChromaFormat::Yuv422 => filmcraft_frame::Chroma::C422,
             craft_video::prores::ChromaFormat::Yuv444 => filmcraft_frame::Chroma::C444,
         };
-        let mut color = filmcraft_color::ColorInfo::REC709;
+        // A header that leaves the matrix unspecified gets the one the stream info assumes for
+        // the frame's size (BT.601 for SD), as H.264, HEVC, MPEG-2 and APV frames do.
+        let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
         if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
             color.matrix = m;
         }
@@ -1327,6 +1329,43 @@ mod prores_resource_tests {
         // 1,120,000,000 bytes is beyond the old ceiling and must fail before allocation.
         let too_large = header(14_000, 10_000);
         assert!(matches!(decode_prores_frame(&too_large), Err(craft_video::prores::Error::Invalid("frame dimensions exceed the decoder memory limit"))));
+    }
+}
+
+#[cfg(test)]
+mod prores_color_tests {
+    use super::*;
+    use filmcraft_color::Matrix;
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals the matrix `matrix` (ITU-T
+    /// H.273 code point; 2 is unspecified) and leaves primaries and transfer unspecified.
+    fn frame(w: u32, h: u32, matrix: u8) -> Vec<u8> {
+        use craft_video::prores::{ChromaFormat, ColorInfo, Encoder, EncoderConfig, Frame, Profile};
+        let picture = Frame::new(w, h, ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+        let mut cfg = EncoderConfig::new(Profile::Hq, w, h);
+        cfg.color = ColorInfo { primaries: 2, transfer: 2, matrix };
+        Encoder::with_config(cfg).encode(&picture).expect("encode")
+    }
+
+    /// A frame header that leaves the matrix unspecified (ffmpeg's `prores_ks` without colour
+    /// options) gets the matrix the stream info assumes for the frame's size, so an SD frame is
+    /// BT.601 like its stream (#5709). A matrix the header states is kept at any size.
+    #[test]
+    fn unspecified_matrix_follows_the_frame_size() {
+        for (w, h, code, want) in [
+            (720, 480, 2, Matrix::Bt601),
+            (720, 576, 2, Matrix::Bt601),
+            (1280, 720, 2, Matrix::Bt709),
+            (720, 480, 1, Matrix::Bt709),
+            (1280, 720, 6, Matrix::Bt601),
+        ] {
+            let decoded = ProResDecoder.decode(&frame(w, h, code), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.matrix, want, "{w}x{h}, matrix code {code}");
+            if code == 2 {
+                assert_eq!(color.matrix, crate::stream_color::resolve(w, h, &[]).matrix, "{w}x{h}: the frame agrees with the stream info");
+            }
+        }
     }
 }
 
