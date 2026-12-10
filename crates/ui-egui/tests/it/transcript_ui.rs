@@ -44,6 +44,11 @@ fn transcript_tab_selects_and_extracts_words() {
 
     d.ok("ui.click", json!({"id": "text.transcript.word.1"}));
     d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
+    assert!(
+        d.harness.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "um")),
+        "Edit > Copy copies the selected transcript word"
+    );
     d.ok("ui.click", json!({"id": "text.transcript.extract"}));
     d.frames(3);
     let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));

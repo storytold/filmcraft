@@ -34,16 +34,71 @@ pub(crate) fn selection(app: &mut FilmcraftApp) -> Option<(usize, usize)> {
     app.ui.transcript_sel
 }
 
+fn has_selection(app: &FilmcraftApp, word_count: usize) -> bool {
+    let current = (app.session.document_epoch, app.session.state.active_sequence);
+    app.ui.transcript_sel_of == Some(current) && app.ui.transcript_sel.is_some_and(|(a, b)| a < word_count && b < word_count)
+}
+
+fn selected_text(app: &mut FilmcraftApp) -> Option<String> {
+    let selection = selection(app)?;
+    let content = app.transcript_cache.content(&app.session);
+    let (a, b) = selection;
+    if a >= content.words.len() || b >= content.words.len() {
+        return None;
+    }
+    let mut text = String::new();
+    for i in a.min(b)..=a.max(b) {
+        if i > a.min(b) {
+            text.push(if content.paragraphs.iter().any(|p| p.start == i) { '\n' } else { ' ' });
+        }
+        text.push_str(&content.words[i].text);
+    }
+    Some(text)
+}
+
+fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, word_count: usize) {
+    let response = ui.interact(rect, ui.scope_id().with("transcript-context-menu"), egui::Sense::click());
+    if ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
+        app.ui.focused = PanelKind::Text;
+    }
+    let mut popup = egui::Popup::context_menu(&response);
+    if ui.input(|input| input.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect) {
+        popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+    }
+    let can_copy = has_selection(app, word_count);
+    popup.show(|ui| {
+        let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
+        app.auto.add_response("text.transcript.menu.copy", &copy, "Copy");
+        if copy.clicked() {
+            if let Some(text) = selected_text(app) {
+                ui.ctx().copy_text(text);
+            }
+            ui.close();
+        }
+        let select_all = ui.button(tl!("Select All"));
+        app.auto.add_response("text.transcript.menu.selectAll", &select_all, "Select All");
+        if select_all.clicked() {
+            if word_count > 0 {
+                app.ui.transcript_sel = Some((0, word_count - 1));
+                app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+            }
+            ui.close();
+        }
+    });
+}
+
 /// Shows the transcript and its editing actions.
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let selected = selection(app);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("text-transcript"));
     if app.session.active_sequence().is_none() {
+        context_menu(app, &mut child, rect, 0);
         crate::panels::empty_state(tl!("Open a sequence to see its transcript")).show(&mut child);
         return;
     }
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
+    context_menu(app, &mut child, rect, words.len());
     if words.is_empty() {
         let note = if filmcraft_speech_available(app) {
             tl!("Speech-to-text turns the dialogue into editable text.")

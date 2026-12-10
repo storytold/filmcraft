@@ -512,6 +512,11 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
+        "edit.copy" if app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" => {
+            let selection_is_current = app.ui.transcript_sel_of == Some((app.session.document_epoch, app.session.state.active_sequence));
+            let word_count = app.transcript_cache.word_count();
+            selection_is_current && app.ui.transcript_sel.is_some_and(|(a, b)| a < word_count && b < word_count)
+        }
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
@@ -689,6 +694,34 @@ fn route_command(
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    if !app.engine_call && app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !ctx.text_edit_focused() {
+        if id == "edit.selectAll" {
+            let count = app.transcript_cache.content(&app.session).words.len();
+            if count > 0 {
+                app.ui.transcript_sel = Some((0, count - 1));
+                app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+                return Ok(Value::Null);
+            }
+        }
+        if id == "edit.copy" {
+            let sequence = (app.session.document_epoch, app.session.state.active_sequence);
+            let selected = (app.ui.transcript_sel_of == Some(sequence)).then_some(app.ui.transcript_sel).flatten();
+            let content = app.transcript_cache.content(&app.session);
+            if let Some((a, b)) = selected.filter(|(a, b)| *a < content.words.len() && *b < content.words.len()) {
+                let start = a.min(b);
+                let end = a.max(b);
+                let mut text = String::new();
+                for i in start..=end {
+                    if i > start {
+                        text.push(if content.paragraphs.iter().any(|p| p.start == i) { '\n' } else { ' ' });
+                    }
+                    text.push_str(&content.words[i].text);
+                }
+                ctx.copy_text(text);
+                return Ok(Value::Null);
+            }
+        }
     }
     if let Some(result) = route_script_transport(app, ctx, id, &mut params) {
         return result;
