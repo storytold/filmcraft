@@ -37,6 +37,11 @@ fn parent_dir(path: &Path) -> PathBuf {
 /// write `data` to a temp file in the same directory, `fsync` it, rename it over `path`, then
 /// `fsync` the directory so the rename itself survives a power cut. If anything fails the temp file
 /// is removed and `path` is untouched.
+///
+/// Some writable network file systems (macOS SMB shares) report that `fsync` is unsupported. The
+/// save then still publishes by atomic rename, so the file stays whole, but nothing guarantees which
+/// bytes survive a sudden power loss. Any other sync error still fails the save. See
+/// `docs/project-files.md`.
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     // `rename` replaces the inode, so a new staging file must inherit an existing project's
     // access mode instead of silently broadening a private file to the process default.
@@ -136,7 +141,11 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
 /// syncs it once.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
-    create_new_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
+    create_new_with(path, |file| {
+        file.write_all(data)?;
+        // the same policy as `atomic_write_new`: a filesystem that can't sync (macOS SMB) still publishes
+        sync_file(file, path)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
