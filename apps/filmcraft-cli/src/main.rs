@@ -32,6 +32,7 @@ macro_rules! out {
 
 mod args;
 mod probe;
+mod project_lock;
 
 use args::{Args, parse_value};
 use filmcraft_automation::BridgeClient;
@@ -61,7 +62,7 @@ fn stdout_failed(e: std::io::Error) {
 }
 
 const HELP: &str = "\
-filmcraft-cli: drive FilmCraft from the shell (headless engine, or the live app with --bridge)
+filmcraft-cli: drive FilmCraft from the shell (headless engine, or the open app)
 
 USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
@@ -75,13 +76,13 @@ SUBCOMMANDS
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
-  import <file>...              import media into the project
+  import <file>...              import media or FilmCraft projects into the current project
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
-                                a format (h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac, guessed
+                                a format (h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
                                 from the extension); --range entire|inOut|workArea, or a custom
                                 range in seconds; --settings is ExportSettings JSON merged over the
                                 preset; --scale renders at a fraction of the frame size (0.5 =
@@ -97,14 +98,22 @@ SUBCOMMANDS
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
   bench-decode <media> [--frames N]
-  mcp                           MCP server on stdio (headless, or --bridge to the live app)
+  mcp [--headless] [--when-closed launch|headless|error]
+                                MCP server on stdio. While agents may use FilmCraft (Settings ›
+                                AI Integrations), each tool call goes to the open window (found by
+                                itself: no port or token to configure); otherwise, and
+                                with --headless, --project or --demo, to a session without a window.
+                                While FilmCraft is closed, Settings › AI Integrations › When FilmCraft
+                                Is Closed decides (--when-closed overrides it): open it, work without
+                                a window, or report an error. `mcp --bridge` is deprecated
   help                          this text
   --version                     print the version
 
 OPTIONS
   --project <p.fcproj>          open this project first (headless)
   --demo                        open the built-in demo project (headless)
-  --save                        save the project back to --project when done
+  --save                        save the project back to --project when done; runs saving one
+                                project take turns, so each edits what the last one saved
   --save-as <p.fcproj>          save the project to this path when done
   --bridge <127.0.0.1:PORT>     send commands to the running app (`filmcraft --control PORT`)
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
@@ -195,7 +204,8 @@ impl Backend {
             // this process exits after the command, so a background export would never be written:
             // long commands wait unless the caller says otherwise (#2342)
             Backend::Local(s) => {
-                if filmcraft_automation::long_job::LONG_COMMANDS.contains(&id)
+                // mask tracking is applied when its job finishes, which this process never sees (#3302)
+                if (filmcraft_automation::long_job::LONG_COMMANDS.contains(&id) || id == "masks.track")
                     && let Some(p) = params.as_object_mut()
                 {
                     // anything but an explicit `false` (missing, null, a typo'd value) waits
@@ -247,6 +257,7 @@ fn format_for(path: &str) -> Option<&'static str> {
         "bmp" => "bmp",
         "aif" | "aiff" => "aiff",
         "m4a" | "aac" => "aac",
+        "mp3" => "mp3",
         _ => return None,
     })
 }
@@ -268,6 +279,21 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
         sources: &dyn filmcraft_render::SourceProvider,
     ) -> Option<filmcraft_render::Image> {
         self.0.render(project, seq, t, opts, sources)
+    }
+
+    fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+        self.0.caps()
+    }
+
+    fn render_rgba8(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.render_rgba8(project, seq, t, opts, sources)
     }
 }
 
@@ -296,9 +322,20 @@ async fn main() {
     }
 }
 
+/// The desktop app's private Launcher protocol. The CLI is never started with it, so refuse it
+/// before parsing (both token and `=` forms) instead of reporting an unknown option.
+fn desktop_launch_profile_argument(arg: &str) -> bool {
+    ["--launch-profile", "--profile-root"].iter().any(|flag| arg == *flag || arg.strip_prefix(flag).is_some_and(|rest| rest.starts_with('=')))
+}
+
 async fn cli() {
+    let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(found) = raw.iter().find(|arg| desktop_launch_profile_argument(arg)) {
+        eprintln!("filmcraft-cli: {found} belongs to the FilmCraft desktop app's Launcher profile; the CLI has no launch profile");
+        std::process::exit(2);
+    }
     // `std::env::args` panics on an argument that is not Unicode (a Linux file name in Latin-1)
-    let a = Args::parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()));
+    let a = Args::parse(raw);
     // `--help` anywhere (`filmcraft-cli --help`, `filmcraft-cli export --help`) prints the reference:
     // the parser takes it as a flag option, so it never reaches the subcommand match.
     if a.flag("--help") {
@@ -316,218 +353,296 @@ async fn cli() {
     match cmd {
         "help" | "-h" => out!("{HELP}"),
         "version" => outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION")),
-        "probe" => {
-            let path = a.pos(1).unwrap_or_else(|| usage("probe <media> [--image-sequence]"));
-            match probe::probe(path, a.flag("--image-sequence")) {
-                Ok(v) => print(&a, &v),
-                Err(e) => fail(e),
-            }
-        }
-        "bench-decode" => {
-            let path = a.pos(1).unwrap_or_else(|| usage("bench-decode <media>"));
-            let n: i64 = a.opt("--frames").and_then(|v| v.parse().ok()).unwrap_or(120);
-            let src = filmcraft_codecs::open_bytes(path, read_file(path).await.unwrap_or_else(|e| fail(e)).into()).unwrap_or_else(|e| fail(e));
-            let rate = src.info().frame_rate();
-            let t0 = std::time::Instant::now();
-            for f in 0..n {
-                src.video_frame(filmcraft_media::FrameRequest::full(rate.tick_of(f))).unwrap_or_else(|e| fail(e));
-            }
-            let dt = t0.elapsed().as_secs_f64();
-            outln!("{n} frames in {dt:.2}s → {:.1} fps (sequential, via Mp4Source)", n as f64 / dt);
-            let t1 = std::time::Instant::now();
-            let f = src.video_frame(filmcraft_media::FrameRequest::full(rate.tick_of(n / 2))).unwrap_or_else(|e| fail(e));
-            let (w, h, _) = f.to_linear_f32_decimated(2);
-            outln!("½-res linear conversion {w}x{h}: {:.1} ms", t1.elapsed().as_secs_f64() * 1000.0);
-        }
-        "commands" | "describe" => {
-            let mut b = Backend::open(&a);
-            let list = b.exec("command.list", json!({})).await.unwrap_or_else(|e| fail(e));
-            let list = list.as_array().cloned().unwrap_or_default();
-            if cmd == "describe" {
-                let id = a.pos(1).unwrap_or_else(|| usage("describe <id>"));
-                match list.iter().find(|c| c["id"] == id) {
-                    Some(c) => print(&a, c),
-                    None => fail(format!("unknown command `{id}` (try `filmcraft-cli commands {id}`)")),
-                }
-                return;
-            }
-            let f = a.pos(1).map(str::to_ascii_lowercase).unwrap_or_default();
-            let hit = |c: &Value| {
-                let id = c["id"].as_str().unwrap_or("").to_ascii_lowercase();
-                let label = c["label"].as_str().unwrap_or("").to_ascii_lowercase();
-                f.is_empty() || id.contains(&f) || label.contains(&f)
-            };
-            let list: Vec<Value> = list.into_iter().filter(hit).collect();
-            if a.flag("--json") {
-                print(&a, &Value::Array(list));
-            } else {
-                for c in &list {
-                    let s = |k: &str| c[k].as_str().unwrap_or("").to_string();
-                    outln!("{:<32} {:<34} {:<14} {}", s("id"), s("label"), s("shortcut"), s("params"));
-                }
-            }
-        }
-        "exec" => {
-            let id = a.pos(1).unwrap_or_else(|| usage("exec <id> [key=value ...]"));
-            let params = a.params_from(2).unwrap_or_else(|e| usage(e));
-            let mut b = Backend::open(&a);
-            match b.exec(id, params).await {
-                Ok(v) => print(&a, &v),
-                Err(e) => fail(format!("{id}: {e}")),
-            }
-            b.finish(&a).await;
-        }
-        "run" => {
-            let script = a.pos(1).unwrap_or_else(|| usage("run <script.jsonl | ->"));
-            let text = if script == "-" {
-                std::io::read_to_string(std::io::stdin()).unwrap_or_else(|e| fail(e))
-            } else {
-                read_text(script).await.unwrap_or_else(|e| fail(format!("{script}: {e}")))
-            };
-            let mut b = Backend::open(&a);
-            let mut failed = 0;
-            for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-                let v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
-                let id = v["id"].as_str().unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
-                match b.exec(id, v.get("params").cloned().unwrap_or(json!({}))).await {
-                    Ok(r) => outln!("{}", json!({"line": n + 1, "id": id, "ok": true, "result": r})),
-                    Err(e) => {
-                        outln!("{}", json!({"line": n + 1, "id": id, "ok": false, "error": e}));
-                        failed += 1;
-                        if !a.flag("--keep-going") {
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-            b.finish(&a).await;
-            if failed > 0 {
-                std::process::exit(1);
-            }
-        }
-        "inspect" => {
-            let mut b = Backend::open(&a);
-            let what = a.pos(1).unwrap_or("all");
-            let mut get = async |id: &str| b.exec(id, json!({})).await.unwrap_or_else(|e| fail(e));
-            let v = match what {
-                "project" => get("project.inspect").await,
-                "sequence" => get("sequence.inspect").await,
-                "all" => json!({"project": get("project.inspect").await, "sequence": get("sequence.inspect").await}),
-                other => usage(format!("inspect: unknown `{other}` (project | sequence)")),
-            };
-            print(&a, &v);
-        }
-        "import" => {
-            let paths: Vec<String> = a.positionals.get(1..).unwrap_or_default().iter().map(|p| absolute(p)).collect();
-            if paths.is_empty() {
-                usage("import <file>...");
-            }
-            let mut b = Backend::open(&a);
-            match b.exec("file.import", json!({"paths": paths})).await {
-                Ok(v) => print(&a, &v),
-                Err(e) => fail(format!("import: {e}")),
-            }
-            b.finish(&a).await;
-        }
-        "export" => {
-            if a.flag("--list-presets") {
-                let mut b = Backend::open(&a);
-                let q = a.pos(1).map(|q| json!({"query": q})).unwrap_or(json!({}));
-                match b.exec("export.presets.list", q).await {
-                    Ok(v) => print(&a, &v["presets"]),
-                    Err(e) => fail(format!("export: {e}")),
-                }
-                return;
-            }
-            let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
-            let mut p = json!({"path": out, "wait": true});
-            match (a.opt("--preset"), a.opt("--format")) {
-                (Some(preset), f) => {
-                    p["preset"] = json!(preset);
-                    if let Some(f) = f {
-                        p["format"] = json!(f);
-                    }
-                }
-                (None, f) => {
-                    let format = f.or_else(|| format_for(out)).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"));
-                    p["format"] = json!(format);
-                }
-            }
-            for (k, key) in [("--scale", "scale"), ("--quality", "quality")] {
-                if let Some(v) = a.opt(k) {
-                    p[key] = parse_value(v);
-                }
-            }
-            if let Some(r) = a.opt("--range") {
-                p["range"] = json!(r);
-            }
-            set_custom_bounds(&mut p, a.opt("--start"), a.opt("--end"));
-            if let Some(js) = a.opt("--settings") {
-                p["settings"] = serde_json::from_str(js).unwrap_or_else(|e| usage(format!("--settings: {e}")));
-            }
-            if a.flag("--no-audio") {
-                p["audio"] = json!(false);
-            }
-            if let Some(v) = a.opt("--gpu-rendering") {
-                p["gpuRendering"] = json!(v); // off | auto (validated by the export command)
-            }
-            let mut b = Backend::open(&a);
-            let t0 = std::time::Instant::now();
-            let r = if a.flag("--queue") {
-                let mut q = p.clone();
-                q["start"] = json!(true);
-                b.exec("export.queue.add", q).await.and_then(|v| {
-                    let failed: Vec<&Value> = v["items"].as_array().map(|i| i.iter().filter(|x| x["status"] != "done").collect()).unwrap_or_default();
-                    if failed.is_empty() { Ok(v) } else { Err(format!("queue: {}", Value::Array(failed.into_iter().cloned().collect()))) }
-                })
-            } else {
-                b.exec("file.exportMedia", p).await
-            };
-            match r {
-                Ok(v) => {
-                    print(&a, &v);
-                    let written = written_paths(&v, out).join(", ");
-                    check_offline(&a, &offline_media(&v), &format!("export: {written}"));
-                    diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
-                }
-                Err(e) => fail(format!("export: {e}")),
-            }
-        }
-        "render" => {
-            if a.opt("--bridge").is_some() {
-                usage("render is headless; with --bridge use the MCP `render_frame` tool or `exec` ui commands");
-            }
-            let Backend::Local(mut s) = Backend::open(&a) else { usage("render is headless") };
-            let secs: f64 = finite_opt(&a, "--seconds").unwrap_or(0.0);
-            let scale: f32 = finite_opt(&a, "--scale").unwrap_or(1.0);
-            let out = a.opt("--out").unwrap_or("frame.png");
-            s.set_playhead(filmcraft_time::Tick::from_seconds_f64(secs));
-            let t0 = std::time::Instant::now();
-            let (img, offline) = render_at_playhead(&s, scale).unwrap_or_else(|e| fail(e));
-            let dt = t0.elapsed();
-            let png = filmcraft_automation::png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), 0).unwrap_or_else(|e| fail(e));
-            write_file(out, png).await.unwrap_or_else(|e| fail(format!("{out}: {e}")));
-            let offline: Vec<Value> = offline.iter().filter_map(|o| serde_json::to_value(o).ok()).collect();
-            check_offline(&a, &offline, &format!("render: {out}"));
-            diag(format_args!("rendered {}x{} in {:.1} ms → {out}", img.w, img.h, dt.as_secs_f64() * 1000.0));
-        }
-        "mcp" => {
-            if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir"]) {
-                usage(format!("unknown mcp option `{opt}`"));
-            }
-            let server = match a.opt("--bridge") {
-                Some(addr) => filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e)),
-                None => match Backend::open(&a) {
-                    Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
-                    Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
-                },
-            };
-            if let Err(e) = server.serve_stdio().await {
-                fail(format!("mcp: {e}"));
-            }
-        }
+        "probe" => cli_probe(&a).await,
+        "bench-decode" => cli_bench_decode(&a).await,
+        "commands" | "describe" => cli_commands(&a, cmd).await,
+        "exec" => cli_exec(&a).await,
+        "run" => cli_run(&a).await,
+        "inspect" => cli_inspect(&a).await,
+        "import" => cli_import(&a).await,
+        "export" => cli_export(&a).await,
+        "render" => cli_render(&a).await,
+        "mcp" => cli_mcp(&a).await,
         other => usage(format!("unknown subcommand `{other}`")),
     }
+}
+async fn cli_probe(a: &Args) {
+    let path = a.pos(1).unwrap_or_else(|| usage("probe <media> [--image-sequence]"));
+    match probe::probe(path, a.flag("--image-sequence")) {
+        Ok(v) => print(a, &v),
+        Err(e) => fail(e),
+    }
+}
+
+async fn cli_bench_decode(a: &Args) {
+    let path = a.pos(1).unwrap_or_else(|| usage("bench-decode <media>"));
+    let n: i64 = a.opt("--frames").and_then(|v| v.parse().ok()).unwrap_or(120);
+    let src = filmcraft_codecs::open_bytes(path, read_file(path).await.unwrap_or_else(|e| fail(e)).into()).unwrap_or_else(|e| fail(e));
+    let rate = src.info().frame_rate();
+    let t0 = std::time::Instant::now();
+    for f in 0..n {
+        src.video_frame(filmcraft_media::FrameRequest::full(rate.tick_of(f))).unwrap_or_else(|e| fail(e));
+    }
+    let dt = t0.elapsed().as_secs_f64();
+    outln!("{n} frames in {dt:.2}s → {:.1} fps (sequential, via Mp4Source)", n as f64 / dt);
+    let t1 = std::time::Instant::now();
+    let f = src.video_frame(filmcraft_media::FrameRequest::full(rate.tick_of(n / 2))).unwrap_or_else(|e| fail(e));
+    let (w, h, _) = f.to_linear_f32_decimated(2);
+    outln!("½-res linear conversion {w}x{h}: {:.1} ms", t1.elapsed().as_secs_f64() * 1000.0);
+}
+
+async fn cli_commands(a: &Args, cmd: &str) {
+    let mut b = Backend::open(a);
+    let list = b.exec("command.list", json!({})).await.unwrap_or_else(|e| fail(e));
+    let list = list.as_array().cloned().unwrap_or_default();
+    if cmd == "describe" {
+        let id = a.pos(1).unwrap_or_else(|| usage("describe <id>"));
+        match list.iter().find(|c| c["id"] == id) {
+            Some(c) => print(a, c),
+            None => fail(format!("unknown command `{id}` (try `filmcraft-cli commands {id}`)")),
+        }
+        return;
+    }
+    let f = a.pos(1).map(str::to_ascii_lowercase).unwrap_or_default();
+    let hit = |c: &Value| {
+        let id = c["id"].as_str().unwrap_or("").to_ascii_lowercase();
+        let label = c["label"].as_str().unwrap_or("").to_ascii_lowercase();
+        f.is_empty() || id.contains(&f) || label.contains(&f)
+    };
+    let list: Vec<Value> = list.into_iter().filter(hit).collect();
+    if a.flag("--json") {
+        print(a, &Value::Array(list));
+    } else {
+        for c in &list {
+            let s = |k: &str| c[k].as_str().unwrap_or("").to_string();
+            outln!("{:<32} {:<34} {:<14} {}", s("id"), s("label"), s("shortcut"), s("params"));
+        }
+    }
+}
+
+async fn cli_exec(a: &Args) {
+    let id = a.pos(1).unwrap_or_else(|| usage("exec <id> [key=value ...]"));
+    let params = a.params_from(2).unwrap_or_else(|e| usage(e));
+    let _lock = project_lock::for_save(a);
+    let mut b = Backend::open(a);
+    match b.exec(id, params).await {
+        Ok(v) => print(a, &v),
+        Err(e) => fail(format!("{id}: {e}")),
+    }
+    b.finish(a).await;
+}
+
+async fn cli_run(a: &Args) {
+    let script = a.pos(1).unwrap_or_else(|| usage("run <script.jsonl | ->"));
+    let text = if script == "-" {
+        std::io::read_to_string(std::io::stdin()).unwrap_or_else(|e| fail(e))
+    } else {
+        read_text(script).await.unwrap_or_else(|e| fail(format!("{script}: {e}")))
+    };
+    let _lock = project_lock::for_save(a);
+    let mut b = Backend::open(a);
+    let mut failed = 0;
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
+        let id = v["id"].as_str().unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
+        match b.exec(id, v.get("params").cloned().unwrap_or(json!({}))).await {
+            Ok(r) => outln!("{}", json!({"line": n + 1, "id": id, "ok": true, "result": r})),
+            Err(e) => {
+                outln!("{}", json!({"line": n + 1, "id": id, "ok": false, "error": e}));
+                failed += 1;
+                if !a.flag("--keep-going") {
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+    b.finish(a).await;
+    if failed > 0 {
+        std::process::exit(1);
+    }
+}
+
+async fn cli_inspect(a: &Args) {
+    let mut b = Backend::open(a);
+    let what = a.pos(1).unwrap_or("all");
+    let mut get = async |id: &str| b.exec(id, json!({})).await.unwrap_or_else(|e| fail(e));
+    let v = match what {
+        "project" => get("project.inspect").await,
+        "sequence" => get("sequence.inspect").await,
+        "all" => json!({"project": get("project.inspect").await, "sequence": get("sequence.inspect").await}),
+        other => usage(format!("inspect: unknown `{other}` (project | sequence)")),
+    };
+    print(a, &v);
+}
+
+async fn cli_import(a: &Args) {
+    let paths: Vec<String> = a.positionals.get(1..).unwrap_or_default().iter().map(|p| absolute(p)).collect();
+    if paths.is_empty() {
+        usage("import <file>...");
+    }
+    let _lock = project_lock::for_save(a);
+    let mut b = Backend::open(a);
+    match b.exec("file.import", json!({"paths": paths})).await {
+        Ok(v) => print(a, &v),
+        Err(e) => fail(format!("import: {e}")),
+    }
+    b.finish(a).await;
+}
+
+async fn cli_export(a: &Args) {
+    if a.flag("--list-presets") {
+        let mut b = Backend::open(a);
+        let q = a.pos(1).map(|q| json!({"query": q})).unwrap_or(json!({}));
+        match b.exec("export.presets.list", q).await {
+            Ok(v) => print(a, &v["presets"]),
+            Err(e) => fail(format!("export: {e}")),
+        }
+        return;
+    }
+    let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
+    let mut p = json!({"path": out, "wait": true});
+    match (a.opt("--preset"), a.opt("--format")) {
+        (Some(preset), f) => {
+            p["preset"] = json!(preset);
+            if let Some(f) = f {
+                p["format"] = json!(f);
+            }
+        }
+        (None, f) => {
+            let format = f.or_else(|| format_for(out)).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"));
+            p["format"] = json!(format);
+        }
+    }
+    for (k, key) in [("--scale", "scale"), ("--quality", "quality")] {
+        if let Some(v) = a.opt(k) {
+            p[key] = parse_value(v);
+        }
+    }
+    if let Some(r) = a.opt("--range") {
+        p["range"] = json!(r);
+    }
+    set_custom_bounds(&mut p, a.opt("--start"), a.opt("--end"));
+    if let Some(js) = a.opt("--settings") {
+        p["settings"] = serde_json::from_str(js).unwrap_or_else(|e| usage(format!("--settings: {e}")));
+    }
+    if a.flag("--no-audio") {
+        p["audio"] = json!(false);
+    }
+    if let Some(v) = a.opt("--gpu-rendering") {
+        p["gpuRendering"] = json!(v); // off | auto (validated by the export command)
+    }
+    let mut b = Backend::open(a);
+    let t0 = std::time::Instant::now();
+    let r = if a.flag("--queue") {
+        let mut q = p.clone();
+        q["start"] = json!(true);
+        b.exec("export.queue.add", q).await.and_then(|v| {
+            let failed: Vec<&Value> = v["items"].as_array().map(|i| i.iter().filter(|x| x["status"] != "done").collect()).unwrap_or_default();
+            if failed.is_empty() { Ok(v) } else { Err(format!("queue: {}", Value::Array(failed.into_iter().cloned().collect()))) }
+        })
+    } else {
+        b.exec("file.exportMedia", p).await
+    };
+    match r {
+        Ok(v) => {
+            print(a, &v);
+            let written = written_paths(&v, out).join(", ");
+            for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                diag(format_args!("filmcraft-cli: warning: {warning} (CLI: --range entire)"));
+            }
+            for warning in export_warnings(&v) {
+                diag(format_args!("filmcraft-cli: warning: {warning}"));
+            }
+            // what the caption sidecar could not hold as it is (STL, SCC and MCC character sets and rows)
+            let sidecar = &v["captionSidecar"];
+            for warning in sidecar["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                diag(format_args!("filmcraft-cli: warning: {}: {warning}", sidecar["path"].as_str().unwrap_or_default()));
+            }
+            check_offline(a, &offline_media(&v), &format!("export: {written}"));
+            diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
+        }
+        Err(e) => fail(format!("export: {e}")),
+    }
+}
+
+async fn cli_render(a: &Args) {
+    if a.opt("--bridge").is_some() {
+        usage("render is headless; with --bridge use the MCP `render_frame` tool or `exec` ui commands");
+    }
+    let Backend::Local(mut s) = Backend::open(a) else { usage("render is headless") };
+    let secs: f64 = finite_opt(a, "--seconds").unwrap_or(0.0);
+    let scale: f32 = finite_opt(a, "--scale").unwrap_or(1.0);
+    let out = a.opt("--out").unwrap_or("frame.png");
+    s.set_playhead(filmcraft_time::Tick::from_seconds_f64(secs));
+    let t0 = std::time::Instant::now();
+    let (img, offline) = render_at_playhead(&s, scale).unwrap_or_else(|e| fail(e));
+    let dt = t0.elapsed();
+    let png = filmcraft_automation::png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), 0).unwrap_or_else(|e| fail(e));
+    write_file(out, png).await.unwrap_or_else(|e| fail(format!("{out}: {e}")));
+    let offline: Vec<Value> = offline.iter().filter_map(|o| serde_json::to_value(o).ok()).collect();
+    check_offline(a, &offline, &format!("render: {out}"));
+    diag(format_args!("rendered {}x{} in {:.1} ms → {out}", img.w, img.h, dt.as_secs_f64() * 1000.0));
+}
+
+async fn cli_mcp(a: &Args) {
+    use filmcraft_automation::live;
+    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed"]) {
+        usage(format!("unknown mcp option `{opt}`"));
+    }
+    let when_closed = match (a.flag("--when-closed"), a.opt("--when-closed")) {
+        (false, _) => None,
+        (true, Some(name)) => {
+            Some(live::WhenAppClosed::parse(name).unwrap_or_else(|| usage(format!("--when-closed takes launch, headless or error, not `{name}`"))))
+        }
+        (true, None) => usage("--when-closed takes launch, headless or error"),
+    };
+    // A session with a project of its own (--project, --demo) works without a window, as --headless does.
+    let headless = a.flag("--headless") || a.opt("--project").is_some() || a.flag("--demo");
+    let server = if let Some(addr) = a.opt("--bridge") {
+        if a.flag("--headless") || when_closed.is_some() {
+            usage("mcp: --bridge drives one app started with --control; it takes neither --headless nor --when-closed");
+        }
+        diag(format_args!(
+            "filmcraft-cli: `mcp --bridge` is deprecated and goes away in the next release: turn on agents in FilmCraft's Settings › AI Integrations and run plain `filmcraft-cli mcp`, which finds the open window by itself"
+        ));
+        filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e))
+    } else if !headless {
+        filmcraft_automation::FilmcraftMcp::live(live_config(a, when_closed))
+    } else {
+        if when_closed.is_some() {
+            usage("mcp: --when-closed decides what happens while FilmCraft is closed; this session works without a window (--headless, --project or --demo)");
+        }
+        match Backend::open(a) {
+            Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
+            Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
+        }
+    };
+    if let Err(e) = server.serve_stdio().await {
+        fail(format!("mcp: {e}"));
+    }
+}
+
+/// Plain `mcp`: the app's data folder (its connection file, token and settings), the closed-app
+/// override, the app beside this CLI to start, and the headless session for calls without the window.
+fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenAppClosed>) -> filmcraft_automation::live::LiveConfig {
+    use filmcraft_automation::live;
+    let data_dir = a
+        .opt("--data-dir")
+        .map(std::path::PathBuf::from)
+        .or_else(filmcraft_engine::autosave::default_data_dir)
+        .unwrap_or_else(|| fail("mcp: can't find FilmCraft's data folder (no home folder); pass --data-dir"));
+    let presets = data_dir.clone();
+    let mut config = live::LiveConfig::new(
+        data_dir,
+        Box::new(move || {
+            let mut s = Session::default();
+            s.export_presets.set_dir(&presets);
+            Ok(s)
+        }),
+    );
+    config.when_closed = when_closed;
+    config.launch = std::env::current_exe().ok().and_then(|exe| live::launcher(&exe));
+    config
 }
 
 /// The files an export wrote, from its result: `path` of a direct export, or each queued item's
@@ -535,7 +650,11 @@ async fn cli() {
 /// `requested` when the result names none.
 fn written_paths(result: &Value, requested: &str) -> Vec<String> {
     let paths: Vec<String> = match result.get("path").and_then(Value::as_str) {
-        Some(p) => vec![p.to_string()],
+        // an image sequence: its first and last stills
+        Some(p) => vec![match result.get("lastPath").and_then(Value::as_str) {
+            Some(last) => format!("{p} to {last}"),
+            None => p.to_string(),
+        }],
         None => result
             .get("items")
             .and_then(Value::as_array)
@@ -559,6 +678,17 @@ fn offline_media(result: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+/// What the exports in a result reported about how they ran (hardware encoding asked for, but the
+/// software encoder ran): the warnings of a direct export's report (`result`), or of each queued
+/// item's. `export.queue.add` answers with the whole queue, so only the items it `added` count: one
+/// that finished earlier (in the app, with `--bridge`) is not this export's.
+fn export_warnings(result: &Value) -> Vec<&str> {
+    let added: Vec<&Value> = result.get("added").and_then(Value::as_array).into_iter().flatten().collect();
+    let queued = result.get("items").and_then(Value::as_array).into_iter().flatten().filter(|i| i.get("id").is_some_and(|id| added.contains(&id)));
+    let reports = std::iter::once(result).chain(queued).filter_map(|r| r.get("result"));
+    reports.filter_map(|r| r.get("warnings").and_then(Value::as_array)).flatten().filter_map(Value::as_str).collect()
 }
 
 /// One stderr line per offline item that rendered as placeholder frames (#1054).
@@ -682,6 +812,37 @@ mod format_tests {
     }
 
     #[test]
+    fn export_warnings_from_direct_and_queued_results() {
+        use serde_json::json;
+        let fell_back = "hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran";
+        // `export.queue.add` answers with the whole queue; `added` names the items this call queued
+        let older = json!({"id": 1, "status": "done", "result": {"encoder": "software", "warnings": [fell_back]}});
+        let cases: [(&str, serde_json::Value, &[&str]); 8] = [
+            ("direct", json!({"path": "a.mp4", "result": {"encoder": "software", "warnings": [fell_back]}}), &[fell_back]),
+            ("direct, nothing to say", json!({"path": "a.mp4", "result": {"encoder": "NVENC"}}), &[]),
+            (
+                "queued, one of two",
+                json!({"added": [1, 2], "items": [{"id": 1, "status": "done", "result": {"warnings": [fell_back]}}, {"id": 2, "status": "done", "result": {"encoder": "software"}}]}),
+                &[fell_back],
+            ),
+            ("queued, failed", json!({"added": [1], "items": [{"id": 1, "status": "failed", "result": null}]}), &[]),
+            // an item finished earlier is not this export's: NVENC ran for the new one
+            ("queued after an older fallback", json!({"added": [2], "items": [older, {"id": 2, "status": "done", "result": {"encoder": "NVENC"}}]}), &[]),
+            (
+                "queued, falls back after an older one did",
+                json!({"added": [2], "items": [older, {"id": 2, "status": "done", "result": {"encoder": "software", "warnings": [fell_back]}}]}),
+                &[fell_back],
+            ),
+            // the range advisory is printed on its own, with its CLI hint
+            ("range warning only", json!({"warnings": ["In/Out range is 1 frame"], "result": {}}), &[]),
+            ("no result", json!({}), &[]),
+        ];
+        for (name, result, want) in cases {
+            assert_eq!(super::export_warnings(&result), want, "{name}");
+        }
+    }
+
+    #[test]
     fn export_lone_bound_is_forwarded_as_custom_range() {
         use serde_json::json;
         let mut p = json!({});
@@ -724,5 +885,20 @@ mod format_tests {
         assert_eq!(super::format_for("out/clip.MXF"), Some("mxf-op1a"));
         assert_eq!(super::format_for("a.mov"), Some("prores"));
         assert_eq!(super::format_for("noext"), None);
+    }
+}
+
+#[cfg(test)]
+mod launch_profile_tests {
+    use super::desktop_launch_profile_argument;
+
+    #[test]
+    fn the_desktop_launcher_protocol_is_refused_in_both_forms() {
+        for arg in ["--launch-profile", "--launch-profile=nightly-v1", "--profile-root", "--profile-root=/tmp/nightly"] {
+            assert!(desktop_launch_profile_argument(arg), "{arg}");
+        }
+        for arg in ["--version", "-V", "--data-dir", "--profile", "--launch", "profile-root"] {
+            assert!(!desktop_launch_profile_argument(arg), "{arg}");
+        }
     }
 }

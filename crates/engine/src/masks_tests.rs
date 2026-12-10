@@ -149,6 +149,13 @@ fn merged_drag_is_one_undo_step_and_project_round_trips() {
         s.execute("masks.translate", json!({"delta": [3, 1], "merge": "drag-1"})).unwrap();
     }
     assert_eq!(s.history.undo.len(), n + 1);
+    let after_first = s.execute("masks.list", json!({})).unwrap()["masks"][0]["path"].clone();
+    for begin in [true, false] {
+        s.execute("masks.translate", json!({"delta": [3, 1], "merge": "drag-1", "begin": begin})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), n + 2, "a new drag starts a separate undo step");
+    s.undo();
+    assert_eq!(s.execute("masks.list", json!({})).unwrap()["masks"][0]["path"], after_first);
     s.execute("masks.set", json!({"mode": "subtract", "trackMethod": "position", "expansion": -4})).unwrap();
     let bytes = filmcraft_format::encode(&s.project, false);
     let back = filmcraft_format::decode(&bytes).unwrap().project;
@@ -231,7 +238,7 @@ fn tracking_session() -> (Session, ClipId) {
     let item = p.add_item(
         "moving",
         filmcraft_project::Label::Iris,
-        filmcraft_project::ItemKind::Media(filmcraft_project::MediaClip {
+        filmcraft_project::ItemKind::Media(Box::new(filmcraft_project::MediaClip {
             media: filmcraft_project::MediaRef::Generator(g.generator.clone()),
             info: info.clone(),
             interpret: Default::default(),
@@ -241,7 +248,7 @@ fn tracking_session() -> (Session, ClipId) {
             offline: false,
             proxy: None,
             identity: None,
-        }),
+        })),
         None,
     );
     let seq = p.new_sequence("s", filmcraft_project::SequenceSettings { width: 320, height: 240, frame_rate: rate, ..Default::default() }, 1, 0, None);
@@ -434,4 +441,109 @@ fn move_vertex_moves_a_list_of_vertices_together() {
     assert!(s.execute("masks.moveVertex", json!({"vertices": "1", "delta": [1, 0]})).is_err());
     s.undo();
     assert_eq!(pts(&mut s), before);
+}
+
+#[test]
+fn background_tracking_is_applied_without_a_ui_frame_loop() {
+    // headless sessions (CLI, MCP) never call `poll_persistence`: commands alone must apply the job (#3302)
+    let (mut s, _) = tracking_session();
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    let r = s.execute("masks.track", json!({"direction": "forward", "frames": 6})).unwrap();
+    let job = r["job"].clone();
+    let t0 = std::time::Instant::now();
+    loop {
+        let jobs = s.execute("jobs.list", json!({})).unwrap();
+        let done = jobs.as_array().unwrap().iter().any(|j| j["id"] == job && j["finished"] == true);
+        if done || t0.elapsed().as_secs() > 60 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let l = s.execute("masks.list", json!({})).unwrap();
+    let keys = l["masks"][0]["pathKeyframes"].as_array().unwrap().len();
+    assert_eq!(keys, 7, "{l}");
+    assert!(s.mask_jobs.is_empty());
+    s.execute("masks.track", json!({"direction": "forward", "frames": 2, "wait": true})).unwrap();
+}
+
+#[test]
+fn replacing_the_project_drops_pending_tracking_jobs() {
+    // a job started on the old project must not write into the new one
+    let (mut s, _) = tracking_session();
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    let job = s.execute("masks.track", json!({"direction": "forward"})).unwrap()["job"].clone();
+    assert_eq!(s.mask_jobs.len(), 1);
+    s.execute("file.newProject", json!({"name": "Fresh", "force": true})).unwrap();
+    assert!(s.mask_jobs.is_empty(), "stale job survived file.newProject");
+    for _ in 0..20 {
+        s.poll_persistence();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(s.mask_jobs.is_empty());
+    let h = s.execute("history.list", json!({})).unwrap();
+    assert!(!h["undo"].as_array().unwrap().iter().any(|v| v == "Track Mask"), "{h}");
+    // the new project has no masks and no Mask Path keyframes
+    if let Ok(l) = s.execute("masks.list", json!({})) {
+        assert!(l["masks"].as_array().is_none_or(|m| m.is_empty()), "{l}");
+    }
+    let project = serde_json::to_string(&*s.project).unwrap().to_lowercase();
+    assert!(!project.contains("mask"), "stale mask data in new project");
+    // the discarded job was told to stop (the worker may not have noticed yet on a slow machine,
+    // so its `finished` flag is not waited for)
+    let j = s.jobs.iter().find(|j| json!(j.id) == job).expect("the tracking job is listed");
+    assert!(j.progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "{}", j.to_json());
+}
+
+#[test]
+fn every_project_replacing_path_drops_pending_tracking_jobs() {
+    // the epoch check covers paths that never call `discard_jobs`: recover (`install_project`), demo, close, template
+    let tpl = std::env::temp_dir().join(format!("filmcraft-mask-epoch-{}.fcproj", std::process::id())).to_string_lossy().to_string();
+    for path in ["recover", "demo", "close", "template"] {
+        let (mut s, _) = tracking_session();
+        s.execute("file.saveAsTemplate", json!({"path": tpl})).unwrap();
+        let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+        s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+        s.execute("masks.track", json!({"direction": "forward"})).unwrap();
+        assert_eq!(s.mask_jobs.len(), 1);
+        match path {
+            "recover" => crate::commands::install_project(&mut s, filmcraft_project::Project::new("Recovered"), None, false),
+            "demo" => drop(s.execute("file.openDemoProject", json!({"force": true})).unwrap()),
+            "close" => drop(s.execute("file.closeProject", json!({"force": true})).unwrap()),
+            _ => drop(s.execute("file.newProjectFromTemplate", json!({"template": tpl, "force": true})).unwrap()),
+        }
+        for _ in 0..20 {
+            s.poll_persistence();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(s.mask_jobs.is_empty(), "stale job survived {path}");
+        let h = s.execute("history.list", json!({})).unwrap();
+        assert!(!h["undo"].as_array().unwrap().iter().any(|v| v == "Track Mask"), "{path}: {h}");
+        let project = serde_json::to_string(&*s.project).unwrap();
+        assert!(!project.contains("pathKeyframes") && !project.to_lowercase().contains("\"masks\":[{"), "{path}: stale mask data");
+    }
+    let _ = std::fs::remove_file(&tpl);
+}
+
+/// A new mask is drawn in the clip's picture: a clip of a subclip of a subclip draws it in its
+/// media's picture, as a clip of the movie does, not in the sequence's frame.
+#[test]
+fn a_subclip_of_a_subclip_draws_a_new_mask_in_its_media_picture() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    // a sequence of another size than the media, so a mask drawn in the sequence's frame shows
+    s.execute("file.newSequence", json!({"fps": 25, "width": 640, "height": 360})).unwrap();
+    assert_ne!(s.project.source_size(media), Some((640, 360)));
+    let rate = s.project.item_rate(media);
+    let mask = |s: &mut Session, item: filmcraft_project::ItemId, track: &str| {
+        let p = json!({"item": item.0, "track": track, "audio": false, "time": 0, "sourceIn": rate.tick_of(30).0, "duration": rate.tick_of(20).0});
+        let clip = ClipId(s.execute("timeline.place", p).unwrap()["clips"][0].as_u64().unwrap());
+        let r = s.execute("masks.add", json!({"clip": clip.0})).unwrap();
+        let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+        it.effects[r["effect"].as_u64().unwrap() as usize].masks[r["mask"].as_u64().unwrap() as usize].path.clone()
+    };
+    let movie = mask(&mut s, media, "V1");
+    for (item, track) in [(direct, "V2"), (nested, "V3")] {
+        assert_eq!(mask(&mut s, item, track), movie, "{item:?}");
+    }
 }

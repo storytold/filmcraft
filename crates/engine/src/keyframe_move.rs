@@ -1,5 +1,6 @@
-//! Atomic movement of keys across effect/mask parameters; the common timeline delta keeps
-//! relative timing intact, including at the clip boundaries. Selection itself is a UI concern.
+//! Atomic edits of keys across effect/mask parameters: movement, where the common timeline delta
+//! keeps relative timing intact, including at the clip boundaries, and interpolation. Selection
+//! itself is a UI concern.
 use std::collections::{BTreeMap, HashSet};
 
 use filmcraft_project::{ClipId, Keyframe, Param, Sequence, TrackItem};
@@ -25,14 +26,14 @@ struct Key {
 
 type Lane = (u64, usize, Option<usize>, String);
 
-fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane) -> Result<&'a mut Param> {
-    let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(COMMAND, "clip does not exist"))?;
-    let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(COMMAND, "effect does not exist"))?;
+fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Result<&'a mut Param> {
+    let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(command, "clip does not exist"))?;
+    let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
     match lane.2 {
         Some(mask) => effect.masks.get_mut(mask).and_then(|m| m.param_mut(&lane.3)),
         None => effect.params.get_mut(&lane.3),
     }
-    .ok_or_else(|| bad(COMMAND, "parameter does not exist"))
+    .ok_or_else(|| bad(command, "parameter does not exist"))
 }
 
 fn direction(it: &TrackItem) -> f64 {
@@ -45,6 +46,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(COMMAND, "keyframe count must be between 1 and 4096"));
     }
     let requested = p.get("delta").and_then(Value::as_i64).ok_or_else(|| bad(COMMAND, "need an integer timeline delta"))?;
+    let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let mut keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(COMMAND, "invalid keyframe reference"))?;
     let mut unique = HashSet::new();
     let mut saved = Vec::with_capacity(keys.len());
@@ -92,14 +94,20 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         key.time = k.time;
         lanes.entry((key.clip, key.effect, key.mask, key.param.clone())).or_default().push((from, k));
     }
-    s.edit_sequence("Move Keyframes", |sequence, _, _| {
+    let action = if copy { "Copy Keyframes" } else { "Move Keyframes" };
+    s.edit_sequence(action, |sequence, _, _| {
         for (lane, moved) in lanes {
-            let param = param_mut(sequence, &lane)?;
-            let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
+            let param = param_mut(sequence, &lane, COMMAND)?;
             let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
-            // Remove all originals before inserting any destination: selected keys can move into
-            // each other's old positions without overwriting a key still waiting to be moved.
-            param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
+            if copy {
+                // When copying, keep originals intact and overwrite any colliding keyframes at destination.
+                param.keyframes.retain(|k| !to.contains(&k.time));
+            } else {
+                let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
+                // Remove all originals before inserting any destination: selected keys can move into
+                // each other's old positions without overwriting a key still waiting to be moved.
+                param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
+            }
             param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
             param.keyframes.sort_by_key(|k| k.time);
         }
@@ -108,9 +116,57 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"delta":delta,"keyframes":keys}))
 }
 
+/// `effects.setInterpolation` given a `keyframes` list: every listed key changes in one undo step,
+/// so a menu applies to the whole selection (#1916).
+pub(crate) fn interpolate_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const SET: &str = "effects.setInterpolation";
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(SET, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(SET, "keyframe count must be between 1 and 4096"));
+    }
+    let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(SET, "invalid keyframe reference"))?;
+    let kind = crate::commands::interpolation_p(p);
+    s.edit_sequence("Keyframe Interpolation", |sequence, _, _| {
+        for key in &keys {
+            let lane = (key.clip, key.effect, key.mask, key.param.clone());
+            let param = param_mut(sequence, &lane, SET)?;
+            let k = param.keyframes.iter_mut().find(|k| k.time == key.time).ok_or_else(|| bad(SET, "keyframe does not exist"))?;
+            k.interp = kind;
+        }
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+/// Deletes selected keys across lanes in one edit.
+pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const DELETE: &str = "effects.deleteKeyframes";
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(DELETE, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(DELETE, "keyframe count must be between 1 and 4096"));
+    }
+    let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(DELETE, "invalid keyframe reference"))?;
+    let mut unique = HashSet::new();
+    if keys.iter().any(|key| key.param.len() > 256 || !unique.insert(key.clone())) {
+        return Err(bad(DELETE, "duplicate or invalid keyframe reference"));
+    }
+    s.edit_sequence("Delete Keyframes", |sequence, _, _| {
+        for key in &keys {
+            let lane = (key.clip, key.effect, key.mask, key.param.clone());
+            let param = param_mut(sequence, &lane, DELETE)?;
+            if !param.remove_keyframe_at(key.time) {
+                return Err(bad(DELETE, "keyframe does not exist"));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"removed": keys.len()}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filmcraft_project::Interpolation;
     use std::sync::Arc;
 
     fn fixture() -> (Session, Vec<Value>) {
@@ -131,6 +187,27 @@ mod tests {
     fn values(s: &Session, key: &Value) -> Vec<Keyframe> {
         let it = s.active_sequence().unwrap().find_item(ClipId(key["clip"].as_u64().unwrap())).unwrap().1;
         it.effects[key["effect"].as_u64().unwrap() as usize].params[key["param"].as_str().unwrap()].keyframes.clone()
+    }
+
+    #[test]
+    fn deleting_keys_across_lanes_is_atomic_and_undoable() {
+        const DELETE: &str = "effects.deleteKeyframes";
+        let (mut session, keys) = fixture();
+        let original = session.project.clone();
+        let undo = session.history.undo.len();
+        let mut missing = keys[2].clone();
+        missing["param"] = json!("missing");
+        for request in [json!([keys[0], missing]), json!([keys[0], keys[0]]), json!([])] {
+            assert!(session.execute(DELETE, json!({"keyframes": request})).is_err());
+            assert!(Arc::ptr_eq(&session.project, &original));
+            assert_eq!(session.history.undo.len(), undo);
+        }
+        session.execute(DELETE, json!({"keyframes": [keys[0], keys[2]]})).unwrap();
+        assert_eq!(values(&session, &keys[0]).len(), 1);
+        assert!(values(&session, &keys[2]).is_empty());
+        assert_eq!(session.history.undo.len(), undo + 1);
+        session.undo();
+        assert_eq!(serde_json::to_value(&session.project).unwrap(), serde_json::to_value(original).unwrap());
     }
 
     #[test]
@@ -197,6 +274,36 @@ mod tests {
     }
 
     #[test]
+    fn interpolation_of_listed_keys_across_lanes_is_one_undo_step() {
+        const SET: &str = "effects.setInterpolation";
+        let (mut s, keys) = fixture();
+        let project = s.project.clone();
+        let undo = s.history.undo.len();
+        s.execute(SET, json!({"keyframes":[keys[0],keys[2]],"interpolation":"hold"})).unwrap();
+        let interps = |s: &Session, key: &Value| values(s, key).iter().map(|k| k.interp).collect::<Vec<_>>();
+        assert_eq!(interps(&s, &keys[0]), [Interpolation::Hold, Interpolation::Linear], "the unlisted Scale key stays linear");
+        assert_eq!(interps(&s, &keys[2]), [Interpolation::Hold]);
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.undo();
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(&project).unwrap());
+
+        let before = s.project.clone();
+        let mut invalid = keys[1].clone();
+        invalid["time"] = json!(invalid["time"].as_i64().unwrap() + 1);
+        for request in [
+            json!({"keyframes":[keys[0],invalid],"interpolation":"hold"}),
+            json!({"keyframes":[],"interpolation":"hold"}),
+            json!({"keyframes":vec![keys[0].clone();MAX_KEYS+1],"interpolation":"hold"}),
+            json!({"keyframes":[{"clip":keys[0]["clip"],"effect":u64::MAX,"param":"scale","time":0}],"interpolation":"hold"}),
+            json!({"keyframes":[{"clip":keys[0]["clip"],"effect":0,"param":"scale","mask":3,"time":0}],"interpolation":"hold"}),
+            json!({"keyframes":"all","interpolation":"hold"}),
+        ] {
+            assert!(s.execute(SET, request).is_err());
+            assert!(Arc::ptr_eq(&before, &s.project));
+        }
+    }
+
+    #[test]
     fn media_times_follow_clip_speed_and_reverse() {
         for reverse in [false, true] {
             let (mut s, keys) = fixture();
@@ -215,5 +322,34 @@ mod tests {
                 assert_eq!(diff, delta.0 * 2 * if reverse { -1 } else { 1 });
             }
         }
+    }
+
+    #[test]
+    fn copy_keyframes_preserves_originals_and_creates_duplicates() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let before_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let scale_before = before_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+        assert_eq!(scale_before.len(), 2);
+
+        let delta = Tick::from_seconds_f64(0.2);
+        let result = s.execute(COMMAND, json!({"keyframes": keys[..2], "delta": delta.0, "copy": true})).unwrap();
+        assert_eq!(result["delta"], delta.0);
+
+        let after_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let scale_after = after_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+        assert_eq!(scale_after.len(), 4, "both originals and copied keyframes are present");
+
+        for orig in &scale_before {
+            assert!(scale_after.iter().any(|k| k.time == orig.time && k.value == orig.value));
+        }
+        for orig in &scale_before {
+            assert!(scale_after.iter().any(|k| k.time == orig.time + delta && k.value == orig.value));
+        }
+
+        s.execute("edit.undo", json!({})).unwrap();
+        let undone_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let scale_undone = undone_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+        assert_eq!(scale_undone, scale_before);
     }
 }

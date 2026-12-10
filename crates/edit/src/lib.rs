@@ -24,7 +24,7 @@ pub mod through;
 pub mod transcript;
 pub mod transitions;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
@@ -93,6 +93,22 @@ pub enum TrimMode {
 /// `links` maps old link groups to the new group for right-hand pieces (so linked partners split
 /// in the same operation stay linked to each other).
 pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    let (old_id, new_id) = split_track_item(track, t, ctx, links)?;
+    // transitions: those after the cut that referenced the left piece now reference the right one;
+    // a transition spanning the cut on this clip's interior is removed.
+    track
+        .transitions
+        .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
+    for tr in &mut track.transitions {
+        if tr.start >= t && tr.from == Some(old_id) {
+            tr.from = Some(new_id);
+        }
+    }
+    Some(new_id)
+}
+
+/// Split the clip and its link group. The caller places any transitions on the resulting edges.
+fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<(ClipId, ClipId)> {
     let idx = track.items.iter().position(|i| i.start < t && t < i.end())?;
     let left = &mut track.items[idx];
     let mut right = left.clone();
@@ -116,19 +132,9 @@ pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut
         let nl = *links.entry(l).or_insert_with(|| ctx.alloc());
         right.link = Some(nl);
     }
-    // transitions: those after the cut that referenced the left piece now reference the right one;
-    // a transition spanning the cut on this clip's interior is removed.
     let old_id = track.items[idx].id;
-    track
-        .transitions
-        .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
-    for tr in &mut track.transitions {
-        if tr.start >= t && tr.from == Some(old_id) {
-            tr.from = Some(new_id);
-        }
-    }
     track.items.insert(idx + 1, right);
-    Some(new_id)
+    Some((old_id, new_id))
 }
 
 /// Remove all material in `range` on a track (splitting items at the boundaries).
@@ -176,13 +182,16 @@ pub fn track_range_empty(track: &Track, range: TimeRange) -> bool {
     !track.items.iter().any(|i| i.range().overlaps(&range))
 }
 
-/// Drop transitions whose clips no longer exist or are no longer adjacent to them.
+/// Drop transitions whose clips no longer exist or are no longer adjacent to them (a transition
+/// between two clips must sit on their cut: the outgoing clip's end = the incoming clip's start).
+/// A one-sided fade needs only its clip. `Session::edit` runs this on every sequence an edit
+/// changed, so commands need not call it themselves.
 pub fn remove_orphan_transitions(track: &mut Track) {
     let ids: HashMap<ClipId, (Tick, Tick)> = track.items.iter().map(|i| (i.id, (i.start, i.end()))).collect();
-    track.transitions.retain(|tr| {
-        let from_ok = tr.from.is_none_or(|f| ids.contains_key(&f));
-        let to_ok = tr.to.is_none_or(|t| ids.contains_key(&t));
-        from_ok && to_ok && (tr.from.is_some() || tr.to.is_some())
+    track.transitions.retain(|tr| match (tr.from, tr.to) {
+        (Some(f), Some(t)) => matches!((ids.get(&f), ids.get(&t)), (Some(&(_, end)), Some(&(start, _))) if end == start),
+        (Some(c), None) | (None, Some(c)) => ids.contains_key(&c),
+        (None, None) => false,
     });
 }
 
@@ -417,6 +426,7 @@ pub fn extract(seq: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &m
 
 /// Delete track items (leaving gaps).
 pub fn delete_items(seq: &mut Sequence, items: &[ClipId]) -> usize {
+    let items: HashSet<ClipId> = items.iter().copied().collect();
     let mut n = 0;
     for tr in seq.all_tracks_mut() {
         if tr.locked {
@@ -436,7 +446,7 @@ pub fn delete_items(seq: &mut Sequence, items: &[ClipId]) -> usize {
 /// nothing is overwritten. A clip and its linked sound with a split edit have different edges;
 /// closing each one's own range would move the tracks twice. Locked tracks lose nothing and do
 /// not count.
-fn ripple_delete_spans(seq: &Sequence, items: &[ClipId]) -> Vec<TimeRange> {
+fn ripple_delete_spans(seq: &Sequence, items: &HashSet<ClipId>) -> Vec<TimeRange> {
     let (mut deleted, mut kept) = (Vec::new(), Vec::new());
     for tr in seq.all_tracks().filter(|t| !t.locked && t.items.iter().any(|i| items.contains(&i.id))) {
         for i in &tr.items {
@@ -488,13 +498,20 @@ fn merged(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
 /// that were closed, in time order. Refused when no gap can close (what stays on the items'
 /// tracks covers all of their time): that would be a plain delete.
 pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<TimeRange>> {
-    // Collect the tracks that lose an item; the gaps close right-to-left.
-    let mut affected: Vec<TrackId> = Vec::new();
-    for c in items {
-        let (tid, _) = seq.find_item(*c).ok_or(EditError::NoItem(*c))?;
-        affected.push(tid);
+    // Collect the tracks that lose an item (each item on the first track that holds it, as
+    // `Sequence::find_item` finds it); the gaps close right-to-left.
+    let wanted: HashSet<ClipId> = items.iter().copied().collect();
+    let mut owner: HashMap<ClipId, TrackId> = HashMap::with_capacity(wanted.len());
+    for tr in seq.all_tracks() {
+        for i in tr.items.iter().filter(|i| wanted.contains(&i.id)) {
+            owner.entry(i.id).or_insert(tr.id);
+        }
     }
-    let spans = ripple_delete_spans(seq, items);
+    let mut affected: HashSet<TrackId> = HashSet::new();
+    for c in items {
+        affected.insert(*owner.get(c).ok_or(EditError::NoItem(*c))?);
+    }
+    let spans = ripple_delete_spans(seq, &wanted);
     if spans.is_empty() && !items.is_empty() {
         let locked = affected.iter().all(|t| seq.track(*t).is_some_and(|tr| tr.locked));
         return Err(if locked { EditError::Locked } else { EditError::Other("no gap can close: other clips on these tracks cover the deleted time".into()) });
@@ -516,6 +533,9 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
             }
             shift_track_from(tr, span.end(), -span.duration);
         }
+        for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+            captions::extract_range(ct, *span);
+        }
     }
     *seq = work;
     Ok(spans)
@@ -523,6 +543,22 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap).
 pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
+    let gap = closable_gap(seq, track, t)?;
+    let mut work = seq.clone();
+    for tr in work.all_tracks_mut() {
+        if tr.locked || (tr.id != track && !tr.sync_lock) {
+            continue;
+        }
+        shift_track_from(tr, gap.end(), -gap.duration);
+    }
+    *seq = work;
+    Ok(())
+}
+
+/// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
+/// gap there, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
+/// Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
+pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
         // the other tracks would move while this one stayed put
@@ -534,23 +570,10 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
     let gap = TimeRange::from_bounds(prev_end, next_start);
-    let mut work = seq.clone();
-    for tr in work.all_tracks_mut() {
-        if tr.locked {
-            continue;
-        }
-        if tr.id != track {
-            if !tr.sync_lock {
-                continue;
-            }
-            if !track_range_empty(tr, gap) {
-                return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
-            }
-        }
-        shift_track_from(tr, gap.end(), -gap.duration);
+    if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
+        return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
     }
-    *seq = work;
-    Ok(())
+    Ok(gap)
 }
 
 /// Move items by (track, time) offsets with overwrite (default drag) or insert (Cmd-drag) semantics.
@@ -617,12 +640,17 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     let carried = carried_transitions(&work, &placed);
     let mut ids = HashMap::new();
     let mut links = HashMap::new();
+    let mut groups = HashMap::new();
     for (_, it) in &mut placed {
         let id = ClipId(ctx.alloc());
         ids.insert(it.id, id);
         it.id = id;
         if let Some(l) = it.link {
             it.link = Some(*links.entry(l).or_insert_with(|| ctx.alloc()));
+        }
+        // copies of grouped clips form a group of their own, never one with the originals
+        if let Some(g) = it.group {
+            it.group = Some(*groups.entry(g).or_insert_with(|| ctx.alloc()));
         }
     }
     // a copy whose linked partner is not copied is not linked
@@ -685,6 +713,13 @@ fn media_len(ctx: &EditCtx, item: &TrackItem) -> Option<Tick> {
 
 /// Media available before a clip's source In (its head handle, media ticks).
 fn head(ctx: &EditCtx, item: &TrackItem) -> Tick {
+    // media with no length (an image, graphic, or adjustment layer, ..) has no set time,
+    // therefore head limit does not apply, like its tail.
+    // its source_in may go below 0, which keeps its keyframes true to timeline position (#3367).
+    // checked before frame hold, so a held one with a negative source_in still has no limit.
+    if (ctx.media_duration)(item.item).is_none() {
+        return Tick::MAX;
+    }
     if item.frame_hold.is_some() {
         return item.source_in;
     }
@@ -773,6 +808,20 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
     }
 }
 
+/// A ripple trim moved later material by `shift` from `cut` (the edited edge's old position): the
+/// sync-locked caption tracks follow it, as they do for insert, extract and ripple delete. A longer
+/// clip opens a gap at the cut; a shorter one extracts the stretch that closes.
+fn captions_follow_ripple(seq: &mut Sequence, edge: Edge, cut: Tick, shift: Tick, ctx: &mut EditCtx) {
+    for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        if shift > Tick::ZERO {
+            captions::insert_gap(ct, cut, shift, ctx);
+        } else if shift < Tick::ZERO {
+            let closing = if edge == Edge::In { TimeRange::new(cut, -shift) } else { TimeRange::new(cut + shift, -shift) };
+            captions::extract_range(ct, closing);
+        }
+    }
+}
+
 /// Trim one edge of an item (Selection-tool edge drag = Regular; Ripple tool = Ripple).
 /// Linked partners should be trimmed by the caller with the same delta.
 pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
@@ -817,6 +866,7 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
                 tr.sort();
             }
         }
+        captions_follow_ripple(&mut work, edge, if edge == Edge::In { old_start } else { old_end }, shift, ctx);
         transitions_follow_cuts(seq, &mut work);
     } else {
         let frame = work.settings.frame_rate.frame_duration();
@@ -934,18 +984,15 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
             return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
         }
     }
+    captions_follow_ripple(&mut work, edge, if edge == Edge::In { main_from - Tick(1) } else { main_from }, shift, ctx);
     transitions_follow_cuts(seq, &mut work);
     work.check().map_err(EditError::Other)?;
     *seq = work;
     Ok(d)
 }
 
-/// Rolling edit between two adjacent items on one track: moves the cut by `delta`.
-pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    unlocked_track(seq, left)?;
-    unlocked_track(seq, right)?;
-    let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
-    let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
+/// The delta [`roll`] moves the cut between `l` and `r` by for `delta`; `on_cut` are the transitions on that cut.
+pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<Item = &'a Transition>, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
     if l.end() != r.start {
         return Err(EditError::Other("items are not adjacent".into()));
     }
@@ -953,7 +1000,7 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     // left out-point limits
     d = d.max(-(l.duration - ctx.min_duration)).min(r.duration - ctx.min_duration);
     // a transition on this cut moves with it and stays within the two clips
-    for x in seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right)) {
+    for x in on_cut {
         d = d.max((l.start - x.start).min(Tick::ZERO)).min((r.end() - x.end()).max(Tick::ZERO));
     }
     // a reversed clip consumes media from the opposite end, so its media limit is the other one
@@ -969,6 +1016,17 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     } else {
         d = d.max(-Tick((head(ctx, r).0 as f64 / r.speed.abs()).floor() as i64));
     }
+    Ok(d)
+}
+
+/// Rolling edit between two adjacent items on one track: moves the cut by `delta`.
+pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
+    unlocked_track(seq, left)?;
+    unlocked_track(seq, right)?;
+    let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
+    let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
+    let on_cut = seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right));
+    let d = roll_limit(l, r, on_cut, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -999,7 +1057,15 @@ pub fn slip(seq: &mut Sequence, clip: ClipId, delta_media: Tick, ctx: &mut EditC
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let used = src_of(it.duration, it.speed);
     let max_in = media_len(ctx, it).map(|m| m - used).unwrap_or(Tick::MAX);
-    let lo = if it.frame_hold.is_some() { Tick::ZERO } else { (ctx.media_start)(it.item) };
+    let lo = if (ctx.media_duration)(it.item).is_none() {
+        // media with no length has no set time, therefore no floor either.
+        // its source_in can already be below 0 from a left extension (#3367).
+        Tick::MIN
+    } else if it.frame_hold.is_some() {
+        Tick::ZERO
+    } else {
+        (ctx.media_start)(it.item)
+    };
     let new_in = (it.source_in + delta_media).clamp(lo, max_in.max(lo));
     let d = new_in - it.source_in;
     let (_, it) = seq.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;

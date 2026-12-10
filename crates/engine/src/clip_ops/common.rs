@@ -1,4 +1,5 @@
-use super::*;
+use super::{BTreeSet, FrameRate, ItemId, ItemKind, MediaClip, Project, Session, Tick, TimeRange, TrackItem, Value, item_p, json};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -32,13 +33,18 @@ pub struct SourceView {
 }
 
 impl SourceView {
+    /// Whether `t` is on the time ruler: a media time the Source monitor shows a frame at.
+    pub fn contains(&self, t: Tick) -> bool {
+        t >= self.start && t < self.end
+    }
+
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.
     pub fn selected_range(&self) -> TimeRange {
         if self.start.0 < 0 || self.end <= self.start {
             return TimeRange::new(self.start, Tick::ZERO);
         }
         let start = self.mark_in.unwrap_or(self.start).clamp(self.start, self.end);
-        let end = self.mark_out.map(|o| Tick(o.0.saturating_add(self.rate.frame_duration().0))).unwrap_or(self.end).clamp(start, self.end);
+        let end = marked_end(self.mark_out, self.rate).unwrap_or(self.end).clamp(start, self.end);
         TimeRange::from_bounds(start, end)
     }
 
@@ -46,7 +52,7 @@ impl SourceView {
         json!({
             "item": self.item.0, "media": self.media.0, "start": self.start.0, "end": self.end.0, "fps": self.rate.as_f64(),
             "playhead": playhead.0, "markIn": self.mark_in.map(|t| t.0), "markOut": self.mark_out.map(|t| t.0),
-            "markers": self.markers.iter().map(|m| json!({"id": m.id.0, "start": m.start.0, "name": m.name, "duration": m.duration.0})).collect::<Vec<_>>(),
+            "markers": self.markers.iter().map(|m| json!({"id": m.id.0, "start": m.start.0, "name": m.name, "duration": m.duration.0, "color":m.color_value(), "author":m.author, "comment":m.comment, "url":m.url, "kind":m.kind})).collect::<Vec<_>>(),
             "subclip": self.subclip.map(|(r, restrict)| json!({"start": r.start.0, "end": r.end().0, "restrictTrims": restrict})),
         })
     }
@@ -83,6 +89,7 @@ pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
                 if *restrict_trims { (range.start, range.end(), None, None) } else { (Tick::ZERO, full, Some(range.start), Some(range.end() - fd)) };
             SourceView { item, media: root, start, end, rate, mark_in: mi, mark_out: mo, markers, subclip: Some((*range, *restrict_trims)) }
         }
+        ItemKind::Script(_) => return None,
         _ => SourceView {
             item,
             media: item,
@@ -97,14 +104,6 @@ pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
     })
 }
 
-/// Frame rate of an item, resolving subclips to their media.
-pub(super) fn item_rate(p: &Project, id: ItemId) -> FrameRate {
-    match media_root(p, id) {
-        Some((_, m, _)) => m.frame_rate(),
-        None => p.item(id).map(|i| i.frame_rate()).unwrap_or_default(),
-    }
-}
-
 pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     match p.get("items").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect(),
@@ -112,12 +111,13 @@ pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
-/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`.
+/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`. Does
+/// nothing, or keeps too late a project, once the history is full: use [`Session::one_undo_step`].
 pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
     if s.history.undo.len() > n0 {
-        let first = s.history.undo[n0].1.clone();
+        let (first, origin) = (s.history.undo[n0].1.clone(), s.history.undo[n0].2.clone());
         s.history.undo.truncate(n0);
-        s.history.undo.push((label.to_string(), first));
+        s.history.undo.push((label.to_string(), first, origin));
     }
 }
 
@@ -126,6 +126,9 @@ pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
 pub(super) fn used_items(p: &Project) -> BTreeSet<ItemId> {
     let mut used = BTreeSet::new();
     for it in p.items.values() {
+        if let ItemKind::Script(doc) = &it.kind {
+            used.extend(doc.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source));
+        }
         if let ItemKind::Sequence(q) = &it.kind {
             for t in q.all_tracks() {
                 for i in &t.items {

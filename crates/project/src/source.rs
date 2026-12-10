@@ -1,6 +1,6 @@
 use super::item::{ItemKind, MediaClip, ProjectItem};
 use super::sequence::{conformed_size, sane_par};
-use super::*;
+use super::{BTreeMap, ClipId, EffectInstance, FrameRate, ItemId, ParamValue, Project, TimeRange, Vec2, effect};
 
 /// Resolve NaN "auto" point defaults (frame centre / source centre) in an effect instance.
 pub fn resolve_auto_points(e: &mut EffectInstance, frame: (u32, u32), source: (u32, u32)) {
@@ -87,6 +87,15 @@ impl Project {
         None
     }
 
+    /// The frame rate an item's timecodes read at: a subclip takes the rate of the media its chain
+    /// of subclips ends in; an item without such media takes its own rate, a missing item the default.
+    pub fn item_rate(&self, item: ItemId) -> FrameRate {
+        match self.resolve_media(item) {
+            Some((_, m, _)) => m.frame_rate(),
+            None => self.item(item).map(|i| i.frame_rate()).unwrap_or_default(),
+        }
+    }
+
     /// Size in pixels of what an item shows: a media clip's picture, a sequence's frame, an
     /// adjustment layer or graphic; a subclip has the size of its parent. `None` without
     /// picture. This is the size the renderer centres a clip's "auto" anchor in.
@@ -98,6 +107,7 @@ impl Project {
                 ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
                 ItemKind::Sequence(q) => Some((q.settings.width, q.settings.height)),
                 ItemKind::AdjustmentLayer { width, height, .. } | ItemKind::Graphic { width, height, .. } => Some((*width, *height)),
+                ItemKind::Script(_) => None,
                 ItemKind::Subclip { parent, .. } => {
                     id = *parent;
                     continue;
@@ -118,7 +128,7 @@ impl Project {
             return match &self.item(id)?.kind {
                 ItemKind::Media(m) => Some(m.pixel_aspect()),
                 ItemKind::Sequence(q) => Some(sane_par(q.settings.par)),
-                ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => None,
+                ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } | ItemKind::Script(_) => None,
                 ItemKind::Subclip { parent, .. } => {
                     id = *parent;
                     continue;

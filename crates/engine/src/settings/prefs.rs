@@ -1,5 +1,5 @@
 use super::schema::{DARK_THEMES, LIGHT_THEMES, UI_SCALES};
-use super::*;
+use super::{Deserialize, FrameRate, Serialize, Tick};
 
 // ------------------------------------------------------------------ category values
 
@@ -8,10 +8,10 @@ use super::*;
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralPrefs {
     /// Interface language (persisted independently of projects): `en`, `ja`, `es`, `pt-br`, `uk`,
-    /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, or `system` (the default: the operating system's preferred language when the
+    /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, or `system` (the default: the operating system's preferred language when the
     /// interface has it, otherwise English).
     pub interface_language: String,
-    /// "At Startup": `showHome` (FilmCraft: the demo project), `openMostRecent`, `emptyProject`.
+    /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
     pub at_startup: String,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
     pub when_opening_project: String,
@@ -63,10 +63,11 @@ impl Default for GeneralPrefs {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearancePrefs {
     /// Legacy single "Color Theme": `darkest` | `dark` | `light`. Setting it (old settings files,
-    /// automation, View ▸ Appearance) selects that theme and fixes the mode to its family. It is
-    /// kept in line with the fields below ([`AppearancePrefs::sync_color_theme`]): the light or
-    /// dark theme of a fixed mode, and the dark theme in Auto (whose shown theme depends on the
-    /// system; read `appearanceMode` for that).
+    /// `prefs.set`) sets the mode and theme fields below to that theme and its family. It is kept in
+    /// line with them ([`AppearancePrefs::sync_color_theme`]): the light or dark theme of a fixed
+    /// mode, and the dark theme in Auto. Like them it only seeds the suite theme store, once, while
+    /// no selection is saved ([`AppearancePrefs::last_suite`]); after that the store's selection is
+    /// the theme shown, and the theme is chosen with View ▸ Appearance or `ui.set` `theme`.
     pub color_theme: String,
     /// "Appearance Mode": `auto` (follow the operating system) | `dark` (default) | `light`.
     pub appearance_mode: String,
@@ -86,6 +87,12 @@ pub struct AppearancePrefs {
     /// "Animate zoom, scrolling and menus" (#2325): off, the Timeline zooms and scrolls in one
     /// step and menus, collapsing sections and tooltips appear without a fade.
     pub animations: bool,
+    /// The app's saved copy of the suite theme store's accepted selection (`theme_store::Accepted`),
+    /// which the store opens over; `Null` until the store accepts a first selection. Opaque here: the
+    /// interface reads and writes it whole and saves the file itself, never through `prefs.set`, which
+    /// refuses this slot and every key under it ([`is_last_suite_key`]). The fields above stay as the
+    /// one-time seed of that store.
+    pub last_suite: serde_json::Value,
 }
 
 impl Default for AppearancePrefs {
@@ -100,6 +107,7 @@ impl Default for AppearancePrefs {
             highlight_color: DEFAULT_HIGHLIGHT.into(),
             ui_scale: "auto".into(),
             animations: true,
+            last_suite: serde_json::Value::Null,
         }
     }
 }
@@ -150,6 +158,15 @@ impl AppearancePrefs {
             _ => "auto",
         }
     }
+}
+
+/// The preference key of [`AppearancePrefs::last_suite`].
+pub const LAST_SUITE_KEY: &str = "appearance.lastSuite";
+
+/// Whether `key` is the saved suite theme selection ([`LAST_SUITE_KEY`]) or a key under it: only the
+/// interface writes it.
+pub fn is_last_suite_key(key: &str) -> bool {
+    key.strip_prefix(LAST_SUITE_KEY).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 pub const DEFAULT_HIGHLIGHT: &str = "#2f6bdf";
@@ -286,7 +303,7 @@ impl Default for MediaAnalysisPrefs {
             speaker_labeling: "on".into(),
             language_auto_detect: false,
             default_language: "en".into(),
-            whisper_model: filmcraft_speech::models::DEFAULT_MODEL.into(),
+            whisper_model: craft_asr::transcribe::models::DEFAULT_MODEL.into(),
         }
     }
 }
@@ -366,6 +383,9 @@ pub struct TimelinePrefs {
     pub add_tracks_automatically: bool,
     /// Files dropped onto the Timeline are placed directly on it.
     pub drop_import_to_timeline: bool,
+    /// Sequence ▸ Selection Follows Playhead: moving the playhead selects the clips under it on
+    /// targeted tracks (#3089: persisted, so it survives a restart like the sibling toggles).
+    pub selection_follows_playhead: bool,
 }
 
 impl Default for TimelinePrefs {
@@ -393,6 +413,7 @@ impl Default for TimelinePrefs {
             restore_open_sequences: true,
             add_tracks_automatically: true,
             drop_import_to_timeline: true,
+            selection_follows_playhead: false,
         }
     }
 }

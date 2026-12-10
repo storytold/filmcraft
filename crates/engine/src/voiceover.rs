@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use filmcraft_project::{Sequence, TrackId, TrackKind};
+use filmcraft_project::{Sequence, TrackId, TrackKind, marked_end};
 use filmcraft_time::{Tick, TimeRange};
 
 use crate::commands::{CommandSpec, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
@@ -49,6 +49,10 @@ pub trait AudioInput: Send {
     fn devices(&self) -> Vec<String>;
     /// Input channels of `device` ("" = the default device).
     fn channels(&self, device: &str) -> u16;
+    /// Channel counts for the settings dialog. Hardware backends can enumerate devices once.
+    fn device_channels(&self, devices: &[String]) -> Vec<(String, u16)> {
+        devices.iter().map(|name| (name.clone(), self.channels(name))).collect()
+    }
     /// Start capturing from `device` ("" = default), preferably at `sample_rate`.
     fn start(&mut self, device: &str, sample_rate: u32) -> std::result::Result<InputFormat, String>;
     /// Up to `frames` captured frames (planar, every device channel), oldest first. A live device
@@ -57,6 +61,11 @@ pub trait AudioInput: Send {
     /// A device error must not be saved as a successful silent take.
     fn error(&self) -> Option<String> {
         None
+    }
+    /// Peak level (linear, per device channel) of what was captured since the last call, without
+    /// consuming it; empty when nothing new arrived. Feeds the mixer's input meter while recording.
+    fn take_peaks(&mut self) -> Vec<f32> {
+        Vec::new()
     }
     /// Drop everything captured so far: the next sample read is "now".
     fn discard(&mut self);
@@ -164,10 +173,13 @@ pub struct Recording {
     pub record_start: Tick,
     /// Timeline time of the first captured sample.
     pub capture_start: Tick,
-    /// Out point when punching in (recording ends there).
+    /// End of the marked span when punching in (recording ends there: the Out mark's own frame is
+    /// kept, so this is one frame past the Out mark).
     pub punch_out: Option<Tick>,
     pub format: InputFormat,
     pub channel: u32,
+    /// `Session::document_epoch` when the take started: its sequence and track ids belong to that project.
+    pub epoch: u64,
 }
 
 /// Voice-over state of a session: the input device and the recording in progress.
@@ -188,6 +200,19 @@ impl VoiceOver {
     }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
+    }
+}
+
+/// While recording, post the input's peaks since the last call to the live mixer's input meter
+/// (the UI calls this once per frame before reading the meters).
+pub fn post_input_meter(s: &mut Session) {
+    if !s.voiceover.recording() {
+        return;
+    }
+    let Some(input) = s.voiceover.input.as_mut() else { return };
+    let peaks = input.take_peaks();
+    if !peaks.is_empty() {
+        s.previews.live.post_input_meter(&peaks);
     }
 }
 
@@ -346,13 +371,13 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let preroll = Tick::from_seconds_f64(f64_p(p, "preroll").unwrap_or(vo.preroll_seconds).clamp(0.0, 60.0));
     let capture_start = (record_start - preroll).max(Tick::ZERO);
-    let punch_out = if punch { mark_out } else { None };
+    let punch_out = if punch { marked_end(mark_out, seq.settings.frame_rate) } else { None };
     let device = if vo.source.is_empty() { s.prefs.audio_hardware.default_input.clone() } else { vo.source.clone() };
     let format = s.voiceover.input().start(&device, sr).map_err(|e| EngineError::Other(format!("voice-over input: {e}")))?;
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
-    s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel });
+    s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     Ok(json!({
@@ -385,27 +410,30 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Directory recordings are written to.
-fn record_dir(s: &Session, p: &Value) -> String {
+fn record_dir(s: &Session, p: &Value) -> Result<String> {
     media_dir(s, p, "Voice-over Recordings")
 }
 
 /// Directory generated media (recordings, narrations) is written to: `dir`, else Project
 /// Settings ▸ Scratch Disks ▸ Captured, else next to the project, else `fallback` in the data or
 /// temporary directory.
-pub(crate) fn media_dir(s: &Session, p: &Value, fallback: &str) -> String {
+pub(crate) fn media_dir(s: &Session, p: &Value, fallback: &str) -> Result<String> {
     if let Some(d) = str_p(p, "dir") {
-        return d.to_string();
+        return Ok(d.to_string());
     }
     if let Some(d) =
         crate::project_tools::trusted_scratch(s.project.settings.scratch.captured.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders)
     {
-        return d.to_string_lossy().into_owned();
+        return Ok(d.to_string_lossy().into_owned());
     }
     if let Some(d) = s.path.as_deref().and_then(|x| std::path::Path::new(x).parent()).filter(|d| !d.as_os_str().is_empty()) {
-        return d.to_string_lossy().into_owned();
+        return Ok(d.to_string_lossy().into_owned());
     }
-    let base = s.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.to_path_buf()).unwrap_or_else(|| crate::temp_dir().join("FilmCraft"));
-    base.join(fallback).to_string_lossy().into_owned()
+    let base = match s.prefs_path.as_ref().and_then(|p| p.parent()) {
+        Some(d) => d.to_path_buf(),
+        None => crate::private_temp_dir().map_err(|e| EngineError::Other(format!("no private temporary folder: {e}")))?,
+    };
+    Ok(base.join(fallback).to_string_lossy().into_owned())
 }
 
 /// `<dir>/<base> <n>.wav` with the first `n` used by neither a project item nor an existing file;
@@ -431,6 +459,14 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Ok(json!({"recording": false, "placed": false}));
     }
+    if rec.epoch != s.document_epoch {
+        // another project was installed since the take started: its ids name other tracks now
+        s.voiceover.input().stop();
+        s.voiceover.rec = None;
+        s.voiceover.pending_stop = None;
+        s.voiceover.captured.clear();
+        return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
+    }
     let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
     let sr = rec.format.sample_rate.max(1) as i64;
     let c0 = rec.capture_start.to_units_floor(sr);
@@ -444,16 +480,25 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let have = s.voiceover.captured.len();
     s.voiceover.captured.try_reserve(want.saturating_sub(have)).map_err(|e| bad("audio.voiceover.stop", format!("unable to allocate the recording: {e}")))?;
     s.voiceover.pending_stop = Some(t_stop);
-    let input = s.voiceover.input();
-    input.stop();
-    let got = input.read(want.saturating_sub(have));
-    let input_error = input.error();
+    let (got, input_error) = {
+        let input = s.voiceover.input();
+        input.stop();
+        let got = input.read(want.saturating_sub(have));
+        let input_error = input.error();
+        if input_error.is_some() {
+            input.discard();
+        }
+        (got, input_error)
+    };
     let ch = rec.channel as usize;
     if let Some(c) = got.get(ch).or(got.first()) {
         s.voiceover.captured.extend_from_slice(c);
     }
     if let Some(error) = input_error {
-        return Err(bad("audio.voiceover.stop", format!("input failed: {error}")));
+        s.voiceover.rec = None;
+        s.voiceover.pending_stop = None;
+        s.voiceover.captured.clear();
+        return Err(bad("audio.voiceover.stop", format!("input failed: {error}; check Settings > Audio Hardware and select a working input, then retry")));
     }
     s.voiceover.captured.resize(want, 0.0);
     let skip = r0.saturating_sub(c0).clamp(0, want as i64) as usize;
@@ -470,7 +515,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("audio.voiceover.stop", "the record track was deleted or locked; restore it before saving the take"));
     }
     // write the file
-    let dir = record_dir(s, p);
+    let dir = record_dir(s, p)?;
     let base = s.prefs.voice_over.name.clone();
     let path = unique_wav_path(s, &dir, &base)?;
     if !cfg!(target_arch = "wasm32") {
@@ -480,33 +525,33 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = write_wav_f32(samples, sr as u32);
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     // import + place as one undo step
-    let n0 = s.history.undo.len();
-    let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
     let track = rec.track;
-    let rate = s.project.sequence(rec.seq).map(|q| q.settings.frame_rate).unwrap_or_default();
-    let clip = s.edit("Record Voice-over", |pr, _| {
-        let mut it = pr
-            .make_track_item(item, TrackKind::Audio, at, TimeRange::new(Tick::ZERO, dur), rate)
-            .ok_or(EngineError::Other("recording not importable".into()))?;
-        it.duration = dur;
-        let id = it.id;
-        let mut next = pr.next_id;
-        let seq = pr.sequence_mut(rec.seq).ok_or(EngineError::NoSequence)?;
-        if !seq.audio_tracks.iter().any(|t| t.id == track) {
-            return Err(bad("audio.voiceover.stop", "the record track was deleted"));
-        }
-        let durations = |_: filmcraft_project::ItemId| -> Option<Tick> { None };
-        let mut ctx =
-            filmcraft_edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &|_| Tick::ZERO, min_duration: rate.frame_duration() };
-        filmcraft_edit::overwrite(seq, vec![(track, it)], &mut ctx)?;
-        seq.check().map_err(EngineError::Other)?;
-        pr.next_id = next;
-        Ok(id)
-    });
-    crate::clip_ops::collapse_history(s, n0, "Record Voice-over");
-    let clip = clip?;
+    let (item, clip) = s.one_undo_step("Record Voice-over", |s| -> Result<_> {
+        let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
+        let rate = s.project.sequence(rec.seq).map(|q| q.settings.frame_rate).unwrap_or_default();
+        let clip = s.edit("Record Voice-over", |pr, _| {
+            let mut it = pr
+                .make_track_item(item, TrackKind::Audio, at, TimeRange::new(Tick::ZERO, dur), rate)
+                .ok_or(EngineError::Other("recording not importable".into()))?;
+            it.duration = dur;
+            let id = it.id;
+            let mut next = pr.next_id;
+            let seq = pr.sequence_mut(rec.seq).ok_or(EngineError::NoSequence)?;
+            if !seq.audio_tracks.iter().any(|t| t.id == track) {
+                return Err(bad("audio.voiceover.stop", "the record track was deleted"));
+            }
+            let durations = |_: filmcraft_project::ItemId| -> Option<Tick> { None };
+            let mut ctx =
+                filmcraft_edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &|_| Tick::ZERO, min_duration: rate.frame_duration() };
+            filmcraft_edit::overwrite(seq, vec![(track, it)], &mut ctx)?;
+            seq.check().map_err(EngineError::Other)?;
+            pr.next_id = next;
+            Ok(id)
+        })?;
+        Ok((item, clip))
+    })?;
     let track_label = crate::mixer::strip_label(s.project.sequence(rec.seq).ok_or(EngineError::NoSequence)?, track);
     s.voiceover.rec = None;
     s.voiceover.pending_stop = None;
@@ -533,7 +578,7 @@ fn spec(
     run: fn(&mut Session, &Value) -> Result<Value>,
     journal: bool,
 ) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled, run, journal }
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled, run, journal, named: crate::commands::NamedKeys::NONE }
 }
 
 pub fn commands() -> Vec<CommandSpec> {

@@ -22,10 +22,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
 /// Bytes hashed at each end of the file.
 pub const FINGERPRINT_SPAN: usize = 1 << 20;
+
+/// A command-visible reason that lets the Link Media UI offer an explicit review step.
+pub const SCRIPT_MARKS_RELINK_REVIEW: &str = "Script marks require review";
 
 /// 64-bit hash of `size`, `head` and `tail` (a simple multiply–xorshift over 8-byte words).
 pub fn fingerprint(size: u64, head: &[u8], tail: &[u8]) -> u64 {
@@ -103,9 +107,13 @@ fn split_ext(name: &str) -> (&str, &str) {
 /// Every media item whose file is missing (or that was made offline), in project order. A
 /// stored path the media pool does not follow ([`MediaPool::follow`]) counts as missing.
 pub fn scan(p: &Project, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
+    scan_items(p.items.values(), pool, services)
+}
+
+pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_project::ProjectItem>, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
     let exists = |path: &str| pool.follow(path).is_ok_and(|file| services.file_size(&file).is_ok());
     let mut out = Vec::new();
-    for it in p.items.values() {
+    for it in items {
         let ItemKind::Media(m) = &it.kind else { continue };
         let MediaRef::File { path } = &m.media else { continue };
         let status = if m.offline {
@@ -320,13 +328,42 @@ struct Plan {
     cand: Candidate,
 }
 
+fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
+    s.project.items.keys().copied().filter(|source| s.project.resolve_media(*source).is_some_and(|(root, _, _)| root == media)).collect()
+}
+
+fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentity>) -> bool {
+    let users = script_users(s, media);
+    s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(&users, identity) > 0)
+}
+
 /// Apply planned relinks as one undo step.
-fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, label: &str) -> Result<Vec<Value>> {
+fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
+    // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
+    // before changing any media so both direct and nested references are checked together.
+    let script_sources: Vec<_> = plans
+        .iter()
+        .map(|plan| {
+            let sources = script_users(s, plan.item);
+            (sources, plan.cand.identity)
+        })
+        .collect();
+    if plans.iter().zip(&script_sources).any(|(plan, (sources, identity))| {
+        Some(plan.item) != confirmed_item
+            && s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(sources, *identity) > 0)
+    }) {
+        return Err(bad(
+            "media.relink",
+            format!(
+                "{SCRIPT_MARKS_RELINK_REVIEW}: the file is not identity-confirmed as the same footage; retry with `confirmScriptSameFootage:true` only after review, or rebind the Script take"
+            ),
+        ));
+    }
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
     s.edit(label, |proj, _| {
-        for p in &plans {
+        for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
@@ -339,12 +376,20 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, label: &str) -
             if let Some(info) = &p.cand.info {
                 let new_tc = info.start_timecode;
                 if align_timecode && let (Some(a), Some(b)) = (old_tc, new_tc) {
-                    // what was at old timecode a + t sits at new media time t + (a - b)
-                    shift = rate.tick_of(b - a);
+                    // what was at old timecode a + t sits at new media time t + (a - b), each
+                    // timecode in its own file's frames (an EDL item's are at the list's rate)
+                    shift = info.frame_rate().tick_of(b) - rate.tick_of(a);
                 }
                 m.info = info.clone();
             }
             proj.shift_media_time(p.item, shift);
+            for item in proj.items.values_mut() {
+                if let ItemKind::Script(doc) = &mut item.kind
+                    && doc.slates.iter().flat_map(|slate| &slate.takes).any(|take| take.source.is_some_and(|source| users.contains(&source)))
+                {
+                    std::sync::Arc::make_mut(doc).relink_sources(users, *identity);
+                }
+            }
             if p.cand.info.is_some() {
                 // The item's size is now the file's own. Clips that came from an interchange import
                 // while the file was missing still have an "auto" (NaN) anchor waiting for it:
@@ -358,7 +403,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, label: &str) -
         s.media.allow(&p.cand.path);
     }
     for (item, path, src) in sources {
-        s.media.insert_file(item, &path, src);
+        let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
+        s.media.insert_reopened_file(item, &path, src, raw);
     }
     let gone: Vec<ItemId> = plans.iter().map(|p| p.item).collect();
     s.offline.missing.retain(|i| !gone.contains(i));
@@ -426,11 +472,19 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         c.source = Some(src);
     }
     let mut plans = vec![Plan { item, cand: c }];
+    let mut needs_review = Vec::new();
     if o.relink_others {
-        plans.extend(others(s, item, &old, &path, &o));
+        for plan in others(s, item, &old, &path, &o) {
+            if needs_script_review(s, plan.item, plan.cand.identity) {
+                needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
+            } else {
+                plans.push(plan);
+            }
+        }
     }
-    let rows = apply(s, plans, o.align_timecode, "Link Media")?;
-    Ok(json!({"relinked": rows, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
+    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
+    Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
 /// `media.autoRelink`: `{from, to}` remaps a folder prefix; `{folder}` searches a folder tree.
@@ -469,9 +523,18 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         return Err(bad("media.autoRelink", "need `from` and `to`, or `folder`"));
     }
-    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, "Link Media")? };
+    let mut needs_review = Vec::new();
+    plans.retain(|plan| {
+        if needs_script_review(s, plan.item, plan.cand.identity) {
+            needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
+            false
+        } else {
+            true
+        }
+    });
+    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, "Link Media")? };
     refresh(s);
-    Ok(json!({"relinked": rows, "failed": failed, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    Ok(json!({"relinked": rows, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
 /// Files under `root` by lower-case file name (breadth-first, at most `limit` files).
@@ -530,7 +593,11 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 continue;
             }
             for f in paths {
-                if let Ok(c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
+                if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
+                    // results are listed, not played: holding every candidate's decoder (and a
+                    // decoded still for each alias of one image) kept them all in memory;
+                    // relinking reopens the chosen file
+                    c.source = None;
                     cands.push(c);
                 }
             }
@@ -539,6 +606,20 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
         out.push(json!({"item": id.0, "candidates": cands}));
     }
     Ok(json!({"results": out}))
+}
+
+/// Whether Make Offline ▸ delete may remove `path` for item `id`: a regular file (not a link or
+/// a folder) with a media extension, whose size and fingerprint equal the ones recorded when the
+/// item was imported or linked. An item with no recorded identity (a New Offline File placeholder,
+/// or a project from an older build) has no evidence it was ever linked to this file, so it goes
+/// offline and its file is left alone; relinking it records an identity.
+fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
+    let p = Path::new(path);
+    if !filmcraft_media::is_importable(p) || !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let recorded = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity);
+    recorded.is_some_and(|want| identity_of(&*s.services, path).is_ok_and(|have| have == want))
 }
 
 /// `media.makeOffline {items?, deleteFiles?}`.
@@ -558,20 +639,16 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("media.makeOffline", "select file-based media items"));
     }
     let delete = bool_p(p, "deleteFiles").unwrap_or(false);
-    s.edit("Make Offline", |proj, _| {
-        for (i, _) in &files {
-            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
-                m.offline = true;
-            }
-        }
-        Ok(())
-    })?;
+    let ids: Vec<ItemId> = files.iter().map(|(i, _)| *i).collect();
+    mark_offline(s, "Make Offline", &ids)?;
     let mut deleted = Vec::new();
     if delete {
-        for (_, path) in &files {
+        for (id, path) in &files {
             // Stored paths in an opened document are not authority to delete arbitrary files.
-            // Delete only the resolved path that the media pool permits opening.
+            // Delete only the resolved path that the media pool permits opening, and only when
+            // it is a regular media file that is still the one the item was linked to.
             if let Ok(path) = s.media.follow(path)
+                && deletable_media(s, *id, &path)
                 && std::fs::remove_file(&path).is_ok()
             {
                 deleted.push(path.clone());
@@ -579,7 +656,28 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     refresh(s);
-    Ok(json!({"offline": files.iter().map(|f| f.0.0).collect::<Vec<_>>(), "deleted": deleted}))
+    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted}))
+}
+
+/// Make the media `items` offline on purpose, as one undo step labelled `label`. Like every move
+/// of the flag, this lets go of what the pool holds for each item at once
+/// ([`crate::MediaPool::let_go`]), whether or not a view ever shows the slate: the file, which may
+/// change unseen while its media is offline, is not held open for it meanwhile. The item's
+/// offline record is written with the flag, so a job queued from an older snapshot cannot take
+/// the item's word on itself away from it.
+fn mark_offline(s: &mut Session, label: &str, items: &[ItemId]) -> Result<()> {
+    s.edit(label, |proj, _| {
+        for i in items {
+            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
+                m.offline = true;
+            }
+        }
+        Ok(())
+    })?;
+    for i in items {
+        s.media.let_go(*i, MediaPool::made_offline_status(&s.project, *i).map_or(OfflineChange::Clear, OfflineChange::Set));
+    }
+    Ok(())
 }
 
 fn status_json(s: &Session, id: ItemId) -> Option<Value> {
@@ -626,6 +724,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"missing": list}))
             },
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.status",
@@ -642,6 +741,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(Value::Array(ids.into_iter().filter_map(|i| status_json(s, i)).collect()))
             },
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.linkMedia",
@@ -656,16 +756,18 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"missing": list}))
             },
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.relink",
             label: "Relink Media",
             menu: &[],
             shortcut: None,
-            params: r#"{"item":id,"path":str,"force":bool=false,"relinkOthers":bool=true,"alignTimecode":bool=false,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
+            params: r#"{"item":id,"path":str,"force":bool=false,"confirmScriptSameFootage":bool=false,"relinkOthers":bool=true,"alignTimecode":bool=false,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
             enabled: always,
             run: relink,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.refreshChanged",
@@ -676,6 +778,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: crate::media_watch::refresh_changed,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.replaceFootage",
@@ -691,6 +794,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 relink(s, &q)
             },
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.autoRelink",
@@ -701,6 +805,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: auto_relink,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.search",
@@ -711,6 +816,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: |s, p| search(s, p),
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.makeOffline",
@@ -728,21 +834,31 @@ pub fn commands() -> Vec<CommandSpec> {
             },
             run: make_offline,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.offlineAll",
             label: "Offline All",
             menu: &[],
             shortcut: None,
-            params: "{}  (leave every missing file offline and close the Link Media dialog)",
+            params: "{}  (mark every missing file offline, saved with the project, and close the Link Media dialog)",
             enabled: always,
-            run: |s, _| {
-                s.offline.prompt = false;
-                Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
-            },
-            journal: false,
+            run: offline_all,
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
     ]
+}
+
+/// `media.offlineAll`: mark every missing item offline on purpose, so the project remembers the
+/// choice and reopening it does not ask again (as in Premiere). Relinking clears the mark.
+fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
+    let ids: Vec<ItemId> = s.offline.missing.iter().copied().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| !m.offline)).collect();
+    if !ids.is_empty() {
+        mark_offline(s, "Offline All", &ids)?;
+    }
+    s.offline.prompt = false;
+    Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
 /// After a project opens: find missing files and ask for them.
@@ -754,9 +870,11 @@ pub fn on_open(s: &mut Session) -> usize {
         log::warn!("media paths stored in the project not opened: {}", refused.join(", "));
         s.toast(format!("Not opening {} media file(s) the project names on another computer or device; File > Link Media… reconnects them", refused.len()));
     }
-    s.offline.prompt = !s.offline.missing.is_empty();
-    if !s.offline.missing.is_empty() {
-        s.toast(format!("{} media file(s) are missing; File > Link Media… reconnects them", s.offline.missing.len()));
+    // Items made offline on purpose (Make Offline / Offline All) don't ask again.
+    let missing = list.iter().filter(|m| m.status == "missing").count();
+    s.offline.prompt = missing > 0;
+    if missing > 0 {
+        s.toast(format!("{missing} media file(s) are missing; File > Link Media… reconnects them"));
     }
     list.len()
 }

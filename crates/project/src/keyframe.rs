@@ -8,7 +8,7 @@ use filmcraft_geom::Vec2;
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ParamValue {
     Float(f64),
     /// A point. A coordinate may be NaN: point parameters use NaN for "auto" (the frame or source
@@ -20,10 +20,28 @@ pub enum ParamValue {
     Bool(bool),
     Choice(u32),
     Text(String),
-    /// Curve control points (x, y) in 0..1, sorted by x (Lumetri curves).
+    /// Curve control points (x, y) in 0..1, sorted by x (Color Grading curves).
     Curve(Vec<[f32; 2]>),
     /// A mask path (Bézier vertices in clip pixels); interpolates vertex-wise.
     Path(crate::mask::MaskPath),
+}
+
+/// "Auto" (NaN) equals "auto" in a point, as any other stored value equals itself, so a project read
+/// twice from one file compares equal.
+impl PartialEq for ParamValue {
+    fn eq(&self, other: &Self) -> bool {
+        let coordinate = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
+        match self {
+            Self::Float(a) => matches!(other, Self::Float(b) if a == b),
+            Self::Vec2(a) => matches!(other, Self::Vec2(b) if coordinate(a.x, b.x) && coordinate(a.y, b.y)),
+            Self::Color(a) => matches!(other, Self::Color(b) if a == b),
+            Self::Bool(a) => matches!(other, Self::Bool(b) if a == b),
+            Self::Choice(a) => matches!(other, Self::Choice(b) if a == b),
+            Self::Text(a) => matches!(other, Self::Text(b) if a == b),
+            Self::Curve(a) => matches!(other, Self::Curve(b) if a == b),
+            Self::Path(a) => matches!(other, Self::Path(b) if a == b),
+        }
+    }
 }
 
 /// Read a point parameter's value, taking a `null` coordinate as NaN ("auto").
@@ -197,7 +215,7 @@ impl Param {
         match self.keyframes.binary_search_by_key(&t, |k| k.time) {
             Ok(i) => self.keyframes[i].value = value,
             Err(i) => {
-                let interp = self.keyframes.get(i.saturating_sub(1)).map(|k| k.interp).unwrap_or_default();
+                let interp = i.checked_sub(1).and_then(|j| self.keyframes.get(j)).map(|k| k.interp).unwrap_or_default();
                 let mut k = Keyframe::new(t, value);
                 k.interp = interp;
                 self.keyframes.insert(i, k);
@@ -415,6 +433,18 @@ mod tests {
         assert_eq!(p.f64_at(Tick(500)), 10.0);
         p.keyframes[0].interp = Interpolation::Hold;
         assert_eq!(p.f64_at(Tick(99)), 0.0);
+    }
+
+    #[test]
+    fn set_at_before_first_keyframe_uses_default_interp() {
+        let mut p = Param::new(ParamValue::Float(0.0));
+        p.toggle_animation(Tick(100));
+        p.keyframes[0].interp = Interpolation::Hold;
+        p.set_at(Tick(0), ParamValue::Float(5.0));
+        assert_eq!(p.keyframes[0].interp, Interpolation::Linear);
+        assert_eq!(p.keyframes[1].interp, Interpolation::Hold);
+        p.set_at(Tick(200), ParamValue::Float(7.0));
+        assert_eq!(p.keyframes[2].interp, Interpolation::Hold);
     }
 
     #[test]

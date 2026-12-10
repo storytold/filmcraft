@@ -5,6 +5,11 @@ Premiere's default keyboard (macOS). The table lives in `crates/engine/src/short
 `PREMIERE` (application-wide keys and a few panel keys) and `PREMIERE_PANEL` (panel-scoped keys
 that FilmCraft Default uses as well). `presets::premiere()` is the whole preset.
 
+Keyboard Shortcuts ▸ Export… / Import… write and read FilmCraft's own JSON preset files. An imported
+file becomes a custom preset named after the set in it (or the file), with " (Imported)" added when
+that is a built-in preset's name, so an exported built-in set comes back as its own entry (#2489).
+Premiere's `.kys` files can't be imported yet: choosing one says so.
+
 Every entry names a FilmCraft command id. Engine commands run through `Session::execute`; UI
 commands (frames, panels, monitor zoom, Project and Text panel navigation) run through
 `menus::invoke`. Both are reachable by id from the CLI (`filmcraft-cli exec <id>`), the control
@@ -34,6 +39,7 @@ Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_en
 | History panel | Delete (Delete Redoable Actions, which asks for OK first) | Backspace |
 | Project panel | List/Icon/Toggle View, Hover Scrub, Thumbnail Size Next/Previous (and = / -), Move/Extend Selection, Mark In / Out of the hover-scrubbed clip | Cmd+PageUp/PageDown, Shift+\, Shift+H, Shift+] / Shift+[, arrows, Home/End, PageUp/PageDown, I / O |
 | Text panel | Navigate/Select to Previous/Next Word and Line, Start/End of Segment, Delete (lift), Ripple Delete (extract), Show Program Transcript, Merge/Split Segments | arrows, Shift+arrows, Home/End, Shift+Home, Cmd+Shift+Down, Alt+Backspace, Backspace, Shift+X, Alt+M / Alt+S |
+| Lined Script panel | Clear selected mark, candle, or setup thumbnail (the whole setup); text fields keep normal editing | Backspace / Delete |
 | Other | Help (F1), Quit (Cmd+Q), Media Browser ▸ Open In Source Monitor (imports the file first), Send to Media Encoder (= Send to Export Queue, Alt+Shift+M), Metadata panel Play/Loop | |
 
 Existing commands that only lacked their Premiere key were added to the table too (Close, Close
@@ -46,6 +52,17 @@ Show/Hide Tracks… and Meter Input(s) Only are the commands `mixer.showHideTrac
 
 FilmCraft Default keeps its own keys where they differ (Shift+E is Clip ▸ Enable there, so Export
 Frame has no default key; the Premiere preset moves Shift+E to Export Frame and Enable to ⇧⌘E).
+
+## One key per marker color
+
+Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors
+(`markers.add.<color>`, under Markers), unbound in every built-in preset. Bind one to add a
+marker of that color in one keystroke; it marks the Source clip when the Source monitor has
+focus, as Add Marker does. On a frame that already has a marker, the key opens that marker's
+Edit Marker dialog instead of adding a second one, as Add Marker's key does. A color renamed in Settings ▸ Labels shows under its new name in
+the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names the built-in color.
+Tests: `crates/engine/src/marker_color_commands.rs` and
+`crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
 ## Skipped Premiere default shortcuts
 
@@ -63,3 +80,13 @@ Frame has no default key; the Premiere preset moves Shift+E to Export Frame and 
 | Project panel: Next/Previous Column Field, Next/Previous Row Field (Tab, ⇧Tab, Return, ⇧Return) | The list view has no inline-editable metadata cells. |
 | Text panel: Edit Segment (Return) | No inline transcript text editing (corrections go through `transcript.set`). |
 | Text panel: Follow Active Monitor (⇧C), Show Source Transcript (⇧Z) | Only sequence transcripts exist; source clips have no transcript view. |
+
+## Numpad keys
+
+FilmCraft's shortcut engine runs on egui, which maps numpad digits to the same `Key::Num*` variants as the main keyboard row. This means **numpad digits cannot currently be bound independently** of their main-keyboard equivalents — binding `0` on the numpad binds `0` everywhere, and vice versa.
+
+This is because egui reports numpad digits as the main-row digit keys (it does not expose distinct `Key::Numpad*` variants).
+
+- `0` is bound to **Multi-Camera Record On/Off Toggle** in the Premiere-compatible preset; rebind it if you rely on numpad `0` for something else (Edit ▸ Keyboard Shortcuts…).
+
+See [#2645](https://github.com/storytold/filmcraft/issues/2645) for upstream egui tracking.

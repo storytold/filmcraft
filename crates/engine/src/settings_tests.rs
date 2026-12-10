@@ -23,6 +23,23 @@ fn set(s: &mut Session, key: &str, value: Value) {
 }
 
 #[test]
+fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
+    let old = Preferences::from_value(json!({"playback": {"prerollSeconds": 4.0}}));
+    assert_eq!(old.playback.start_wait(), 0.5);
+    assert_eq!(old.playback.preroll_seconds, 4.0);
+    let mut session = Session::default();
+    set(&mut session, "playback.startWaitSeconds", json!(0.1));
+    let restored = Preferences::from_value(session.prefs.to_value());
+    assert_eq!(restored.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(0.0));
+    assert_eq!(session.prefs.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(3.0));
+    assert_eq!(session.prefs.playback.start_wait(), 2.0);
+    session.prefs.playback.start_wait_seconds = f64::NAN;
+    assert_eq!(session.prefs.playback.start_wait(), 0.5);
+}
+
+#[test]
 fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");
@@ -50,9 +67,48 @@ fn interface_language_persists_and_rejects_hostile_values() {
     }
     set(&mut s, "general.interfaceLanguage", json!("it"));
     assert_eq!(Preferences::load(&path).general.interface_language, "it");
+    // Korean and Czech likewise store only their bare codes.
+    for value in [json!("ko-KR"), json!("KO")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("ko"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "ko");
+    for value in [json!("cs-CZ"), json!("CS")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("cs"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "cs");
+    set(&mut s, "general.interfaceLanguage", json!("pl"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "pl");
+    // Swedish is stored as `sv`, not a locale tag
+    for value in [json!("sv-SE"), json!("sv-FI"), json!("SV")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("sv"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "sv");
+    // Turkish is stored as `tr`, not a locale tag
+    for value in [json!("tr-TR"), json!("TR")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("tr"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "tr");
     // back to following the operating system (#218)
     set(&mut s, "general.interfaceLanguage", json!("system"));
     assert_eq!(Preferences::load(&path).general.interface_language, "system");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Hindi is stored as `hi`. A region tag or a different case is not a preference value.
+#[test]
+fn hindi_interface_language_persists_as_the_bare_code() {
+    let dir = tmp_dir("interface-language-hi");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    for value in [json!("hi-IN"), json!("HI")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("hi"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "hi");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -101,7 +157,9 @@ fn categories_follow_premiere_order() {
             "playback",
             "plugins",
             "timeline",
-            "trim"
+            "trim",
+            // FilmCraft's own: the agent settings, after the reference categories
+            "integrations"
         ]
     );
 }
@@ -439,9 +497,10 @@ fn media_cache_location_policy_and_clean() {
     assert_eq!(cache, dir.join("data").join("Media Cache"));
     // unsaved projects keep their previews in the media cache
     assert!(s.previews.dir().unwrap().starts_with(cache.join("Previews")), "{:?}", s.previews.dir());
-    // a custom location moves them
-    let custom = dir.join("cache2");
-    set(&mut s, "mediaCache.location", json!(custom.to_string_lossy()));
+    // a custom location moves them, into a folder of FilmCraft's own inside it
+    let location = dir.join("cache2");
+    set(&mut s, "mediaCache.location", json!(location.to_string_lossy()));
+    let custom = location.join(settings::CUSTOM_CACHE_FOLDER);
     assert_eq!(s.media_cache_dir().unwrap(), custom);
     assert!(s.previews.dir().unwrap().starts_with(custom.join("Previews")));
     // stale files from earlier sessions
@@ -473,6 +532,58 @@ fn media_cache_location_policy_and_clean() {
     assert_eq!(r["files"], 0);
     let r = s.execute("mediaCache.clean", json!({"all": true})).unwrap();
     assert_eq!(r["files"], 1);
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2772: a custom media cache location is a folder the user picked (the home folder, a footage
+/// folder), so the policy and "Delete…" work in a folder of FilmCraft's own inside it and leave
+/// everything else alone; neither a symlink inside the cache nor one in place of it is followed.
+#[test]
+fn media_cache_cleaning_keeps_the_files_of_the_chosen_folder() {
+    let dir = tmp_dir("prefs-cache-keep");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(dir.join("data"))).unwrap();
+    let location = dir.join("Videos");
+    let footage = location.join("holiday");
+    std::fs::create_dir_all(&footage).unwrap();
+    let keep = location.join("keep.txt");
+    std::fs::write(&keep, b"mine").unwrap();
+    std::fs::write(footage.join("clip.mov"), vec![0u8; 1000]).unwrap();
+    std::fs::create_dir_all(location.join("empty")).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 86_400);
+    for f in [&keep, &footage.join("clip.mov")] {
+        std::fs::File::options().write(true).open(f).unwrap().set_modified(old).unwrap();
+    }
+    set(&mut s, "mediaCache.location", json!(location.to_string_lossy()));
+    let p = settings::MediaCachePrefs { management: "olderThan".into(), older_than_days: 0, ..Default::default() };
+    let cache = s.media_cache_dir().unwrap();
+    settings::enforce_policy(&cache, &p, None, std::time::SystemTime::now());
+    s.execute("mediaCache.clean", json!({"all": true})).unwrap();
+    assert!(keep.exists() && footage.join("clip.mov").exists(), "files of the chosen folder are kept");
+    assert!(location.join("empty").exists(), "so are its empty folders");
+    // An empty folder outside the cache, reached through a symlink inside it, stays.
+    #[cfg(unix)]
+    {
+        let outside = dir.join("outside").join("empty");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), cache.join("link")).unwrap();
+        // The link is newer than the policy's age, so it stays and pruning walks past it.
+        let p = settings::MediaCachePrefs { management: "olderThan".into(), older_than_days: 5, ..Default::default() };
+        settings::enforce_policy(&cache, &p, None, std::time::SystemTime::now());
+        assert!(outside.exists(), "pruning followed a symlink out of the cache");
+        // A link in place of the cache folder itself, to a folder of the user's: nothing in it goes.
+        std::fs::remove_dir_all(&cache).unwrap();
+        let documents = dir.join("Documents");
+        std::fs::create_dir_all(documents.join("drafts")).unwrap();
+        std::fs::write(documents.join("letter.txt"), b"mine").unwrap();
+        std::os::unix::fs::symlink(&documents, &cache).unwrap();
+        let p = settings::MediaCachePrefs { management: "olderThan".into(), older_than_days: 0, ..Default::default() };
+        assert_eq!(settings::enforce_policy(&cache, &p, None, std::time::SystemTime::now()), (0, 0));
+        s.execute("mediaCache.clean", json!({"all": true})).unwrap();
+        assert!(documents.join("letter.txt").exists() && documents.join("drafts").exists(), "cleaning followed a linked cache folder");
+    }
     s.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -523,7 +634,7 @@ fn auto_transcribe_on_import_and_transcription_defaults() {
     let mut s = Session::default();
     let mut t = Transcript { language: "en".into(), ..Default::default() };
     t.words.push(Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4)));
-    s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     // off by default
     let r = s.execute("file.import", json!({"paths": [mov.to_string_lossy()]})).unwrap();
     let a = ItemId(r["items"][0].as_u64().unwrap());
@@ -541,6 +652,226 @@ fn auto_transcribe_on_import_and_transcription_defaults() {
     assert!(s.execute("prefs.set", json!({"key": "mediaAnalysis.whisperModel", "value": "whisper-huge"})).is_err());
     set(&mut s, "mediaAnalysis.whisperModel", json!("whisper-tiny"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_transcribe_sequence_clips_after_insertion() {
+    use filmcraft_project::{Transcript, Word};
+    let dir = tmp_dir("prefs-sequence-transcribe");
+    let mov = dir.join("talk.mov");
+    crate::media_test_util::make_movie(&mov, filmcraft_media::DemoScene::OceanSunset, 64, 36, 24);
+    let mut missing = Vec::new();
+    for (command, audio) in [("source.insert", true), ("source.overwrite", true), ("timeline.place", true), ("timeline.place", false)] {
+        let mut s = Session::default();
+        let mut t = Transcript { language: "en".into(), ..Default::default() };
+        t.words.push(Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4)));
+        s.transcriber = Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
+        set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+        assert_eq!(s.prefs.media_analysis.auto_transcribe_scope, "sequenceClips");
+        let r = s.execute("file.import", json!({"paths": [mov.to_string_lossy()]})).unwrap();
+        assert_eq!(r["errors"], json!([]));
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        assert!(!s.project.transcripts.contains_key(&item));
+        s.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        let params = if command == "timeline.place" { json!({"item": item.0, "track": "V1", "audioTrack": "A1", "audio": audio}) } else { json!({}) };
+        s.execute(command, params).unwrap();
+        assert_eq!(s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).any(|c| c.item == item), audio);
+        let automatic = s.project.transcripts.contains_key(&item);
+        if automatic {
+            assert_eq!(s.project.transcripts[&item].words[0].text, "hello");
+        }
+        s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+        assert_eq!(s.project.transcripts[&item].words[0].text, "hello");
+        if automatic != audio {
+            missing.push(command);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(missing.is_empty(), "sequence-scoped transcription did not run: {missing:?}");
+}
+
+struct SequenceRecognizer {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    outcome: &'static str,
+}
+
+impl craft_asr::transcribe::Transcriber for SequenceRecognizer {
+    fn id(&self) -> String {
+        "sequence-test".into()
+    }
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        _: &craft_asr::transcribe::Options,
+        _: craft_asr::transcribe::ProgressFn,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(!audio.is_empty(), "the synthetic audio must decode");
+        match self.outcome {
+            "error" => Err(craft_asr::transcribe::SpeechError::Io("test recognizer failed".into())),
+            "panic" => panic!("test recognizer panicked"),
+            _ => Ok(crate::transcript::to_asr(filmcraft_project::Transcript {
+                words: vec![filmcraft_project::Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4))],
+                source: self.id(),
+                ..Default::default()
+            })),
+        }
+    }
+}
+
+fn sequence_transcription_session(dir: &Path, outcome: &'static str, limit: usize) -> (Session, ItemId, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let wav = dir.join("talk.wav");
+    std::fs::write(&wav, crate::voiceover::write_wav_f32(&vec![0.125; 16_000], 16_000)).unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut s = Session::default();
+    s.history.limit = limit;
+    s.transcriber = Some(std::sync::Arc::new(SequenceRecognizer { calls: calls.clone(), outcome }));
+    let r = s.execute("file.import", json!({"paths": [wav.to_string_lossy()]})).unwrap();
+    assert_eq!(r["errors"], json!([]));
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    s.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
+    s.execute("source.open", json!({"item": item.0})).unwrap();
+    (s, item, calls)
+}
+
+#[test]
+fn auto_transcribe_sequence_clips_from_clipboard_and_sequence_expansion() {
+    let dir = tmp_dir("prefs-sequence-transcribe-routes");
+    for route in ["file.newSequence", "edit.paste", "edit.pasteInsert", "expand"] {
+        let (mut s, item, calls) = sequence_transcription_session(&dir, "ok", 200);
+        if route != "file.newSequence" {
+            // Set up an untranscribed source clip with the preference off.
+            s.execute("source.insert", json!({})).unwrap();
+            assert!(s.project.transcripts.is_empty());
+            if route == "expand" {
+                let source = s.state.active_sequence.unwrap();
+                s.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
+                s.execute("sequence.nestSequences", json!({"on": false})).unwrap();
+                s.execute("source.open", json!({"item": source.0})).unwrap();
+            } else {
+                s.execute("edit.copy", json!({})).unwrap();
+            }
+        }
+        set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+        let (command, params) = match route {
+            "file.newSequence" => (route, json!({"fromItem": item.0, "video": 1, "audio": 1})),
+            "expand" => ("source.insert", json!({})),
+            _ => (route, json!({})),
+        };
+        s.execute(command, params).unwrap();
+        assert_eq!(s.project.transcripts[&item].words[0].text, "hello", "{route}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{route}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_transcribe_sequence_clips_share_undo_and_preserve_existing_transcripts() {
+    let dir = tmp_dir("prefs-sequence-transcribe-history");
+    for limit in [0, 1, 200] {
+        let (mut s, item, calls) = sequence_transcription_session(&dir, "ok", limit);
+        set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+        let before = s.project.to_json();
+        let undo = s.history.undo.clone();
+        s.execute("source.insert", json!({})).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let after = s.project.to_json();
+        assert_eq!(filmcraft_project::Project::from_json(&after).unwrap().to_json(), after);
+        assert_eq!(s.history.undo.len(), (undo.len() + 1).min(limit));
+        if limit > 0 {
+            if limit > 1 {
+                for (old, kept) in undo.iter().zip(&s.history.undo) {
+                    assert_eq!(old.0, kept.0);
+                    assert!(std::sync::Arc::ptr_eq(&old.1, &kept.1), "older undo steps must be retained");
+                }
+            }
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project.to_json(), before);
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(s.project.to_json(), after);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "redo must restore the saved transcript");
+        }
+        let transcript = s.project.transcripts[&item].clone();
+        s.execute("source.insert", json!({})).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "reuse the media's existing transcript");
+        assert!(std::sync::Arc::ptr_eq(&s.project.transcripts[&item], &transcript));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_transcribe_sequence_clips_failures_warn_and_keep_the_placement() {
+    let dir = tmp_dir("prefs-sequence-transcribe-failure");
+    for outcome in ["error", "panic", "unavailable"] {
+        if outcome == "unavailable" && crate::transcript::speech_available() {
+            continue;
+        }
+        let (mut s, item, calls) = sequence_transcription_session(&dir, outcome, 200);
+        if outcome == "unavailable" {
+            s.transcriber = None;
+        }
+        set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+        let before = s.project.to_json();
+        let undo = s.history.undo.len();
+        s.execute("source.insert", json!({})).unwrap();
+        assert!(s.active_sequence().unwrap().audio_tracks[0].items.iter().any(|c| c.item == item));
+        assert!(!s.project.transcripts.contains_key(&item));
+        assert_eq!(s.history.undo.len(), undo + 1);
+        let reason = match outcome {
+            "error" => "test recognizer failed",
+            "panic" => "internal error during automatic transcription",
+            _ => "not available in this build",
+        };
+        assert!(s.log.entries.iter().any(|e| e.level == crate::panels::Level::Warning && e.source == "source.insert" && e.message.contains(reason)));
+        assert!(s.events.iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains(reason))));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.to_json(), before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), usize::from(outcome != "unavailable"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_transcribe_sequence_clips_ignore_disabled_scope_and_failed_placement() {
+    let dir = tmp_dir("prefs-sequence-transcribe-controls");
+    for scope in ["off", "allImported", "locked"] {
+        let (mut s, item, calls) = sequence_transcription_session(&dir, "ok", 200);
+        if scope != "off" {
+            set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+        }
+        if scope == "allImported" {
+            set(&mut s, "mediaAnalysis.autoTranscribeScope", json!("allImported"));
+        }
+        if scope == "locked" {
+            s.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
+        }
+        let r = s.execute("timeline.place", json!({"item": item.0, "track": "A1"}));
+        assert_eq!(r.is_ok(), scope != "locked", "{scope}: {r:?}");
+        assert!(s.project.transcripts.is_empty(), "{scope}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "{scope}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_transcribe_sequence_clips_do_not_change_opened_documents() {
+    let dir = tmp_dir("prefs-sequence-transcribe-open");
+    let (mut s, _, calls) = sequence_transcription_session(&dir, "ok", 200);
+    s.execute("source.insert", json!({})).unwrap();
+    let saved = s.project.to_json();
+    let path = dir.join("project.fcproj");
+    std::fs::write(&path, &saved).unwrap();
+    s.execute("file.newProject", json!({"force": true})).unwrap();
+    set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(s.project.to_json(), saved);
+    assert!(!s.is_dirty());
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), saved);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// In a build without speech-to-text (the release builds), the transcript commands that can't
@@ -567,7 +898,8 @@ fn transcription_without_speech_to_text_says_so() {
     assert!(errors.iter().any(|e| e.as_str().is_some_and(|e| e.starts_with("transcription:") && e.contains("not available in this build"))), "{errors:?}");
     assert!(!s.project.transcripts.contains_key(&ItemId(r["items"][0].as_u64().unwrap())));
     // with a transcriber installed (a host's), the command is enabled again
-    s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: Default::default(), id: "fixed".into() }));
+    s.transcriber =
+        Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(Default::default()), id: "fixed".into() }));
     assert!(s.is_enabled("transcript.generate"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -582,6 +914,10 @@ fn hardware_decoding_setting_drives_the_decoder_switch() {
     set(&mut s, "playback.hardwareDecoding", json!("auto"));
     assert!(filmcraft_codecs::hw::hardware_decoding());
     assert!(settings::field("playback.hardwareDecoding").is_some_and(|f| f.wired && matches!(f.kind, Kind::Choice(_))));
+    // External Video Output has nothing behind it yet: it stays in the schema and round-trips, and
+    // the dialog greys it out with the "not available yet" hint instead of pretending it works.
+    let transmit = settings::field("playback.enableTransmit").expect("playback.enableTransmit");
+    assert!(!transmit.wired && transmit.unavailable, "External Video Output must not claim to work");
 }
 
 /// Settings ▸ Timeline ▸ "Place files dropped onto the Timeline directly on the Timeline": on by default.
@@ -649,6 +985,19 @@ fn appearance_defaults_and_legacy_theme_migrate() {
     std::fs::write(&path, r#"{"appearance":{"colorTheme":"darkest","appearanceMode":"auto","lightTheme":"light","darkTheme":"dark"}}"#).unwrap();
     let a = Preferences::load(&path).appearance;
     assert_eq!((a.appearance_mode.as_str(), a.shown_theme(Some(true)), a.shown_theme(Some(false)), a.shown_theme(None)), ("auto", "light", "dark", "dark"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Agents connect only when the person said so: a file saved before `connectAgents` existed loads
+/// with it off, even with a Control Port saved; one that turned it on keeps it on.
+#[test]
+fn agents_stay_off_unless_the_file_turns_them_on() {
+    let dir = tmp_dir("prefs-connect-agents");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886}}"#).unwrap();
+    assert!(!Preferences::load(&path).integrations.connect_agents, "a saved Control Port alone is no consent");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886,"connectAgents":true}}"#).unwrap();
+    assert!(Preferences::load(&path).integrations.connect_agents);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -805,6 +1154,31 @@ fn label_presets_import_export_and_delete() {
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
 }
 
+/// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
+#[test]
+fn a_new_label_preset_refuses_taken_and_unsafe_names() {
+    use settings::LabelPresetNameError;
+    let dir = tmp_dir("label-preset-names");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let labels = s.prefs.labels.clone();
+    let saved = s.save_label_preset(" Team ", &labels).unwrap();
+    assert_eq!(saved.name, "Team");
+    assert!(dir.join("Label Presets").join("Team.json").is_file());
+    assert_eq!(s.label_preset_name_error("team"), Some(LabelPresetNameError::Taken), "a saved preset's name, any case");
+    assert!(s.save_label_preset("TEAM", &labels).is_err());
+    assert_eq!(s.label_preset_name_error("bright"), Some(LabelPresetNameError::Taken), "a built-in's name");
+    assert_eq!(s.label_preset_name_error("   "), Some(LabelPresetNameError::Empty));
+    assert_eq!(s.label_preset_name_error("../.."), Some(LabelPresetNameError::Invalid));
+    // a name with a path in it is written inside the folder, under its own name
+    let odd = s.save_label_preset("../Escape", &labels).unwrap();
+    assert_eq!(odd.name, "../Escape");
+    assert!(!dir.join("Escape.json").exists(), "nothing outside the folder");
+    assert!(s.label_presets().iter().any(|(p, file)| p.name == "../Escape" && file.as_ref().is_some_and(|f| f.parent() == Some(&*dir.join("Label Presets")))));
+    // another name for the same file replaces nothing
+    assert!(s.save_label_preset("_./Escape", &labels).is_err());
+    assert_eq!(settings::LabelPreset::read(&dir.join("Label Presets").join("___Escape.json")).unwrap().name, "../Escape");
+}
+
 /// The built-in presets: Default (the labels as shipped), Bright and Roles, each with 16 distinct
 /// names and valid colours (Bright's and Roles' clearly different); Roles puts the label defaults
 /// on matching roles.
@@ -850,4 +1224,196 @@ fn builtin_label_presets_are_complete_and_distinct() {
         assert_eq!(labels.name(label), role);
     }
     assert!(!settings::is_builtin_label_preset("Team"));
+}
+
+// ---------- #3089: Selection Follows Playhead persists ----------
+
+/// Sequence ▸ Selection Follows Playhead persists: turning it on writes the preference, saves
+/// `preferences.json`, and the next session starts with it on (#3089 — it used to live only in
+/// volatile session state). Fails on `main`: the preference key does not exist there.
+#[test]
+fn selection_follows_playhead_persists_across_sessions() {
+    let dir = tmp_dir("sfp-persist");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    s.execute("sequence.selectionFollowsPlayhead", json!({"on": true})).unwrap();
+    assert!(s.state.selection_follows_playhead);
+    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)), "command persisted the pref");
+    let file: Value = serde_json::from_slice(&std::fs::read(dir.join("preferences.json")).unwrap()).unwrap();
+    assert_eq!(file["timeline"]["selectionFollowsPlayhead"], json!(true));
+    s.shutdown();
+
+    let mut s2 = Session::default();
+    s2.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert_eq!(s2.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)), "restored from the file");
+    assert!(s2.state.selection_follows_playhead, "applied to the session at load");
+    s2.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The off direction persists too, and an explicit set through the settings surface works:
+/// a fix that simply defaulted the flag on would pass the test above and fail this one.
+#[test]
+fn selection_follows_playhead_stays_off_when_turned_off() {
+    let dir = tmp_dir("sfp-off");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    s.execute("sequence.selectionFollowsPlayhead", json!({"on": true})).unwrap();
+    s.execute("sequence.selectionFollowsPlayhead", json!({"on": false})).unwrap();
+    assert!(!s.state.selection_follows_playhead);
+    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(false)));
+    // set back on through prefs.set (the Settings dialog / agent path) and the live session follows
+    s.execute("prefs.set", json!({"key": "timeline.selectionFollowsPlayhead", "value": true})).unwrap();
+    assert!(s.state.selection_follows_playhead, "prefs.set drives the live session");
+    s.execute("prefs.set", json!({"key": "timeline.selectionFollowsPlayhead", "value": false})).unwrap();
+    assert!(!s.state.selection_follows_playhead);
+    let file: Value = serde_json::from_slice(&std::fs::read(dir.join("preferences.json")).unwrap()).unwrap();
+    assert_eq!(file["timeline"]["selectionFollowsPlayhead"], json!(false));
+    s.shutdown();
+    let mut s2 = Session::default();
+    s2.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert!(!s2.state.selection_follows_playhead, "off survives the restart");
+    s2.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Omitting `on` still toggles (from the persisted value, not from volatile state): off -> on
+/// through the command alone, persisted both ways.
+#[test]
+fn selection_follows_playhead_toggle_without_on_persists() {
+    let dir = tmp_dir("sfp-toggle");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    s.execute("sequence.selectionFollowsPlayhead", json!({})).unwrap();
+    assert!(s.state.selection_follows_playhead, "off -> on");
+    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)));
+    s.execute("sequence.selectionFollowsPlayhead", json!({})).unwrap();
+    assert!(!s.state.selection_follows_playhead, "on -> off");
+    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(false)));
+    s.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A hostile value is rejected and the stored value is kept (the shared prefs.set contract).
+#[test]
+fn selection_follows_playhead_rejects_hostile_values() {
+    let dir = tmp_dir("sfp-hostile");
+    let mut s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    s.execute("prefs.set", json!({"key": "timeline.selectionFollowsPlayhead", "value": true})).unwrap();
+    assert!(s.execute("prefs.set", json!({"key": "timeline.selectionFollowsPlayhead", "value": "no"})).is_err());
+    assert_eq!(s.prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(true)), "bad write kept the old value");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A preferences file written before the key existed keeps today's behaviour: off, and every
+/// other Timeline value untouched.
+#[test]
+fn selection_follows_playhead_defaults_to_off_for_older_prefs() {
+    let dir = tmp_dir("sfp-legacy");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "timeline": {"stillImageDuration": 3}}).to_string()).unwrap();
+    let prefs = Preferences::load(&path);
+    assert_eq!(prefs.get("timeline.selectionFollowsPlayhead"), Some(json!(false)));
+    assert_eq!(prefs.timeline.still_image_duration, 3.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The key is a Boolean field of the Timeline category in the settings registry, so the Settings
+/// dialog and the agent-facing settings surface see it like every other persisted toggle.
+#[test]
+fn selection_follows_playhead_is_in_the_settings_registry() {
+    let (cat, f) = settings::fields().into_iter().find(|(_, f)| f.key == "timeline.selectionFollowsPlayhead").expect("registry field");
+    assert_eq!(cat, "timeline");
+    assert!(matches!(f.kind, Kind::Bool));
+    assert_eq!(settings::field("timeline.selectionFollowsPlayhead").map(|f| f.key), Some("timeline.selectionFollowsPlayhead"));
+}
+
+/// The saved suite theme selection rides the preferences file whole: a file from before it loads
+/// with none (and keeps the old appearance values that seed the store), a written selection comes
+/// back as written, and a later write the way the interface makes it (assign, then save) replaces it.
+#[test]
+fn a_saved_suite_selection_round_trips_and_older_files_load() {
+    let dir = tmp_dir("prefs-last-suite");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": "dark"}}).to_string()).unwrap();
+    let older = Preferences::load(&path);
+    assert_eq!(older.appearance.last_suite, Value::Null, "a file without the key has no saved selection");
+    assert_eq!(older.appearance.dark_theme, "dark", "and keeps the values that seed the store");
+
+    let mut prefs = Preferences::default();
+    let first = json!({"theme": "studio", "mode": "dark", "accent": [47, 107, 223, 255]});
+    prefs.appearance.last_suite = first.clone();
+    prefs.save(&path).unwrap();
+    let mut loaded = Preferences::load(&path);
+    assert_eq!(loaded.appearance.last_suite, first, "a written selection loads as written");
+
+    let second = json!({"theme": "pro", "mode": "light", "contrast": "high"});
+    loaded.appearance.last_suite = second.clone();
+    loaded.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).appearance.last_suite, second, "a later write replaces the first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only the interface writes the saved suite theme selection: `prefs.set` refuses the slot and every
+/// key under it, whether the slot holds a selection or is still `null`.
+#[test]
+fn prefs_set_refuses_the_saved_suite_selection() {
+    let mut s = Session::default();
+    let refused = |s: &mut Session| {
+        for params in [
+            json!({"key": "appearance.lastSuite", "value": {"mode": "light"}}),
+            json!({"key": "appearance.lastSuite.mode", "value": "light"}),
+            json!({"values": {"appearance.lastSuite.suite": {"mode": "light"}}}),
+        ] {
+            assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        }
+    };
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, Value::Null, "a null slot stays null");
+    let accepted = json!({"suite": {"mode": "dark"}});
+    s.prefs.appearance.last_suite = accepted.clone();
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, accepted);
+    assert!(s.execute("prefs.set", json!({"key": "appearance.lastSuiteNote", "value": 1})).is_err(), "an unknown key is still unknown");
+}
+
+/// The agent settings (Settings ▸ AI Integrations) name the folders agents may use, so no command
+/// changes them: an agent could otherwise widen its own folders over `prefs.set` or put them back to
+/// the defaults with `prefs.reset`. The dialog saves them through `set_agent_settings`.
+#[test]
+fn commands_leave_the_agent_settings_alone() {
+    let dir = tmp_dir("agent-settings");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    let mut mine = s.prefs.integrations.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    s.set_agent_settings(mine.clone()).unwrap();
+    assert_eq!(Preferences::load(&path).integrations, mine, "the dialog's way in saves them");
+
+    let wider = json!(dir.parent().unwrap_or(&dir).to_string_lossy());
+    for params in [json!({"key": "integrations.readRoot", "value": wider}), json!({"values": {"integrations.writeRoot": wider}})] {
+        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+    }
+    assert!(s.execute("prefs.reset", json!({"category": "integrations"})).is_err());
+    s.execute("prefs.reset", json!({})).unwrap();
+    assert_eq!(s.prefs.integrations, mine, "a full reset keeps them");
+    assert_eq!(Preferences::load(&path).integrations, mine);
+    // Every other setting still goes through the commands.
+    set(&mut s, "autoSave.maxVersions", json!(7));
+}
+
+/// A save that fails leaves the agent settings as they were, so the dialog's next OK sees the change
+/// again and retries instead of closing with the old settings on disk.
+#[test]
+fn a_failed_agent_settings_save_changes_nothing() {
+    let dir = tmp_dir("agent-settings-fail");
+    // The preferences file's place is taken by a folder: every save fails.
+    let path = dir.join("preferences.json");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut s = Session { prefs_path: Some(path), ..Session::default() };
+    let before = s.prefs.integrations.clone();
+    let mut mine = before.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    assert!(s.set_agent_settings(mine).is_err());
+    assert_eq!(s.prefs.integrations, before);
 }

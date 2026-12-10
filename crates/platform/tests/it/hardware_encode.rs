@@ -5,6 +5,11 @@
 //! must give errors and never crash. Tests that need a hardware encoder skip without one.
 #![cfg(target_os = "macos")]
 
+#[path = "hardware_encode_fixture.rs"]
+mod fixture;
+
+use fixture::{FPS, H, W, hardware_settings, picture, psnr};
+
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -16,36 +21,11 @@ use filmcraft_frame::PixelData;
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, MediaSource};
-use filmcraft_platform::hardware_encode::{config_for, hevc_available, videotoolbox_encoder_factory};
+use filmcraft_platform::hardware_encode::{HardwareEncoder, config_for, hevc_available, videotoolbox_encoder_factory};
 use filmcraft_platform::videotoolbox_encode::{VtConfig, VtEncoder, VtProfile, VtRate};
 use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
-
-const W: u32 = 640;
-const H: u32 = 360;
-const FPS: FrameRate = FrameRate::FPS_30;
-
-/// A moving test picture: gradients plus a bar travelling across.
-fn picture(i: u64) -> Vec<u8> {
-    let (w, h) = (W as usize, H as usize);
-    let mut px = vec![255u8; w * h * 4];
-    let bar = (i as usize * 7) % (w - 40);
-    for y in 0..h {
-        for x in 0..w {
-            let o = (y * w + x) * 4;
-            let on_bar = x >= bar && x < bar + 40 && y > h / 3 && y < 2 * h / 3;
-            px[o] = if on_bar { 255 } else { ((x * 255 / w + i as usize * 3) % 256) as u8 };
-            px[o + 1] = if on_bar { 255 } else { (y * 255 / h) as u8 };
-            px[o + 2] = if on_bar { 255 } else { (((x + y) / 2 + i as usize * 5) % 256) as u8 };
-        }
-    }
-    px
-}
-
-fn hardware_settings() -> ExportSettings {
-    ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, bitrate_kbps: 8_000, keyframe_distance: Some(30), ..Default::default() }
-}
 
 /// H.265 needs no opt-in: choosing the format is the opt-in.
 fn hevc_settings() -> ExportSettings {
@@ -94,10 +74,97 @@ fn decode(entry: &SampleEntry, packets: &[EncodedPacket]) -> Vec<(i64, Vec<u8>)>
     out
 }
 
-fn psnr(a: &[u8], b: &[u8]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    let mse = a.iter().zip(b).map(|(x, y)| (f64::from(*x) - f64::from(*y)).powi(2)).sum::<f64>() / a.len() as f64;
-    if mse == 0.0 { 99.0 } else { 10.0 * (255.0f64 * 255.0 / mse).log10() }
+/// The adapter the factory registers prefers RGB input; the pictures it writes decode at the same quality.
+#[test]
+fn the_encoder_takes_rgba_pictures_where_videotoolbox_converts() {
+    let cfg = config_for(W, H, FPS, &hardware_settings()).expect("a hardware configuration");
+    let Ok(enc) = HardwareEncoder::open(cfg) else {
+        eprintln!("SKIPPED: no VideoToolbox hardware H.264 encoder");
+        return;
+    };
+    assert!(enc.takes_rgba(), "the RGB session is tried first");
+    let mut enc: Box<dyn VideoEncoder> = Box::new(enc);
+    let n = 20u64;
+    let packets = encode_all(&mut enc, n);
+    assert_eq!(packets.len() as u64, n);
+    let decoded = decode(&enc.sample_entry(), &packets);
+    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+    let mut worst = 99.0f64;
+    for (i, (_, luma)) in decoded.iter().enumerate() {
+        rgba_to_yuv420_8(&picture(i as u64), W as usize, H as usize, &mut y, &mut u, &mut v);
+        worst = worst.min(psnr(&y, luma));
+    }
+    assert!(worst > 30.0, "worst luma PSNR {worst:.1} dB");
+}
+
+/// Hostile RGBA pictures and the wrong kind of picture for a session give errors, never crashes.
+#[test]
+fn rgba_input_refuses_what_does_not_fit() {
+    let cfg = config_for(W, H, FPS, &hardware_settings()).expect("a hardware configuration");
+    let Ok(mut rgb) = VtEncoder::with_rgba_input(cfg.clone()) else {
+        eprintln!("SKIPPED: no VideoToolbox hardware H.264 encoder");
+        return;
+    };
+    let (w, h) = (W as usize, H as usize);
+    assert!(calm("empty", || rgb.encode_rgba(0, &[])).is_err());
+    assert!(calm("short", || rgb.encode_rgba(0, &vec![0; w * h * 4 - 1])).is_err());
+    assert!(calm("planes to an RGB session", || rgb.encode(0, &vec![16; w * h], &vec![128; w * h / 4], &vec![128; w * h / 4])).is_err());
+    let mut planar = VtEncoder::new(cfg).expect("planar session");
+    assert!(calm("RGBA to a planar session", || planar.encode_rgba(0, &vec![0; w * h * 4])).is_err());
+    // a picture larger than its size is fine (the extra bytes are ignored)
+    let _ = calm("long", || rgb.encode_rgba(0, &vec![0; w * h * 4 + 64]));
+    let _ = calm("flush", || rgb.flush());
+}
+
+/// An export at another frame rate than the sequence's (frames are repeated or dropped on the way) and
+/// a cancelled export followed by a complete one in the same process: the hardware path must give the
+/// asked-for frame count, release its sessions and start clean again.
+#[test]
+fn rate_conversion_and_cancel_then_export_again() {
+    filmcraft_platform::register();
+    let probe = ExportSettings { include_audio: false, ..hardware_settings() };
+    if hardware(&probe, W, H).is_none() {
+        return;
+    }
+    let (frames, (p, seq, m)) = (60i64, project(60));
+    // 60 frames at 30 fps become 120 at 60 fps and 50 at 25 fps
+    for (rate, want) in [(FrameRate::FPS_60, 120usize), (FrameRate::FPS_25, 50)] {
+        let path = tmp(&format!("rate-{}.mp4", rate.num));
+        let s = ExportSettings { path: path.clone(), frame_rate: Some(rate), ..probe.clone() };
+        let report = export(&p, seq, &s, &m, &Progress::default()).expect("export");
+        assert_eq!(report.frames as usize, want, "{rate:?}");
+        let (samples, pictures, _) = inspect(&path);
+        assert_eq!((samples, pictures), (want, want), "{rate:?}");
+    }
+    // cancel from another thread once a few frames are done
+    let before = hw_encode_stats();
+    let path = tmp("cancelled.mp4");
+    let s = ExportSettings { path: path.clone(), ..probe.clone() };
+    let progress = Progress::default();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while progress.done.load(std::sync::atomic::Ordering::Relaxed) < 8 && !progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        export(&p, seq, &s, &m, &progress)
+    });
+    match result {
+        Err(filmcraft_export::ExportError::Cancelled) => {}
+        Ok(r) => eprintln!("the export finished before the cancel landed ({} frames)", r.frames),
+        Err(e) => panic!("a cancelled export must report Cancelled or finish, not {e}"),
+    }
+    // and the next export in the same process is complete
+    let path = tmp("after-cancel.mp4");
+    let s = ExportSettings { path: path.clone(), ..probe };
+    let report = export(&p, seq, &s, &m, &Progress::default()).expect("export after a cancel");
+    assert_eq!(report.frames, frames as u64);
+    let (samples, pictures, _) = inspect(&path);
+    assert_eq!((samples, pictures), (frames as usize, frames as usize));
+    let after = hw_encode_stats();
+    assert!(after.sessions >= before.sessions + 2, "both exports opened a hardware session");
+    assert_eq!(after.declined, before.declined, "nothing was declined to the software encoder");
 }
 
 #[test]
@@ -196,7 +263,7 @@ fn project(frames: i64) -> (Arc<Project>, filmcraft_project::ItemId, SourceMap) 
     let item = p.add_item(
         &info.name.clone(),
         Label::Iris,
-        ItemKind::Media(MediaClip {
+        ItemKind::Media(Box::new(MediaClip {
             media: MediaRef::Generator(g.generator.clone()),
             info,
             interpret: Default::default(),
@@ -206,7 +273,7 @@ fn project(frames: i64) -> (Arc<Project>, filmcraft_project::ItemId, SourceMap) 
             offline: false,
             proxy: None,
             identity: None,
-        }),
+        })),
         None,
     );
     let seq = p.new_sequence("s", SequenceSettings { width: W, height: H, frame_rate: FPS, ..Default::default() }, 1, 1, None);

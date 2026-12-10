@@ -1,6 +1,10 @@
-use super::common::{item_rate, items_p, media_root};
+use super::common::{items_p, media_root};
 use super::enabled::{selected_audio_clips, subclip_source};
-use super::*;
+use super::{
+    AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
+    parse_timecode, str_p,
+};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // Clip: subclips, Modify
@@ -25,7 +29,7 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
             full
         } else {
             let a = m.mark_in.unwrap_or(full.start);
-            let b = m.mark_out.map(|o| o + rate.frame_duration()).unwrap_or(full.end());
+            let b = marked_end(m.mark_out, rate).unwrap_or(full.end());
             TimeRange::from_bounds(a, b)
         };
         (root, range, pi.name.clone(), pi.label)
@@ -35,13 +39,19 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
 /// The Make Subclip dialog's defaults: `{name, startFrame, endFrame, fps}` (media frames).
 pub fn subclip_defaults(s: &Session, p: &Value) -> Option<Value> {
     let (parent, range, base, _) = subclip_plan(s, p).ok()?;
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()), "fps": rate.as_f64()}))
 }
 
 pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     let (parent, range, base, label) = subclip_plan(s, p)?;
-    let rate = item_rate(&s.project, parent);
+    let custom = if let Some(clip) = clip_p_or_selection(s, p) {
+        s.active_sequence().and_then(|q| q.find_item(clip)).and_then(|(_, it)| it.custom_label_color)
+    } else {
+        item_p(p, "item").or_else(|| subclip_source(s)).and_then(|id| s.project.item(id)).and_then(|it| it.custom_label_color)
+    };
+
+    let rate = s.project.item_rate(parent);
     let a = p
         .get("start")
         .and_then(Value::as_i64)
@@ -58,6 +68,9 @@ pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     let bin = s.project.root.parent_of(parent).filter(|b| *b != s.project.root.id);
     let id = s.edit("Make Subclip", |pr, st| {
         let id = pr.add_item(&name, label, ItemKind::Subclip { parent, range: TimeRange::from_bounds(a, b), restrict_trims: restrict }, bin);
+        if let Some(item) = pr.item_mut(id) {
+            item.custom_label_color = custom;
+        }
         st.project_selection = vec![id];
         Ok(id)
     })?;
@@ -83,7 +96,7 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(ItemKind::Subclip { parent, range, restrict_trims }) = s.project.item(item).map(|i| i.kind.clone()) else {
         return Err(bad("clip.editSubclip", "not a subclip"));
     };
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     let a = p
         .get("start")
         .and_then(Value::as_i64)
@@ -97,7 +110,8 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let restrict = bool_p(p, "restrictTrims").unwrap_or(restrict_trims);
     let convert = bool_p(p, "convertToMaster").unwrap_or(false);
-    let parent_media = s.project.item(parent).and_then(|i| i.as_media()).cloned();
+    // Convert to Master clones the media the chain of subclips ends in, not only the parent
+    let parent_media = s.project.resolve_media(parent).map(|(_, m, _)| m.clone());
     s.edit("Edit Subclip", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.editSubclip", "no such item"))?;
         if convert {
@@ -108,7 +122,7 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
             m.mark_in = Some(a);
             m.mark_out = Some((b - fd).max(a));
             m.markers.retain(|k| k.start >= a && k.start < b);
-            it.kind = ItemKind::Media(m);
+            it.kind = ItemKind::Media(Box::new(m));
         } else {
             it.kind = ItemKind::Subclip { parent, range: TimeRange::from_bounds(a, b), restrict_trims: restrict };
         }

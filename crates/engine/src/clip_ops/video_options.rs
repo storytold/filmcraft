@@ -1,5 +1,8 @@
-use super::common::{item_rate, media_root};
-use super::*;
+use super::common::media_root;
+use super::{
+    BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ParamValue, Result, Session, TICKS_PER_SECOND, Tick, TimeInterpolation, TrackItem,
+    Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Clip: Video Options
@@ -7,8 +10,13 @@ use super::*;
 
 fn video_clips(s: &Session, p: &Value) -> Vec<ClipId> {
     let Some(q) = s.active_sequence() else { return Vec::new() };
-    clips_p(s, p).into_iter().filter(|c| q.video_tracks.iter().any(|t| t.item(*c).is_some())).collect()
+    // each clip once: a caller may repeat an id, and every repeat would redo the same work
+    let mut seen = std::collections::BTreeSet::new();
+    clips_p(s, p).into_iter().filter(|c| seen.insert(*c) && q.video_tracks.iter().any(|t| t.item(*c).is_some())).collect()
 }
+
+/// Longest timecode string a command takes (`hh:mm:ss:ff` and a sign, with room to spare).
+const MAX_TIMECODE_LEN: usize = 64;
 
 pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = video_clips(s, p);
@@ -19,6 +27,10 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
     let hold_filters = bool_p(p, "holdFilters").unwrap_or(false);
     let mode = str_p(p, "holdOn").unwrap_or("in").to_string();
     let ph = s.playhead();
+    // checked before time_p, which would parse (and allocate per separator of) an oversized timecode
+    if str_p(p, "timecode").is_some_and(|t| t.chars().count() > MAX_TIMECODE_LEN) {
+        return Err(bad("clip.frameHoldOptions", "timecode is too long"));
+    }
     let seq_t = time_p(s, p, "");
     let tc = str_p(p, "timecode").map(str::to_string);
     let rates: BTreeMap<ClipId, (FrameRate, i64)> = {
@@ -28,7 +40,7 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|c| {
                 let (_, it) = q.find_item(*c)?;
                 let start_tc = media_root(&s.project, it.item).and_then(|(_, m, _)| m.info.start_timecode).unwrap_or(0);
-                Some((*c, (item_rate(&s.project, it.item), start_tc)))
+                Some((*c, (s.project.item_rate(it.item), start_tc)))
             })
             .collect()
     };
@@ -106,7 +118,12 @@ pub(crate) fn add_frame_hold(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    // `seconds` is the segment's length here, not the time parser's alias for where it goes
+    let mut at = p.clone();
+    if let Some(params) = at.as_object_mut() {
+        params.remove("seconds");
+    }
+    let t = time_p(s, &at, "").unwrap_or(s.playhead());
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let rate = q.settings.frame_rate;
     let pick = |c: &ClipId| q.video_tracks.iter().find_map(|tr| tr.item(*c).filter(|i| i.start <= t && t < i.end()).map(|i| (tr.id, i.clone())));
@@ -129,6 +146,10 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
         seg.link = None;
         seg.markers.clear();
         let ids = edit::insert(q, vec![(track, seg)], ctx)?;
+        // the segment is an insert: later markers move with the clips, as Paste Insert's do
+        if st.ripple_sequence_markers {
+            crate::sequence_tools::ripple_markers(&mut q.markers, t, dur);
+        }
         st.selection = ids.clone();
         Ok(ids[0])
     })?;
