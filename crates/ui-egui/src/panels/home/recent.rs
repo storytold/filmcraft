@@ -217,13 +217,12 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
                 .cell_muted(LOCATION)
         });
     let mut action = None;
-    // The open project's row: the red Close box at its end, as on the open demo's card.
+    // The open project's row: the Close box at its end, as on the open demo's card.
     if let Some(row) = open.and_then(|open| out.shown.iter().find(|row| row.key == open)) {
         const CLOSE: &str = "home.recent.close";
         let at = rows.iter().position(|r| r.path == row.key).unwrap_or_default();
         let name = rows.get(at).map_or("", |r| r.name.as_str());
-        if super::corner_shows(ui, (row.rect, row.id), (out.response.id, at), &[CLOSE]) && super::close_box(ui, row.rect, (row.rect.height(), 0.0), name, CLOSE)
-        {
+        if super::corner_shows(ui, (row.rect, row.id), (out.response.id, at), &[CLOSE]) && super::close_box(ui, super::Corner::Row(row.rect), name, CLOSE) {
             action = Some(RecentAction::Close);
         }
     }

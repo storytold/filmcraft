@@ -1,7 +1,7 @@
 //! Home page, behind the header's house: starting a project, opening one from a file (Open Project…, as File ▸ Open
 //! Project… does), the demo or a recent project, and the community links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
 //! project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes back
-//! into it, and the red Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
+//! into it, and the Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
 //! it as File ▸ Close Project does. The Demo project card's trash can, beside it in that corner, hides the card for
 //! good; the demo stays in File ▸ New.
 
@@ -9,7 +9,7 @@ mod demo_poster;
 mod recent;
 
 use craft::behavior::{IconId, keyed};
-use craft::theme::variant::{Emphasis, Tone};
+use craft::theme::variant::Tone;
 use craft::theme::{ControlSize, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
@@ -157,85 +157,89 @@ fn corner_shows(ui: &egui::Ui, item: (egui::Rect, egui::Id), list: (egui::Id, us
     boxes.into_iter().any(|id| focus::has(ctx, id))
 }
 
-/// The red Close box in the top end corner of `anchor` (the open project's thumbnail, or its row), `side` across,
-/// flush with its edges and rounded as its corner is (`corner`), drawn while [`corner_shows`]. Returns whether it was
-/// pressed.
-pub(super) fn close_box(ui: &mut egui::Ui, anchor: egui::Rect, (side, corner): (f32, f32), name: &str, key: &str) -> bool {
-    let at = egui::Rect::from_min_size(egui::pos2(anchor.right() - side, anchor.top()), egui::Vec2::splat(side));
-    let sw = UiTokens::corner(Env::of(ui).tokens.shape.radius.control).sw;
-    let rounding = egui::CornerRadius { ne: corner.round() as u8, sw, ..egui::CornerRadius::ZERO };
-    corner_box(ui, at, rounding, "close", (tlf!("Close {name}", name), tl!("Close")), key, |ui, ink| {
-        let arm = at.shrink(side * 0.32);
-        let stroke = egui::Stroke::new(Env::of(ui).tokens.stroke.thick, ink);
-        ui.painter().line_segment([arm.left_top(), arm.right_bottom()], stroke);
-        ui.painter().line_segment([arm.right_top(), arm.left_bottom()], stroke);
-    })
+/// Where a corner box stands.
+#[derive(Clone, Copy)]
+pub(super) enum Corner {
+    /// In the top end corner of a picture, with this many boxes after it.
+    Picture(egui::Rect, u8),
+    /// At the end of a table's row.
+    Row(egui::Rect),
 }
 
-/// The trash can that hides the Demo project card, in the top end corner of `anchor` (its thumbnail), before the Close
-/// box while the demo is open (`beside_close`). Returns whether it was pressed.
-fn hide_demo_box(ui: &mut egui::Ui, anchor: egui::Rect, side: f32, beside_close: bool) -> bool {
-    let end = anchor.right() - if beside_close { side } else { 0.0 };
-    let at = egui::Rect::from_min_size(egui::pos2(end - side, anchor.top()), egui::Vec2::splat(side));
-    let sw = UiTokens::corner(Env::of(ui).tokens.shape.radius.control).sw;
-    let rounding = egui::CornerRadius { sw, ..egui::CornerRadius::ZERO };
+impl Corner {
+    /// The box's square, set in from the edges.
+    fn rect(self, tokens: &UiTokens) -> egui::Rect {
+        let (side, tight) = (tokens.size.control.md, tokens.space.gap.tight);
+        let (corner, gap, after) = match self {
+            Self::Picture(picture, after) => (picture.right_top(), tight, f32::from(after)),
+            Self::Row(row) => (row.right_top(), (row.height() - side) / 2.0, 0.0),
+        };
+        egui::Rect::from_min_size(corner + egui::vec2(-gap - side - after * (side + tight), gap), egui::Vec2::splat(side))
+    }
+}
+
+/// The box that closes the open project `name`, drawn while [`corner_shows`]. Returns whether it was pressed.
+pub(super) fn close_box(ui: &mut egui::Ui, corner: Corner, name: &str, key: &str) -> bool {
+    corner_box(ui, corner, "close", (tlf!("Close {name}", name), tl!("Close")), key)
+}
+
+/// The trash can that hides the Demo project card, in the corner of its thumbnail `picture`, before the Close box
+/// while the demo is open (`beside_close`). Returns whether it was pressed.
+fn hide_demo_box(ui: &mut egui::Ui, picture: egui::Rect, beside_close: bool) -> bool {
     let label = tl!("Hide Demo Project");
-    corner_box(ui, at, rounding, "trash", (label.to_string(), label), HIDE_DEMO, |ui, ink| {
-        let env = Env::of(ui);
-        let glyph = IconSpec::svg(IconId::new("trash")).data_color(DataColor::new(ink));
-        paint_icon(ui.painter(), &env.tokens, env.direction, at.shrink(side * 0.18), &glyph);
-    })
+    corner_box(ui, Corner::Picture(picture, u8::from(beside_close)), "trash", (label.to_string(), label), HIDE_DEMO)
 }
 
-/// A box over the corner of a thumbnail or row, its mark drawn by `mark` in the ink given. At rest it is a see-through
-/// dark tab with a grey mark, quiet on any picture; under the pointer (or with focus) the bad tone's solid red with a
-/// dark mark. Its start bottom corner is rounded, so it reads as a tab tucked into the corner. Returns whether it was
-/// pressed.
-fn corner_box(
-    ui: &mut egui::Ui,
-    at: egui::Rect,
-    rounding: egui::CornerRadius,
-    icon: &'static str,
-    (label, tooltip): (String, &str),
-    key: &str,
-    mark: impl FnOnce(&egui::Ui, egui::Color32),
-) -> bool {
+/// A small button over the corner of a thumbnail or the end of a row. At rest it is a quiet grey icon: on a row with
+/// no face of its own, on a picture over a see-through one in the panel's colour, so it reads on any picture. Under
+/// the pointer (or with focus) its face lifts to a lighter grey (a darker one in a light theme) and its icon takes the
+/// text's ink. Not red: it deletes nothing. Returns whether it was pressed.
+fn corner_box(ui: &mut egui::Ui, corner: Corner, icon: &'static str, (label, tooltip): (String, &str), key: &str) -> bool {
     let id = corner_id(key);
     let ctx = ui.ctx().clone();
+    let env = Env::of(ui);
+    let at = corner.rect(&env.tokens);
     // The button gives the box its role, name, focus, key and automation id, drawn fully transparent: the face is
-    // painted below, and the see-through tab must not show the button's own glyph or hover fill.
+    // painted below, over the picture or the row's text.
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(id));
     child.set_opacity(0.0);
     let button = IconButton::new(IconId::new(icon))
         .label(label)
         .tooltip(tooltip.to_string())
-        .variant(Variant::look(Emphasis::Ghost, Tone::Bad))
-        .size(ControlSize::Sm)
+        .variant(Variant::GHOST)
+        .size(ControlSize::Md)
         .automation_key(key)
         .show(&mut child);
     // Read before taking the context's data lock: `has_focus` reads the context too.
     let (focused, button_id) = (button.response.has_focus(), button.response.id);
     ctx.data_mut(|d| d.insert_temp(id, button_id));
-    let env = Env::of(ui);
     let sx = craft::ui::style::StyleCx::of_env(&ctx, &env);
     let tokens = sx.tokens;
     let color = |rgba| sx.color(rgba).egui();
-    // The theme's two text inks, the darker and the lighter, so the tab reads the same in either appearance.
-    let (normal, inverse) = (color(tokens.color.text.normal), color(tokens.color.text.on_inverse));
-    let luma = |c: egui::Color32| u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b());
-    let (dark, light) = if luma(normal) < luma(inverse) { (normal, inverse) } else { (inverse, normal) };
-    let hot = button.response.hovered() || focused;
-    let (fill, ink) = if hot {
-        (color(tokens.color.status.bad.solid), dark)
+    let (panel, text) = (color(tokens.color.surface.panel), color(tokens.color.text.normal));
+    let rounding = UiTokens::corner(tokens.shape.radius.control);
+    let painter = ui.painter();
+    let ink = if button.response.hovered() || focused {
+        painter.rect_filled(at, rounding, panel.lerp_to_gamma(text, 0.2));
+        text
     } else {
-        // A dark wash a little over half strength, and the light ink greyed a third of the way to the dark.
-        (dark.gamma_multiply(0.55), light.lerp_to_gamma(dark, 0.3))
+        match corner {
+            Corner::Picture(..) => {
+                painter.rect_filled(at, rounding, panel.gamma_multiply(0.75));
+            }
+            // The row's own colour under the pointer, over the text the icon would stand on.
+            Corner::Row(_) => {
+                painter.rect_filled(at, rounding, panel);
+                painter.rect_filled(at, rounding, color(tokens.color.state.hover));
+            }
+        }
+        color(tokens.color.text.muted)
     };
-    ui.painter().rect_filled(at, rounding, fill);
-    mark(ui, ink);
+    let glyph = IconSpec::svg(IconId::new(icon)).data_color(DataColor::new(ink));
+    paint_icon(painter, &env.tokens, env.direction, egui::Rect::from_center_size(at.center(), egui::Vec2::splat(tokens.size.icon.sm)), &glyph);
     if focused {
         let ring = egui::Stroke::new(tokens.stroke.focus, color(tokens.color.line.focus));
-        ui.painter().rect_stroke(at, rounding, ring, egui::StrokeKind::Inside);
+        painter.rect_stroke(at, rounding, ring, egui::StrokeKind::Inside);
     }
     // A press can put another box or row under the pointer, so the rest of a double-click is not a press of that one.
     let again = ctx.input(|i| {
@@ -341,20 +345,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 }
                             });
                             // The demo card's boxes, in its thumbnail's top end corner, which stands the card's roomy padding
-                            // in from the card's: the trash can, and the red Close box while the demo is open.
+                            // in from the card's: the trash can, and the Close box while the demo is open.
                             let list = result.response.response.id;
                             if let Some(row) = result.response.shown.iter().find(|row| row.key == DEMO) {
                                 let at = cards.iter().position(|card| card.0 == DEMO).unwrap_or_default();
                                 let tokens = &Env::of(ui).tokens;
-                                let (pad, side) = (tokens.space.pad.roomy, tokens.size.control.md);
+                                let pad = tokens.space.pad.roomy;
                                 let thumb = egui::Rect::from_min_max(row.rect.min + egui::vec2(pad, pad), row.rect.max - egui::vec2(pad, pad));
                                 if corner_shows(ui, (row.rect, row.id), (list, at), &[HIDE_DEMO, CLOSE_DEMO]) {
-                                    if hide_demo_box(ui, thumb, side, demo_open) {
+                                    if hide_demo_box(ui, thumb, demo_open) {
                                         hide_action = true;
                                         // The trash can goes with the card: the keyboard's place stays with the cards.
                                         focus::request(&ctx, FocusTarget::Id(list));
                                     }
-                                    if demo_open && close_box(ui, thumb, (side, 0.0), tl!("Demo project"), CLOSE_DEMO) {
+                                    if demo_open && close_box(ui, Corner::Picture(thumb, 0), tl!("Demo project"), CLOSE_DEMO) {
                                         close_action = true;
                                     }
                                 }
