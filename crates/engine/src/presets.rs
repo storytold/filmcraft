@@ -1007,13 +1007,14 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     // the type clicked and let the rest be added like `presets.apply`
     // An imported preset can carry effects of the other kind (audio on a video clip): drop them
     // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
-    let mut effects: Vec<_> = instantiate(&preset, &target, size)
+    let effects: Vec<_> = instantiate(&preset, &target, size)
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
     let Some(pos) = effects.iter().position(|e| e.effect == effect) else {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
     };
+    let mut effects = effects;
     let replacement = effects.remove(pos);
     // A preset that repeats the clicked intrinsic effect would send the extra copy through
     // `put_effects`, which replaces the same intrinsic slot and undoes the enabled state kept
@@ -1021,7 +1022,16 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     if replacement.def().is_some_and(|d| d.intrinsic) && effects.iter().any(|e| e.effect == effect) {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has more than one {effect_name} effect")));
     }
+    let keep_uid = current.layer.as_ref().map(|layer| layer.uid);
+    let mut used: std::collections::BTreeSet<u64> = target
+        .effects
+        .iter()
+        .filter_map(|e| e.layer.as_ref().map(|layer| layer.uid))
+        .filter(|uid| *uid != 0)
+        .collect();
+    let mut next = used.iter().next_back().copied().unwrap_or(0).saturating_add(1);
     let extra = effects.len();
+    let mut extras = effects;
     let label = format!("Apply Preset {}", preset.name);
     s.edit_sequence(&label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
@@ -1029,18 +1039,53 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         if slot.effect != effect {
             return Err(bad("presets.applyEffect", "the effect changed while applying the preset"));
         }
-        // keep where it is, whether it is on, and its layer identity: the preset brings the
-        // settings, not the row or the UID other layers and pins point at
+        // Keep where it is, whether it is on, and the clicked layer's UID. Extra graphic layers
+        // get fresh UIDs (and their internal pins follow), so a multi-layer preset applied onto
+        // a layer with one of the preset's UIDs can't create duplicate identities.
         let enabled = slot.enabled;
-        let uid = slot.layer.as_ref().map(|layer| layer.uid);
+        let mut batch = Vec::with_capacity(1 + extras.len());
+        batch.push(replacement);
+        batch.append(&mut extras);
+        let mut remap = BTreeMap::new();
+        if let Some(layer) = batch.first_mut().and_then(|e| e.layer.as_mut()) {
+            let old = layer.uid;
+            let keep = keep_uid.unwrap_or(old);
+            if keep != 0 {
+                layer.uid = keep;
+                used.insert(keep);
+            }
+            if old != 0 && old != keep {
+                remap.insert(old, keep);
+            }
+        }
+        for e in batch.iter_mut().skip(1) {
+            let Some(layer) = e.layer.as_mut() else { continue };
+            let old = layer.uid;
+            while used.contains(&next) {
+                next = next.saturating_add(1);
+            }
+            layer.uid = next;
+            used.insert(next);
+            if old != 0 {
+                remap.insert(old, next);
+            }
+            next = next.saturating_add(1);
+        }
+        for e in &mut batch {
+            if let Some(pin) = e.layer.as_mut().and_then(|layer| layer.pin.as_mut())
+                && let filmcraft_project::graphic_design::PinTarget::Layer(uid) = pin.to
+                && let Some(&new) = remap.get(&uid)
+            {
+                pin.to = filmcraft_project::graphic_design::PinTarget::Layer(new);
+            }
+        }
+        let mut batch = batch.into_iter();
+        let Some(replacement) = batch.next() else {
+            return Err(bad("presets.applyEffect", "the preset effect is missing"));
+        };
         *slot = replacement;
         slot.enabled = enabled;
-        if let (Some(uid), Some(layer)) = (uid, slot.layer.as_mut()) {
-            layer.uid = uid;
-        }
-        if !effects.is_empty() {
-            put_effects(it, effects);
-        }
+        put_effects(it, batch.collect());
         Ok(())
     })?;
     Ok(json!({"applied": 1, "added": extra}))
