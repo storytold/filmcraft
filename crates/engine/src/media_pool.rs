@@ -374,8 +374,9 @@ impl MediaPool {
     /// the item's pictures off their old keys, so what the item opens after the change is never
     /// stood in for by a frame decoded before it; the offline record goes with the source, which
     /// `resolve` writes again with the flag it now sees. The proxy stays: it follows the media
-    /// file, not the offline flag. Every change of a clip's offline flag comes through here, the
-    /// commands and the undo history alike.
+    /// file, not the offline flag. Make Offline, Offline All and every move of the flag by the
+    /// undo history come here; deleting media that is in use, which leaves it offline, lets go of
+    /// it through [`Self::remove`].
     pub fn let_go(&self, item: ItemId) {
         self.replace(item, None, OfflineChange::Clear);
     }

@@ -546,6 +546,22 @@ mod tests {
         );
     }
 
+    /// A history change lets go only of the media whose offline flag it moves. Undoing Convert to
+    /// Master over media made offline turns the converted item, offline media of its own, back
+    /// into a subclip of that media, whose flag the undo leaves as it was: the media's slate must
+    /// keep its key, or it and the slate of every subclip over it are drawn again for nothing.
+    #[test]
+    fn undoing_a_conversion_to_master_over_offline_media_keeps_the_slate_of_the_media_it_came_from() {
+        let (mut app, items, _dir) = subclip_chain();
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        app.session.execute("clip.editSubclip", json!({"item": items[1].0, "convertToMaster": true})).unwrap();
+        let converted = app.session.project.item(items[1]).and_then(|i| i.as_media()).is_some_and(|m| m.offline);
+        assert!(converted, "the premise: the subclip is offline media of its own");
+        let before = app.item_revision(items[0]);
+        assert!(app.session.undo().is_some(), "the conversion is taken back");
+        assert_eq!(app.item_revision(items[0]), before, "the slate of the media whose flag stayed offline is keyed anew");
+    }
+
     /// Opening a project starts the pool again: every item then reads one generation, which tells
     /// apart only the sources of one item. Two media items on one file with equal clips each open
     /// it when first shown, so each source holds the file as it was then. The views key frames on

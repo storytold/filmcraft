@@ -1402,25 +1402,16 @@ impl Session {
             }
             relink::refresh(self);
         }
-        // Undo and redo swap the whole project, offline flags and all, without touching the pool.
-        // The watcher stops looking at the file of media made offline, so that file may have
-        // changed unseen while the flag said offline: for every item whose flag the swap moved,
-        // let go of what the pool holds and move the item's pictures off their old keys, so the
-        // file opened after the swap is never stood in for by a frame decoded before it.
+        // A history change swaps the whole project, offline flags and all, without touching the
+        // pool. The watcher stops looking at the file of media made offline, so that file may have
+        // changed unseen while the flag said offline: for every media item whose flag the swap
+        // moved, let go of what the pool holds and move the item's pictures off their old keys, so
+        // the file opened after the swap is never stood in for by a frame decoded before it.
         let offline_in = |p: &Project, id: ItemId| p.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
-        let moved: Vec<ItemId> = self
-            .project
-            .items
-            .keys()
-            .copied()
-            .chain(previous.items.keys().copied())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id))
-            .map(|id| self.project.resolve_media(id).map(|(owner, _, _)| owner).unwrap_or(id))
-            .collect();
-        for owner in moved {
-            self.media.let_go(owner);
+        let moved: std::collections::BTreeSet<ItemId> =
+            self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
+        for id in moved {
+            self.media.let_go(id);
         }
     }
 
