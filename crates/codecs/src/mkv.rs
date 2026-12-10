@@ -10,8 +10,9 @@
 //! packets before the target. Packet starts are accumulated from TOC durations (see [`opus_starts`]).
 //!
 //! AAC, MPEG audio and AC-3 packets each decode to a fixed number of samples, a PCM block lasts its
-//! size in sample frames and a FLAC frame the block size in its header, which millisecond
-//! timestamps can't express: their packets run on from one another (see [`audio_starts`]).
+//! size in sample frames, a FLAC frame the block size in its header and a Vorbis packet a number
+//! that follows from its block size and the previous packet's, which millisecond timestamps can't
+//! express: their packets run on from one another (see [`audio_starts`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -79,13 +80,16 @@ pub struct MkvSource {
 /// [`crate::audio::contiguous_starts`]. PCM blocks last their size in sample frames, and FLAC frames
 /// the block size in their header (RFC 9639 §9.1); they run on the same way, resynchronising across
 /// gaps of more than two ticks (ffmpeg writes PCM and FLAC in blocks of 1024 samples, stamped 0, 21,
-/// 43… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their timestamps.
-/// Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
+/// 43… ms at 48 kHz). A Vorbis packet lasts a quarter of the previous packet's block and a quarter
+/// of its own, the block size of its mode (see [`vorbis_packet_samples`]); Vorbis packets run on the
+/// same way, resynchronising across gaps of more than two ticks (ffmpeg stamps libvorbis's packets
+/// -3, 0, 12, 33, 55… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their
+/// timestamps. Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
 ///
 /// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
 ///
-/// Fails only while a FLAC frame header is still being fetched (a `WouldBlock` read, see
-/// [`filmcraft_media::pending`]), so that opening fails and is retried.
+/// Fails only while a FLAC frame header or the start of a Vorbis packet is still being fetched (a
+/// `WouldBlock` read, see [`filmcraft_media::pending`]), so that opening fails and is retried.
 fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channels: u32) -> crate::Result<Vec<i64>> {
     use crate::audio::{FixedFrames, PacketTime, contiguous_starts, fixed_packet_samples};
     let Some(t) = file.tracks.get(ti) else { return Ok(Vec::new()) };
@@ -124,6 +128,33 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         });
         return Ok(contiguous_starts(packets.collect::<crate::Result<Vec<_>>>()?, stamp_tolerance(t, rate)));
     }
+    if let Codec::Vorbis { headers } = &t.codec {
+        // only the first byte of each packet is read, the one that holds its mode. A packet whose
+        // mode does not read has no known length, nor has the packet after it (its length depends
+        // on this one's block): the two packets after it start at their stamps. Every packet of a
+        // track whose setup header does not read, or whose rate is not `rate`, starts at its stamp.
+        // A packet still being fetched (`WouldBlock`) fails the open instead, so that it is opened
+        // again once the bytes are there.
+        let modes = match headers.as_slice() {
+            [id, _, setup] => craft_media::ogg::VorbisInfo::parse(id)
+                .filter(|info| i64::from(info.sample_rate) == rate)
+                .and_then(|_| craft_media::ogg::VorbisModes::parse(id, setup)),
+            _ => None,
+        };
+        let block = |i: usize| {
+            let Some(m) = &modes else { return Ok(None) };
+            match sample_head(file, bytes, ti, i, 1) {
+                Ok(head) => Ok(head.and_then(|h| h.first().and_then(|&first| m.blocksize(first)))),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
+                Err(_) => Ok(None),
+            }
+        };
+        let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
+        let mut packets: Vec<PacketTime> =
+            t.samples.iter().zip(vorbis_packet_samples(blocks)).map(|(s, n)| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: n }).collect();
+        vorbis_first_packet(&mut packets, t.codec_delay_ns > 0);
+        return Ok(contiguous_starts(packets, stamp_tolerance(t, rate)));
+    }
     let first = || file.read_sample(bytes, ti, 0).unwrap_or_default();
     let out_rate = u32::try_from(rate).unwrap_or(0);
     let frame = match &t.codec {
@@ -138,6 +169,45 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
     };
     let packets = t.samples.iter().map(|s| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: Some(frame) });
     Ok(contiguous_starts(packets, (frame / 2).max(stamp_tolerance(t, rate))))
+}
+
+/// The samples each Vorbis packet stands for, from the packets' block sizes in stream order (Vorbis
+/// I specification §4.3.8): a quarter of the previous packet's block plus a quarter of its own. The
+/// first packet returns nothing, but stands for half its block, as if the block before it were as
+/// long: ffmpeg stamps it that much before the second, and stores that half block as the track's
+/// `CodecDelay` (on a track without a delay, a first packet stamped with the second stands for
+/// nothing: see [`vorbis_first_packet`]). A packet whose block size is unknown has no known length,
+/// nor has the packet after it.
+fn vorbis_packet_samples(blocks: impl IntoIterator<Item = Option<u32>>) -> impl Iterator<Item = Option<i64>> {
+    let mut prev: Option<Option<u32>> = None;
+    blocks.into_iter().map(move |block| {
+        let n = prev.unwrap_or(block).zip(block).map(|(a, b)| i64::from(a / 4 + b / 4));
+        prev = Some(block);
+        n
+    })
+}
+
+/// How long the first Vorbis packet stands for is up to the muxer, as it returns nothing (Vorbis I
+/// specification §4.3.8): ffmpeg stamps it half its block before the second packet and stores that
+/// half block as `CodecDelay`, a muxer that stamps each packet where its output begins stamps it
+/// with the second, without a delay. On a track without a `CodecDelay`, its length becomes nothing
+/// when the second packet's own stamp is nearer the first's than half a block after it, so that the
+/// second packet starts where the first is stamped; it stays half its block otherwise (also when the
+/// second packet has no stamp of its own). The two-tick tolerance alone can't tell the two apart:
+/// at 96 kHz it is 193 samples, more than half a short block of 256. On a track with a `CodecDelay`
+/// (`delayed`) it stays half its block: the delay is stored to the nanosecond, but a `TimestampScale`
+/// coarser than that can round both stamps to one tick (10 ms ticks stamp both at 0 at 48 kHz), and
+/// with no length for the first packet the second started its half block (128 samples) before zero,
+/// where they were never played.
+fn vorbis_first_packet(packets: &mut [crate::audio::PacketTime], delayed: bool) {
+    if !delayed
+        && let [first, second, ..] = packets
+        && second.stamped
+        && let Some(half) = first.samples
+        && second.stamp.abs_diff(first.stamp) < second.stamp.abs_diff(first.stamp.saturating_add(half))
+    {
+        first.samples = Some(0);
+    }
 }
 
 /// Sample-exact Opus packet start positions (48 kHz frames, pre-skip removed).
@@ -520,7 +590,8 @@ impl MkvSource {
             .filter_map(|(&i, ainfo)| {
                 let t = file.tracks.get(i)?;
                 let rate = ainfo.sample_rate as i64;
-                // a FLAC frame header still being fetched fails the open, to be retried
+                // a FLAC frame header or the start of a Vorbis packet still being fetched fails the
+                // open, to be retried
                 let starts = match audio_starts(&file, &bytes, i, rate, ainfo.channels) {
                     Ok(starts) => starts,
                     Err(e) => return Some(Err(e)),
