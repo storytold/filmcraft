@@ -277,13 +277,15 @@ fn decode_signed_subexp_with_ref(r: &mut BitReader, low: i32, high: i32, rr: i32
 /// `temporal_id` / `spatial_id` come from the OBU extension header and select the buffer removal
 /// times to skip; `slots` is the per-reference-slot cross-frame header state (segmentation,
 /// loop filter, global motion) and `ref_order_hint` the order hints of the eight reference slots.
+/// An error-resilient frame signals every slot's hint explicitly: those values replace the stored
+/// ones here, before short ref signaling and skip mode derive this frame's references from them.
 fn parse_frame_header(
     data: &[u8],
     seq: &SequenceHeader,
     temporal_id: u8,
     spatial_id: u8,
     slots: &mut [Option<HeaderState>; NUM_REFS],
-    ref_order_hint: &[u32; NUM_REFS],
+    ref_order_hint: &mut [u32; NUM_REFS],
 ) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
     let mut info = FrameInfo { primary_ref_frame: PRIMARY_REF_NONE as u8, tile_size_bytes: 1, ..FrameInfo::default() };
@@ -352,10 +354,11 @@ fn parse_frame_header(
         }
     }
     info.refresh_frame_flags = if info.frame_type == SWITCH_FRAME || (info.frame_type == KEY_FRAME && info.show_frame) { 0xff } else { f(&mut r, 8)? as u8 };
-    // ref_order_hint[ ] of an error-resilient frame.
+    // ref_order_hint[ ] of an error-resilient frame: these explicitly signalled hints are the
+    // stored order hints from here on (short signaling below and skip mode read them).
     if (!info.frame_is_intra || info.refresh_frame_flags != 0xff) && info.error_resilient_mode && seq.enable_order_hint {
-        for _ in 0..8 {
-            f(&mut r, seq.order_hint_bits)?;
+        for slot in 0..NUM_REFS {
+            ref_order_hint[slot] = f(&mut r, seq.order_hint_bits)?;
         }
     }
 
@@ -1127,38 +1130,84 @@ impl<A: Accel> Front<A> {
 
     /// Decode one temporal unit; frames with `show_frame` come back in output order.
     pub fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
-        let mut frames = Vec::new();
         let obus = split_obus(sample)?;
-
-        // Find the sequence header (OBU type 1) if present and validate against the session.
-        if let Some(obu) = obus.iter().find(|o| o.ty == 1) {
-            let s = parse_sequence_header(obu.payload)?;
-            if s.profile != self.profile
-                || u32::from(s.color.bit_depth) != self.bits
-                || (s.max_frame_width, s.max_frame_height) != self.size
-                || s.film_grain_params_present
-            {
-                return Err(unsupported("AV1 sequence header format change"));
+        let mut frames = Vec::new();
+        let mut saw_frame = false;
+        let mut i = 0;
+        while i < obus.len() {
+            match obus[i].ty {
+                // A sequence header applies from here on (a mid-unit update changes the layout
+                // the following frames are read with).
+                1 => {
+                    let s = parse_sequence_header(obus[i].payload)?;
+                    if s.profile != self.profile
+                        || u32::from(s.color.bit_depth) != self.bits
+                        || (s.max_frame_width, s.max_frame_height) != self.size
+                        || s.film_grain_params_present
+                    {
+                        return Err(unsupported("AV1 sequence header format change"));
+                    }
+                    self.seq = Some(s);
+                    i += 1;
+                }
+                3 | 6 => {
+                    saw_frame = true;
+                    // A frame header cannot be read without the sequence header that defines its layout.
+                    let Some(seq_info) = self.seq.clone() else {
+                        return Err(unsupported("AV1 without a sequence header"));
+                    };
+                    let frame_obu = &obus[i];
+                    let frame_info = parse_frame_header(
+                        frame_obu.payload,
+                        &seq_info,
+                        frame_obu.temporal_id,
+                        frame_obu.spatial_id,
+                        &mut self.header,
+                        &mut self.ref_order_hint,
+                    )?;
+                    if frame_info.show_existing_frame {
+                        self.decode_frame(&seq_info, frame_info, &[], pts, &mut frames)?;
+                        i += 1;
+                        continue;
+                    }
+                    // This frame's tile groups: its OBU_FRAME payload itself, then any
+                    // OBU_TILE_GROUPs up to the next frame, sequence header or temporal delimiter.
+                    let mut tile_obus: Vec<(u8, &[u8])> = Vec::new();
+                    if frame_obu.ty == 6 {
+                        tile_obus.push((6, frame_obu.payload));
+                    }
+                    let mut next = i + 1;
+                    while next < obus.len() && !matches!(obus[next].ty, 1 | 2 | 3 | 6) {
+                        if obus[next].ty == 4 {
+                            tile_obus.push((4, obus[next].payload));
+                        }
+                        next += 1;
+                    }
+                    self.decode_frame(&seq_info, frame_info, &tile_obus, pts, &mut frames)?;
+                    i = next;
+                }
+                4 => return Err(decode_err("AV1 tile group without a frame header")),
+                _ => i += 1,
             }
-            self.seq = Some(s);
         }
-        // Reject multi-frame temporal units so HybridDecoder handles hidden/alt-ref chains in software.
-        let frame_header_count = obus.iter().filter(|o| o.ty == 3 || o.ty == 6).count();
-        if frame_header_count > 1 {
-            return Err(unsupported("multi-frame AV1 temporal unit"));
-        }
-
-        // A frame header cannot be read without the sequence header that defines its layout.
-        let Some(seq_info) = self.seq.as_ref() else {
-            return Err(unsupported("AV1 without a sequence header"));
-        };
-
-        let frame_info = if let Some(obu) = obus.iter().find(|o| o.ty == 3 || o.ty == 6) {
-            parse_frame_header(obu.payload, seq_info, obu.temporal_id, obu.spatial_id, &mut self.header, &self.ref_order_hint)?
-        } else {
+        if !saw_frame {
             return Err(decode_err("no frame header OBU in sample"));
-        };
+        }
+        Ok(frames)
+    }
 
+    /// Decode one frame of a temporal unit against `seq_info` (the sequence header in force at
+    /// the frame's OBU): a `show_existing_frame` reads its slot back, any other frame is handed
+    /// to the hardware with its tile groups and refreshes its reference slots. Shown frames are
+    /// appended to `frames`.
+    fn decode_frame(
+        &mut self,
+        seq_info: &SequenceHeader,
+        frame_info: FrameInfo,
+        tile_obus: &[(u8, &[u8])],
+        pts: i64,
+        frames: &mut Vec<DecodedFrame>,
+    ) -> Result<()> {
         // show_existing_frame: read back the referenced slot's surface directly.
         if frame_info.show_existing_frame {
             let slot = frame_info.frame_to_show_map_idx as usize;
@@ -1186,7 +1235,7 @@ impl<A: Accel> Front<A> {
                 let state = self.header[slot].clone();
                 self.header = std::array::from_fn(|_| state.clone());
             }
-            return Ok(frames);
+            return Ok(());
         }
 
         // The frame's own header may override the sequence's maximum smaller; the session was
@@ -1262,15 +1311,14 @@ impl<A: Accel> Front<A> {
         let rows = frame_info.height_in_sbs_minus_1.len().min(pic.height_in_sbs_minus_1.len());
         pic.height_in_sbs_minus_1[..rows].copy_from_slice(&frame_info.height_in_sbs_minus_1[..rows]);
 
-        // Collect tile group / frame OBUs and build per-tile slice parameters.
-        let tile_obus: Vec<(u8, &[u8])> = obus.iter().filter(|o| o.ty == 4 || o.ty == 6).map(|o| (o.ty, o.payload)).collect();
+        // Build per-tile slice parameters from this frame's tile group / frame OBUs.
         if tile_obus.is_empty() {
             return Err(decode_err("no tile group OBU in sample"));
         }
         let num_tiles = frame_info.tile_cols.saturating_mul(frame_info.tile_rows).max(1);
         let tile_bits = u32::from(frame_info.tile_cols_log2) + u32::from(frame_info.tile_rows_log2);
         let mut slices = Vec::new();
-        for (obu_type, payload) in tile_obus {
+        for &(obu_type, payload) in tile_obus {
             // OBU_FRAME carries the frame header before its tile group; OBU_TILE_GROUP is the
             // tile group alone.
             let (tg_data, base) = if obu_type == 4 {
@@ -1312,7 +1360,7 @@ impl<A: Accel> Front<A> {
             frames.push(DecodedFrame { pts, frame, draft: false });
         }
 
-        Ok(frames)
+        Ok(())
     }
 
     /// Output every showable picture still held for a later show_existing_frame, in display
@@ -1629,18 +1677,23 @@ mod tests {
         assert!(Front::new(Recorder::new(4), 0, (320, 184), 8, &[sequence_header_obu(320, 184)]).is_ok());
     }
 
-    /// An OBU_FRAME of a hidden key frame (show_frame = 0) refreshing slots 0 and 1, with
-    /// `showable_frame` as given and one tile of dummy data.
-    fn hidden_key_frame_sample(showable: bool) -> Vec<u8> {
+    /// The uncompressed header bits of a minimal key frame for the `test_front` session, without
+    /// tile data. A shown key frame infers showable (false), error resilience and a full refresh,
+    /// so those bits are coded only for the hidden form (refreshing slots 0 and 1).
+    fn key_frame_payload(show_frame: bool, showable: bool) -> Vec<u8> {
         let mut w = filmcraft_bitstream::BitWriter::new();
         w.write_bit(false); // show_existing_frame
         w.write_bits(u32::from(KEY_FRAME), 2);
-        w.write_bit(false); // show_frame
-        w.write_bit(showable); // showable_frame
-        w.write_bit(true); // error_resilient_mode
+        w.write_bit(show_frame); // show_frame
+        if !show_frame {
+            w.write_bit(showable); // showable_frame
+            w.write_bit(true); // error_resilient_mode
+        }
         w.write_bit(true); // disable_cdf_update
         w.write_bit(false); // frame_size_override_flag
-        w.write_bits(0x03, 8); // refresh_frame_flags: slots 0 and 1
+        if !show_frame {
+            w.write_bits(0x03, 8); // refresh_frame_flags: slots 0 and 1
+        }
         w.write_bit(false); // render_size
         w.write_bit(true); // uniform_tile_spacing_flag
         w.write_bit(false); // no extra tile columns
@@ -1652,7 +1705,21 @@ mod tests {
         w.write_bit(false); // using_qmatrix
         w.write_bit(false); // segmentation enabled
         w.write_bit(false); // reduced_tx_set
-        let mut payload = w.finish();
+        w.finish()
+    }
+
+    /// An OBU_FRAME of a hidden key frame (show_frame = 0) refreshing slots 0 and 1, with
+    /// `showable_frame` as given and one tile of dummy data.
+    fn hidden_key_frame_sample(showable: bool) -> Vec<u8> {
+        let mut payload = key_frame_payload(false, showable);
+        payload.push(0x00); // one tile of dummy data
+        obu(6, payload) // OBU_FRAME
+    }
+
+    /// An OBU_FRAME of a shown key frame (show_frame = 1, refreshing every slot) with one tile
+    /// of dummy data.
+    fn shown_key_frame_sample() -> Vec<u8> {
+        let mut payload = key_frame_payload(true, false);
         payload.push(0x00); // one tile of dummy data
         obu(6, payload) // OBU_FRAME
     }
@@ -1697,7 +1764,7 @@ mod tests {
         // Conforming AV1: show_existing_frame(1)=1 | frame_to_show_map_idx(3)=011 -> 1011_0000 = 0xB0
         let frame_data: &[u8] = &[0xB0];
         let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(frame_data, &SequenceHeader::default(), 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        let info = parse_frame_header(frame_data, &SequenceHeader::default(), 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
         assert!(split_obus(&[0x1e]).is_err());
@@ -1731,7 +1798,7 @@ mod tests {
         w.write_bits(92 - 1, seq.frame_height_bits);
         key_tail(&mut w, false);
         let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
     }
 
@@ -1746,7 +1813,7 @@ mod tests {
         w.write_bit(false); // frame_size_override_flag
         key_tail(&mut w, true);
         let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.reduced_tx_set);
         // mode_control_fields bit 10 is reduced_tx_set_used (va_dec_av1.h).
         assert_eq!((pack_av1_mode_control(&info) >> 10) & 1, 1);
@@ -1787,7 +1854,7 @@ mod tests {
             w.write_bit(false); // global motion: IDENTITY
         }
         let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.allow_high_precision_mv, "the first bit after found_ref");
         assert_eq!(info.interpolation_filter, 4, "SWITCHABLE");
     }
@@ -1858,6 +1925,65 @@ mod tests {
     }
 
     #[test]
+    fn av1_error_resilient_frame_stores_signalled_ref_order_hints() {
+        // An error-resilient inter frame signals every slot's order hint, then derives its
+        // references by short signaling: the derivation must see the signalled hints, not the
+        // stored ones it replaces.
+        let seq = SequenceHeader {
+            enable_order_hint: true,
+            order_hint_bits: 3,
+            max_frame_width: 320,
+            max_frame_height: 184,
+            frame_width_bits: 9,
+            frame_height_bits: 9,
+            ..Default::default()
+        };
+        let signalled = [0u32, 1, 2, 3, 4, 5, 6, 7];
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(1, 2); // frame_type = INTER
+        w.write_bit(true); // show_frame
+        w.write_bit(true); // error_resilient_mode
+        w.write_bit(false); // disable_cdf_update
+        w.write_bit(true); // frame_size_override_flag
+        w.write_bits(0, 3); // order_hint = 0
+        w.write_bits(0x01, 8); // refresh_frame_flags
+        for hint in signalled {
+            w.write_bits(hint, 3); // ref_order_hint[slot]
+        }
+        w.write_bit(true); // frame_refs_short_signaling
+        w.write_bits(0, 3); // last_frame_idx = 0
+        w.write_bits(1, 3); // golden_frame_idx = 1
+        w.write_bits(320 - 1, seq.frame_width_bits);
+        w.write_bits(184 - 1, seq.frame_height_bits);
+        w.write_bit(false); // render_size
+        w.write_bit(false); // allow_high_precision_mv
+        w.write_bit(true); // interpolation filter: SWITCHABLE
+        w.write_bit(false); // is_motion_mode_switchable
+        w.write_bit(false); // disable_frame_end_update_cdf
+        w.write_bit(true); // uniform_tile_spacing_flag
+        w.write_bit(false); // no extra tile columns
+        w.write_bit(false); // no extra tile rows
+        w.write_bits(0, 8); // base_q_idx = 0 (lossless)
+        w.write_bit(false); // y_dc_delta_q
+        w.write_bit(false); // using_qmatrix
+        w.write_bit(false); // segmentation enabled
+        w.write_bit(false); // reference_select
+        w.write_bit(false); // reduced_tx_set
+        for _ in 0..REFS_PER_FRAME {
+            w.write_bit(false); // global motion: IDENTITY
+        }
+        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let mut stored = [7u32, 6, 5, 4, 3, 2, 1, 0];
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut stored).unwrap();
+        assert_eq!(stored, signalled, "the signalled hints replace the stored ones");
+        // With the signalled hints the shifted hints are [4, 5, 6, 7, 0, 1, 2, 3] at cur = 4, so
+        // short signaling from last 0 / gold 1 derives ALTREF 3, BWDREF 2, then the forward
+        // references 7, 6 and 5 into LAST2, LAST3 and ALTREF2.
+        assert_eq!(info.ref_frame_idx, [0, 7, 6, 1, 2, 5, 3]);
+    }
+
+    #[test]
     fn av1_inter_frame_reads_all_seven_references() {
         // frame_refs_short_signaling = 0: seven ref_frame_idx (3 bits each) precede
         // frame_size_with_refs's seven found_ref flags. Reading fewer would shift the size.
@@ -1898,7 +2024,7 @@ mod tests {
             w.write_bit(false); // global motion: IDENTITY
         }
         let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &[0; NUM_REFS]).unwrap();
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
         assert!(!info.show_existing_frame);
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
         assert_eq!(info.ref_frame_idx, [0, 1, 2, 3, 4, 5, 6]);
@@ -1978,11 +2104,47 @@ mod tests {
     }
 
     #[test]
-    fn av1_multi_frame_temporal_unit_is_rejected() {
+    fn av1_multi_frame_temporal_unit_decodes_each_frame() {
         let mut front = test_front();
-        // Two OBU_FRAME_HEADER OBUs (type 3 -> header byte 0x1a, size 1, payload 0xB0)
-        let tu = [0x1a, 0x01, 0xB0, 0x1a, 0x01, 0xB0];
-        assert!(front.decode(&tu, 0).is_err());
+        // A shown OBU_FRAME, a mid-unit sequence header (the session's own), then a hidden
+        // showable OBU_FRAME: both frames are submitted, the shown one comes back from decode
+        // and the hidden one from the flush.
+        let mut tu = shown_key_frame_sample();
+        tu.extend(sequence_header_obu(320, 184));
+        tu.extend(hidden_key_frame_sample(true));
+        let out = front.decode(&tu, 7).unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [7], "the shown frame");
+        let out = front.flush().unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [7], "the hidden showable frame");
+        assert!(front.flush().unwrap().is_empty(), "each picture output once");
+    }
+
+    #[test]
+    fn av1_multi_frame_temporal_unit_groups_frame_headers_with_their_tile_groups() {
+        let mut front = test_front();
+        // Two frames in FRAME_HEADER + TILE_GROUP form: each tile group belongs to the frame
+        // header before it, not to the temporal unit as a whole.
+        let mut tu = obu(3, key_frame_payload(true, false));
+        tu.extend(obu(4, vec![0x00]));
+        tu.extend(obu(3, key_frame_payload(false, true)));
+        tu.extend(obu(4, vec![0x00]));
+        let out = front.decode(&tu, 7).unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [7], "the shown frame");
+        let out = front.flush().unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [7], "the hidden showable frame");
+    }
+
+    #[test]
+    fn av1_temporal_unit_continues_after_show_existing_frame() {
+        let mut front = test_front();
+        // A hidden showable frame, a show_existing_frame for it, then a shown frame, all in
+        // one temporal unit: decoding continues past the show_existing_frame.
+        let mut tu = hidden_key_frame_sample(true);
+        tu.extend([0x1a, 0x01, 0x80]); // OBU_FRAME_HEADER: show_existing_frame, map_idx 0
+        tu.extend(shown_key_frame_sample());
+        let out = front.decode(&tu, 7).unwrap();
+        assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [7, 7], "the shown existing and shown frames");
+        assert!(front.flush().unwrap().is_empty(), "the shown existing picture is not output again");
     }
 
     #[test]
