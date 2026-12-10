@@ -10,6 +10,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::notices::{NoticeAction, NoticeIcon};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env as UiEnv;
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::style::{Span, SurfaceKind, TypeRole};
 use craft::ui::text::{RunWord, TextField, WordRange, WordRun, WordState};
 use filmcraft_time::{TimeDisplay, format_time};
@@ -81,6 +82,15 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Op
 
 fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, word_count: usize) {
     let response = ui.interact(rect, ui.scope_id().with("transcript-context-menu"), egui::Sense::click());
+    if response.secondary_clicked()
+        && let Some(index) = word_at_pointer(ui.ctx(), word_count)
+    {
+        let in_selection = has_selection(app, word_count) && app.ui.transcript_sel.is_some_and(|(a, b)| index >= a.min(b) && index <= a.max(b));
+        if !in_selection {
+            app.ui.transcript_sel = Some((index, index));
+            app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+        }
+    }
     if ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
         app.ui.focused = PanelKind::Text;
     }
@@ -105,6 +115,17 @@ fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, wor
             ui.close();
         }
     });
+}
+
+/// Find the transcript word under a secondary click using the previous frame's exposed word bounds.
+/// WordRun's output exposes the run's edit response, not a per-word secondary-click result.
+fn word_at_pointer(ctx: &egui::Context, word_count: usize) -> Option<usize> {
+    let pointer = ctx.input(|input| input.pointer.interact_pos())?;
+    let tree = WindowHost::of(ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    (0..word_count).find(|index| {
+        let key = format!("text.transcript.word.{index}");
+        tree.find_key(&key).into_iter().any(|node| tree.bounds_of(node).is_some_and(|rect| rect.contains(pointer)))
+    })
 }
 
 /// Shows the transcript and its editing actions.
