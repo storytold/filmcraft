@@ -392,7 +392,7 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     // two `=`), and no data after it. A stray `=` used to stop the decoder early and return a
     // truncated payload, which for a packed analysis reads as a valid shorter path.
     let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return None;
     }
     let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
