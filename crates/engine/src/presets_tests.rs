@@ -549,3 +549,45 @@ fn import_collision_picks_suffixed_filename() {
     let _ = std::fs::remove_dir_all(&src_named);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A missing pin target of a layer the clip keeps must stay unused when a preset adds layers.
+#[test]
+fn applying_a_preset_does_not_reuse_a_missing_pin_target_of_an_untouched_layer() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    let set_layer = |s: &mut Session, clip: ClipId, effect: &str, uid: u64, pin: Option<u64>| {
+        let sid = s.state.active_sequence.unwrap();
+        let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
+        let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
+        e.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra {
+            uid,
+            pin: pin.map(|uid| filmcraft_project::graphic_design::Pin { to: filmcraft_project::graphic_design::PinTarget::Layer(uid), ..Default::default() }),
+            ..Default::default()
+        }));
+    };
+    // a preset with a blur and an extra layer
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "brightness_contrast"})).unwrap();
+    let ia = item(&s, a);
+    let blur = ia.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let bc = ia.effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    set_layer(&mut s, a, "gaussian_blur", 10, None);
+    set_layer(&mut s, a, "brightness_contrast", 20, None);
+    s.execute("presets.save", json!({"clip": a.0, "name": "two layers", "keyframes": "none", "effects": [blur, bc]})).unwrap();
+
+    // the clip keeps a tint pinned to a parent that is no longer there
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    set_layer(&mut s, b, "gaussian_blur", 2, None);
+    set_layer(&mut s, b, "tint", 3, Some(1));
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "two layers"})).unwrap();
+
+    let it = item(&s, b);
+    let tint = it.effects.iter().find(|e| e.effect == "tint").unwrap();
+    assert_eq!(tint.layer.as_ref().unwrap().pin.as_ref().unwrap().to, filmcraft_project::graphic_design::PinTarget::Layer(1));
+    let added = it.effects.iter().find(|e| e.effect == "brightness_contrast").unwrap();
+    assert_ne!(added.layer.as_ref().unwrap().uid, 1, "the added layer reuses the missing parent's UID");
+}

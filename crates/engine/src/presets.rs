@@ -1023,8 +1023,24 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has more than one {effect_name} effect")));
     }
     let keep_uid = current.layer.as_ref().map(|layer| layer.uid);
-    let mut used: std::collections::BTreeSet<u64> =
-        target.effects.iter().filter_map(|e| e.layer.as_ref().map(|layer| layer.uid)).filter(|uid| *uid != 0).collect();
+    // Reserve the layers the clip keeps and the pin targets they point at, including one whose
+    // parent is already missing: a fresh layer must not reuse that UID and make the pin follow it.
+    let mut used: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for (i, e) in target.effects.iter().enumerate() {
+        // the clicked effect is replaced by the preset, pin included
+        if i == index {
+            continue;
+        }
+        let Some(layer) = e.layer.as_ref() else { continue };
+        if layer.uid != 0 {
+            used.insert(layer.uid);
+        }
+        if let Some(filmcraft_project::graphic_design::PinTarget::Layer(uid)) = layer.pin.as_ref().map(|pin| &pin.to)
+            && *uid != 0
+        {
+            used.insert(*uid);
+        }
+    }
     // Start from 1 rather than the highest used UID: an imported preset may contain `u64::MAX`,
     // and saturating past it would loop forever in the synchronous apply command.
     let mut next = 1;
