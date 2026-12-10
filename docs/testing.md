@@ -3,8 +3,8 @@
 ```sh
 cargo test --workspace                          # everything; oracle tests skip without ffmpeg
 cargo nextest run --workspace                   # the same in parallel processes (doctests: cargo test --doc)
-cargo test -p filmcraft-h264                    # one crate
-cargo test --release -p filmcraft-hevc          # codec tests are much faster in release
+cargo test -p filmcraft-codecs                   # one crate
+cargo test --release -p craft-video --features prores,threads --test prores  # run from the craft-libs workspace
 cargo xtask ci                                  # all gates (fmt, clippy, tests, layers, assets, wasm)
 cargo xtask fixtures                            # pre-generate the ffmpeg fixture matrix
 FILMCRAFT_REQUIRE_ORACLES=1 cargo test --workspace   # CI: missing ffmpeg fails instead of skipping
@@ -15,7 +15,35 @@ Integration tests build one binary per crate: a crate with several test files ke
 line in `main.rs`; shared helpers live in `tests/it/common/` or `tests/it/support/`. A test file that
 changes process-wide state (a global switch, pool, panic hook or fault injection) or times a workload
 stays a binary of its own in `tests/`. Select one file's tests with its module path:
-`cargo test -p filmcraft-h264 --test it conformance::`.
+`cargo test -p filmcraft-codecs --test it mxf_oracle::`.
+
+## Windows UI integration tests on many-core machines
+
+Prefer `cargo nextest run -p filmcraft-ui-egui`. The repository supports nextest (version
+0.9.150 or newer, as required by `.config/nextest.toml`), which runs each test in a separate
+process; `cargo xtask ci` uses it when installed. Nextest does not run doctests, so run
+`cargo test -p filmcraft-ui-egui --doc` separately when needed.
+
+With `cargo test -p filmcraft-ui-egui --test it`, many tests share one process and Rayon's
+global pool. On many-core Windows hosts, nested render jobs have been reported to exhaust a
+Rayon worker's stack and abort the binary with `STATUS_STACK_OVERFLOW` (`0xc00000fd`), even
+when the tests pass individually ([#5287](https://github.com/storytold/filmcraft/issues/5287)).
+If using `cargo test`, give its newly spawned threads a 16 MiB minimum stack for this invocation.
+In PowerShell, run the override in a child shell so the parent's environment stays unchanged,
+including an inherited empty value on Windows PowerShell 5.1:
+
+```powershell
+powershell.exe -NoProfile -Command '$env:RUST_MIN_STACK = 16777216; cargo test -p filmcraft-ui-egui --test it; exit $LASTEXITCODE'
+```
+
+If PowerShell 7 is installed, `pwsh` can replace `powershell.exe`. `-NoProfile` avoids loading
+profile customizations in the child. The explicit `exit` preserves Cargo's native exit code
+in the caller's `$LASTEXITCODE`, including a failing test run.
+
+Keep this a test-invocation override rather than putting it in `.cargo/config.toml` or the
+user/machine environment: a persistent override also changes development app runs and can
+hide genuine stack overflows. This workaround addresses test-runner concurrency; it is not
+an application stack-size change.
 
 ## 1. Kinds of tests
 
@@ -24,12 +52,13 @@ stays a binary of its own in `tests/`. Select one file's tests with its module p
 | Unit | `src/` `#[cfg(test)]` modules, `src/tests.rs` | CABAC engines, VLC tables (prefix-freeness, Kraft sums), colour matrices, frame cache |
 | Property (`proptest`) | `time`, `bitstream`, `edit`, `isobmff/tests/it/roundtrip.rs`, `interchange/tests/it/*` | tick↔frame round trips for every rate, DF timecode, edit invariants (no overlaps, durations conserved), mux→demux round trips, interchange export→import |
 | Synthetic streams | `h264/src/synth_tests.rs`, `hevc/src/synth_tests.rs` | hand-built bitstreams for features the reference encoders don't emit; expected output known exactly |
-| Scripted UI | `crates/ui-egui/tests/it/scripted.rs` | headless app (egui_kittest) driven over the control channel: razor/undo, insert, apply effect, playback, click by automation id (§4) |
-| Monitor view / Graphics menu | `crates/ui-egui/tests/it/view_ui.rs`, `crates/engine/src/graphics_tests.rs` | View menu items and checkmarks, playback/paused resolution, channel / comparison / multi-camera / waveform display modes, magnification and Hand-tool panning, guides dragged from the rulers (move, lock, remove, Add Guide…, templates in the preferences), snapping a graphic to the frame centre and a guide; align to frame / as group / to selection, distribute (centres and gaps), arrange, select next/previous graphic and layer, reset parameters / duration, vertical text, New Layer from file (`FILMCRAFT_UI_SHOTS=<dir>` writes `view-*.png`) |
+| Scripted UI | `crates/ui-egui/tests/it/scripted.rs` | headless app (egui_kittest) driven over the control channel: apply effect, the effect search, the default transition, trim keys, the `engine.execute` dialog rules (§4) |
+| Monitor view / Graphics menu | `crates/ui-egui/tests/it/view_ui.rs`, `crates/engine/src/graphics_tests.rs` | View menu items and checkmarks, playback/paused resolution, channel / comparison / multi-camera / waveform display modes, the time zoom bar, snapping a graphic to the frame centre and a guide; align to frame / as group / to selection, distribute (centres and gaps), arrange, select next/previous graphic and layer, reset parameters / duration, vertical text, New Layer from file (`FILMCRAFT_UI_SHOTS=<dir>` writes `view-*.png`) |
 | Settings | `crates/engine/src/settings_tests.rs`, `crates/ui-egui/tests/it/settings_ui.rs` | schema keys and defaults, persistence in the data directory, v1 → v2 migration and repair of bad values, validation, per-category reset; each wired setting (still / transition durations, step many, label defaults and colours, media scaling, timebase, recent projects, media cache policy, output mapping, smart quotes, auto-transcribe); the dialog: every category from its command and Cmd+,, edits by automation id, OK / Cancel / Escape / Reset…, theme, label names in Edit ▸ Label, tooltips, frame cache (`FILMCRAFT_UI_SHOTS=<dir>` writes `settings-*.png`) |
 | Scopes and panels (M8.9 / M12.6) | `crates/scopes/src/tests.rs`, `crates/engine/src/{scopes,panels}_tests.rs`, `crates/ui-egui/tests/it/panels_ui.rs` | scope maths on generated frames (flat colours → exact histogram bins, ramps → waveform row = code value, 75 % bars → parade levels and vectorscope target cells for BT.601/709/2020, HLS hue angles, YC chroma, Clamp Signal, decimation, NaN); `scopes.read` on a colour matte (exact bins, 78.43 %) and on Bars and Tone (the six targets); metadata edits (one undo step, read-only fields refused, saved in the project), the event log (failed / disabled commands, repeats, jobs started / finished / failed / cancelled); every panel from Window ▸, the scopes' wrench menu, presets, five-scope grid, typing into a Metadata field, Timecode rows and modes, Events filter / Clear All, Progress cancel, Reference Monitor park / gang / scopes (`FILMCRAFT_UI_SNAPSHOT_DIR=<dir>` writes `panels-*.png`); `perf_scopes_at_1080p` (ignored) times each scope |
-| Keyframe navigator and Effect Controls ruler | `crates/engine/src/tests.rs` (`add_keyframe_toggles_the_keyframe_at_the_playhead`), `crates/ui-egui/tests/it/keyframes_ui.rs`, `lane_tests` in `crates/ui-egui/src/panels/effect_controls.rs` | `effects.addKeyframe` adds a keyframe at the playhead or removes the one there (the value falls back to the remaining keyframes; undo, redo, parameters that name nothing); headless: the Properties diamond turns animation on, adds and removes the keyframe at the playhead (Scale 50 % → 100 % again), its ◀ ▶ arrows and Effect Controls' step between keyframes, Crop is applied before its first keyframe; a click on the Effect Controls time ruler and a drag of the playhead's handle move the playhead, and no playhead is drawn off the clip; ruler labels are sequence timecode, and clip times, frame rates and panel widths at their limits don't panic (`FILMCRAFT_UI_SHOTS=<dir>` writes `keyframes-*.png`) |
+| Keyframe navigator and Effect Controls keyframes | `crates/engine/src/tests.rs` (`add_keyframe_toggles_the_keyframe_at_the_playhead`), `crates/ui-egui/tests/it/keyframes_ui.rs` | `effects.addKeyframe` adds a keyframe at the playhead or removes the one there (the value falls back to the remaining keyframes; undo, redo, parameters that name nothing); headless: the Properties diamond turns animation on, adds and removes the keyframe at the playhead (Scale 50 % → 100 % again), Crop is applied before its first keyframe; the reset button keeps an animated parameter's keyframes; Select All in Effect Controls selects its keyframes, not the clips; a group drag of selected keyframes (effect and mask keyframes together) is one undo step; the keyframe and graph menus set interpolation or clear the selected keyframes in one undo step and keep the other masks; a line separates added effects from the fixed ones; an effect dropped on Effect Controls applies to the selected clip (`FILMCRAFT_UI_SHOTS=<dir>` writes `keyframes-*.png`) |
 | Golden images | `crates/golden/tests/golden.rs` | CPU renders vs committed PNGs; GPU vs CPU on the same scenes (§3) |
+| Slip Monitor | `crates/engine/src/slip_tests.rs`, `crates/ui-egui/tests/it/slip_monitor_ui.rs`, `tests` in `crates/ui-egui/src/panels/timeline/preview.rs` | `timeline.slipPreview` = what `timeline.slip` commits for every delta (linked pair at unequal media limits #529, speed 200 %, reversed, 30 fps media in a 25 fps sequence), neighbours static, no project change or undo step, hostile params; headless: Y + drag shows the four ids at once, In/Out follow every pointer step and the pictures show those decoded frames, release commits what was shown (one undo step, undo/redo), Escape leaves the project untouched, a fast drag keeps ≤ 8 frame jobs queued; `perf_slip_monitor_4k_long_gop` (ignored) times 4K H.264 / HEVC |
 | Engine / command | `crates/engine/src/tests.rs` | run commands on the demo project, assert the sequence, undo/redo, disabled cases |
 | Render | `crates/render/src/tests.rs` | compositing, opacity, Motion, cross dissolve midpoint, ½-res vs full, GPU plan vs reference, audio mix, audio-effect continuity |
 | Multi-camera / sync | `crates/audio-dsp/src/sync.rs`, `crates/engine/src/multicam_tests.rs`, `crates/ui-egui/tests/it/multicam_ui.rs` | audio offsets within one sample: Rust-generated multi-mic speech (gains −20…+10 dB, SNR 40/25/10/3 dB, zero-phase colouring, fractional delays, a 0 dB-SNR room with a −4 dB echo) and ffmpeg-made camera/recorder files (pink-noise bursts, independent noise; exact lags recovered); timecode (± hours) and marker sync within a frame; Merge Clips; timeline Synchronize keeps frame-aligned starts; multicam structure, angle render (PSNR vs the camera), Switch Audio mix = the angle's track, live switching from a simulated playback clock (cuts, healing, one undo step), Ctrl+N cuts, flatten (frames identical), save/load; 20 angles: paging (auto / 2×2 / 3×3), page-relative keys, absolute cameras beyond 16, a page decoding only its angles at the cell scale (recording source), Auto-Adjust scale, Selection Top Down; headless: page arrows, angle 17–20 cells, grid-only view, Edit Cameras thumbnails; `perf_grid_of_four_1080p_angles` (ignored) prints the grid cost |
@@ -44,13 +73,15 @@ stays a binary of its own in `tests/`. Select one file's tests with its module p
 | Oracle | `crates/*/tests/{,it/}*oracle*.rs`, `conformance.rs` | compare with ffmpeg/ffprobe (§2) |
 | Robustness / fuzz | `*/tests/{,it/}robustness.rs`, `*/tests/{,it/}fuzz.rs` | seeded mutation and truncation of real and synthetic files; nothing may panic |
 | Program monitor while dragging | `crates/ui-egui/tests/it/perf_ui.rs` | headless: a parameter changed on every UI pass (a value dragged in Effect Controls or Properties) and a backward scrub leave the Program monitor's picture at most one step behind (it shows the frame asked for the pass before while the frame due renders; it used to freeze until the mouse rested); a frame still rendering is kept when the same frame is asked for at a newer revision, so frames slower than a refresh (CPU effects) are shown too; `perf.stats` reports the picture's frame and revision against the playhead and the project |
+| Trim Monitor pictures at a cut inside one take | `crates/ui-egui/tests/it/trim_monitor_frames_ui.rs`, `frames::tests` in `crates/ui-egui/src/frames.rs` | each picture asks for frames in its own frame-server view (`FrameServer::request_in_view`), so the outgoing and incoming frames of one media item at one size no longer cancel each other's decode; `the_other_pictures_running_decode_survives_a_request` pins it through the real request path with a decode held running (deterministic), and `a_decode_both_pictures_wait_for_survives_either_moving_on` keeps a frame both pictures asked for from being cancelled when one of them moves on, and `a_running_prefetch_a_picture_asks_for_survives_stopping_playback` keeps a frame playback was prefetching when a picture asks for it and playback stops; headless: both pictures arrive after the edit point is selected with no job cancelled or dropped, and follow a roll; ignored `perf_trim_monitor_4k_through_edit` prints settle times and started / given-up jobs for 4K H.264/HEVC (needs ffmpeg) |
 | Performance | `*/tests/{,it/}perf.rs` (`#[ignore]`) | §5 |
 
-Commit `*.proptest-regressions` files so failing cases are re-run.
+Turn a failing generated case into a named test instead of committing a `*.proptest-regressions` file ([testing.md](https://github.com/storytold/craft-contrib/blob/main/standards/testing.md)).
 
 ### 32-bit parser regressions
 
-The `hostile_lengths` unit tests in `bitstream`, `vp9` and `av1` cover #2801: NAL and superframe
+The `hostile_lengths` unit tests in `bitstream` (here) and in the VP9 and AV1 decoders (craft-libs'
+`craft-video`, where those decoders now live) cover #2801: NAL and superframe
 offset overflow, tile-size increment overflow and truncating an OBU's LEB128 size to `usize`.
 They also check valid payloads, truncated inputs and bit mutations. The NAL splitter rejects
 prefix widths outside 1–4 bytes with `BitError::InvalidNalLengthSize`, including zero (which
@@ -76,8 +107,11 @@ const fs = require('node:fs');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 EOF
 export CARGO_TARGET_WASM32_WASIP1_RUNNER="node /tmp/filmcraft-wasi-runner.cjs"
-cargo test -p filmcraft-bitstream -p filmcraft-vp9 -p filmcraft-av1 --lib \
+cargo test -p filmcraft-bitstream --lib \
   --no-default-features --target wasm32-wasip1 hostile_lengths -- --test-threads=1
+# The VP9 and AV1 cases, in a craft-libs checkout (same runner):
+cargo test -p craft-video --lib --features vp9-decode,av1-decode \
+  --target wasm32-wasip1 hostile_lengths -- --test-threads=1
 # Repeat with --release: wrapping arithmetic is also dangerous without overflow checks.
 ```
 
@@ -89,7 +123,7 @@ test process, so a trapped regression cannot count as a pass.
 ## 2. ffmpeg oracle tests
 
 ffmpeg and ffprobe are **external processes** used to generate fixtures and to check results. They
-are never linked or shipped ([AGENTS.md](../AGENTS.md) §2).
+are never linked or shipped ([clean-room.md](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md)).
 
 - The tools are found by `filmcraft-testkit` (a dev-dependency-only crate, `crates/testkit`), in
   this order: `FILMCRAFT_FFMPEG` / `FILMCRAFT_FFPROBE` (explicit paths; a wrong path is an error),
@@ -98,7 +132,7 @@ are never linked or shipped ([AGENTS.md](../AGENTS.md) §2).
 - If a tool is missing the test prints `SKIPPED (<test>): ffmpeg not found …` and passes. Set
   **`FILMCRAFT_REQUIRE_ORACLES=1`** (CI) to make every such skip a failure. In new tests use
   `let ff = filmcraft_testkit::require_ffmpeg!();` (also `require_ffprobe!`, `require_oracles!`).
-- Some oracles need a recent ffmpeg: the APV tests (`crates/apv/tests/it/oracle.rs`) skip when
+- Some oracles need a recent ffmpeg: the APV tests (craft-libs `crates/video/tests/apv`) skip when
   `ffmpeg -formats` does not list `apv` (ffmpeg ≥ 8.0), naming the detected version.
 - Fixtures are generated on first use into `<workspace>/target/fixtures/<crate>/`
   (`filmcraft_testkit::fixtures_dir`; independent of `CARGO_TARGET_DIR`, so agents with private
@@ -113,8 +147,8 @@ are never linked or shipped ([AGENTS.md](../AGENTS.md) §2).
   parallel test run or on a fresh machine). It runs each crate's ignored `generate_fixtures` test —
   the same generators the oracle tests call — for `h264`, `hevc`, `isobmff`, `matroska`, `dnx`,
   `prores`, `mpeg2v`, `ac3` and `codecs` (MXF, Ogg and MPEG TS / PS), and prints one `made` / `cached` / `skipped` line per fixture plus a summary. The
-  `aac`, `opus` and `h264enc` oracles generate small per-test signals on demand and are not part of
-  the matrix.
+  `aac` and `opus` oracles here generate small per-test signals on demand, and craft-libs H.264
+  encoder tests generate their own signals; none are part of the fixture matrix.
 - Fixture sources are synthetic: `testsrc2`, `mandelbrot`, SMPTE bars, noise and fades, sine tones.
   H.264 and HEVC fixtures need ffmpeg built with libx264 and libx265. VideoToolbox fixtures are
   generated only on macOS. The Media Foundation parity tests (`crates/platform/tests/it/media_foundation.rs`,
@@ -144,7 +178,7 @@ anything is "fixed" to match) and add asserts for anything new.
 |---|---|---|
 | `h264` | decode every fixture single-threaded and frame-threaded; compare with `ffmpeg -f rawvideo -pix_fmt yuv420p` | **bit-exact**, every frame |
 | `hevc` | same, `yuv420p` / `yuv420p10le` | **bit-exact** (8- and 10-bit) |
-| `h264enc` | `ffmpeg -v warning -err_detect +crccheck+bitstream+buffer+explode` decodes our stream | no output at all (a `corrupt decoded frame` warning fails; a negative control checks dropped and truncated slices are reported), exact frame count, **bit-identical to the encoder's reconstruction**; B-frame order checked with ffprobe; rate-control targets |
+| craft-video H.264 encoder (`h264-encode`) | `ffmpeg -v warning -err_detect +crccheck+bitstream+buffer+explode` decodes the shared encoder stream | no output at all (a `corrupt decoded frame` warning fails; a negative control checks dropped and truncated slices are reported), exact frame count, **bit-identical to the encoder's reconstruction**; B-frame order checked with ffprobe; rate-control targets |
 | `prores` decode | ffmpeg `prores_ks` / `prores_aw` fixtures, compared at native depth | within **±1 LSB** (different integer IDCT); alpha bit-exact |
 | `prores` encode | ffmpeg decodes with `-xerror` | no errors; agrees with our decoder within ±1 |
 | `dnx` decode | ffmpeg VC-3 fixtures (13 DNxHD CIDs, DNxHR LB/SQ/HQ/HQX/444), compared at native depth | within **±2 LSB**, ≤ 100 samples per million beyond ±1 (ffmpeg's integer IDCT; we evaluate the exact IDCT) |
@@ -175,12 +209,16 @@ Each codec README has the full fixture matrix and the measured results.
 - `crates/gpu/src/tests.rs` composites the same frame plan (a YUV layer plus a transformed,
   semi-transparent RGBA layer) on the GPU and on the CPU. It requires a 99th-percentile channel
   difference of ≤ 6 and a mean of < 1.5 (8-bit levels). It skips when no GPU adapter is available.
+  A software adapter counts: wgpu offers one when there is no GPU, so on a machine without a GPU
+  installing Mesa's lavapipe (`mesa-vulkan-drivers` on Debian / Ubuntu) runs these tests. CI does
+  that and sets `FILMCRAFT_REQUIRE_GPU=1`, so missing adapters/devices fail the normal
+  suite instead of silently skipping; the tests print the selected adapter.
 - Effects implemented only on the CPU need no GPU test: the plan pre-renders those layers on the
   CPU.
 - **Golden images** (`crates/golden`, a test-only crate): `tests/golden.rs` builds small procedural
   projects (demo-generator footage, bars, no media files) at 320×180 and renders one frame of each
   through the CPU compositor: Motion transform + opacity, four blend modes (Multiply, Screen,
-  Overlay, Difference), Gaussian Blur, Lumetri basic correction, Crop, Cross Dissolve at 50 %, Dip
+  Overlay, Difference), Gaussian Blur, Color Grading basic correction, Crop, Cross Dissolve at 50 %, Dip
   to Black at 25 %, Wipe at 50 %, Timecode / Clip Name burn-in text, graphic clips (also a built-in
   graphics template with overridden properties and per-character styles with a pinned box), and colour
   management: S-Log3/S-Gamut3.Cine footage interpreted into Rec. 709 (`log_to_rec709`) and
@@ -196,7 +234,7 @@ Each codec README has the full fixture matrix and the measured results.
   the compositor). `scenes_are_distinct` guards against blank or duplicate
   scenes.
 - **Video transitions** (`crates/render/src/transitions/tests.rs`) are checked for every transition
-  (84 modern, 21 Legacy, 7 hidden Obsolete): p = 0 is exactly the outgoing frame and p = 1 exactly
+  (85 modern, 21 Legacy, 7 hidden Obsolete): p = 0 is exactly the outgoing frame and p = 1 exactly
   the incoming one, near both ends the output is close to that frame (continuity), the midpoint differs
   from both, the output is finite and deterministic (also on 1×1 / odd sizes and NaN progress), every
   parameter visibly changes the picture, and every direction differs. Golden *fingerprints* (4×4 mean
@@ -206,7 +244,8 @@ Each codec README has the full fixture matrix and the measured results.
   writes one contact-sheet PNG per folder for eyeballing (never commit them).
 - **Blessing:** `FILMCRAFT_BLESS=1 cargo test -p filmcraft-golden` rewrites the references (and
   writes a `.attribution` sidecar for any new one; it prints the `ATTRIBUTION.md` row to add).
-  References are original work rendered by FilmCraft, must stay under 50 KB (enforced on bless),
+  References are original work rendered by FilmCraft, must stay under 50 KB (enforced on bless: an
+  oversized image is rejected before anything is written, so an existing reference stays as it was),
   and every one needs its sidecar and index row (`cargo xtask assets`). Look at a re-blessed PNG
   before committing it.
 - The same scenes run through `plan_frame` + `GpuCompositor` when a GPU adapter exists
@@ -222,18 +261,17 @@ Each codec README has the full fixture matrix and the measured results.
 `crates/ui-egui/tests/it/scripted.rs` runs the real `FilmcraftApp` under
 [`egui_kittest`](https://docs.rs/egui_kittest) (`build_eframe`): no window, no GPU, no OS event loop.
 A small `Driver` opens the demo project, sends requests through the same control channel agents use
-(`ControlRequest` → `control::handle`, exactly as the TCP server does) and steps egui frames until
-each reply arrives. Synthetic input queued by `ui.click` / `ui.drag` / `ui.key` is moved into the
-next frame by the app's own `raw_input_hook`, so clicks by automation id work headless. Covered:
+(`ControlRequest` into the app's `ControlChannel`, exactly as the TCP server does) and steps egui
+frames until each reply arrives. Each frame's logic pass takes the queued requests and runs them
+through the app's method table (`control::handle`); `ui.click` / `ui.drag` / `ui.key` queue
+injected input on the window host, which hands it to the following passes one step each, and the
+reply waits until a pass has consumed the last step. Clicks by automation key therefore go through
+egui's real input path headless. Covered:
 
 | Test | Asserts |
 |---|---|
-| `demo_project_opens_headless_and_registers_widgets` | active sequence, > 50 registered widgets, panel and tool ids, 6 clips on V1 (`sequence.inspect`) |
-| `razor_then_undo_through_the_control_channel` | `timeline.razor` adds a clip, the timeline can locate it on screen, `edit.undo` via `ui.menu.invoke`, redo |
-| `insert_from_source_ripples_the_sequence` | `source.open` + marks + `source.insert` lengthens the sequence |
+| `demo_project_opens_headless_and_registers_widgets` | active sequence, the panel and tool keys in `ui.elements`, 6 clips on V1 (`sequence.inspect`) |
 | `apply_effect_appears_in_effect_controls` | `effects.apply` adds Gaussian Blur in the model and `effectControls.effect.gaussian_blur` appears in the panel; undo removes it |
-| `playback_toggle_and_stop` | `playback.toggle` / `ui.playback stop` and `ui.inspect` playback state |
-| `clicking_a_tool_button_by_automation_id` | `ui.click {id: "tools.Razor"}` changes the tool (real egui input path) |
 | `unknown_methods_and_commands_fail_cleanly` | errors come back as `{"ok": false}` |
 
 `crates/ui-egui/tests/it/mixer_ui.rs` drives the Audio Track Mixer, Audio Clip Mixer, timeline track
@@ -266,7 +304,7 @@ delete), the queue panel (Send to Queue, Up/Down, Cancel, Start, Retry, Clear) w
 the Export button and the header's Quick Export popup (`export-*.png` snapshots).
 
 `crates/ui-egui/tests/it/color_ui.rs` drives colour features the same way (`color-*.png` snapshots):
-Lumetri Input/Look LUT menus and section switches, the Interpret Footage ▸ Color Management and
+Color Grading Input/Look LUT menus and section switches, the Interpret Footage ▸ Color Management and
 Sequence Color Management dialogs, and the HDR scopes of a PQ sequence.
 
 Colour science tests: `filmcraft-color` (curve round trips and published reference values per
@@ -291,7 +329,7 @@ project's sequences through a simulated 48 kHz device and counts dropouts, mixin
 For visual work, drive the real app:
 
 ```sh
-cargo run --release -p filmcraft -- --control 9876
+cargo run --release -p filmcraft -- --control 9886
 ```
 
 Then script it over the control channel or MCP: run commands, click by automation id,
@@ -304,13 +342,13 @@ engine behaviour without a window.
 
 | Benchmark | Command |
 |---|---|
-| H.264 decode, 1080p, threads sweep | `cargo test --release -p filmcraft-h264 --test it perf:: -- --ignored --nocapture` |
-| HEVC decode, 1080p / 2160p | `cargo test --release -p filmcraft-hevc --test it perf:: -- --ignored --nocapture` |
-| ProRes decode/encode | `cargo test --release -p filmcraft-prores --test it perf:: -- --ignored --nocapture` |
-| Encoder speed / PSNR / bitrate | `cargo run --release -p filmcraft-h264enc --example h264enc_synth -- …` |
+| H.264 decode, 1080p, threads sweep | in craft-libs: `cargo test --release -p craft-video --features h264-decode,threads --test h264_decode perf:: -- --ignored --nocapture` |
+| HEVC decode, 1080p / 2160p | in craft-libs: `cargo test --release -p craft-video --features hevc-decode,threads --test hevc_decode perf:: -- --ignored --nocapture` |
+| ProRes decode/encode | in craft-libs: `cargo test --release -p craft-video --features prores,threads --test prores perf:: -- --ignored --nocapture` |
+| Encoder speed / PSNR / bitrate | in craft-libs: `cargo run --release -p craft-video --features h264-encode --example h264_h264enc_bench -- …` |
 | Export to H.264 + AAC on the CPU (1080p clip through `file.exportMedia`, wall time per run, `--keep out.mp4` to compare files) | `cargo run --release -p filmcraft-engine --example bench_export -- --runs 7` |
 | Decode a real file through the media stack | `cargo run --release -p filmcraft-cli -- bench-decode file.mp4 --frames 120` |
-| Coding-tool coverage of the fixtures | `cargo test --release -p filmcraft-h264 --test it conformance::coverage_report -- --ignored --nocapture` (same for `hevc`) |
+| Coding-tool coverage of the fixtures | in craft-libs: `cargo test --release -p craft-video --features h264-decode --test h264_decode conformance::coverage_report -- --ignored --nocapture` (same for `hevc`) |
 | **Whole-app suite**: decode fps per codec, playback, scrubbing, timeline UI, export, project save/open, peak RSS | `cargo xtask bench` ([performance.md](performance.md)) |
 
 `cargo xtask bench` (the example `crates/ui-egui/examples/bench/`) runs six sections, each in its
@@ -353,7 +391,7 @@ cargo xtask bench-playback --json target/bench-playback.json # machine-readable 
 | `stack3-blend` | `stack3` with V2 in Screen and V3 in Overlay (blend modes on the GPU) |
 | `h264-2160` | one 2160p23.976 H.264 clip |
 | `demo` | the built-in demo project (procedural footage, transitions, effects) |
-| `after-preview` | 1080p H.264 + Lumetri/Sharpen/Levels/Tint: a live play, Render In to Out, then two plays of the green segment |
+| `after-preview` | 1080p H.264 + Color Grading/Sharpen/Levels/Tint: a live play, Render In to Out, then two plays of the green segment |
 | `seek-storm` | 40 jumps to random frames 150 ms apart (scrubbing), time until the exact frame shows |
 
 Options: `--res full,half,quarter`, `--cpu` (CPU compositor + texture conversion instead of the
@@ -403,3 +441,12 @@ thread's CPU time, so it runs with the rest of the suite. Hosts without a per-th
 explicitly with
 `cargo test --release -p filmcraft-render --lib perf_24_tracks_3_effects_realtime_factor -- --ignored --nocapture`
 and record the machine with the result.
+
+### Required software-GPU CI, 2026-10-30
+
+The application workflow only calls the shared gate and supplies packages and
+`FILMCRAFT_REQUIRE_GPU=1`. GPU unit and golden tests fail if adapter lookup, device
+creation, or a required float render target is unavailable. No extra application-local
+workflow job or duplicate release-build test pass is added. Local runs without this
+variable retain explicit skip behavior. An adapter log line alone is not proof that
+device creation succeeded.

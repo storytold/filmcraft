@@ -4,8 +4,8 @@
 //   cargo xtask web --serve 8765 &            # build + serve target/web/dist
 //   node apps/filmcraft-web/tests/smoke.mjs --url http://127.0.0.1:8765/ --media clip.mp4 --out /tmp/fc-web
 //
-// Steps: load (timing), demo project, play 2 s (frames shown/dropped), import the media through
-// `filmcraft.importUrl`, put it on a new sequence, export H.264 (download), screenshots of each
+// Steps: load (timing), demo project, a save in a page hosting the app, play 2 s (frames
+// shown/dropped), import the media through `filmcraft.importUrl`, put it on a new sequence, export H.264 (download), screenshots of each
 // step; then every mode and a tiny window. `--media` must be reachable from the page (copy it next
 // to index.html). Prints a JSON report; exits non-zero on failure, including any Rust panic or
 // uncaught exception in the console.
@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { checkHostSave } from "./host-save.mjs";
 import { checkImportBins } from "./import-bins.mjs";
 import { checkImportCollision } from "./import-collision.mjs";
 
@@ -123,6 +124,18 @@ try {
   await sleep(1500);
   report.steps.demo = { screenshot: await shot("01-demo"), inspect: await js("filmcraft.inspect().then(i => ({window: i.window, activeSequence: i.activeSequence, fps: i.fps}))") };
 
+  // a save in a page that hosts the app, then back to the normal app
+  const navigate = async (nextUrl) => {
+    await send("Page.navigate", { url: nextUrl });
+    await until("!!(window.filmcraftLoad && (window.filmcraftLoad.readyMs || window.filmcraftLoad.error))", 120000);
+    const load = await js("window.filmcraftLoad");
+    if (load.error) throw new Error(load.error);
+  };
+  report.steps.hostSave = await checkHostSave({ send, evaluate: js, navigate, url });
+  if (!report.steps.hostSave.ok) throw new Error("host save regression: " + JSON.stringify(report.steps.hostSave));
+  await navigate(url);
+  await sleep(1500);
+
   // play 2 seconds
   await js("filmcraft.request('ui.playback', {action: 'play'})");
   await sleep(2000);
@@ -166,16 +179,7 @@ try {
   report.steps.modes = { screenshot: await shot("05-modes") };
   report.steps.importBins = await checkImportBins({evaluate: js, media});
   if (!report.steps.importBins.ok) throw new Error("import bin regression: " + JSON.stringify(report.steps.importBins.gates));
-  report.steps.importCollision = await checkImportCollision({
-    evaluate: js,
-    url,
-    navigate: async (nextUrl) => {
-      await send("Page.navigate", { url: nextUrl });
-      await until("!!(window.filmcraftLoad && (window.filmcraftLoad.readyMs || window.filmcraftLoad.error))", 120000);
-      const load = await js("window.filmcraftLoad");
-      if (load.error) throw new Error(load.error);
-    },
-  });
+  report.steps.importCollision = await checkImportCollision({ evaluate: js, url, navigate });
   if (!report.steps.importCollision.ok) throw new Error("import collision regression: " + JSON.stringify(report.steps.importCollision.gates));
   // still alive? (a panicked app never answers)
   await Promise.race([js("filmcraft.inspect().then(() => true)"), sleep(5000).then(() => { throw new Error("app stopped answering"); })]);
