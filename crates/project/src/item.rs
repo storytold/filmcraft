@@ -115,6 +115,31 @@ impl MediaClip {
     pub fn duration(&self) -> Tick {
         self.info.duration
     }
+    /// The file's own timecode at its first frame, as a time at [`MediaClip::frame_rate`]: what a
+    /// media time adds to read as the file's timecode. Zero for a file without one.
+    pub fn timecode_start(&self) -> Tick {
+        self.info.start_timecode.map(|f| self.frame_rate().tick_of(f)).unwrap_or(Tick::ZERO)
+    }
+    /// What the clip's media shows and plays depends on of the clip ([`MediaContent`]). Every
+    /// field is named, so a new one has to be put in or left out here.
+    pub fn content(&self) -> MediaContent<'_> {
+        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, identity } = self;
+        MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref() }
+    }
+}
+
+/// What a media clip's pictures and sound depend on of the clip ([`MediaClip::content`]), for
+/// the keys of caches of them (Render Previews, the frames of the clip itself): all of it but
+/// the marks and markers, which only place edits in the media, and the proxy, which stands in
+/// for the media only while proxies are on, a setting of the session rather than of the clip,
+/// and which Render Previews never read.
+#[derive(Debug, Serialize)]
+pub struct MediaContent<'a> {
+    pub media: &'a MediaRef,
+    pub info: &'a MediaInfo,
+    pub interpret: &'a Interpretation,
+    pub offline: bool,
+    pub identity: Option<&'a MediaIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,9 +207,34 @@ impl ItemKind {
             ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
         }
     }
+
+    /// Visit every id [`Self::reassign_ids`] replaces. A clip link or group number repeats.
+    pub fn visit_ids(&self, mut visit: impl FnMut(u64)) {
+        match self {
+            ItemKind::Media(m) => m.markers.iter().for_each(|mk| visit(mk.id.0)),
+            ItemKind::Sequence(seq) => seq.visit_ids(visit),
+            ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
+        }
+    }
 }
 
 impl ProjectItem {
+    /// Visit the id of each project item this one needs: a subclip's parent, a sequence's clips,
+    /// camera angles and merged clips, a script's linked takes. Not transitive, and an id can repeat
+    /// or name an item the project no longer has.
+    pub fn visit_source_items(&self, mut visit: impl FnMut(ItemId)) {
+        match &self.kind {
+            ItemKind::Subclip { parent, .. } => visit(*parent),
+            ItemKind::Sequence(seq) => {
+                seq.all_tracks().chain(&seq.submix_tracks).flat_map(|track| &track.items).for_each(|clip| visit(clip.item));
+                seq.multicam.iter().flat_map(|m| &m.cameras).filter_map(|c| c.source).for_each(&mut visit);
+                seq.merged.iter().flat_map(|m| m.video.iter().chain(&m.audio)).copied().for_each(visit);
+            }
+            ItemKind::Script(script) => script.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source).for_each(visit),
+            ItemKind::Media(_) | ItemKind::Graphic { .. } | ItemKind::AdjustmentLayer { .. } => {}
+        }
+    }
+
     pub fn as_media(&self) -> Option<&MediaClip> {
         match &self.kind {
             ItemKind::Media(m) => Some(m),
@@ -246,6 +296,9 @@ impl ProjectItem {
             ItemKind::Script(_) => Tick::ZERO,
         }
     }
+    /// The item's own frame rate. A subclip has none: its frames are its media's, which only the
+    /// project can find, so it reads the default here. For an item that may be a subclip, use
+    /// [`crate::Project::item_rate`].
     pub fn frame_rate(&self) -> FrameRate {
         match &self.kind {
             ItemKind::Media(m) => m.frame_rate(),
