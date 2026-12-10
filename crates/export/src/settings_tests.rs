@@ -1473,8 +1473,9 @@ fn av1_is_an_mp4_format_with_builtin_encoder() {
 
 /// On a machine whose hardware AV1 encoder writes HDR, settings that send the export to the
 /// software encoder (non-square pixels, constant quality) must not be offered or accepted as
-/// HDR: validation rejects them before the export starts, naming the setting to change. The
-/// probes stand in for the machine, so no physical encoder is needed.
+/// HDR: validation rejects them before the export starts, naming the setting to change, and
+/// the software factory would say the same thing later. The probes stand in for the machine,
+/// so no physical encoder is needed.
 #[test]
 fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1498,10 +1499,24 @@ fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
     let software = ExportSettings { pixel_aspect: Some((4, 3)), ..base.clone() };
     assert!(!software.av1_uses_hardware());
     assert!(!software.av1_writes_hdr());
+    // set_up's HDR decision runs first and follows the machine, not the settings: hdr_output
+    // with the same capability probe passes the PQ signal, so these settings are what the
+    // export starts with instead of a silent SDR downgrade.
+    assert!(crate::job::hdr_output(true, false, Format::Av1, crate::hdr_available), "the capability probe passes a PQ signal");
+    // The panel and the summary offer the effective encoder's profile, not the machine's:
+    // no Main 10 promise behind an export that cannot keep it.
+    let offered = software.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
+    assert!(offered.contains("AV1 Main (software encoder)") && !offered.contains("Main 10"), "{offered}");
     let e = software.validate().unwrap_err();
     assert!(e.to_string().contains("HDR AV1 export requires the hardware encoder"), "{e}");
     assert!(e.to_string().contains("square pixels"), "{e}");
     assert!(e.to_string().contains("export as SDR"), "{e}");
+    // Reported by validation before the export starts: the forced software factory, which the
+    // encoder walk would reach later, must say exactly the same thing, never a different one.
+    let late = crate::encoders::av1_factory(Format::Av1, 64, 64, FrameRate::FPS_24, &software)
+        .and_then(|r| r.err())
+        .expect("the software factory rejects the HDR export");
+    assert_eq!(late.to_string(), e.to_string(), "the software factory reports the same limitation");
     // Constant quality is the software encoder's too, with its own instruction. Exporting as
     // SDR is not offered here: CRF is rejected on this machine whatever the signal.
     let crf = ExportSettings { bitrate_mode: BitrateMode::Crf, ..base.clone() };
