@@ -989,7 +989,7 @@ impl Session {
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clip the command names identifies that instance
         if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
-            let edited = params.get("clip").and_then(Value::as_u64).map(ClipId);
+            let edited = commands::clip_p(&params, "clip");
             graphic_templates::sync_source_graphics(self, edited);
         }
         if r.is_ok()
