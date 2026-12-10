@@ -96,7 +96,9 @@ pub fn h264_disposable(sample: &[u8], length_size: usize) -> bool {
 pub(crate) fn h264_random_access<'a>(mut nals: impl Iterator<Item = &'a [u8]>) -> bool {
     nals.any(|n| match n.first().map(|h| h & 0x1f) {
         Some(5) => true,
-        Some(6) => craft_media::mpegts::sei_has_recovery_point(n),
+        // a real SEI is far shorter; crafted ones with millions of 0xFF size bytes overflow the
+        // parser's cursor on wasm32
+        Some(6) => craft_media::mpegts::sei_has_recovery_point(&n[..n.len().min(1 << 20)]),
         _ => false,
     })
 }
