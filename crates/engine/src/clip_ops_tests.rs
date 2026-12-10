@@ -470,6 +470,24 @@ fn make_and_edit_subclips() {
     assert_eq!((parent, range.start, range.end()), (tl.item, tl.source_in, tl.source_out()));
 }
 
+/// Convert to Master on a subclip of a subclip turns it into a master clip of the media its chain
+/// ends in: the same frames, picture and marks as converting where the chain starts.
+#[test]
+fn converting_a_subclip_of_a_subclip_to_master_gives_a_master_clip_of_its_media() {
+    let (mut s, media, _direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let range = match s.project.item(nested).unwrap().kind.clone() {
+        ItemKind::Subclip { range, .. } => range,
+        _ => panic!("the fixture makes a subclip"),
+    };
+    s.execute("clip.editSubclip", json!({"item": nested.0, "convertToMaster": true})).unwrap();
+    let it = s.project.item(nested).unwrap();
+    let m = it.as_media().expect("now a master clip of the media the chain ends in");
+    let fd = s.project.item_rate(media).frame_duration();
+    assert_eq!((m.mark_in, m.mark_out), (Some(range.start), Some(range.end() - fd)));
+    assert_eq!(m.frame_rate(), s.project.item_rate(media), "the media's own frames");
+    assert_eq!(s.project.source_size(nested), s.project.source_size(media), "the media's own picture");
+}
+
 #[test]
 fn modify_audio_channels_and_breakout_to_mono() {
     let mut s = demo();
@@ -1396,7 +1414,8 @@ fn document_epoch_changes_with_the_project_not_with_edits() {
     s.execute("file.newBin", serde_json::json!({"name": "B"})).unwrap();
     assert_eq!(g(&s), last, "an edit");
     for (cmd, p) in [
-        ("file.openDemoProject", serde_json::json!({})),
+        // the bin above is an unsaved change, with nowhere to keep a copy
+        ("file.openDemoProject", serde_json::json!({"force": true})),
         ("file.newProject", serde_json::json!({"name": "N"})),
         ("file.closeProject", serde_json::json!({"force": true})),
     ] {

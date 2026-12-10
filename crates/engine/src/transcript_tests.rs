@@ -8,6 +8,37 @@ use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemId, MediaRef, Transcript, Word};
 use filmcraft_time::Tick;
 
+struct CountingTranscriber {
+    calls: std::sync::atomic::AtomicUsize,
+    fail_at: Option<usize>,
+}
+
+impl craft_asr::transcribe::Transcriber for CountingTranscriber {
+    fn id(&self) -> String {
+        "counting".into()
+    }
+
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        _: &craft_asr::transcribe::Options,
+        progress: craft_asr::transcribe::ProgressFn<'_>,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if self.fail_at == Some(call) {
+            return Err(craft_asr::transcribe::SpeechError::Io("intentional second-part failure".into()));
+        }
+        progress(0.5, "test");
+        let end = craft_asr::transcribe::sample_tick(audio.len().min(8_000) as i64);
+        Ok(craft_asr::transcribe::Transcript {
+            language: "en".into(),
+            words: vec![craft_asr::transcribe::Word::new("part", Tick::ZERO, end)],
+            speakers: Vec::new(),
+            source: self.id(),
+        })
+    }
+}
+
 /// The demo project with a fake transcriber whose transcript fits the first A1 clip's media:
 /// "Hello um world." (Speaker 1), a 1.2 s pause, "Second speaker here." (Speaker 2).
 fn session() -> (Session, ItemId, Tick) {
@@ -718,9 +749,91 @@ fn generate_uses_an_online_proxy_after_the_original_was_missing() {
     assert!(!proxy.is_offline_slate());
     assert!(s.media.offline_status(item).is_some(), "the original's previous missing status remains cached");
 
+    let proxy_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(proxy_identity.starts_with("online-proxy.testproxy|"), "resume identity must use the audio actually read: {proxy_identity}");
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "replacement-proxy.testproxy".into() });
+    let replacement_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(replacement_identity.starts_with("replacement-proxy.testproxy|"), "a changed proxy must not reuse old parts: {replacement_identity}");
+    assert_ne!(proxy_identity, replacement_identity);
+
     let result = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
     assert_eq!(result["items"][0]["item"], item.0, "{result}");
     assert_eq!(s.project.transcripts[&item].words[0].text, "Hello");
+}
+
+#[test]
+fn segmented_generate_resumes_saved_boundaries_and_commits_once() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    let store = std::sync::Arc::new(CountingTranscriber { calls: std::sync::atomic::AtomicUsize::new(0), fail_at: Some(2) });
+    s.transcriber = Some(store.clone());
+
+    let failed = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600}));
+    assert!(failed.is_err(), "the second part deliberately fails");
+    assert!(!s.project.transcripts.contains_key(&ItemId(item)), "a partial transcript must not replace project data");
+    assert_eq!(store.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let plan = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap();
+    assert_eq!(plan["reasonCode"], "resume", "{plan}");
+    assert!(plan["resume"]["doneSeconds"].as_f64().unwrap_or(0.0) > 0.0, "{plan}");
+
+    let retry = std::sync::Arc::new(CountingTranscriber { calls: std::sync::atomic::AtomicUsize::new(0), fail_at: None });
+    s.transcriber = Some(retry.clone());
+    let result = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600})).unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert_eq!(retry.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "retry starts at the saved boundary");
+    let transcript = &s.project.transcripts[&ItemId(item)];
+    assert_eq!(transcript.words.len(), 3, "one result per part: {transcript:?}");
+    assert!(transcript.words[1].start > Tick::from_seconds_f64(500.0));
+    assert!(transcript.words[2].start > Tick::from_seconds_f64(1_000.0));
+    let plan_after = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap();
+    assert!(plan_after["resume"].is_null(), "completed store is removed after commit: {plan_after}");
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
+}
+
+/// The same in the background: a run that stops keeps its finished parts, whether it failed or was cancelled once the last part
+/// was done, the next one continues from them, and they are removed only when their transcript is stored.
+#[test]
+fn a_background_segmented_run_keeps_its_parts_until_they_are_stored() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    let mut run = |s: &mut Session, fail_at: Option<usize>| {
+        let t = Arc::new(CountingTranscriber { calls: AtomicUsize::new(0), fail_at });
+        s.transcriber = Some(t.clone());
+        let r = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600, "wait": false})).unwrap();
+        let id = r["job"].as_u64().expect("a job");
+        wait_finished(&progress_of(s, id));
+        (id, t.calls.load(Ordering::SeqCst))
+    };
+    let resume = |s: &mut Session| s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap()["resume"].clone();
+
+    let (_, calls) = run(&mut s, Some(2));
+    s.poll_persistence();
+    assert_eq!(calls, 2, "the second part deliberately fails");
+    assert!(!s.project.transcripts.contains_key(&ItemId(item)), "a partial transcript is not stored");
+    let saved = resume(&mut s);
+    assert!(saved["doneSeconds"].as_f64().unwrap_or(0.0) > 0.0, "the first part is kept: {saved}");
+
+    let (id, calls) = run(&mut s, None);
+    assert_eq!(calls, 2, "continues after the saved part");
+    s.execute("jobs.cancel", json!({"job": id})).unwrap();
+    s.poll_persistence();
+    assert!(!s.project.transcripts.contains_key(&ItemId(item)), "cancelled: nothing is stored");
+    assert!(!resume(&mut s).is_null(), "and the finished parts are kept");
+
+    let (_, calls) = run(&mut s, None);
+    s.poll_persistence();
+    assert_eq!(calls, 0, "every part was already recognised");
+    assert_eq!(s.project.transcripts[&ItemId(item)].words.len(), 3, "one word per part");
+    assert!(resume(&mut s).is_null(), "the parts are removed once stored");
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
 struct MissingOriginalWithProxy;

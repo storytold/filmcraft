@@ -257,6 +257,25 @@ fn in_out_clips(s: &Session, seq: TimeRange) -> Vec<(ItemId, TimeRange, &filmcra
         .collect()
 }
 
+/// Items to transcribe over `span`: `transcript.generate`'s, and so the ones `transcript.plan` plans.
+fn span_targets(s: &Session, p: &Value, span: Span) -> Vec<ItemId> {
+    let explicit = p.get("items").is_some() || p.get("item").is_some();
+    match span {
+        // In to Out reads the sequence, so without `items` it takes the media of the clips there
+        // rather than the Project panel selection.
+        Span::InOut(seq) if !explicit => {
+            let mut v: Vec<ItemId> = Vec::new();
+            for (m, _, _) in in_out_clips(s, seq) {
+                if !v.contains(&m) {
+                    v.push(m);
+                }
+            }
+            v
+        }
+        _ => targets(s, p),
+    }
+}
+
 /// Sorted, merged media ranges of `item` to transcribe for `span` (empty: nothing to transcribe).
 fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
     let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Vec::new() };
@@ -298,6 +317,8 @@ struct AudioSource {
     src: filmcraft_media::SharedSource,
     /// Output frames per read.
     chunk: i64,
+    /// Identity of the file that supplies this source's audio (proxy when selected).
+    identity: String,
 }
 
 /// Puts back a deferral flagged before this read: it is not this read's, and whoever set it still
@@ -388,7 +409,26 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
     let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
     let chunk =
         audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
-    Ok(Some(AudioSource { name, src, chunk }))
+    // The source can be a proxy, and its audio may itself come from the original when the proxy
+    // has fewer channels. Use the pool's resolved audio path for every channel selection.
+    let path = s.media.audio_source_path(&s.project, item, &*s.services);
+    let identity = path.map_or_else(
+        || format!("item:{}", item.0),
+        |path| {
+            let meta = std::fs::metadata(&path).ok();
+            let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let modified =
+                meta.and_then(|m| m.modified().ok()).and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |time| time.as_nanos());
+            format!("{path}|{size}|{modified}")
+        },
+    );
+    Ok(Some(AudioSource { name, src, chunk, identity }))
+}
+
+#[cfg(test)]
+pub(crate) fn test_audio_source_identity(s: &Session, item: ItemId) -> std::result::Result<Option<String>, String> {
+    let ranges = media_ranges(s, item, Span::Whole);
+    audio_source(s, item, Channel::Mix, &ranges).map(|source| source.map(|source| source.identity))
 }
 
 fn no_such_channel(name: &str, n: usize) -> String {
@@ -397,8 +437,8 @@ fn no_such_channel(name: &str, n: usize) -> String {
 
 /// Mono 16 kHz audio of `channel` over the media range `range` of a checked source, read in
 /// pieces, and the media time of its first sample. `Err` when a read fails or was deferred.
-fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel) -> std::result::Result<(Vec<f32>, Tick), String> {
-    let AudioSource { name, src, chunk } = a;
+fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn() -> bool) -> std::result::Result<(Vec<f32>, Tick), RangeError> {
+    let AudioSource { name, src, chunk, .. } = a;
     let chunk = *chunk;
     let sr = asr::SAMPLE_RATE;
     let rate = i64::from(sr);
@@ -406,20 +446,20 @@ fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel) -> std::resul
     let end = range.end().to_units_floor(rate).max(first);
     let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
     let mut out: Vec<f32> = Vec::new();
-    out.try_reserve_exact(usize::try_from(end - first).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
+    out.try_reserve_exact(usize::try_from(end - first).unwrap_or(0)).map_err(|e| RangeError::Read(format!("{name}: not enough memory for its audio ({e})")))?;
     let mut start = first;
     while start < end {
         let frames = usize::try_from(chunk.min(end - start)).unwrap_or(0);
         if frames == 0 {
             break;
         }
-        let buf = src.audio(start, frames, sr).map_err(|e| format!("{name}: cannot read its audio: {e}"))?;
-        out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| no_such_channel(name, buf.channels.len()))?);
+        let buf = src.audio(start, frames, sr).map_err(|e| RangeError::Read(format!("{name}: cannot read its audio: {e}")))?;
+        out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| RangeError::Read(no_such_channel(name, buf.channels.len())))?);
         start = start.saturating_add(chunk);
     }
     // A read made while the host was still fetching the bytes may be incomplete.
     if still_loading() {
-        return Err(format!("{name}: media is still loading"));
+        return Err(RangeError::Read(format!("{name}: media is still loading")));
     }
     Ok((out, Tick::from_units(first, rate)))
 }
@@ -584,40 +624,221 @@ fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<c
     })
 }
 
+fn options(s: &Session, p: &Value) -> Options {
+    let ma = &s.prefs.media_analysis;
+    let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
+    Options {
+        language: match str_p(p, "language") {
+            Some(language) => Some(language).filter(|language| !language.is_empty() && *language != "auto").map(str::to_string),
+            None => default_language,
+        },
+        diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
+        max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
+    }
+}
+
+fn available_memory(s: &Session) -> Option<u64> {
+    let free = (s.memory_probe?)()?;
+    Some(free.saturating_sub(u64::from(s.prefs.memory.ram_reserved_gb).saturating_mul(1 << 30)))
+}
+
+fn requested_part_seconds(p: &Value, command: &str) -> Result<u64> {
+    match p.get("partSeconds") {
+        None => Ok(0),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| matches!(*seconds, 0 | crate::transcript_long::PART_SECONDS))
+            .ok_or_else(|| bad(command, format!("`partSeconds` must be 0 (automatic) or {}", crate::transcript_long::PART_SECONDS))),
+    }
+}
+
+fn store_key(source: &AudioSource, model: &str, opts: &Options, range: TimeRange, channel: Channel) -> String {
+    let language = opts.language.as_deref().unwrap_or("");
+    let speakers = if opts.diarize { format!("d{}", opts.max_speakers) } else { "-".into() };
+    let channel = match channel {
+        Channel::Mix => "mix".to_string(),
+        Channel::One(index) => format!("channel-{index}"),
+    };
+    crate::transcript_long::key(&[&source.identity, model, language, &speakers, &channel, &range.start.0.to_string(), &range.end().0.to_string()])
+}
+
+fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let channel = channel_p(p)?;
+    let span = span_p(s, p)?;
+    let model = model_id(s, p)?;
+    let opts = options(s, p);
+    let part_seconds = requested_part_seconds(p, "transcript.plan")?;
+    let available = available_memory(s);
+    let items = span_targets(s, p, span);
+    let selected_item_count = items.len();
+    let mut reports = Vec::new();
+    let mut errors = Vec::new();
+    let mut longest: Option<(f64, Value)> = None;
+    for item in items {
+        let ranges = media_ranges(s, item, span);
+        let source = match audio_source(s, item, channel, &ranges) {
+            Ok(Some(source)) => source,
+            Ok(None) => continue,
+            Err(reason) => {
+                errors.push(json!({"item": item.0, "reason": reason}));
+                continue;
+            }
+        };
+        for range in ranges {
+            let plan = plan_range(&source, &model, &opts, range, channel, available, part_seconds).1;
+            let report = json!({
+                "item": item.0, "durationSeconds": plan.duration_seconds, "needBytes": plan.need_bytes,
+                "availableBytes": plan.available_bytes, "partSeconds": plan.part_seconds, "parts": plan.parts,
+                "recommended": plan.recommended.name(), "reasonCode": plan.reason,
+                "resume": plan.resume.map(|(done,total)| json!({"doneSeconds": done, "totalSeconds": total})),
+                "askUser": plan.ask_user, "model": model
+            });
+            if longest.as_ref().is_none_or(|(duration, _)| plan.duration_seconds > *duration) {
+                longest = Some((plan.duration_seconds, report.clone()));
+            }
+            reports.push(report);
+        }
+    }
+    let mut out = longest.map_or_else(|| json!({"askUser": false}), |(_, report)| report);
+    if let Some(object) = out.as_object_mut() {
+        object.insert("items".into(), json!(reports));
+        object.insert("errors".into(), json!(errors));
+        object.insert("selectedItemCount".into(), json!(selected_item_count));
+    }
+    Ok(out)
+}
+
+/// Why one range of a clip was not transcribed.
+enum RangeError {
+    /// Its audio could not be read: the clip is left out, and the others go on.
+    Read(String),
+    Speech(SpeechError),
+    /// Cancel was pressed.
+    Stopped,
+}
+
+/// One range's transcript, and the time its words count from (zero when they are already media times).
+fn transcribe_range(
+    w: &TranscribeWork,
+    part: &RangeWork,
+    t: &dyn Transcriber,
+    opts: &Options,
+    stop: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32, &str) -> bool,
+) -> std::result::Result<(Transcript, Tick), RangeError> {
+    match part.mode {
+        crate::transcript_long::Mode::Segmented => Ok((transcribe_in_parts(w, part, t, opts, stop, progress)?, Tick::ZERO)),
+        crate::transcript_long::Mode::Whole => {
+            let (audio, offset) = read_audio(&w.source, part.range, w.channel, stop)?;
+            Ok((from_asr(t.transcribe(&audio, opts, progress).map_err(RangeError::Speech)?), offset))
+        }
+    }
+}
+
+/// Transcribe a long range a part at a time, saving each finished part, so a run that stops (Cancel, an error, the app
+/// closing) continues from there next time.
+fn transcribe_in_parts(
+    w: &TranscribeWork,
+    work: &RangeWork,
+    transcriber: &dyn Transcriber,
+    opts: &Options,
+    stop: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32, &str) -> bool,
+) -> std::result::Result<Transcript, RangeError> {
+    use crate::transcript_long::{CUT_SEARCH_SECONDS, cut_point, merge_part};
+    let rate = u64::from(asr::SAMPLE_RATE);
+    let ticks_per_sample = TICKS_PER_SECOND / i64::from(asr::SAMPLE_RATE);
+    let first_sample = u64::try_from(work.range.start.to_units_floor(i64::from(asr::SAMPLE_RATE)).max(0)).unwrap_or(0);
+    let last_sample = u64::try_from(work.range.end().to_units_floor(i64::from(asr::SAMPLE_RATE)).max(0)).unwrap_or(first_sample);
+    let total = last_sample.saturating_sub(first_sample);
+    let store = work.store.as_ref();
+    let (mut all, mut start, mut language) = match store.and_then(|store| store.load(total)) {
+        Some(resumed) => (resumed.transcript, resumed.next_start, resumed.language),
+        None => (Transcript::default(), 0, String::new()),
+    };
+    let part = work.part_seconds.saturating_mul(rate).max(1);
+    let fraction = |samples: f64| (samples / total.max(1) as f64) as f32;
+    while start < total {
+        progress(fraction(start as f64), "reading the audio");
+        let span = total.saturating_sub(start).min(part);
+        let absolute_start = first_sample.saturating_add(start);
+        let absolute_end = absolute_start.saturating_add(span);
+        let read_range = TimeRange::from_bounds(
+            Tick(i64::try_from(absolute_start).unwrap_or(i64::MAX).saturating_mul(ticks_per_sample)),
+            Tick(i64::try_from(absolute_end).unwrap_or(i64::MAX).saturating_mul(ticks_per_sample)),
+        );
+        let audio = read_audio(&w.source, read_range, w.channel, stop)?.0;
+        let cut = if start.saturating_add(span) < total && span > CUT_SEARCH_SECONDS.saturating_mul(rate) { cut_point(&audio) } else { audio.len() };
+        let piece = audio.get(..cut).unwrap_or(&audio);
+        let mut options = opts.clone();
+        if options.language.is_none() && !language.is_empty() {
+            options.language = Some(language.clone());
+        }
+        // the recogniser reports a fraction of this part
+        let mut part_progress = |f: f32, what: &str| {
+            let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
+            progress(fraction(start as f64 + f64::from(f) * piece.len() as f64), what)
+        };
+        let transcript = from_asr(transcriber.transcribe(piece, &options, &mut part_progress).map_err(RangeError::Speech)?);
+        if language.is_empty() {
+            language = transcript.language.clone();
+        }
+        let consumed = u64::try_from(cut).unwrap_or(0).max(1);
+        let end = start.saturating_add(consumed).min(total);
+        let mut shifted = Transcript::default();
+        merge_part(&mut shifted, transcript, absolute_start);
+        if let Some(store) = store
+            && let Err(error) = store.save_part(total, &language, start, end, &shifted)
+        {
+            log::warn!("transcript.generate: cannot save part for resuming: {error}");
+        }
+        merge_part(&mut all, shifted, 0);
+        start = end;
+    }
+    if all.language.is_empty() {
+        all.language = language;
+    }
+    Ok(all)
+}
+
+/// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
+fn plan_range(
+    source: &AudioSource,
+    model: &str,
+    opts: &Options,
+    range: TimeRange,
+    channel: Channel,
+    available: Option<u64>,
+    part_seconds: u64,
+) -> (Option<crate::transcript_long::Store>, crate::transcript_long::Plan) {
+    let rate = i64::from(asr::SAMPLE_RATE);
+    let start = range.start.to_units_floor(rate).max(0);
+    let end = range.end().to_units_floor(rate).max(start);
+    let samples = u64::try_from(end.saturating_sub(start)).unwrap_or(0);
+    let store = crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel));
+    let resumed = store.as_ref().and_then(|store| store.done_samples(samples));
+    let plan = crate::transcript_long::plan(samples, model, available, resumed, part_seconds);
+    (store, plan)
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = channel_p(p)?;
     let span = span_p(s, p)?;
-    let merge = bool_p(p, "merge").unwrap_or(false);
-    let explicit = p.get("items").is_some() || p.get("item").is_some();
-    let items = match span {
-        // In to Out reads the sequence, so without `items` it takes the media of the clips there
-        // rather than the Project panel selection.
-        Span::InOut(seq) if !explicit => {
-            let mut v: Vec<ItemId> = Vec::new();
-            for (m, _, _) in in_out_clips(s, seq) {
-                if !v.contains(&m) {
-                    v.push(m);
-                }
-            }
-            v
-        }
-        _ => targets(s, p),
+    let requested_part_seconds = requested_part_seconds(p, "transcript.generate")?;
+    let requested_mode = match str_p(p, "mode") {
+        None | Some("auto") => None,
+        Some(mode) => Some(crate::transcript_long::Mode::parse(mode).ok_or_else(|| bad("transcript.generate", "`mode` is auto, whole or segmented"))?),
     };
+    let available = available_memory(s);
+    crate::transcript_long::cleanup_old();
+    let merge = bool_p(p, "merge").unwrap_or(false);
+    let items = span_targets(s, p, span);
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
     let model = model_id(s, p)?;
     // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling
-    let ma = &s.prefs.media_analysis;
-    let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
-    let opts = Options {
-        language: match str_p(p, "language") {
-            Some(l) => Some(l).filter(|l| !l.is_empty() && *l != "auto").map(str::to_string),
-            None => default_language,
-        },
-        diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
-        max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
-    };
+    let opts = options(s, p);
     // Only a whole-item mix that replaces the transcript is the file's transcript; a channel, a
     // range or a merge neither reuses the media cache nor stores in it.
     let whole = matches!(span, Span::Whole) && !merge;
@@ -626,7 +847,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         if matches!(span, Span::Whole) { "none of the clips has audio to transcribe" } else { "none of the clips has audio in the range to transcribe" };
     let mut work = Vec::new();
     // reused from the cache: no recogniser and no job for these
-    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    let mut done: Vec<Recognised> = Vec::new();
     let mut done_bases = Vec::new();
     let mut skipped = Vec::new();
     let mut cached = Vec::new();
@@ -639,7 +860,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         {
             cached.push(item.0);
             done_bases.push((item, basis(s, item)));
-            done.push((item, tr));
+            done.push(Recognised { item, transcript: tr, stores: Vec::new() });
             continue;
         }
         if ranges.is_empty() {
@@ -668,6 +889,13 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         // transcript. The transcript it starts from is the one the basis records, so a change meanwhile keeps
         // the result out.
         let base = if merge { s.project.transcripts.get(&item).map(|t| (**t).clone()) } else { None };
+        let ranges = ranges
+            .into_iter()
+            .map(|range| {
+                let (store, plan) = plan_range(&source, &model, &opts, range, channel, available, requested_part_seconds);
+                RangeWork { range, mode: requested_mode.unwrap_or(plan.recommended), part_seconds: plan.part_seconds, store }
+            })
+            .collect();
         work.push(TranscribeWork { item, source, ranges, channel, whole, base, basis, key });
     }
     // say why a clip with audio could not be read, not that there was no audio
@@ -675,10 +903,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if work.is_empty() && done.is_empty() {
         return Err(nothing(&unreadable));
     }
-    let item_ranges: Vec<(ItemId, Vec<TimeRange>)> = work.iter().map(|w| (w.item, w.ranges.clone())).collect();
-    let report = |done: &[(ItemId, Transcript)]| -> Vec<Value> {
+    let item_ranges: Vec<(ItemId, Vec<TimeRange>)> = work.iter().map(|w| (w.item, w.ranges.iter().map(|r| r.range).collect())).collect();
+    let report = |done: &[Recognised]| -> Vec<Value> {
         done.iter()
-            .map(|(i, t)| {
+            .map(|Recognised { item: i, transcript: t, .. }| {
                 let mut v = json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source});
                 if !matches!(span, Span::Whole)
                     && let Some((_, ranges)) = item_ranges.iter().find(|(x, _)| x == i)
@@ -714,7 +942,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             unreadable.push(e);
         }
         store_in_cache(s, cache.as_deref(), &keys, &fresh);
-        done.extend(fresh.into_iter().map(|d| (d.item, d.transcript)));
+        done.extend(fresh);
         if done.is_empty() {
             return Err(nothing(&unreadable));
         }
@@ -759,13 +987,24 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Progress steps per clip (the recogniser reports a fraction).
 const PROGRESS_STEPS: u64 = 1000;
 
-/// One clip the recogniser transcribed.
+/// One clip's new transcript, recognised or from the cache.
 struct Recognised {
     item: ItemId,
     transcript: Transcript,
+    /// Its saved parts ([`crate::transcript_long`]), removed once the transcript is stored.
+    stores: Vec<crate::transcript_long::Store>,
 }
 
 type PendingResults = Arc<std::sync::Mutex<Option<Vec<Recognised>>>>;
+
+/// One range of a clip to transcribe, in one pass or in parts.
+struct RangeWork {
+    range: TimeRange,
+    mode: crate::transcript_long::Mode,
+    part_seconds: u64,
+    /// Where an unfinished run's parts are kept.
+    store: Option<crate::transcript_long::Store>,
+}
 
 /// One clip's audio to transcribe.
 struct TranscribeWork {
@@ -773,7 +1012,7 @@ struct TranscribeWork {
     /// Checked by [`audio_source`]; read by [`read_audio`] where the work runs.
     source: AudioSource,
     /// Sorted, merged media ranges to read ([`media_ranges`]); the whole item unless `range` or `inOut`.
-    ranges: Vec<TimeRange>,
+    ranges: Vec<RangeWork>,
     channel: Channel,
     /// The result replaces the transcript (a whole item, no `merge`); else each range's words are spliced into `base`.
     whole: bool,
@@ -854,7 +1093,7 @@ pub struct PendingTranscribe {
     results: PendingResults,
     bases: Vec<(ItemId, Basis)>,
     /// Transcripts the cache already had, stored with the recognised ones in one undo step.
-    cached: Vec<(ItemId, Transcript)>,
+    cached: Vec<Recognised>,
     /// The media cache folder the recognised transcripts go to, and their keys.
     cache: Option<std::path::PathBuf>,
     keys: Vec<(ItemId, crate::transcript_cache::Key)>,
@@ -871,32 +1110,38 @@ fn run_transcription(
     use std::sync::atomic::Ordering;
     let mut done = Vec::new();
     let mut failed = Vec::new();
+    let stopped = || EngineError::Other("stopped: nothing was changed".into());
+    let stop = || prog.cancel.load(Ordering::Relaxed);
     'work: for (k, w) in work.iter().enumerate() {
         let base = k as u64 * PROGRESS_STEPS;
-        let parts = w.ranges.len().max(1);
+        let count = w.ranges.len().max(1);
         let mut out = w.base.clone().unwrap_or_default();
-        for (n, &range) in w.ranges.iter().enumerate() {
-            if prog.cancel.load(Ordering::Relaxed) {
-                return Err(EngineError::Other("stopped: nothing was changed".into()));
+        let mut stores = Vec::new();
+        for (n, part) in w.ranges.iter().enumerate() {
+            if stop() {
+                return Err(stopped());
             }
-            let name = if parts == 1 { w.source.name.clone() } else { format!("{} ({}/{parts})", w.source.name, n + 1) };
+            let name = if count == 1 { w.source.name.clone() } else { format!("{} ({}/{count})", w.source.name, n + 1) };
             *lock(&prog.status) = format!("Reading the audio of {name}");
-            let (audio, offset) = match read_audio(&w.source, range, w.channel) {
-                Ok(read) => read,
-                Err(e) => {
+            let mut progress = |f: f32, what: &str| {
+                let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
+                let fraction = (n as f64 + f64::from(f)) / count as f64;
+                prog.done.store(base + (fraction * PROGRESS_STEPS as f64) as u64, Ordering::Relaxed);
+                *lock(&prog.status) = format!("{name}: {what}");
+                !stop()
+            };
+            let (mut tr, offset) = match transcribe_range(w, part, t, opts, &stop, &mut progress) {
+                Ok(recognised) => recognised,
+                Err(RangeError::Stopped) => return Err(stopped()),
+                Err(RangeError::Speech(e)) => return Err(speech_err(e)),
+                Err(RangeError::Read(e)) => {
                     log::warn!("transcript.generate: {e}");
                     failed.push((w.item.0, e));
                     continue 'work;
                 }
             };
-            let mut progress = |f: f32, what: &str| {
-                let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
-                let part = (n as f64 + f64::from(f)) / parts as f64;
-                prog.done.store(base + (part * PROGRESS_STEPS as f64) as u64, Ordering::Relaxed);
-                *lock(&prog.status) = format!("{name}: {what}");
-                !prog.cancel.load(Ordering::Relaxed)
-            };
-            let mut tr = from_asr(t.transcribe(&audio, opts, &mut progress).map_err(speech_err)?);
+            // a one-pass run also supersedes an older run's parts
+            stores.extend(part.store.clone());
             tr.normalize();
             if w.whole {
                 out = tr;
@@ -905,10 +1150,10 @@ fn run_transcription(
                     word.start += offset;
                     word.end += offset;
                 }
-                out.splice(range, &tr).map_err(|e| bad("transcript.generate", format!("item {}: {e}", w.item.0)))?;
+                out.splice(part.range, &tr).map_err(|e| bad("transcript.generate", format!("item {}: {e}", w.item.0)))?;
             }
         }
-        done.push(Recognised { item: w.item, transcript: out });
+        done.push(Recognised { item: w.item, transcript: out, stores });
         prog.done.store(base + PROGRESS_STEPS, Ordering::Relaxed);
     }
     Ok((done, failed))
@@ -916,17 +1161,22 @@ fn run_transcription(
 
 /// Store transcripts as one undo step. Items deleted or changed since the transcription started
 /// are left out (their count is returned); with none left there is no undo step.
-fn apply_transcripts(s: &mut Session, done: Vec<(ItemId, Transcript)>, bases: &[(ItemId, Basis)]) -> Result<usize> {
+fn apply_transcripts(s: &mut Session, done: Vec<Recognised>, bases: &[(ItemId, Basis)]) -> Result<usize> {
     let total = done.len();
-    let keep: Vec<_> = done.into_iter().filter(|(i, _)| unchanged(s, *i, bases)).collect();
+    let mut keep: Vec<_> = done.into_iter().filter(|d| unchanged(s, d.item, bases)).collect();
     let left_out = total - keep.len();
     if !keep.is_empty() {
+        let stores: Vec<_> = keep.iter_mut().flat_map(|d| std::mem::take(&mut d.stores)).collect();
         s.edit("Transcribe", move |pr, _| {
-            for (i, t) in keep {
-                pr.transcripts.insert(i, Arc::new(t));
+            for d in keep {
+                pr.transcripts.insert(d.item, Arc::new(d.transcript));
             }
             Ok(())
         })?;
+        // in the project now: the parts kept for continuing the run are done with
+        for store in stores {
+            store.remove();
+        }
     }
     Ok(left_out)
 }
@@ -965,7 +1215,7 @@ pub fn poll(s: &mut Session) {
         }
         store_in_cache(s, pj.cache.as_deref(), &pj.keys, &fresh);
         let mut done = pj.cached;
-        done.extend(fresh.into_iter().map(|d| (d.item, d.transcript)));
+        done.extend(fresh);
         let total = done.len();
         match apply_transcripts(s, done, &pj.bases) {
             Ok(0) => {}
@@ -1474,10 +1724,19 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?,"wait":bool=true}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?,"wait":bool=true}"#,
             can_transcribe,
             generate,
             true,
+        ),
+        spec(
+            "transcript.plan",
+            "Plan Transcription",
+            &[],
+            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"partSeconds":0|600?}"#,
+            can_transcribe,
+            plan_cmd,
+            false,
         ),
         spec(
             "transcript.set",
@@ -1532,6 +1791,7 @@ pub fn commands() -> Vec<CommandSpec> {
 mod tests {
     use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames, audio_chunk_frames_with_usize_limit};
     use filmcraft_media::MediaSource as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn audio_chunks_fit_the_buffer_budget_for_wide_sources() {

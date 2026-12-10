@@ -983,12 +983,8 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     Ok(d)
 }
 
-/// Rolling edit between two adjacent items on one track: moves the cut by `delta`.
-pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    unlocked_track(seq, left)?;
-    unlocked_track(seq, right)?;
-    let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
-    let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
+/// The delta [`roll`] moves the cut between `l` and `r` by for `delta`; `on_cut` are the transitions on that cut.
+pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<Item = &'a Transition>, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
     if l.end() != r.start {
         return Err(EditError::Other("items are not adjacent".into()));
     }
@@ -996,7 +992,7 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     // left out-point limits
     d = d.max(-(l.duration - ctx.min_duration)).min(r.duration - ctx.min_duration);
     // a transition on this cut moves with it and stays within the two clips
-    for x in seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right)) {
+    for x in on_cut {
         d = d.max((l.start - x.start).min(Tick::ZERO)).min((r.end() - x.end()).max(Tick::ZERO));
     }
     // a reversed clip consumes media from the opposite end, so its media limit is the other one
@@ -1012,6 +1008,17 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     } else {
         d = d.max(-Tick((head(ctx, r).0 as f64 / r.speed.abs()).floor() as i64));
     }
+    Ok(d)
+}
+
+/// Rolling edit between two adjacent items on one track: moves the cut by `delta`.
+pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
+    unlocked_track(seq, left)?;
+    unlocked_track(seq, right)?;
+    let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
+    let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
+    let on_cut = seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right));
+    let d = roll_limit(l, r, on_cut, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }

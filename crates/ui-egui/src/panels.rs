@@ -4,6 +4,7 @@
 pub(crate) mod about;
 pub mod audio_fx_editor;
 pub mod caption_export;
+pub mod caption_import;
 pub(crate) mod chooser;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
@@ -19,6 +20,7 @@ pub mod eyedropper;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
+pub mod home;
 pub mod import_mode;
 pub mod info;
 pub(crate) mod info_dialogs;

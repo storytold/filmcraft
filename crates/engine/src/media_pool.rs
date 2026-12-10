@@ -59,7 +59,7 @@ struct CachedSource {
 
 pub struct MediaPool {
     sources: RwLock<HashMap<ItemId, CachedSource>>,
-    proxies: RwLock<HashMap<ItemId, (String, SharedSource)>>,
+    proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
     offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
@@ -69,6 +69,13 @@ pub struct MediaPool {
     /// Media and proxy paths that came from a document, with that document's path (see
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
+    /// Per item, how many times its source was swapped for one opened on its file anew
+    /// ([`Self::count_source_swap`]). [`Self::picture_key`] counts them, so no key from before a
+    /// swap names the pictures after it, even when the file kept its size and both ends, all its
+    /// recorded identity sees: telling new bytes from old would mean reading all of them. The count
+    /// only goes up, as neither an undo nor a removed item takes back the file on disk or the
+    /// source opened from it.
+    source_swaps: RwLock<HashMap<ItemId, u64>>,
 }
 
 impl Default for MediaPool {
@@ -82,6 +89,7 @@ impl Default for MediaPool {
             failures: Arc::default(),
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
+            source_swaps: RwLock::default(),
         }
     }
 }
@@ -102,6 +110,16 @@ pub fn media_key(m: &MediaClip) -> String {
             None => format!("file:{path}"),
         },
         MediaRef::Generator(g) => format!("generator:{g:?}"),
+    }
+}
+
+/// The proxy file the pool reads a media clip's pictures from while proxies are `on`. None for
+/// media made offline, which shows its slate, and for camera raw footage, whose proxy has the
+/// Source Settings of the day it was made baked in.
+fn proxy_in_use(m: &MediaClip, on: bool) -> Option<&str> {
+    match &m.proxy {
+        Some(MediaRef::File { path }) if on && !m.offline && !filmcraft_media::still::dng::is_camera_raw(&m.info) => Some(path),
+        _ => None,
     }
 }
 
@@ -183,9 +201,40 @@ impl MediaPool {
         self.cache_file(item, path, src, None);
     }
 
-    /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open.
+    /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open, and move
+    /// the item's picture key to it ([`Self::count_source_swap`]).
     pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>) {
         self.cache_file(item, path, src, raw);
+        self.count_source_swap(item);
+    }
+
+    /// Note that `item`'s source was swapped for one opened on its file anew, so that its
+    /// [`Self::picture_key`] moves. Called once the new source is in place: a frame requested
+    /// under the new key then finds it.
+    fn count_source_swap(&self, item: ItemId) {
+        *self.source_swaps.write().unwrap_or_else(PoisonError::into_inner).entry(item).or_default() += 1;
+    }
+
+    /// Cache key of the pictures `item` shows through this pool, a subclip through the media it
+    /// ends in, as [`Self::source_for`] reads them; None for an item without media (a sequence).
+    /// Equal keys give equal pictures, so frames rendered from the item stay valid across edits
+    /// that keep the key. Pixel aspect stays out, because the monitors apply it as they draw, so
+    /// it never reaches the frames.
+    pub fn picture_key(&self, p: &Project, item: ItemId) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (item, m, _) = p.resolve_media(item)?;
+        let mut h = DefaultHasher::new();
+        media_key(m).hash(&mut h);
+        // a file read again keeps its path and so its media key: the swap of the item's source
+        // moves the key instead, whatever bytes the new source reads
+        self.source_swaps.read().unwrap_or_else(PoisonError::into_inner).get(&item).hash(&mut h);
+        // not in the media key, whose every change opens the file again: the renderer converts the
+        // decoded frames into this colour space, so a change keeps the open file but not the pictures
+        m.interpret.color_space.hash(&mut h);
+        // the path, as the pool opens a different proxy fresh; nothing while the original is read,
+        // so a proxy change then keeps the full-resolution pictures
+        proxy_in_use(m, self.use_proxies()).hash(&mut h);
+        Some(h.finish())
     }
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
@@ -333,6 +382,26 @@ impl MediaPool {
         self.resolve(p, item, services, self.use_proxies())
     }
 
+    /// The path whose bytes supply audio for the resolved source, including proxy audio or the
+    /// original audio used when a proxy has fewer streams. This is for stable resume identities.
+    pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
+        let (root, media, _) = p.resolve_media(item)?;
+        if self.use_proxies()
+            && !media.offline
+            && !filmcraft_media::still::dng::is_camera_raw(&media.info)
+            && let Some(MediaRef::File { path }) = &media.proxy
+            && self.proxy_source(root, path, media, services).is_some()
+            && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+        {
+            return self.follow(audio_path).ok();
+        }
+        match &media.media {
+            MediaRef::File { path } if !media.offline => self.follow(path).ok(),
+            MediaRef::Generator(generator) => Some(format!("generator:{generator:?}")),
+            _ => None,
+        }
+    }
+
     /// Resolve the full-resolution source for an item (never a proxy).
     pub fn full_res_source(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
         self.resolve(p, item, services, false)
@@ -374,11 +443,7 @@ impl MediaPool {
     fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<SharedSource> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
-        // a proxy of camera raw footage has the Source Settings of the day it was made baked in
-        if proxies
-            && !m.offline
-            && !filmcraft_media::still::dng::is_camera_raw(&m.info)
-            && let Some(MediaRef::File { path }) = &m.proxy
+        if let Some(path) = proxy_in_use(m, proxies)
             && let Some(s) = self.proxy_source(item, path, m, services)
         {
             return Some(s);
@@ -476,7 +541,7 @@ impl MediaPool {
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
         let key = format!("proxy:{path}");
-        if let Some((k, s)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+        if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
         {
             return Some(s.clone());
@@ -495,8 +560,16 @@ impl MediaPool {
                 } else {
                     None
                 };
+                let audio_path = if audio_from.is_some() {
+                    match &m.media {
+                        MediaRef::File { path } => path.clone(),
+                        _ => path.to_string(),
+                    }
+                } else {
+                    path.to_string()
+                };
                 let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
-                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone()));
+                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone(), audio_path));
                 Some(src)
             }
             Err(e) => {
@@ -659,7 +732,7 @@ impl MediaSource for SlateSource {
 }
 
 /// A file's source whose picture shows the unreadable slate for each frame its decoder reports as
-/// unsupported (H.264 High 4:2:2, a codec without a decoder...), instead of no picture at all,
+/// unsupported (H.264 4:4:4, a codec without a decoder...), instead of no picture at all,
 /// and marks the item unreadable with the reason, so the monitors and the Project panel say why
 /// (#626). Its sound plays as before.
 struct UnsupportedAsSlate {

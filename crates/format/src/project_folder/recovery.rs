@@ -1,11 +1,12 @@
 //! History is reachable from a single snapshot of the root. Rescue reads only the
 //! envelope and the selected sequence's transitive project-item dependencies.
 use super::{
-    MANIFEST_LIMIT, Manifest, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records, revisions,
+    MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records,
+    revisions,
 };
+use crate::{MAX_PROJECT_BYTES, atomic_write_new};
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
-use filmcraft_project::{ItemId, ItemKind, Narration, Project, ProjectItem, ProjectLut, SourceGraphic, Transcript};
+use filmcraft_project::{ItemId, Narration, Project, ProjectItem, ProjectLut, SourceGraphic, Transcript};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +39,8 @@ fn walk(folder: &Path, mut visit: impl FnMut(&str, &Manifest) -> io::Result<bool
     }
 }
 
-pub(in super::super) fn history(folder: &Path, mut visit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
+/// Visit each revision reachable from the current manifest, newest first, as its number and digest.
+pub fn history(folder: &Path, mut visit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
     walk(folder, |hash, m| {
         visit(m.revision.as_ref().map_or(0, |r| r.number), hash)?;
         Ok(false)
@@ -46,25 +48,47 @@ pub(in super::super) fn history(folder: &Path, mut visit: impl FnMut(u64, &str) 
     Ok(())
 }
 
-fn at(folder: &Path, requested: &str) -> io::Result<Manifest> {
-    check_hash(requested)?;
-    walk(folder, |hash, _| Ok(requested == hash))?.ok_or_else(|| invalid("selected revision is outside the current project history"))
-}
-
-fn references(item: &ProjectItem, pending: &mut Vec<u64>) {
-    match &item.kind {
-        ItemKind::Subclip { parent, .. } => pending.push(parent.0),
-        ItemKind::Sequence(seq) => {
-            pending.extend(seq.all_tracks().chain(&seq.submix_tracks).flat_map(|track| &track.items).map(|clip| clip.item.0));
-            pending.extend(seq.multicam.iter().flat_map(|m| &m.cameras).filter_map(|c| c.source).map(|id| id.0));
-            pending.extend(seq.merged.iter().flat_map(|m| m.video.iter().chain(&m.audio)).map(|id| id.0));
+/// Visit the cut each sequence move in the history left to recover, newest first, with the number
+/// of the revision that recorded it.
+pub fn move_backups(folder: &Path, mut visit: impl FnMut(u64, &MoveBackup) -> io::Result<()>) -> io::Result<()> {
+    walk(folder, |_, manifest| {
+        if let Some(revision) = &manifest.revision {
+            revision.moves.iter().try_for_each(|backup| visit(revision.number, backup))?;
         }
-        ItemKind::Script(script) => pending.extend(script.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source).map(|id| id.0)),
-        ItemKind::Media(_) | ItemKind::Graphic { .. } | ItemKind::AdjustmentLayer { .. } => {}
-    }
+        Ok(false)
+    })?;
+    Ok(())
 }
 
-fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<ProjectRecords> {
+/// The revision `requested` in the folder's history, or the cut a move kept under that digest.
+pub(super) fn at(folder: &Path, requested: &str) -> io::Result<Manifest> {
+    check_hash(requested)?;
+    let mut is_backup = false;
+    let found = walk(folder, |hash, manifest| {
+        is_backup = manifest.revision.as_ref().is_some_and(|r| r.moves.iter().any(|backup| backup.snapshot == requested));
+        Ok(is_backup || requested == hash)
+    })?
+    .ok_or_else(|| invalid("selected revision is outside the current project history"))?;
+    if !is_backup {
+        return Ok(found);
+    }
+    let bytes = read_member(&folder.join(requested), MANIFEST_LIMIT)?;
+    if digest(&bytes) != requested {
+        return Err(invalid("damaged sequence move backup"));
+    }
+    let backup = serde_json::from_slice(&bytes)?;
+    check_manifest(&backup)?;
+    Ok(backup)
+}
+
+/// Check that `sequence` can be rescued from `manifest`.
+pub(super) fn verify_cut(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<()> {
+    encode_at(folder, extract(folder, manifest, sequence)?.0, &folder.join(ROOT)).map(|_| ())
+}
+
+/// The sequence `sequence` of `manifest` with its transitive sources, and the sources it names
+/// that were already deleted.
+fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<(ProjectRecords, BTreeSet<u64>)> {
     let mut budget = MAX_PROJECT_BYTES;
     let mut envelope = load_payload(folder, &manifest.envelope, &mut budget)?;
     let project = envelope.get_mut("project").and_then(Value::as_object_mut).ok_or_else(|| invalid("missing project metadata"))?;
@@ -79,10 +103,15 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
     if hashes.len() != manifest.items.len() {
         return Err(invalid("duplicate item in manifest"));
     }
-    let mut items = BTreeMap::new();
+    let (mut items, mut deleted) = (BTreeMap::new(), BTreeSet::new());
     let mut pending = vec![sequence];
     while let Some(id) = pending.pop() {
         if items.contains_key(&id) {
+            continue;
+        }
+        // A clip can outlive its item. The project saved it like that, so the cut recovers like that.
+        if id != sequence && !inventory.contains(&id) && !hashes.contains_key(&id) {
+            deleted.insert(id);
             continue;
         }
         let hash = hashes.get(&id).filter(|_| inventory.contains(&id)).ok_or_else(|| invalid(format!("missing item {id}")))?;
@@ -94,7 +123,7 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
         if id == sequence && item.as_sequence().is_none() {
             return Err(invalid(format!("item {id} is not a sequence")));
         }
-        references(&item, &mut pending);
+        item.visit_source_items(|source| pending.push(source.0));
         items.insert(id, value);
     }
     for key in SIDECARS {
@@ -108,11 +137,13 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<Proj
     envelope["view"] = json!({"open_sequences":[sequence], "active_sequence":sequence});
     let entries: Vec<_> = ids.iter().map(|id| json!({"Item":id})).collect();
     let bin = json!({"id":root,"name":"Recovered","children":entries});
-    Ok(ProjectRecords { envelope, bins: BTreeMap::from([(root, bin)]), items })
+    Ok((ProjectRecords { envelope, bins: BTreeMap::from([(root, bin)]), items }, deleted))
 }
 
-pub(in super::super) fn rescue(folder: &Path, revision: &str, sequence: u64, output: &Path) -> io::Result<()> {
-    let records = extract(folder, &at(folder, revision)?, sequence)?;
+/// Write the sequence `sequence` from revision `revision`, with its transitive sources and a
+/// fresh root bin, to the new standard project file `output`.
+pub fn rescue(folder: &Path, revision: &str, sequence: u64, output: &Path) -> io::Result<()> {
+    let (records, _) = extract(folder, &at(folder, revision)?, sequence)?;
     atomic_write_new(output, &encode_at(folder, records, output)?)
 }
 
@@ -134,7 +165,9 @@ fn same_sidecars(past: &Value, present: &Value, key: &str) -> io::Result<bool> {
     Ok(same::<Transcript>(transcripts.0, transcripts.1)? && same::<SourceGraphic>(graphics.0, graphics.1)? && same::<Narration>(narrations.0, narrations.1)?)
 }
 
-pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u64) -> io::Result<(u64, String)> {
+/// Add the sequence `sequence` from revision `historical` as a new sequence beside today's cut,
+/// if the live revision is still `expected`. Returns the copy's item ID and the new revision.
+pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u64) -> io::Result<(u64, String)> {
     let root = folder.join(ROOT);
     let current = read_member(&root, MANIFEST_LIMIT)?;
     if digest(&current) != expected {
@@ -145,13 +178,17 @@ pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: 
     // One reading of the records just loaded gives the destination bin and the id counter the
     // standard reader repairs. The writer checks its locked base again before publishing.
     let copy = ProjectRecords { envelope: live.envelope.clone(), bins: live.bins.clone(), items: live.items.clone() };
-    let (_, project) = decode_at(folder, copy, &root)?;
-    let mut recovered = extract(folder, &at(folder, historical)?, sequence)?;
+    let project = decode_at(folder, copy, &root)?.1.project;
+    let (mut recovered, deleted) = extract(folder, &at(folder, historical)?, sequence)?;
     let past = &recovered.envelope["project"];
     let present = live.envelope.get_mut("project").filter(|value| value.is_object()).ok_or_else(|| invalid("missing current project metadata"))?;
     let luts = |project: &Value| read::<Vec<ProjectLut>>(project.get("luts")).map(Option::unwrap_or_default);
     if luts(past)? != luts(present)? {
         return Err(invalid("project LUT library changed; use rescue to export the historical sequence"));
+    }
+    // The cut was offline there, and would play an item that has come back since.
+    if let Some(id) = deleted.iter().find(|id| live.items.contains_key(id)) {
+        return Err(invalid(format!("dependency item {id} wasn't there and is now; use rescue to export the historical sequence")));
     }
     for (&id, value) in &recovered.items {
         if id == sequence {
@@ -193,5 +230,5 @@ pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: 
     let bin_id = project.root.parent_of(ItemId(sequence)).unwrap_or(project.root.id);
     let bin = live.bins.get_mut(&bin_id.0).ok_or_else(|| invalid("missing destination bin"))?;
     bin["children"].as_array_mut().ok_or_else(|| invalid("missing bin children"))?.push(json!({"Item":id}));
-    Ok((id, revisions::save_with(folder, expected, live, revisions::publish)?))
+    Ok((id, revisions::save_records(folder, expected, live)?))
 }
