@@ -32,19 +32,26 @@ pub fn note_hw_encode_session() {
     HW_SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A hardware encoder declined a request (the software encoder takes it). Counted in
-/// [`hw_encode_stats`] when the encoder walk ends without a hardware encoder: a later hardware
-/// encoder that takes the export discards it, so the counter never goes down.
+/// A hardware encoder declined a request (the software encoder takes it). A factory called
+/// outside an encoder walk counts it at once; inside one ([`HwEncodeWalk`]) it is counted when
+/// the walk ends without a hardware encoder: a later hardware encoder that takes the export
+/// discards it, so the counter never goes down.
 pub fn note_hw_encode_declined() {
-    HW_DECLINE_PENDING.with(|c| c.set(c.get().saturating_add(1)));
+    if HW_WALKS.with(|w| w.get()) > 0 {
+        HW_DECLINE_PENDING.with(|c| c.set(c.get().saturating_add(1)));
+    } else {
+        HW_DECLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 thread_local! {
     /// Why a hardware encoder last declined a request on this thread ([`note_hw_encode_declined_by`]).
     static HW_DECLINE: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
-    /// Declines noted on this thread that are not counted yet: added to the counter only if the
-    /// walk ends without a hardware encoder.
+    /// Declines noted on this thread inside an encoder walk, not counted yet: added to the
+    /// counter only if the walk ends without a hardware encoder.
     static HW_DECLINE_PENDING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Encoder walks running on this thread ([`HwEncodeWalk`]).
+    static HW_WALKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A hardware encoder (`encoder`: "NVENC", "VideoToolbox") declined a request, and why: counted as
@@ -55,28 +62,64 @@ pub fn note_hw_encode_declined_by(encoder: &str, why: &str) {
     HW_DECLINE.set(Some(format!("{encoder}: {why}")));
 }
 
-/// Take the reason [`note_hw_encode_declined_by`] kept on this thread; the next walk starts
-/// uncounted.
+/// Take the reason [`note_hw_encode_declined_by`] kept on this thread; the next walk does not
+/// inherit it.
 pub(crate) fn take_hw_encode_decline() -> Option<String> {
-    HW_DECLINE_PENDING.with(|c| c.set(0));
     HW_DECLINE.take()
 }
 
-/// The encoder walk ended without a hardware encoder: count the declines it noted (they ended in
-/// the software encoder or in an error) and hand back why, for the export's report.
-pub(crate) fn flush_hw_encode_declines() -> Option<String> {
-    let noted = HW_DECLINE_PENDING.with(|c| c.replace(0));
-    if noted > 0 {
-        HW_DECLINED.fetch_add(noted, std::sync::atomic::Ordering::Relaxed);
+/// One encoder walk (`pick_encoder`): declines noted on this thread while it runs are counted
+/// when it ends without a hardware encoder ([`Self::finish`]), and discarded when a hardware
+/// encoder takes the export ([`Self::took_hardware`]). A factory called outside a walk counts
+/// its decline at once, as it always did.
+pub(crate) struct HwEncodeWalk {
+    /// Declines an enclosing walk had pending, handed back when this one ends.
+    outer_pending: u64,
+    /// Whether [`Self::took_hardware`] or [`Self::finish`] decided the outcome.
+    decided: bool,
+}
+
+impl HwEncodeWalk {
+    pub(crate) fn begin() -> Self {
+        let outer_pending = HW_DECLINE_PENDING.with(|c| c.replace(0));
+        HW_WALKS.with(|w| w.set(w.get().saturating_add(1)));
+        Self { outer_pending, decided: false }
     }
-    HW_DECLINE.take()
+
+    /// A hardware encoder registered later in the walk took the export: the declines before it
+    /// were not requests that ended in software, so they are never counted.
+    pub(crate) fn took_hardware(&mut self) {
+        self.decided = true;
+        HW_DECLINE_PENDING.with(|c| c.set(0));
+        HW_DECLINE.with(|d| d.set(None));
+    }
+
+    /// The walk ended without a hardware encoder: count the declines it noted (they ended in the
+    /// software encoder or in an error) and hand back why, for the export's report.
+    pub(crate) fn finish(&mut self) -> Option<String> {
+        self.decided = true;
+        let noted = HW_DECLINE_PENDING.with(|c| c.replace(0));
+        if noted > 0 {
+            HW_DECLINED.fetch_add(noted, std::sync::atomic::Ordering::Relaxed);
+        }
+        HW_DECLINE.take()
+    }
 }
 
-/// A hardware encoder registered later in the walk took the export: the declines before it were
-/// not requests that ended in software, so they are never counted.
-pub(crate) fn discard_hw_encode_declines() {
-    HW_DECLINE_PENDING.with(|c| c.set(0));
-    HW_DECLINE.with(|d| d.set(None));
+impl Drop for HwEncodeWalk {
+    fn drop(&mut self) {
+        if !self.decided {
+            // A panic ended the walk before its outcome was known: count what it noted, since
+            // only a hardware encoder taking the export discards declines.
+            let noted = HW_DECLINE_PENDING.with(|c| c.replace(0));
+            if noted > 0 {
+                HW_DECLINED.fetch_add(noted, std::sync::atomic::Ordering::Relaxed);
+            }
+            HW_DECLINE.with(|d| d.set(None));
+        }
+        HW_DECLINE_PENDING.with(|c| c.set(self.outer_pending));
+        HW_WALKS.with(|w| w.set(w.get().saturating_sub(1)));
+    }
 }
 
 /// The stages of an export whose wall time [`stage_times`] adds up (`perf.stats` `export.stages`). The

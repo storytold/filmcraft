@@ -74,9 +74,8 @@ use crate::mxf_out::{MxfMux, MxfSetup};
 use crate::pipeline::Pipeline;
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::{
-    AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, Out, PrepareAhead, Progress, Report,
-    Result, Stage, VideoEncoder, audio_factories, discard_hw_encode_declines, export_range, flush_hw_encode_declines, frame_span, note_stage,
-    take_hw_encode_decline, timed, video_factories,
+    AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, HwEncodeWalk, Out, PrepareAhead,
+    Progress, Report, Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
 };
 
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
@@ -256,6 +255,7 @@ fn pick_encoder(
 ) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
     // a reason left on this thread by an earlier request is not this export's
     let _ = take_hw_encode_decline();
+    let mut walk = HwEncodeWalk::begin();
     let mut first_failure: Option<ExportError> = None;
     for fac in factories {
         match fac(format, w, h, rate, settings) {
@@ -263,10 +263,10 @@ fn pick_encoder(
                 if enc.hardware().is_some() {
                     // A hardware encoder earlier in the walk declined, but this one took the
                     // export: that was not a request that ended in software.
-                    discard_hw_encode_declines();
+                    walk.took_hardware();
                     return Ok((enc, None));
                 }
-                return Ok((enc, flush_hw_encode_declines()));
+                return Ok((enc, walk.finish()));
             }
             Some(Err(e)) if first_failure.is_none() => first_failure = Some(e),
             Some(Err(_)) => {}
@@ -274,7 +274,7 @@ fn pick_encoder(
         }
     }
     // no hardware encoder took it: the declines are requests that ended without one
-    flush_hw_encode_declines();
+    walk.finish();
     Err(first_failure.unwrap_or_else(|| ExportError::Unsupported(format!("{} encoder not available yet", format.label()))))
 }
 
@@ -896,6 +896,21 @@ mod tests {
         let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
         assert_eq!((venc.hardware(), declined.as_deref()), (None, Some("NVENC: two-pass VBR")));
         assert_eq!(crate::hw_encode_stats().declined, before + 1, "a decline the software encoder takes is counted once");
+    }
+
+    /// A factory called directly (outside a walk), as tests and other callers do, counts its
+    /// decline at once: no walk ends later to count it, and a walk that takes a hardware encoder
+    /// must not take it back.
+    #[test]
+    fn a_factory_called_directly_counts_its_decline_at_once() {
+        let _guard = count_declines_alone();
+        let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        let before = crate::hw_encode_stats().declined;
+        assert!(declines(Format::H264, 64, 64, FrameRate::FPS_24, &auto).is_none());
+        assert_eq!(crate::hw_encode_stats().declined, before + 1, "a direct factory call is counted at once");
+        let (venc, _) = taken(pick_encoder(&[factory(declines), factory(takes_in_hardware)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!(venc.hardware(), Some("NVENC"));
+        assert_eq!(crate::hw_encode_stats().declined, before + 1, "the walk that took hardware does not take it back");
     }
 
     #[test]
