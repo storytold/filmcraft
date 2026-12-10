@@ -41,6 +41,12 @@ fn rewrap(path: &std::path::Path, name: &str, channel_config: u8, channels: u32)
     out
 }
 
+/// The channel configuration in the header of an ADTS stream's first frame, which may follow an
+/// ID3 tag: all three bits, as the header parser reads them.
+fn adts_channel_config(data: &[u8]) -> Option<u8> {
+    (0..data.len()).find_map(|at| craft_audio::aac::AdtsHeader::parse(data.get(at..)?).ok()).map(|h| h.channel_config)
+}
+
 /// Our decode of the whole file, channel by channel.
 fn ours(path: &std::path::Path, name: &str) -> (u32, Vec<Vec<f32>>) {
     let src = filmcraft_codecs::open_bytes(name, bytes(path)).unwrap();
@@ -105,4 +111,53 @@ fn aac_channel_configurations_report_and_decode_every_channel() {
         let (ch, got) = ours(&path, name);
         assert_eq!((ch as usize, got.len()), (n, n), "{layout}");
     }
+}
+
+/// AAC 5.1 whose program config element is carried in the stream, in MPEG-TS and raw ADTS, where
+/// the ADTS header says channel configuration 0, and in LATM's StreamMuxConfig. ffmpeg 8 writes
+/// 5.1(side) that way; a later build that writes a plain configuration has nothing to test here.
+#[test]
+fn aac_program_config_element_in_the_stream_matches_ffmpeg() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let hz = [300, 400, 500, 60, 700, 800];
+    let tones: Vec<String> = hz.iter().map(|f| format!("0.25*sin(2*PI*{f}*t)")).collect();
+    let graph = format!("aevalsrc={}:s={RATE}:c=5.1(side):d=2", tones.join("|"));
+    let Some(m4a) = fixture(&ff, "aac_pce.m4a", &["-f", "lavfi", "-i", &graph, "-c:a", "aac", "-b:a", "384k"]) else {
+        eprintln!("SKIPPED: this ffmpeg can't encode 5.1(side) AAC");
+        return;
+    };
+    let input = m4a.to_str().unwrap();
+    let copy = |name, format| fixture(&ff, name, &["-i", input, "-c", "copy", "-f", format]).unwrap();
+    let adts = copy("aac_pce.aac", "adts");
+    if adts_channel_config(&bytes(&adts)) != Some(0) {
+        eprintln!("SKIPPED: this ffmpeg writes 5.1(side) AAC with a channel configuration");
+        return;
+    }
+    let latm = fixture(&ff, "aac_pce_latm.ts", &["-i", input, "-c", "copy", "-f", "mpegts", "-mpegts_flags", "latm"]).unwrap();
+    for (path, name) in [(copy("aac_pce.ts", "mpegts"), "aac_pce.ts"), (adts, "aac_pce.aac"), (latm, "aac_pce_latm.ts")] {
+        let (ch, got) = ours(&path, name);
+        assert_eq!((ch, got.len()), (6, 6), "{name}");
+        let want = theirs(&ff, &path, 6);
+        for (c, (a, b)) in got.iter().zip(&want).enumerate() {
+            let d = diff(a, b);
+            println!("{name}, channel {c}: peak {:.3}, max |ours - ffmpeg| {d:.5}", peak(a));
+            assert!(peak(a) > 0.05 && d < 0.01, "{name}, channel {c}: off ffmpeg's decode by {d}");
+        }
+    }
+}
+
+/// The header check reads all three bits of the channel configuration (configuration 4 is not 0)
+/// and finds the header after an ID3 tag.
+#[test]
+fn the_adts_header_check_reads_the_whole_channel_configuration() {
+    let frame = |config: u8| craft_audio::aac::AdtsHeader::write(2, 3, config, 16, 0x7FF).unwrap().to_vec();
+    for config in 0..=7 {
+        assert_eq!(adts_channel_config(&frame(config)), Some(config));
+    }
+    let mut tagged = b"ID3".to_vec();
+    tagged.extend([4, 0, 0, 0, 0, 0, 10]);
+    tagged.extend(b"tenbytes..");
+    tagged.extend(frame(4));
+    assert_eq!(adts_channel_config(&tagged), Some(4));
+    assert_eq!(adts_channel_config(b"not adts"), None);
 }
