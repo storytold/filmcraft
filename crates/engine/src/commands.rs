@@ -4131,7 +4131,7 @@ fn build() -> Vec<CommandSpec> {
             "Move Keyframes",
             [],
             None,
-            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"delta":timelineTicks}"#,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"delta":timelineTicks,"copy":bool?}"#,
             has_seq,
             crate::keyframe_move::move_many
         ),
