@@ -1218,42 +1218,6 @@ fn blur_dissolve_scratch_slots_are_released_after_a_plain_composite() {
     assert_eq!(resident(&c), [false, false], "a plain composite keeps the scratch slots resident");
 }
 
-/// A Glow step handed to `composite` directly (not through `plan_frame`) is checked like the
-/// planner checks it: radius 1.5 is drawn on the GPU, radius 6 (wider than the one-pass shader
-/// reproduces) goes to the CPU and still gives the CPU's picture.
-#[test]
-fn a_composite_glow_step_keeps_the_planner_radius_check() {
-    let Some((dev, q)) = device() else {
-        eprintln!("no GPU adapter; skipping");
-        return;
-    };
-    let mut c = GpuCompositor::new(&dev, &q);
-    let (w, h) = (96u32, 54u32);
-    let px_a = blur_dissolve_pattern(w, h, false);
-    let px_b = blur_dissolve_pattern(w, h, true);
-    let side = |px: &[f32]| PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w, h, px.to_vec())), Affine::IDENTITY, 1.0, Blend::Normal);
-    for (radius, on_gpu) in [(1.5, true), (6.0, false)] {
-        let mut effect = filmcraft_project::find_effect("glow").unwrap().instance();
-        effect.params.get_mut("radius").unwrap().value = filmcraft_project::ParamValue::Float(radius);
-        let plan = FramePlan::Composite {
-            width: w as usize,
-            height: h as usize,
-            steps: vec![PlanStep::Transition { inputs: [vec![side(&px_a)], vec![side(&px_b)]], effect, progress: 0.5, scale: 1.0, blend: Blend::Normal }],
-        };
-        let (gpu_before, cpu_before) = (c.gpu_transitions, c.cpu_transitions);
-        c.composite(&plan);
-        if on_gpu {
-            assert_eq!(c.gpu_transitions, gpu_before + 1, "radius {radius}: drawn on the GPU");
-            assert_eq!(c.cpu_transitions, cpu_before, "radius {radius}: nothing fell back");
-        } else {
-            assert_eq!(c.cpu_transitions, cpu_before + 1, "radius {radius}: sent to the CPU");
-            let (_, _, gpu) = c.read_accumulator().expect("readback");
-            let max = max_px_diff(&gpu, &execute_cpu(&plan).px);
-            assert!(max <= 4.9e-4 * 2.0, "radius {radius}: the CPU fallback differs by {max}");
-        }
-    }
-}
-
 #[test]
 fn zoom_blur_negative_strength_and_whip_unknown_direction_match_cpu() {
     let Some((dev, q)) = device() else {

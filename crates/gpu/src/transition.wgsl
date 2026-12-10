@@ -1,4 +1,6 @@
-struct Params { image: vec4<f32>, direction: vec4<f32>, mode: vec4<f32> }
+// One entry point per transition, each its own pipeline (transition.rs): a device compiles a shader
+// whole, so one shader for them all made every start and every transition pay for all of them.
+struct Params { image: vec4<f32>, direction: vec4<f32>, extra: vec4<f32> }
 @group(0) @binding(0) var a: texture_2d<f32>;
 @group(0) @binding(1) var b: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: Params;
@@ -101,15 +103,16 @@ fn quake_sample(at: vec4<f32>, q: f32, seed: u32, shake: f32, rot: f32) -> vec4<
     if k >= 1.0 { return sb; }
     return sa + (sb - sa) * k;
 }
-fn earthquake(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn earthquake(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     if p <= 0.0 { return pixel(0u, vec2<u32>(at.xy)); }
     if p >= 1.0 { return pixel(1u, vec2<u32>(at.xy)); }
     let shake = params.image.w;
     let seed = u32(params.direction.x);
-    let rot = params.mode.y;
-    let count = u32(params.mode.z);
-    let shutter = params.mode.w;
+    let rot = params.extra.y;
+    let count = u32(params.extra.z);
+    let shutter = params.extra.w;
     if count <= 1u || shutter <= 1e-5 {
         return quake_sample(at, p, seed, shake, rot);
     }
@@ -120,7 +123,8 @@ fn earthquake(at: vec4<f32>) -> vec4<f32> {
     }
     return sum * (1.0 / f32(count));
 }
-fn blur_dissolve(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn blur_dissolve(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     // CPU: k = smoothstep(0.25, 0.75, p); the sides are blurred by the box passes run on the
     // isolated side images (sa / sb, skipped below 0.3), so the output is a plain mix of the
     // blurred sides at the same k.
@@ -132,7 +136,8 @@ fn blur_dissolve(at: vec4<f32>) -> vec4<f32> {
     let vb = pixel(1u,vec2<u32>(at.xy));
     return va+(vb-va)*k;
 }
-fn lens_blur(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn lens_blur(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     let r = params.image.w;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
@@ -173,7 +178,8 @@ fn cross_zoom_zoom_blur(side: u32, x: f32, y: f32, cx: f32, cy: f32, k: f32, n: 
     }
     return sum*(1.0/f32(n));
 }
-fn cross_zoom(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn cross_zoom(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
     if p >= 1.0 { return pixel(1u,vec2<u32>(at.xy)); }
@@ -218,7 +224,8 @@ fn radial_spin(side: u32, sx: f32, sy: f32, rx: f32, ry: f32, cx: f32, cy: f32, 
     }
     return sum*(1.0/f32(n));
 }
-fn radial_blur(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn radial_blur(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
     if p >= 1.0 { return pixel(1u,vec2<u32>(at.xy)); }
@@ -252,7 +259,7 @@ fn radial_blur(at: vec4<f32>) -> vec4<f32> {
     return a_col+(b_col-a_col)*k;
 }
 
-// Flare (mode 4): anamorphic light blob rendering both sides mixed as the CPU does.
+// Flare: anamorphic light blob rendering both sides mixed as the CPU does.
 fn blob(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
     let d2 = ((x-cx)*(x-cx)+(y-cy)*(y-cy))/max(r*r,1e-6);
     return exp(-d2);
@@ -268,13 +275,14 @@ fn flare_base(k: f32, at: vec2<u32>) -> vec4<f32> {
     if k >= 1.0 { return pb; }
     return pa+(pb-pa)*k;
 }
-fn flare(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn flare(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
     if p >= 1.0 { return pixel(1u,vec2<u32>(at.xy)); }
     let w = params.image.x; let h = params.image.y;
     let x = at.x; let y = at.y;
-    let col = vec3(params.mode.y, params.mode.z, params.mode.w);
+    let col = vec3(params.extra.y, params.extra.z, params.extra.w);
     let amt = params.direction.y;
     let ang = params.direction.z;
     let rad = (ang+90.0)*0.017453292519943295;
@@ -297,7 +305,8 @@ fn flare(at: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(c[0]+col.r*add, c[1]+col.g*add, c[2]+col.b*add, min(c[3]+max(add,0.0), 1.0));
 }
 
-fn zoom_blur_pass(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn zoom_blur(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     // Zoom Blur: radial streak blur whose strength peaks at the midpoint.
     let p = params.image.z;
     let st = params.direction.z;
@@ -344,7 +353,8 @@ fn directional_line_blur(side: u32, cx: f32, cy: f32, hx: f32, hy: f32, n: u32) 
     }
     return sum*(1.0/f32(n));
 }
-fn directional_blur(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn directional_blur(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     let base = params.image.w;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
@@ -397,7 +407,8 @@ fn whip_pushed_sampled(direction: vec2<f32>, travel: f32, e: f32, sx: f32, sy: f
     let bot = v10 + (v11 - v10) * tx;
     return top + (bot - top) * ty;
 }
-fn whip(at: vec4<f32>) -> vec4<f32> {
+@fragment
+fn whip(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     let blur_frac = params.image.w;
     var direction = vec2(1.0, 0.0);
@@ -421,124 +432,26 @@ fn whip(at: vec4<f32>) -> vec4<f32> {
     return sum * (1.0 / f32(n));
 }
 
-// ---------------- Glow (mode 5) ----------------
-fn bell_p(p: f32) -> f32 {
-    let t = 4.0*p*(1.0-p);
-    return t*t*(3.0-2.0*t);
-}
-fn glow_texel(x: u32, y: u32, k: f32) -> vec4<f32> {
-    // The CPU lerps the two inputs texel to texel (no sampling) as the swap mixes.
-    let p = vec2<i32>(i32(x), i32(y));
-    let va = textureLoad(a, p, 0);
-    let vb = textureLoad(b, p, 0);
-    return va+(vb-va)*k;
-}
-fn glow_h1(x: u32, y: u32, r0: u32, k: f32) -> vec4<f32> {
-    // Horizontal box pass (r = 1: 3 clamped taps, r = 0: identity) over the lerp.
-    if r0 == 0u { return glow_texel(x, y, k); }
-    let w = u32(params.image.x);
-    var s = vec4<f32>(0.0);
-    for (var i = -1; i <= 1; i++) {
-        let xx = clamp(i32(x)+i, 0, i32(w)-1);
-        s = s + glow_texel(u32(xx), y, k);
-    }
-    return s*(1.0/3.0);
-}
-fn glow_h2(x: u32, y: u32, r1: u32, r0: u32, k: f32) -> vec4<f32> {
-    if r1 == 0u { return glow_h1(x, y, r0, k); }
-    let w = u32(params.image.x);
-    var s = vec4<f32>(0.0);
-    for (var i = -1; i <= 1; i++) {
-        let xx = clamp(i32(x)+i, 0, i32(w)-1);
-        s = s + glow_h1(u32(xx), y, r0, k);
-    }
-    return s*(1.0/3.0);
-}
-fn glow_h3(x: u32, y: u32, r2: u32, r1: u32, r0: u32, k: f32) -> vec4<f32> {
-    if r2 == 0u { return glow_h2(x, y, r1, r0, k); }
-    let w = u32(params.image.x);
-    var s = vec4<f32>(0.0);
-    for (var i = -1; i <= 1; i++) {
-        let xx = clamp(i32(x)+i, 0, i32(w)-1);
-        s = s + glow_h2(u32(xx), y, r1, r0, k);
-    }
-    return s*(1.0/3.0);
-}
-fn glow_v1(x: u32, y: u32, r0: u32, r1: u32, r2: u32, k: f32) -> vec4<f32> {
-    if r0 == 0u { return glow_h3(x, y, r2, r1, r0, k); }
-    let h = u32(params.image.y);
-    var s = vec4<f32>(0.0);
-    for (var i = -1; i <= 1; i++) {
-        let yy = clamp(i32(y)+i, 0, i32(h)-1);
-        s = s + glow_h3(x, u32(yy), r2, r1, r0, k);
-    }
-    return s*(1.0/3.0);
-}
-fn glow_v2(x: u32, y: u32, r1: u32, r0: u32, r2: u32, k: f32) -> vec4<f32> {
-    if r1 == 0u { return glow_v1(x, y, r0, r1, r2, k); }
-    let h = u32(params.image.y);
-    var s = vec4<f32>(0.0);
-    for (var i = -1; i <= 1; i++) {
-        let yy = clamp(i32(y)+i, 0, i32(h)-1);
-        s = s + glow_v1(x, u32(yy), r0, r1, r2, k);
-    }
-    return s*(1.0/3.0);
-}
-fn glow_v3(x: u32, y: u32, r2: u32, r1: u32, r0: u32, k: f32) -> vec4<f32> {
-    if r2 == 0u { return glow_v2(x, y, r1, r0, r2, k); }
-    let h = u32(params.image.y);
-    var s = vec4<f32>(0.0);
-    for (var i = -1; i <= 1; i++) {
-        let yy = clamp(i32(y)+i, 0, i32(h)-1);
-        s = s + glow_v2(x, u32(yy), r1, r0, r2, k);
-    }
-    return s*(1.0/3.0);
-}
-fn glow_blur(x: u32, y: u32, k: f32, r0: u32, r1: u32, r2: u32) -> vec4<f32> {
-    // The CPU runs all horizontal box passes (radii r0, r1, r2) then all vertical passes, with
-    // the repeat-edge clamps as in this code.
-    return glow_v3(x, y, r2, r1, r0, k);
-}
-fn glow_out(p: f32, x: u32, y: u32, intensity: f32, r0: u32, r1: u32, r2: u32) -> vec4<f32> {
-    let k = smoothstep(0.3, 0.7, p);
-    let gain = intensity*bell_p(p)*2.0;
-    let base = glow_texel(x, y, k);
-    let gl = glow_blur(x, y, k, r0, r1, r2);
-    return vec4<f32>(base.x+gl.x*gain, base.y+gl.y*gain, base.z+gl.z*gain, max(base.w, gl.w*min(gain, 1.0)));
-}
-
 @fragment
-fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    if u32(params.mode.x) == 2u { return blur_dissolve(at); }
-    if u32(params.mode.x) == 1u { return lens_blur(at); }
-    if u32(params.mode.x) == 9u { return earthquake(at); }
-    if u32(params.mode.x) == 3u { return cross_zoom(at); }
-    if u32(params.mode.x) == 4u { return flare(at); }
-    if u32(params.mode.x) == 6u { return zoom_blur_pass(at); }
-    if u32(params.mode.x) == 10u { return directional_blur(at); }
-    if u32(params.mode.x) == 7u { return radial_blur(at); }
-    if u32(params.mode.x) == 8u { return whip(at); }
-    if u32(params.mode.x) == 5u {
-        if at.y < 0.0 || at.y >= params.image.y || at.x < 0.0 || at.x >= params.image.x { return vec4<f32>(0.0); }
-        let p = params.image.z;
-        if p <= 0.0 { return pixel(0u, vec2<u32>(at.xy)); }
-        if p >= 1.0 { return pixel(1u, vec2<u32>(at.xy)); }
-        return glow_out(p, vec2<u32>(at.xy).x, vec2<u32>(at.xy).y, params.direction.x, u32(params.direction.y), u32(params.direction.z), u32(params.direction.w));
-    }
+fn halftone_wipe(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
     if p >= 1.0 { return pixel(1u,vec2<u32>(at.xy)); }
-    if u32(params.mode.x) == 11u {
-        let spacing = params.direction.x;
-        let half_spacing = spacing * 0.5;
-        let cell = at.xy - params.image.xy * 0.5 + vec2(half_spacing);
-        let offset = cell - floor(cell / spacing) * spacing - vec2(half_spacing);
-        let distance = length(offset) - params.direction.y;
-        let edge = params.direction.z;
-        let incoming = 1.0 - smoothstep(-edge, edge, distance);
-        let texel = vec2<u32>(at.xy);
-        return pixel(0u, texel) * (1.0 - incoming) + pixel(1u, texel) * incoming;
-    }
+    let spacing = params.direction.x;
+    let half_spacing = spacing * 0.5;
+    let cell = at.xy - params.image.xy * 0.5 + vec2(half_spacing);
+    let offset = cell - floor(cell / spacing) * spacing - vec2(half_spacing);
+    let distance = length(offset) - params.direction.y;
+    let edge = params.direction.z;
+    let incoming = 1.0 - smoothstep(-edge, edge, distance);
+    let texel = vec2<u32>(at.xy);
+    return pixel(0u, texel) * (1.0 - incoming) + pixel(1u, texel) * incoming;
+}
+@fragment
+fn push(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = params.image.z;
+    if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
+    if p >= 1.0 { return pixel(1u,vec2<u32>(at.xy)); }
     var direction = vec2(0.0,1.0);
     switch u32(params.direction.x) { case 1u: { direction=vec2(-1.0,0.0); } case 2u: { direction=vec2(0.0,-1.0); } case 3u: { direction=vec2(1.0,0.0); } default: {} }
     let travel = max(dot(abs(direction),params.image.xy),1.0);

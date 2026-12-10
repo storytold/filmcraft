@@ -710,66 +710,6 @@ fn zoom_blur_plan_matches_reference_at_progress_fractions() {
 }
 
 #[test]
-fn glow_plan_matches_reference_at_progress_fractions() {
-    let (mut p, red, ocean, seq, map) = setup();
-    place(&mut p, seq, 0, ocean, 0, 48);
-    let a = place(&mut p, seq, 1, red, 0, 24);
-    let b = place(&mut p, seq, 1, ocean, 24, 24);
-    let rate = FrameRate::FPS_24;
-    let mut fx = filmcraft_project::find_effect("glow").unwrap().instance();
-    // radius 1.5 (sigma 0.75 <= 1.0): the small range the GPU shader reproduces exactly.
-    fx.params.get_mut("radius").unwrap().value = filmcraft_project::ParamValue::Float(1.5);
-    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
-        id: filmcraft_project::TransitionId(997),
-        effect: fx,
-        start: rate.tick_of(18),
-        duration: rate.tick_of(12),
-        from: Some(a),
-        to: Some(b),
-        align: Default::default(),
-        reverse: false,
-    });
-    let start = rate.tick_of(18);
-    let duration = rate.tick_of(12);
-    let opts = RenderOptions::default();
-    for progress in [0.1, 0.5, 0.9] {
-        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
-        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
-        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
-        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
-        let got = plan::execute_cpu(&plan);
-        let reference = render_sequence(&p, seq, t, opts, &map);
-        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = max_px_diff(&got.px, &reference.px);
-        assert!(max < 1e-5, "progress {progress}: max diff {max}");
-    }
-}
-
-#[test]
-fn glow_plan_keeps_large_radius_on_the_cpu() {
-    let (mut p, red, ocean, seq, _map) = setup();
-    place(&mut p, seq, 0, ocean, 0, 48);
-    let a = place(&mut p, seq, 1, red, 0, 24);
-    let b = place(&mut p, seq, 1, ocean, 24, 24);
-    let rate = FrameRate::FPS_24;
-    let mut fx = filmcraft_project::find_effect("glow").unwrap().instance();
-    fx.params.get_mut("radius").unwrap().value = filmcraft_project::ParamValue::Float(40.0);
-    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
-        id: filmcraft_project::TransitionId(997),
-        effect: fx,
-        start: rate.tick_of(18),
-        duration: rate.tick_of(12),
-        from: Some(a),
-        to: Some(b),
-        align: Default::default(),
-        reverse: false,
-    });
-    let t = rate.tick_of(22);
-    let opts = RenderOptions::default();
-    assert!(plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "radius too large for the GPU path");
-}
-
-#[test]
 fn whip_plan_matches_reference_at_progress_fractions() {
     let (mut p, red, ocean, seq, map) = setup();
     place(&mut p, seq, 0, ocean, 0, 48);

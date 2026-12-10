@@ -8,10 +8,10 @@
 //! clip's working image before Motion places it, in the CPU's order (effects → Motion → Opacity /
 //! blend). Anything the shaders don't cover yet — other standard effects, masks, adjustment
 //! layers other than [`PlanStep::Adjust`]'s, nested sequences, transitions other than dissolves,
-//! dips, Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Glow, Whip, Radial Blur and Earthquake — is rendered on the CPU for that layer (or the whole frame) and handed over as a
+//! dips, Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Whip, Radial Blur and Earthquake — is rendered on the CPU for that layer (or the whole frame) and handed over as a
 //! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
 //!
-//! A Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Glow, Whip, Radial Blur or Earthquake transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
+//! A Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Whip, Radial Blur or Earthquake transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
 //! side is drawn into its own image, the two are pushed together, and the result is composited over
 //! the canvas of the lower tracks, which is preserved for the blends above it — Normal between two
 //! clips, and the one participating clip's blend mode when the transition fades from or to nothing
@@ -258,9 +258,7 @@ fn simple_transition(id: &str) -> bool {
 /// (a non-finite radius would be clamped by the CPU — same math, but keep the honest fallback),
 /// Blur Dissolve when its blur is finite — a real blur the device cannot run (no effect stage)
 /// is still the honest fallback — Flare when the angle, amount and colour channels are finite,
-/// Zoom Blur / Directional Blur / Cross Zoom when their parameters are finite (see below), Glow
-/// when its radius keeps sigma (r * 0.5, r >= 1.0) at or below 1.0 (the small range the one-pass
-/// shader reproduces exactly), Whip (the shader reproduces the CPU's sigmoid ease + bell-curve
+/// Zoom Blur / Directional Blur / Cross Zoom when their parameters are finite (see below), Whip (the shader reproduces the CPU's sigmoid ease + bell-curve
 /// line blur exactly, so any finite parameter the CPU accepts is reproduced too) and Radial Blur /
 /// Earthquake when their parameters are finite (the same honest fallback as Lens Blur's radius).
 ///
@@ -377,19 +375,6 @@ pub fn gpu_transition(effect: &filmcraft_project::EffectInstance, progress: f32,
         // which both paths handle identically.
         let v = effect.f64_at("angle", filmcraft_time::Tick::ZERO) as f32;
         return v.is_finite();
-    }
-    if id == "glow" {
-        // Glow is allowed when its radius is a finite number that keeps sigma (r * 0.5, r >= 1.0) at
-        // or below 1.0, so every box-blur radius is 0 or 1 — the one-pass shader can reproduce the
-        // whole blur exactly (its per-pixel tap cost grows with the radius, so the gate keeps it
-        // small); larger radii stay on the CPU.
-        let v = effect.f64_at("radius", filmcraft_time::Tick::ZERO) as f32;
-        if !v.is_finite() {
-            return false;
-        }
-        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        let r = v.max(0.0) * scale;
-        return r.is_finite() && r.max(1.0) <= 2.0;
     }
     false
 }
@@ -575,7 +560,6 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                 | "zoom_blur"
                 | "directional_blur_transition"
                 | "cross_zoom"
-                | "glow"
                 | "whip"
                 | "radial_blur"
                 | "earthquake" => {

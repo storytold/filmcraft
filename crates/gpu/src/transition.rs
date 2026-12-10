@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_render::transitions::wipe::HalftoneWipe;
 
 /// The parameters of one transition stage pass (Push, Halftone Wipe, Lens Blur, Blur Dissolve,
-/// Flare, Zoom Blur, Directional Blur, Cross Zoom, Glow, Whip, Radial Blur or Earthquake).
+/// Flare, Zoom Blur, Directional Blur, Cross Zoom, Whip, Radial Blur or Earthquake).
 #[derive(Clone, Copy)]
 pub(crate) struct TransitionDraw<'a> {
     pub effect: &'a EffectInstance,
@@ -10,7 +12,7 @@ pub(crate) struct TransitionDraw<'a> {
     pub scale: f32,
 }
 
-/// The Zoom Blur uniform slots (mode 6): centre in working pixels and strength as 0..1,
+/// The Zoom Blur uniform slots: centre in working pixels and strength as 0..1,
 /// computed exactly as the CPU does (centre non-finite components fall back to the frame
 /// centre, non-finite strength to 0.0).
 fn zoom_blur_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> (f32, f32, f32) {
@@ -35,7 +37,7 @@ fn angle_of(effect: &EffectInstance) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// The Flare uniform slots (mode 4): the amount as 0..1 and the linearized colour, read the same
+/// The Flare uniform slots: the amount as 0..1 and the linearized colour, read the same
 /// as the CPU does (a non-finite amount becomes 0.0, a missing colour the default one).
 fn flare_params(effect: &EffectInstance) -> (f32, [f32; 3]) {
     let amount = {
@@ -54,7 +56,7 @@ fn flare_params(effect: &EffectInstance) -> (f32, [f32; 3]) {
     (amount, colour)
 }
 
-/// The Cross Zoom uniform slots (mode 3): the strength as 0..1 and the centre in working pixels,
+/// The Cross Zoom uniform slots: the strength as 0..1 and the centre in working pixels,
 /// read the same as the CPU does (a non-finite strength becomes 0.0, centre non-finite components
 /// fall back to the frame centre).
 fn cross_zoom_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> (f32, f32, f32) {
@@ -75,40 +77,7 @@ fn cross_zoom_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> (
     (strength, cx, cy)
 }
 
-/// The box-blur radii [`filmcraft_render::effects::gaussian`] runs for one axis at `sigma`,
-/// replicated from the CPU glow path (crates/render/src/effects.rs, `boxes_for_gauss`). The
-/// planner gates `glow` to `sigma <= 1.0`, where every radius is 0 or 1 and the CPU's box_rows
-/// early-outs are the same 3-tap / 1-tap averages implemented in transition.wgsl.
-fn glow_box_radii(sigma: f32, width: u32) -> [u32; 3] {
-    // gaussian_boxes caps sigma at width.max(8) * 2.0 and skips the boxes entirely below 0.3.
-    let sigma = if sigma.is_finite() { sigma.min(width.max(8) as f32 * 2.0) } else { 0.0 };
-    if sigma <= 0.3 {
-        return [0, 0, 0];
-    }
-    let wideal = ((12.0 * sigma * sigma / 3.0) + 1.0).sqrt();
-    let mut wl = wideal.floor() as i32;
-    if wl % 2 == 0 {
-        wl -= 1;
-    }
-    let wu = wl + 2;
-    let mideal = (12.0 * sigma * sigma - (3 * wl * wl) as f32 - 4.0 * 3.0 * wl as f32 - 3.0 * 3.0) / (-4.0 * wl as f32 - 4.0);
-    let m = mideal.round() as i32;
-    [0, 1, 2].map(|i| (((if i < m { wl } else { wu }) - 1) / 2).max(0) as usize).map(|r| r.min(u32::MAX as usize) as u32)
-}
-
-/// The Glow uniform slots (mode 5): the intensity as 0..1 and the box-blur radii, read the same
-/// as the CPU does (a non-finite intensity becomes 0.0; the radius is clamped to >= 1.0, so
-/// sigma is always r * 0.5).
-fn glow_params(effect: &EffectInstance, radius: f32, width: u32) -> (f32, [u32; 3]) {
-    let glow_intensity = {
-        let v = effect.f64_at("intensity", filmcraft_time::Tick::ZERO) as f32;
-        if v.is_finite() { v / 100.0 } else { 0.0 }
-    };
-    let radii = glow_box_radii(radius.max(1.0) * 0.5, width);
-    (glow_intensity, radii)
-}
-
-/// The Whip uniform slot (mode 8): the blur fraction, read the same as the CPU does (a fraction
+/// The Whip uniform slot: the blur fraction, read the same as the CPU does (a fraction
 /// 0..1 of the travel, no clamp — the CPU does the same); the shader multiplies it by the bell
 /// curve and the travel.
 fn whip_blur_of(effect: &EffectInstance) -> f32 {
@@ -116,7 +85,7 @@ fn whip_blur_of(effect: &EffectInstance) -> f32 {
     if v.is_finite() { v / 100.0 } else { 0.0 }
 }
 
-/// The Radial Blur uniform slots (mode 7): the angle in degrees and the centre in working
+/// The Radial Blur uniform slots: the angle in degrees and the centre in working
 /// pixels, read the same as the CPU does (a non-finite angle becomes 0.0, centre components fall
 /// back to the frame centre when missing or non-finite).
 fn radial_blur_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> (f32, f32, f32) {
@@ -136,7 +105,7 @@ fn radial_blur_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> 
     (angle, cx, cy)
 }
 
-/// The Earthquake uniform slots (mode 9): the shake in working pixels, the derived rotation,
+/// The Earthquake uniform slots: the shake in working pixels, the derived rotation,
 /// the seed, the sample count and the shutter fraction — the same maths as
 /// crates/render/src/transitions/grunge.rs `earthquake`.
 fn earthquake_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> (f32, f32, f32, u32, f32) {
@@ -159,34 +128,29 @@ fn earthquake_params(effect: &EffectInstance, scale: f32, size: (u32, u32)) -> (
     (shake, seed, rot, count, shutter)
 }
 
-/// The Earthquake uniform slots (mode 9).
+/// The Earthquake uniform slots.
 fn earthquake_slots((shake, seed, rot, count, shutter): (f32, f32, f32, u32, f32)) -> [f32; 9] {
-    [shake, seed, 0.0, 0.0, 0.0, 9.0, rot, count as f32, shutter]
+    [shake, seed, 0.0, 0.0, 0.0, 0.0, rot, count as f32, shutter]
 }
 
-/// The Radial Blur uniform slots (mode 7).
+/// The Radial Blur uniform slots.
 fn radial_blur_slots(blur: f32, (angle, cx, cy): (f32, f32, f32)) -> [f32; 9] {
-    [blur, angle, cx, cy, 0.0, 7.0, 0.0, 0.0, 0.0]
+    [blur, angle, cx, cy, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Whip uniform slots (mode 8).
+/// The Whip uniform slots.
 fn whip_slots(direction: u32, blur: f32) -> [f32; 9] {
-    [blur, direction as f32, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0]
+    [blur, direction as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Glow uniform slots (mode 5).
-fn glow_slots(blur: f32, intensity: f32, radii: [u32; 3]) -> [f32; 9] {
-    [blur, intensity, radii[0] as f32, radii[1] as f32, radii[2] as f32, 5.0, 0.0, 0.0, 0.0]
-}
-
-/// The Push uniform slots (mode 0): motion blur in slot 3, direction in slot 4.
+/// The Push uniform slots: motion blur in slot 3, direction in slot 4.
 fn push_slots(direction: u32, blur: f32) -> [f32; 9] {
     [blur, direction as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Lens Blur uniform slots (mode 1).
+/// The Lens Blur uniform slots.
 fn lens_blur_slots(direction: u32, radius: f32) -> [f32; 9] {
-    [radius, direction as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    [radius, direction as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
 /// The smoothstep the CPU's `blur_dissolve` uses (crates/render/src/transitions.rs).
@@ -216,7 +180,7 @@ pub(crate) fn blur_dissolve_sides(effect: &EffectInstance, progress: f32, scale:
 
 /// The box radii one Gaussian pass runs for one axis of `length` pixels at `sigma` — the same
 /// numbers `filmcraft_render::effects::gaussian_boxes` yields for the same inputs (replicated
-/// like the glow path's radii: a sigma past `length.max(8) * 2.0` is capped, and below 0.3 there
+/// from it: a sigma past `length.max(8) * 2.0` is capped, and below 0.3 there
 /// is no blur at all), plus the 3-pass budget the CPU runs per axis.
 pub(crate) fn gaussian_radii(length: u32, sigma: f32) -> Vec<u32> {
     let sigma = if sigma.is_finite() { sigma.min(length.max(8) as f32 * 2.0) } else { 0.0 };
@@ -234,41 +198,41 @@ pub(crate) fn gaussian_radii(length: u32, sigma: f32) -> Vec<u32> {
     (0..3).map(|i| (((if i < m { wl } else { wu }) - 1) / 2).max(0) as usize).map(|r| r.min(u32::MAX as usize) as u32).collect()
 }
 
-/// The Blur Dissolve uniform slots (mode 2).
+/// The Blur Dissolve uniform slots.
 fn blur_dissolve_slots(direction: u32, sigma: f32) -> [f32; 9] {
-    [sigma, direction as f32, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]
+    [sigma, direction as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Flare uniform slots (mode 4): angle packed raw (degrees) in slot 6, amount in slot 5.
+/// The Flare uniform slots: angle packed raw (degrees) in slot 6, amount in slot 5.
 fn flare_slots(direction: u32, angle: f32, amount: f32, colour: [f32; 3]) -> [f32; 9] {
-    [0.0, direction as f32, amount, angle, 0.0, 4.0, colour[0], colour[1], colour[2]]
+    [0.0, direction as f32, amount, angle, 0.0, 0.0, colour[0], colour[1], colour[2]]
 }
 
-/// The Zoom Blur uniform slots (mode 6).
+/// The Zoom Blur uniform slots.
 fn zoom_blur_slots(blur: f32, (cx, cy, strength): (f32, f32, f32)) -> [f32; 9] {
-    [blur, cx, cy, strength, 0.0, 6.0, 0.0, 0.0, 0.0]
+    [blur, cx, cy, strength, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Directional Blur uniform slots (mode 10).
+/// The Directional Blur uniform slots.
 fn directional_slots(direction: u32, len_base: f32, dx: f32, dy: f32) -> [f32; 9] {
-    [len_base, direction as f32, dx, dy, 0.0, 10.0, 0.0, 0.0, 0.0]
+    [len_base, direction as f32, dx, dy, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Cross Zoom uniform slots (mode 3).
+/// The Cross Zoom uniform slots.
 fn cross_zoom_slots((strength, cx, cy): (f32, f32, f32)) -> [f32; 9] {
-    [strength, cx, cy, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0]
+    [strength, cx, cy, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The Halftone Wipe uniform slots (mode 11).
+/// The Halftone Wipe uniform slots.
 fn halftone_wipe_slots(effect: &EffectInstance, progress: f32, scale: f32) -> [f32; 9] {
     let HalftoneWipe { spacing, radius, edge_half_width } = HalftoneWipe::new(effect, progress, scale);
-    [0.0, spacing, radius, edge_half_width, 0.0, 11.0, 0.0, 0.0, 0.0]
+    [0.0, spacing, radius, edge_half_width, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
-/// The uniform array of one transition pass: size, progress, then the per-mode payload — Push's
+/// The uniform array of one transition pass: size, progress, then the transition's own values — Push's
 /// motion blur, Halftone Wipe's spacing/radius/edge, the Lens Blur radius, Blur Dissolve's sigma,
 /// Directional Blur's line length and direction, Flare's angle/amount/colour, Zoom Blur's
-/// centre/strength, Cross Zoom's strength/centre, Glow's intensity/radii, Whip's blur, Radial
+/// centre/strength, Cross Zoom's strength/centre, Whip's blur, Radial
 /// Blur's angle/centre or Earthquake's shake/seed/rotation/count/shutter.
 fn transition_uniform_values(effect: &EffectInstance, progress: f32, scale: f32, size: (u32, u32)) -> [f32; 12] {
     let value = effect.param("direction").map(|p| p.value.clone()).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| p.default.clone()));
@@ -311,10 +275,6 @@ fn transition_uniform_values(effect: &EffectInstance, progress: f32, scale: f32,
         "zoom_blur" => zoom_blur_slots(blur, zoom_blur_params(effect, scale, size)),
         "directional_blur_transition" => directional_slots(direction, len_base, dx, dy),
         "cross_zoom" => cross_zoom_slots(cross_zoom_params(effect, scale, size)),
-        "glow" => {
-            let (intensity, radii) = glow_params(effect, radius, size.0);
-            glow_slots(blur, intensity, radii)
-        }
         "whip" => whip_slots(direction, whip_blur_of(effect)),
         "radial_blur" => radial_blur_slots(blur, radial_blur_params(effect, scale, size)),
         "earthquake" => earthquake_slots(earthquake_params(effect, scale, size)),
@@ -323,8 +283,29 @@ fn transition_uniform_values(effect: &EffectInstance, progress: f32, scale: f32,
     [size.0 as f32, size.1 as f32, progress, slots[0], slots[1], slots[2], slots[3], slots[4], slots[5], slots[6], slots[7], slots[8]]
 }
 
+/// The fragment entry point of transition.wgsl that draws the transition `effect` names.
+fn entry_point(effect: &str) -> &'static str {
+    match effect {
+        "halftone_wipe" => "halftone_wipe",
+        "lens_blur" => "lens_blur",
+        "blur_dissolve" => "blur_dissolve",
+        "flare" => "flare",
+        "zoom_blur" => "zoom_blur",
+        "directional_blur_transition" => "directional_blur",
+        "cross_zoom" => "cross_zoom",
+        "whip" => "whip",
+        "radial_blur" => "radial_blur",
+        "earthquake" => "earthquake",
+        _ => "push",
+    }
+}
+
 pub(crate) struct TransitionStage {
-    pipeline: wgpu::RenderPipeline,
+    shader: wgpu::ShaderModule,
+    /// The pipelines of the transitions drawn so far, by entry point: each compiles when its
+    /// transition is first drawn, so one never used costs nothing.
+    pipelines: HashMap<&'static str, wgpu::RenderPipeline>,
+    pipeline_layout: wgpu::PipelineLayout,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
 }
@@ -335,38 +316,61 @@ impl TransitionStage {
             label: Some("transition"),
             source: wgpu::ShaderSource::Wgsl(include_str!("transition.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        // Read texel by texel: a Blur Dissolve side is 32-bit float, which not every device filters.
+        let input = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let params = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("transition"),
-            layout: None,
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: super::ACCUM_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+            entries: &[entry(0, input), entry(1, input), entry(2, params)],
         });
-        let layout = pipeline.get_bind_group_layout(0);
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("transition"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("transition-params"),
             size: std::mem::size_of::<[f32; 12]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, layout, uniform }
+        Self { shader, pipelines: HashMap::new(), pipeline_layout, layout, uniform }
+    }
+
+    /// The pipeline of the transition `effect`, compiled on its first use.
+    fn pipeline(&mut self, device: &wgpu::Device, effect: &str) -> &wgpu::RenderPipeline {
+        let name = entry_point(effect);
+        self.pipelines.entry(name).or_insert_with(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("transition"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState { module: &self.shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: super::ACCUM_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
     }
 
     pub fn draw(
-        &self,
+        &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         (canvas, load): (&wgpu::TextureView, wgpu::LoadOp<wgpu::Color>),
         inputs: [&wgpu::TextureView; 2],
@@ -389,7 +393,7 @@ impl TransitionStage {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition") });
         {
             let mut pass = super::accum_pass(&mut encoder, canvas, load);
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.pipeline(device, effect.effect.as_str()));
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
