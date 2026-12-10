@@ -97,7 +97,7 @@ impl Driver {
         let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         let system = std::sync::Arc::new(craft::window::system::FakeSystem::new());
         let installed = system.clone();
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
+        let harness = crate::support::harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
             let mut services = filmcraft_ui_egui::framework::HostServices::headless();
             services.files = files;
             filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, installed, services);

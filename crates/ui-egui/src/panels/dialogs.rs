@@ -62,6 +62,8 @@ pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.dialog = None;
     }
     crate::links::show_failed(app, ui);
+    super::caption_import::show_warnings(app, ui);
+    super::caption_export::show_warnings(app, ui);
     crate::widgets::color_picker::poll_hosted(app, ui);
 }
 
@@ -142,6 +144,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::media_browser::columns::pump(app, ctx);
     super::export_mode::presets::poll(app, ctx);
     super::monitor_view::poll_guides(app, ctx);
+    super::monitor_view::monitor_fullscreen_dialog(app, ctx);
     super::workspaces::dialogs(app, ctx);
     super::misc::history_dialogs(app, ctx);
 }

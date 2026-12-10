@@ -1,6 +1,6 @@
 //! View menu and monitor behavior, driven through the control channel.
 
-use crate::support::{Drive, builder, demo_session, driver, first_media_item, launch, shots_dir, start, with_shots};
+use crate::support::{Drive, builder, demo_session, driver, first_media_item, launch, painted_rects, shots_dir, start, with_shots};
 use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
 
@@ -108,6 +108,45 @@ fn alpha_display_mode_shows_a_live_render() {
 
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+}
+
+#[test]
+fn the_source_waveform_shades_the_span_the_ruler_marks() {
+    let mut d = Driver::demo();
+    let sound = d.app().session.project.items.values().find(|i| i.has_audio() && !i.has_video()).map(|i| i.id).expect("a sound clip in the demo");
+    d.exec("source.open", json!({"item": sound.0}));
+    let rate = filmcraft_engine::clip_ops::source_view(&d.app().session, sound).unwrap().rate;
+    let (mark_in, mark_out) = (12, 23);
+    d.exec("project.setMarks", json!({"item": sound.0, "in": rate.tick_of(mark_in).0, "out": rate.tick_of(mark_out).0}));
+    // zoomed in to the start of the clip, so a frame spans several points
+    d.ok("ui.set", json!({"source": {"time_zoom": [0.0, 0.05]}}));
+    d.frames(4);
+    // the strips are as wide as their rows but show the same times, so an edge is compared as its share of its strip
+    let share = |area: [f64; 4], x: f32| (f64::from(x) - area[0]) / area[2];
+    let filled: Vec<egui::Rect> =
+        painted_rects(&d.harness).into_iter().filter(|(r, clip)| r.fill.a() > 0 && clip.contains_rect(r.rect)).map(|(r, _)| r.rect).collect();
+    // strictly inside a strip's width (not its background) and within its height
+    let inside = |area: [f64; 4]| {
+        filled.iter().filter(move |r| {
+            share(area, r.left()) > 0.001
+                && share(area, r.right()) < 0.999
+                && f64::from(r.top()) >= area[1] - 0.5
+                && f64::from(r.bottom()) <= area[1] + area[3] + 0.5
+        })
+    };
+    let widest = |a: &&egui::Rect, b: &&egui::Rect| a.width().total_cmp(&b.width());
+    let (wave, ruler) = (d.rect("source.waveform"), d.rect("source.scrubBar"));
+    let band = inside(ruler).max_by(widest).expect("the ruler shades the marked span");
+    let frame = (share(ruler, band.right()) - share(ruler, band.left())) / (mark_out - mark_in + 1) as f64;
+    assert!(frame * ruler[2] > 2.0, "zoomed in, a frame is wider than the rounding: {frame}");
+    let shade = inside(wave)
+        .filter(|r| (share(wave, r.left()) - share(ruler, band.left())).abs() < frame / 4.0)
+        .max_by(widest)
+        .expect("the waveform shades the marked span from the In mark, as the ruler does");
+    assert!(
+        (share(wave, shade.right()) - share(ruler, band.right())).abs() < frame / 4.0,
+        "the waveform's shade ends where the ruler's band does, past the Out frame: {shade:?} in {wave:?}, {band:?} in {ruler:?}"
+    );
 }
 
 #[test]

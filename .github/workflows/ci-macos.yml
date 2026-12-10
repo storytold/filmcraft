@@ -1,17 +1,21 @@
 name: CI (macOS)
 
-# The macOS leg of the gate: clippy and the tests of the crates with macOS-only code, on pull
-# requests labelled `full-ci`, on dispatch, and on pull requests that change this file. The Linux
-# gate (ci.yml) still runs everything on every pull request.
+# The macOS leg of the gate: clippy and the tests of the crates with macOS-only code, on pushes to
+# main, on pull requests labelled `full-ci`, on dispatch, and on pull requests that change this
+# file. The Linux gate (ci.yml) still runs everything on every pull request.
 #
 # Code on macOS differs: VideoToolbox decoding and encoding and the display colour space
 # (crates/platform), AppKit menus, Command-key shortcuts and window raising (apps/filmcraft,
 # crates/ui-egui), Metal through wgpu, and the system font lookup (crates/text). `full-ci` builds
-# the unsigned Nightly on macOS (nightly-build.yml) but runs no tests there, so until now these
-# tests ran only on contributors' Macs. macOS minutes are metered, so like the Nightly's macOS leg
-# this runs only when asked for, on the standard runner, and not the full `cargo xtask ci`: its
-# wasm, layering and asset steps don't differ by platform. Scoped like ci-windows.yml.
+# the unsigned Nightly on macOS (nightly-build.yml) but runs no tests there, so without this the
+# tests run only on contributors' Macs. macOS runners are scarce, so an ordinary pull request
+# doesn't start it: main is tested after merges, at most every two hours (`main-ci-interval-minutes`
+# below, as in EffectCraft's ci-macos.yml), and a pull request when someone adds the label. It runs
+# on the standard runner, and not the full `cargo xtask ci`: its wasm, layering and asset steps
+# don't differ by platform. Scoped like ci-windows.yml.
 on:
+  push:
+    branches: [main]
   pull_request:
     # `labeled`: adding `full-ci` starts it. Other labels skip (see concurrency and the scope job).
     types: [opened, synchronize, reopened, labeled]
@@ -22,14 +26,16 @@ permissions:
 
 # Its own group, so the macOS leg never cancels the Linux gate or the Windows leg. A newer push to
 # a PR branch cancels its older run; a label other than `full-ci` gets a group of its own, so it
-# cancels nothing.
+# cancels nothing. On main the shared gate's turn decides: it never cancels a run that has started,
+# and a push that waits gives way to a newer one.
 concurrency:
   group: ci-macos-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pushes to main skip it: they all ask for a turn.
   macos-scope:
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    if: github.event_name != 'push' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     uses: storytold/craft-common-actions/.github/workflows/changed-paths.yml@main
     with:
       label: full-ci
@@ -39,7 +45,9 @@ jobs:
 
   gate-macos:
     needs: macos-scope
-    if: needs.macos-scope.outputs.matched == 'true'
+    # `!cancelled()`, or the skipped scope job would skip this too. When that job fails, `matched` is
+    # empty and nothing runs.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.macos-scope.outputs.matched == 'true') }}
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -50,6 +58,13 @@ jobs:
       # Nothing here builds wasm.
       targets: ""
       timeout-minutes: 120
+      # On main, one run at a time, each starting at least two hours after the last, for the newest
+      # commit then.
+      main-ci-interval-minutes: 120
+      # main saves a dependency cache: without debug info it takes less of the repository's budget,
+      # and the tests build and link less.
+      dev-strip: true
+      dev-debug: "0"
       # Under nextest, as in `cargo xtask ci` and ci-windows.yml: each test in a process of its
       # own, with .config/nextest.toml's groups, so the timing-bound UI tests don't wait behind
       # each other.

@@ -1,12 +1,14 @@
 //! The sequence the Timeline panel shows: [`SequenceModel`] implements the framework's
 //! `TimelineModel` over the active sequence, the live gesture preview and the saved view values.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use craft::timeline as ct;
 use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
 use craft::timeline::{ClipEdit, ClipInfo, TimeFormat, TimeRange, TimeView, TrackInfo, TrackKind as CKind};
-use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
+use filmcraft_engine::rolls::RollLimits;
+use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition, marked_end};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use super::lines::{LineData, clip_line, track_line};
@@ -173,6 +175,8 @@ pub(super) struct SequenceModel<'a> {
     v_scroll: f32,
     a_scroll: f32,
     actions: Vec<Vec<ct::TrackAction<'a>>>,
+    /// How far the cuts under transitions may roll, read from the sequence once a pass.
+    roll_limits: OnceCell<RollLimits<'a>>,
 }
 
 impl<'a> SequenceModel<'a> {
@@ -193,7 +197,7 @@ impl<'a> SequenceModel<'a> {
                 v
             })
             .collect();
-        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions }
+        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions, roll_limits: OnceCell::new() }
     }
 
     /// The view and the video and audio pane scrolls the panel left.
@@ -244,7 +248,8 @@ impl<'a> SequenceModel<'a> {
         };
         let roll = match (trn.from, trn.to) {
             (Some(a), Some(b)) => {
-                let probe = |d: Tick| filmcraft_engine::commands::roll_delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
+                let limits = self.roll_limits.get_or_init(|| RollLimits::new(self.seq, self.app.session.state.linked_selection));
+                let probe = |d: Tick| limits.delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
                 TimeRange::from_bounds(cut + probe(-FAR), cut + probe(FAR))
             }
             _ => reach,
@@ -410,7 +415,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
-        (self.seq.mark_in, self.seq.mark_out.map(|o| o + self.seq.settings.frame_rate.frame_duration()))
+        (self.seq.mark_in, marked_end(self.seq.mark_out, self.seq.settings.frame_rate))
     }
 
     fn work_area(&self) -> Option<TimeRange> {
@@ -575,6 +580,47 @@ mod tests {
             source_channels: Vec::new(),
             audio_stream: 0,
             graphic: None,
+        }
+    }
+
+    /// #5686: the Timeline says how far the cut under each transition in view may roll, on every pass. A pass reads the
+    /// sequence's cuts once for all of them. Reading them (or copying the sequence) for each transition made a sequence
+    /// with 154 transitions run at 6 fps.
+    #[test]
+    fn a_pass_reads_the_cuts_once_for_all_its_transitions() {
+        use ct::TimelineModel as _;
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Transitions", "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        for n in 0..5 {
+            s.execute("timeline.place", json!({"item": item.0, "frame": 48 * n, "sourceIn": rate.tick_of(24).0, "duration": rate.tick_of(48).0})).unwrap();
+        }
+        let seq = s.active_sequence().unwrap();
+        let second_on = |track: &Track| track.items[1..].iter().map(|it| it.id.0).collect::<Vec<_>>();
+        let (pictures, sounds) = (second_on(&seq.video_tracks[0]), second_on(&seq.audio_tracks[0]));
+        for (clips, effect) in [(pictures, "cross_dissolve"), (sounds, "constant_power")] {
+            for clip in clips {
+                s.execute("effects.apply", json!({"effect": effect, "clip": clip, "edge": "in"})).unwrap();
+            }
+        }
+        let app = FilmcraftApp::new(s, &egui::Context::default());
+        let seq = app.session.active_sequence().unwrap();
+        let storage = Storage::new(&app, seq);
+        let all = TimeRange::new(Tick::ZERO, seq.duration());
+
+        // what one pass of the Timeline does: a model, asked for the transitions of each track
+        let before = RollLimits::reads();
+        let model = SequenceModel::new(&app, seq, &storage);
+        let shown: Vec<_> = model.tracks().iter().flat_map(|track| model.transitions(track.id, all)).collect();
+        assert_eq!(RollLimits::reads() - before, 1, "one read for the {} transitions of the pass", shown.len());
+
+        for kind in [TransitionKind::Video, TransitionKind::Audio] {
+            let of_kind: Vec<_> = shown.iter().filter(|t| t.kind == kind).collect();
+            assert_eq!(of_kind.len(), 4, "a transition on every cut: {of_kind:?}");
+            assert!(of_kind.iter().all(|t| t.roll.start < t.cut && t.cut < t.roll.end()), "every cut has room to roll: {of_kind:?}");
         }
     }
 

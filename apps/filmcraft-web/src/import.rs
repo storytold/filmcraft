@@ -156,10 +156,14 @@ pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
 }
 
 /// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
-/// path, like a picked or dropped project: into the file table, then `file.open`.
+/// path, like a picked or dropped project: into the file table, then `file.open`. Both wait for the
+/// UI thread, which hands over what was saved before first: that may be at the same path.
 pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
-    fs::put(&path, bytes);
-    on_ui(move |w, _| w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())).await
+    on_ui(move |w, _| {
+        fs::put(&path, bytes);
+        w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Import a file handed over by a host (`filmcraft:open`): registered like a dropped file (a

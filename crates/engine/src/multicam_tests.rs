@@ -384,6 +384,21 @@ fn multicam_from_clips_selected_in_the_timeline() {
     assert!(r["item"].as_u64().is_some(), "{r}");
 }
 
+/// Merge Clips of sound alone runs at the rate its reference plays at: an Interpret Footage rate
+/// stored on sound alone, which a loaded project or an interchange import can hold, places the
+/// sync as it does on a clip with picture.
+#[test]
+fn merging_sound_alone_runs_at_the_rate_its_reference_plays_at() {
+    let mut s = Session::default();
+    let sound = |s: &mut Session| ItemId(s.execute("file.newOfflineFile", json!({"video": false, "audio": true})).unwrap()["item"].as_u64().unwrap());
+    let (reference, other) = (sound(&mut s), sound(&mut s));
+    std::sync::Arc::make_mut(&mut s.project).item_mut(reference).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
+    assert_ne!(s.project.item_rate(reference), FrameRate::default(), "the reference plays at a rate of its own");
+    let r = on_items(&mut s, "clip.mergeClips", &[reference, other], json!({"method": "in"})).unwrap();
+    let merged = s.project.sequence(ItemId(r["item"].as_u64().unwrap())).unwrap();
+    assert_eq!(merged.settings.frame_rate, s.project.item_rate(reference));
+}
+
 fn mc_session(audio: &str) -> (Session, Vec<ItemId>, ItemId, ItemId) {
     let dir = tmp_dir("mc-edit");
     let files: Vec<PathBuf> = ["a.mov", "b.mov", "c.mov"].iter().map(|f| dir.join(f)).collect();

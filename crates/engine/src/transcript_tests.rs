@@ -8,6 +8,37 @@ use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemId, MediaRef, Transcript, Word};
 use filmcraft_time::Tick;
 
+struct CountingTranscriber {
+    calls: std::sync::atomic::AtomicUsize,
+    fail_at: Option<usize>,
+}
+
+impl craft_asr::transcribe::Transcriber for CountingTranscriber {
+    fn id(&self) -> String {
+        "counting".into()
+    }
+
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        _: &craft_asr::transcribe::Options,
+        progress: craft_asr::transcribe::ProgressFn<'_>,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if self.fail_at == Some(call) {
+            return Err(craft_asr::transcribe::SpeechError::Io("intentional second-part failure".into()));
+        }
+        progress(0.5, "test");
+        let end = craft_asr::transcribe::sample_tick(audio.len().min(8_000) as i64);
+        Ok(craft_asr::transcribe::Transcript {
+            language: "en".into(),
+            words: vec![craft_asr::transcribe::Word::new("part", Tick::ZERO, end)],
+            speakers: Vec::new(),
+            source: self.id(),
+        })
+    }
+}
+
 /// The demo project with a fake transcriber whose transcript fits the first A1 clip's media:
 /// "Hello um world." (Speaker 1), a 1.2 s pause, "Second speaker here." (Speaker 2).
 fn session() -> (Session, ItemId, Tick) {
@@ -181,6 +212,193 @@ fn generate_without_a_transcriber() {
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
 
+/// G19: the model Transcribe needs (Settings ▸ Speech model), disclosed with every licence its
+/// publishers state, and none once a host installed its own recogniser. Unknown models are
+/// refused, and so is a download of a model that isn't on disk in a build without downloads.
+#[test]
+fn the_selected_speech_model_and_download_refusals() {
+    let mut s = Session::default();
+    let (m, installed) = crate::transcript::selected_model(&s).expect("the default model is in the catalogue");
+    assert_eq!(m.id, craft_asr::transcribe::models::DEFAULT_MODEL);
+    assert!(m.size() > 0);
+    assert!(
+        !crate::speech_models::licences(m).is_empty() && crate::speech_models::licences(m).iter().all(|l| !l.name.is_empty() && l.url.starts_with("https://")),
+        "every licence links its terms"
+    );
+    assert!(s.execute("transcript.downloadModel", json!({"model": "no-such-model"})).is_err());
+    assert!(s.execute("transcript.removeModel", json!({"model": "no-such-model"})).is_err());
+    // (a computer that already has it gets `installed` instead, by design)
+    if !cfg!(feature = "speech-download") && !installed {
+        assert!(s.execute("transcript.downloadModel", json!({"wait": false})).is_err());
+        assert!(s.jobs.is_empty(), "no job without downloads");
+    }
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(Transcript::default()), id: "fixed".into() }));
+    assert!(crate::transcript::selected_model(&s).is_none(), "an installed recogniser needs no model");
+}
+
+/// G19 (#5555 review): a model whose files all have the right size but fail their checksums is
+/// damaged. Loading it says so and marks it, the size check before Transcribe then counts it as
+/// missing (so the download dialog comes up to replace the file), and clearing the mark (a
+/// download or a removal does) counts it again. A removal that fails before deleting anything
+/// keeps the mark. A model that is simply missing is not marked.
+#[test]
+fn a_damaged_model_is_offered_for_download_again() {
+    let m = crate::transcript::find_model("whisper-tiny").unwrap();
+    let root = std::env::temp_dir().join(format!("filmcraft-damaged-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let not_installed = || craft_asr::transcribe::SpeechError::NotInstalled(m.id.into());
+    std::fs::create_dir_all(&root).unwrap();
+    let missing = crate::transcript::load_error(&root, not_installed()).to_string();
+    assert!(missing.contains("not downloaded"), "{missing}");
+    assert!(!crate::transcript::damaged(m.id));
+    // every file at its size, but zeros: no checksum matches
+    let dir = craft_asr::transcribe::models::model_dir(&root, m);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in m.files {
+        std::fs::File::create(dir.join(f.name)).unwrap().set_len(f.size).unwrap();
+    }
+    assert!(crate::transcript::present_in(&root, m).1, "complete by size");
+    assert!(!craft_asr::transcribe::models::installed(&root, m), "but not by checksum");
+    let damaged = crate::transcript::load_error(&root, not_installed()).to_string();
+    assert!(damaged.contains("damaged") && damaged.contains("Transcribe again"), "{damaged}");
+    assert!(crate::transcript::damaged(m.id));
+    assert!(!crate::transcript::present_in(&root, m).1, "Transcribe offers the download");
+    // a removal that failed before deleting anything (#5555 review) leaves every file at its
+    // size: the mark stays, so the next Transcribe still offers the repair download
+    let before = crate::transcript::models_generation();
+    crate::transcript::removal_done(&root, m, false);
+    assert!(crate::transcript::damaged(m.id), "nothing was deleted: still damaged");
+    assert!(!crate::transcript::present_in(&root, m).1, "Transcribe still offers the download");
+    assert!(crate::transcript::models_generation() > before, "Settings looks again");
+    crate::transcript::set_damaged(m.id, false);
+    assert!(crate::transcript::present_in(&root, m).1, "unmarked: complete by size again");
+    crate::transcript::set_damaged(m.id, true);
+    // a partial failure: a file went, so the size check offers the download without the mark
+    std::fs::remove_file(dir.join(m.files[0].name)).unwrap();
+    crate::transcript::removal_done(&root, m, false);
+    assert!(!crate::transcript::damaged(m.id), "a file went: the mark goes");
+    // a removal that worked clears it too
+    crate::transcript::set_damaged(m.id, true);
+    assert!(crate::speech_models::remove(&root, m).unwrap() > 0);
+    crate::transcript::removal_done(&root, m, true);
+    assert!(!crate::transcript::damaged(m.id), "removed: the mark goes");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G19 (#5573 review): model files that are symbolic links to files of the right size are ready
+/// for Transcribe, so it doesn't ask to download a model the engine loads (loading follows links).
+/// Settings still counts them as not downloaded, as Remove sees them. A linked file that fails its
+/// checksum is damaged, as a regular one is, so Transcribe offers the download.
+#[cfg(unix)]
+#[test]
+fn linked_model_files_are_ready_without_a_download() {
+    // not whisper-tiny: another test marks that one damaged meanwhile, and the mark is global
+    let m = crate::transcript::find_model("whisper-base").unwrap();
+    let root = std::env::temp_dir().join(format!("filmcraft-linked-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let elsewhere = root.join("elsewhere");
+    let dir = craft_asr::transcribe::models::model_dir(&root, m);
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!crate::transcript::ready_in(&root, m), "nothing there yet");
+    for f in m.files {
+        let target = elsewhere.join(f.name);
+        std::fs::File::create(&target).unwrap().set_len(f.size).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(f.name)).unwrap();
+    }
+    assert!(crate::transcript::ready_in(&root, m), "linked files of the right size are ready");
+    assert!(!crate::transcript::present_in(&root, m).1, "Settings doesn't count links as downloaded");
+    // the linked files fail their checksums (zeros): loading says the model is damaged and marks it,
+    // so Transcribe offers the download instead of counting it ready again (#5573 review)
+    let not_installed = craft_asr::transcribe::SpeechError::NotInstalled(m.id.into());
+    let e = crate::transcript::load_error(&root, not_installed).to_string();
+    assert!(e.contains("damaged"), "{e}");
+    assert!(!crate::transcript::ready_in(&root, m), "marked damaged: Transcribe offers the download");
+    crate::transcript::set_damaged(m.id, false);
+    assert!(crate::transcript::ready_in(&root, m));
+    // a link to a file of the wrong size is not
+    std::fs::File::create(elsewhere.join(m.files[0].name)).unwrap().set_len(m.files[0].size - 1).unwrap();
+    assert!(!crate::transcript::ready_in(&root, m));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// G19 (#5555 review): marking a model damaged, or clearing the mark, bumps the models
+/// generation, so an open Settings page looks at the model again instead of still saying it is
+/// downloaded.
+#[test]
+fn marking_a_model_damaged_refreshes_settings() {
+    let id = crate::transcript::find_model("whisper-small").unwrap().id;
+    let before = crate::transcript::models_generation();
+    crate::transcript::set_damaged(id, true);
+    let marked = crate::transcript::models_generation();
+    assert!(marked > before, "marked: Settings looks again");
+    crate::transcript::set_damaged(id, false);
+    assert!(crate::transcript::models_generation() > marked, "cleared: Settings looks again");
+}
+
+/// G19 (#2507 review): while a download of a model is running, or still stopping after Cancel, a
+/// second download of it is refused (it would write the same `.part` files), and so is removing
+/// it. Checked before the disk is looked at, so the result never depends on this computer.
+#[test]
+fn a_model_still_downloading_is_neither_fetched_again_nor_removed() {
+    let mut s = Session::default();
+    let id = "whisper-small";
+    let guard = crate::transcript::InFlight::start(id).expect("nothing else downloads in tests");
+    assert!(crate::transcript::InFlight::start(id).is_none());
+    assert!(crate::transcript::downloading(id));
+    if cfg!(feature = "speech-download") {
+        let e = s.execute("transcript.downloadModel", json!({"model": id, "wait": false})).unwrap_err();
+        assert!(e.to_string().contains("still stopping"), "{e}");
+        assert!(s.jobs.is_empty(), "no second job");
+    }
+    let e = s.execute("transcript.removeModel", json!({"model": id})).unwrap_err();
+    assert!(e.to_string().contains("still downloading"), "{e}");
+    drop(guard);
+    assert!(!crate::transcript::downloading(id), "the mark goes with the job");
+}
+
+/// Transcribe after a download runs on the clips that were asked for: the targets are named when
+/// the request is made, so a selection or sequence change during the download changes nothing.
+#[test]
+fn a_transcription_waiting_for_a_download_keeps_its_clips() {
+    let (mut s, item, _) = session();
+    let other = s
+        .project
+        .items
+        .keys()
+        .copied()
+        .find(|i| *i != item && crate::transcript::pinned_transcription(&s, "transcript.generate", &json!({"item": i.0})).is_some());
+    s.state.project_selection = vec![item];
+    let (cmd, p) = crate::transcript::pinned_transcription(&s, "transcript.generate", &json!({"language": "en"})).unwrap();
+    assert_eq!(cmd, "transcript.generate");
+    assert_eq!(p["items"], json!([item.0]), "the selection at the time is named");
+    assert_eq!(p["language"], json!("en"), "the other parameters are kept");
+    if let Some(o) = other {
+        // run the saved command after the selection moved: only the clip named then is transcribed
+        s.state.project_selection = vec![o];
+        s.execute(&cmd, p.clone()).unwrap();
+        assert!(s.project.transcripts.contains_key(&item), "the clip named then is transcribed");
+        assert!(!s.project.transcripts.contains_key(&o), "a later selection does not move it");
+    }
+    // Transcribe Sequence… names the active sequence's audio clips, as running it now would
+    let (cmd, q) = crate::transcript::pinned_transcription(&s, "sequence.transcribe", &json!({})).unwrap();
+    assert_eq!(cmd, "transcript.generate");
+    let seq = s.active_sequence().unwrap();
+    for id in q["items"].as_array().unwrap() {
+        assert!(seq.audio_tracks.iter().flat_map(|t| &t.items).any(|c| json!(c.item.0) == *id), "{id} is a clip of the sequence");
+    }
+    assert!(crate::transcript::pinned_transcription(&s, "edit.undo", &json!({})).is_none(), "only transcriptions are pinned");
+}
+
+/// A download ending (however it ends) tells the UI to look at the disk again.
+#[test]
+fn a_download_ending_changes_the_models_generation() {
+    let before = crate::transcript::models_generation();
+    let guard = crate::transcript::InFlight::start("whisper-base").expect("nothing else downloads whisper-base in these tests");
+    drop(guard);
+    assert!(crate::transcript::models_generation() > before);
+}
+
 /// A recording longer than one audio read allows (the media layer caps a buffer at 512 MB; 75
 /// minutes of stereo at 16 kHz is 576 MB) is read in pieces: it used to fail as "none of the
 /// clips has audio to transcribe".
@@ -232,9 +450,49 @@ fn generate_uses_an_online_proxy_after_the_original_was_missing() {
     assert!(!proxy.is_offline_slate());
     assert!(s.media.offline_status(item).is_some(), "the original's previous missing status remains cached");
 
+    let proxy_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(proxy_identity.starts_with("online-proxy.testproxy|"), "resume identity must use the audio actually read: {proxy_identity}");
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "replacement-proxy.testproxy".into() });
+    let replacement_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(replacement_identity.starts_with("replacement-proxy.testproxy|"), "a changed proxy must not reuse old parts: {replacement_identity}");
+    assert_ne!(proxy_identity, replacement_identity);
+
     let result = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
     assert_eq!(result["items"][0]["item"], item.0, "{result}");
     assert_eq!(s.project.transcripts[&item].words[0].text, "Hello");
+}
+
+#[test]
+fn segmented_generate_resumes_saved_boundaries_and_commits_once() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    let store = std::sync::Arc::new(CountingTranscriber { calls: std::sync::atomic::AtomicUsize::new(0), fail_at: Some(2) });
+    s.transcriber = Some(store.clone());
+
+    let failed = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600}));
+    assert!(failed.is_err(), "the second part deliberately fails");
+    assert!(!s.project.transcripts.contains_key(&ItemId(item)), "a partial transcript must not replace project data");
+    assert_eq!(store.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let plan = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap();
+    assert_eq!(plan["reasonCode"], "resume", "{plan}");
+    assert!(plan["resume"]["doneSeconds"].as_f64().unwrap_or(0.0) > 0.0, "{plan}");
+
+    let retry = std::sync::Arc::new(CountingTranscriber { calls: std::sync::atomic::AtomicUsize::new(0), fail_at: None });
+    s.transcriber = Some(retry.clone());
+    let result = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600})).unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert_eq!(retry.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "retry starts at the saved boundary");
+    let transcript = &s.project.transcripts[&ItemId(item)];
+    assert_eq!(transcript.words.len(), 3, "one result per part: {transcript:?}");
+    assert!(transcript.words[1].start > Tick::from_seconds_f64(500.0));
+    assert!(transcript.words[2].start > Tick::from_seconds_f64(1_000.0));
+    let plan_after = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap();
+    assert!(plan_after["resume"].is_null(), "completed store is removed after commit: {plan_after}");
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
 struct MissingOriginalWithProxy;

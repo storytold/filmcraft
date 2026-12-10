@@ -4,6 +4,7 @@
 pub(crate) mod about;
 pub mod audio_fx_editor;
 pub mod caption_export;
+pub mod caption_import;
 pub(crate) mod chooser;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
@@ -61,6 +62,7 @@ pub mod sequence_settings;
 pub mod settings;
 pub(crate) mod shortcuts;
 pub mod slip_monitor;
+pub mod speech_model;
 pub mod text;
 pub mod timecode;
 pub mod timeline;
