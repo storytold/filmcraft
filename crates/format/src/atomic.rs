@@ -171,7 +171,7 @@ fn publish_new(
 
 /// Whether the file system lacks the operation, rather than refusing this use of it.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_unsupported(error: &io::Error) -> bool {
+pub fn is_unsupported(error: &io::Error) -> bool {
     // Rust before 1.100 doesn't count macOS's ENOTSUP (45) as `Unsupported`.
     error.kind() == io::ErrorKind::Unsupported || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45))
 }
