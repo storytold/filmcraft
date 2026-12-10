@@ -42,15 +42,18 @@ fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> Opti
     let dir = if folder { Some(p) } else { p.parent() }.filter(|d| !d.as_os_str().is_empty());
     let name = if folder { None } else { p.file_name().and_then(std::ffi::OsStr::to_str) }.filter(|n| !n.trim().is_empty());
     let cur = name.and_then(|n| std::path::Path::new(n).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("");
-    if dir.is_some() && name.is_some() && cur.eq_ignore_ascii_case(ext) {
+    if dir.is_some() && name.is_some() && filmcraft_engine::export_tools::extension_matches(ext, cur) {
         return None;
     }
     let file = match name {
         // Sequence names come from the project, not from this Quick Export interaction. Keep
         // metadata in one filename component before joining it to the selected/default folder.
         None => format!("{}.{}", filmcraft_engine::export_tools::file_safe(seq_name), ext),
-        Some(n) if cur.eq_ignore_ascii_case(ext) => n.to_string(),
-        Some(n) if !cur.is_empty() && app.session.export_presets.all().iter().any(|x| x.settings.extension().eq_ignore_ascii_case(cur)) => {
+        Some(n) if filmcraft_engine::export_tools::extension_matches(ext, cur) => n.to_string(),
+        Some(n)
+            if !cur.is_empty()
+                && app.session.export_presets.all().iter().any(|x| filmcraft_engine::export_tools::extension_matches(x.settings.extension(), cur)) =>
+        {
             std::path::Path::new(n).with_extension(ext).to_string_lossy().to_string()
         }
         Some(n) => format!("{n}.{ext}"),
@@ -211,5 +214,21 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     }
     if close {
         app.ui.export.quick_open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quick_export_name_ending_in_a_formats_alias_is_kept_or_replaced_like_its_extension() {
+        let app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        assert_eq!(quick_file(&app, "/out/movie.AAC", "Seq", "m4a"), None, "an alias of the format already fits");
+        for (name, out) in [("movie.tiff", "movie.mp4"), ("movie.aiff", "movie.mp4"), ("movie.tif", "movie.mp4"), ("movie.take", "movie.take.mp4")] {
+            let file = quick_file(&app, &format!("/out/{name}"), "Seq", "mp4");
+            let file = file.as_deref().map(std::path::Path::new).and_then(std::path::Path::file_name).and_then(std::ffi::OsStr::to_str);
+            assert_eq!(file, Some(out), "{name}");
+        }
     }
 }
