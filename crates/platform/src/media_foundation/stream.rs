@@ -524,6 +524,31 @@ mod tests {
         info.color = Some(bt709);
         info.color_assumed = nothing_assumed;
         assert_eq!(Stream::Frame(info).spec(SurfaceFormat::Nv12).attrs, color_attrs(&bt709, nothing_assumed));
+
+        // a real VP9 entry: the colour its `vpcC` signals reaches the input type through
+        // `FrameStreamInfo::from_entry`, and an entry that signals nothing is sent bare
+        use windows::Win32::Media::MediaFoundation::{MFNominalRange_0_255, MFVideoPrimaries_BT2020};
+        let vp9_entry = |c: filmcraft_isobmff::VpcConfig| {
+            filmcraft_isobmff::SampleEntry::video(filmcraft_isobmff::FourCc(*b"vp09"), filmcraft_isobmff::CodecConfig::Vp9(c), 1920, 1080)
+        };
+        let hdr = filmcraft_isobmff::VpcConfig {
+            profile: 0,
+            bit_depth: 8,
+            chroma_subsampling: 1,
+            full_range: true,
+            colour_primaries: 9,
+            transfer_characteristics: 16,
+            matrix_coefficients: 9,
+            ..Default::default()
+        };
+        let info = FrameStreamInfo::from_entry(&vp9_entry(hdr)).unwrap().unwrap();
+        let attrs = Stream::Frame(info).spec(SurfaceFormat::Nv12).attrs;
+        assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES), Some(&(MF_MT_VIDEO_PRIMARIES, Attr::U32(MFVideoPrimaries_BT2020.0 as u32))));
+        assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE), Some(&(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(MFNominalRange_0_255.0 as u32))));
+        let bare =
+            filmcraft_isobmff::VpcConfig { colour_primaries: 2, transfer_characteristics: 2, matrix_coefficients: 2, full_range: false, ..Default::default() };
+        let info = FrameStreamInfo::from_entry(&vp9_entry(bare)).unwrap().unwrap();
+        assert!(Stream::Frame(info).spec(SurfaceFormat::Nv12).attrs.is_empty());
     }
 
     /// The container's `colr` box is what the input type is told, while the pictures keep the
