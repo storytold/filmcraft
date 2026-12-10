@@ -24,7 +24,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# ICC profiles for the embedded-profile tests.
+craft-cms = { workspace = true }
 
 # Thread CPU clock for load-robust performance tests.
 [target.'cfg(unix)'.dev-dependencies]
