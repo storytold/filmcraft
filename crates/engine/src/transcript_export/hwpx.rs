@@ -60,13 +60,23 @@ pub(crate) fn write(script: &Script) -> Result<Vec<u8>, String> {
         ("settings.xml", SETTINGS.as_bytes()),
         ("version.xml", VERSION.as_bytes()),
     ];
-    super::zip::stored(&entries)
+    let mut writer = craft_zip::Writer::new();
+    for (index, (name, data)) in entries.into_iter().enumerate() {
+        let compression = if index == 0 { craft_zip::Compression::Stored } else { craft_zip::Compression::Deflated };
+        writer.add(name, data, compression).map_err(|error| error.to_string())?;
+    }
+    writer.finish().map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use filmcraft_time::Tick;
+
+    fn section(bytes: &[u8]) -> String {
+        let mut archive = craft_zip::Archive::open(bytes, craft_zip::Limits { max_entries: 10, max_total_bytes: 1 << 20 }).unwrap();
+        String::from_utf8(archive.read("Contents/section0.xml", 1 << 20).unwrap().unwrap()).unwrap()
+    }
 
     fn script(title: &str, text: &str) -> Script {
         Script {
@@ -89,9 +99,18 @@ mod tests {
     }
 
     #[test]
+    fn mimetype_is_the_first_stored_entry_with_the_hwpx_media_type() {
+        let bytes = write(&script("Title", "Body")).unwrap();
+        let mut archive = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10, max_total_bytes: 1 << 20 }).unwrap();
+        assert_eq!(archive.entry_name(0).unwrap().as_deref(), Some("mimetype"));
+        assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 0, "mimetype must be stored");
+        assert_eq!(archive.read("mimetype", 64).unwrap().as_deref(), Some(b"application/hwp+zip".as_slice()));
+    }
+
+    #[test]
     fn text_is_escaped_and_empty_title_is_omitted() {
         let bytes = write(&script(" ", "<대사 & \"인용\">\u{0001}")).unwrap();
-        let s = String::from_utf8_lossy(&bytes);
+        let s = section(&bytes);
         assert!(s.contains("&lt;대사 &amp; &quot;인용&quot;&gt;"));
         assert!(!s.contains("<hp:run charPrIDRef=\"1\">"), "a blank title must not emit a title-styled run");
     }
@@ -99,7 +118,7 @@ mod tests {
     #[test]
     fn title_line_breaks_are_emitted_as_separate_paragraphs() {
         let bytes = write(&script("First\r\nSecond\nThird", "Body")).unwrap();
-        let s = String::from_utf8_lossy(&bytes);
+        let s = section(&bytes);
         assert!(s.contains("<hp:t>First</hp:t>"), "{s}");
         assert!(s.contains("<hp:t>Second</hp:t>"), "{s}");
         assert!(s.contains("<hp:t>Third</hp:t>"), "{s}");
