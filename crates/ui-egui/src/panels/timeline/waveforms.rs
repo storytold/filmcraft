@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -78,6 +78,20 @@ struct Made {
     from: Option<u64>,
 }
 
+/// What a peak job came back with. A pending outcome (reads still loading) caches nothing and is
+/// retried on a later pass; a retryable real failure caches nothing and is tried again, but is
+/// not permanently negative-cached. A failed outcome is negative-cached under its key — for a nested
+/// sequence under its content key, carried here — so a permanently broken source is not re-read
+/// to its failure point on every pass; `PeakCache::forget` (Generate Audio Waveform) clears it.
+enum Outcome {
+    Made(Made),
+    Pending,
+    /// A real failure that may clear on its own (cancellation, or media not available right
+    /// now): caches nothing, retried on a later pass, not permanently negative-cached.
+    Retryable,
+    Failed(Option<u64>),
+}
+
 /// The cached waveform peaks of the Timeline's clips.
 #[derive(Default)]
 pub struct PeakCache {
@@ -87,7 +101,13 @@ pub struct PeakCache {
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
-    lane: Lane<PeakKey, Option<Made>>,
+    /// Media stream keys whose read failed (not pending): not submitted again until `forget`
+    /// clears them, so a broken file is not re-read on every pass.
+    failed: HashSet<PeakKey>,
+    /// Nested sequence items whose mix failed for this content key: not mixed again for the same
+    /// sound (a changed sound gets a new content key and retries).
+    failed_from: HashMap<ItemId, u64>,
+    lane: Lane<PeakKey, Outcome>,
 }
 
 impl PeakCache {
@@ -96,20 +116,32 @@ impl PeakCache {
         self.shown.get(&key).map(|p| p.list.clone())
     }
 
+    /// Whether `key` is negative-cached: a media key (`from` None) whose read failed, or a nested
+    /// sequence key whose mix failed for content `from`. Pending reads are never negative-cached.
+    fn known_failed(&self, key: PeakKey, from: Option<u64>) -> bool {
+        match from {
+            Some(content) => self.failed_from.get(&key.0) == Some(&content),
+            None => self.failed.contains(&key),
+        }
+    }
+
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, lane } = self;
+        let PeakCache { shown, made_from, failed, failed_from, seen, lane } = self;
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
                 if done.key.0 != item {
-                    take(shown, made_from, done.key, done.result);
+                    take(shown, made_from, failed, failed_from, done.key, done.result);
                 }
             }
         }
         shown.retain(|key, _| key.0 != item);
         made_from.remove(&item);
+        // a forgotten item's failures are forgotten too: its peaks are made (and may fail) afresh
+        failed.retain(|key| key.0 != item);
+        failed_from.remove(&item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
     }
 
@@ -137,13 +169,19 @@ impl PeakCache {
         if queue.contains(&key) {
             return None;
         }
+        // A known-broken source stays unsubmitted (and unshown) until `forget` clears the
+        // failure, instead of being re-read to its failure point on every pass. A pending read
+        // is not known-failed and does resubmit below.
+        if self.known_failed(key, None) {
+            return None;
+        }
         // No source: try again on a later pass instead of leaving the item pending forever.
         let src = app.session.source(item)?;
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            Some(Made { list: source_peaks(&*src, stream, dur), from: None })
+            source_peaks(&*src, stream, dur).into_outcome(None)
         });
         None
     }
@@ -168,6 +206,11 @@ impl PeakCache {
         if have.is_some() && self.made_from.get(&item) == Some(&content) {
             return have;
         }
+        // This sound already failed to mix: keep the old peaks on show without re-mixing it on
+        // every pass. A changed sound (new content key) or `forget` retries below.
+        if self.known_failed(key, Some(content)) {
+            return have;
+        }
         let Some(queue) = self.lane.existing() else { return have };
         if queue.contains(&key) {
             return have;
@@ -177,14 +220,42 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            let seq = project.sequence(item)?;
+            let Some(seq) = project.sequence(item) else { return Outcome::Failed(Some(content)) };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
-            let list = grid_peaks(sr, samples, |start, n| {
-                let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
-                buf.channels.into_iter().next()
-            })?;
-            Some(Made { list, from: Some(content) })
+            // a failed read fails the grid, so nothing is cached from it and the old peaks stay
+            // on show; which kind of failure it was decides the retry: pending retries next
+            // pass, a retryable real failure retries without negative-caching, a permanently
+            // broken read is negative-cached for this content. (The checked mix marks this
+            // thread pending itself when a read was deferred, and a permanently broken read
+            // wins over pending there too, so the flags here never both describe a failure the
+            // grid would act differently on.)
+            let (mut pending_seen, mut retryable_failed, mut decode_failed) = (false, false, false);
+            let list = grid_peaks(sr, samples, |start, n| match filmcraft_render::audio::mix_sequence_checked(&project, seq, start, n, &provider) {
+                Ok(buf) => {
+                    if filmcraft_media::pending::take() {
+                        pending_seen = true;
+                        None
+                    } else {
+                        buf.channels.into_iter().next()
+                    }
+                }
+                Err(e) => {
+                    if err_is_retryable(&e) {
+                        retryable_failed = true;
+                    } else {
+                        decode_failed = true;
+                    }
+                    None
+                }
+            });
+            match list {
+                Some(list) => Outcome::Made(Made { list, from: Some(content) }),
+                None if decode_failed => Outcome::Failed(Some(content)),
+                None if retryable_failed => Outcome::Retryable,
+                None if pending_seen => Outcome::Pending,
+                None => Outcome::Failed(Some(content)),
+            }
         });
         have
     }
@@ -192,23 +263,50 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let PeakCache { shown, made_from, lane, .. } = &mut app.tl.peaks;
+    let PeakCache { shown, made_from, failed, failed_from, lane, .. } = &mut app.tl.peaks;
     let Some(queue) = lane.ready(ctx) else { return };
     // without threads (wasm32) the queue runs nothing by itself: one job a pass
     #[cfg(target_arch = "wasm32")]
     queue.run_inline(1);
     while let Some(done) = queue.try_recv() {
-        take(shown, made_from, done.key, done.result);
+        take(shown, made_from, failed, failed_from, done.key, done.result);
     }
 }
 
-/// Puts a finished peak job's list on show.
-fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, key: PeakKey, made: Option<Made>) {
-    let Some(made) = made else { return };
-    let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    shown.insert(key, Peaks { list: Arc::new(made.list), max });
-    if let Some(from) = made.from {
-        made_from.insert(key.0, from);
+/// Takes a finished peak job's outcome into the cache. A made list goes on show (clearing any
+/// recorded failure for its key/content). A pending or retryable-failure outcome leaves the
+/// cache untouched, so the next pass submits the job again. A permanently failed outcome
+/// negative-caches its key (and, for a nested sequence, its content) without touching the peaks
+/// on show, so the source is not re-read on every pass until `PeakCache::forget` clears the
+/// failure.
+fn take(
+    shown: &mut HashMap<PeakKey, Peaks>,
+    made_from: &mut HashMap<ItemId, u64>,
+    failed: &mut HashSet<PeakKey>,
+    failed_from: &mut HashMap<ItemId, u64>,
+    key: PeakKey,
+    outcome: Outcome,
+) {
+    match outcome {
+        Outcome::Made(made) => {
+            failed.remove(&key);
+            let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+            shown.insert(key, Peaks { list: Arc::new(made.list), max });
+            if let Some(from) = made.from {
+                made_from.insert(key.0, from);
+                failed_from.remove(&key.0);
+            }
+        }
+        Outcome::Pending => {}
+        Outcome::Retryable => {}
+        Outcome::Failed(from) => match from {
+            Some(content) => {
+                failed_from.insert(key.0, content);
+            }
+            None => {
+                failed.insert(key);
+            }
+        },
     }
 }
 
@@ -318,8 +416,46 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
     Some(out)
 }
 
+/// What reading a whole source for peaks came back with: the peaks, a still-loading read
+/// (retry next pass), or a failure (negative-cached by the caller). A failure part-way through
+/// never returns the peaks read so far as the clip's whole waveform.
+pub(super) enum SourcePeaks {
+    Ready(Vec<(f32, f32)>),
+    Pending,
+    /// A real failure that may clear on its own (cancellation, or media not available right
+    /// now): retried next pass, not cached.
+    Retryable,
+    Failed,
+}
+
+impl SourcePeaks {
+    /// This read as a peak job's [`Outcome`] for content key `from` (`None` for a media item).
+    fn into_outcome(self, from: Option<u64>) -> Outcome {
+        match self {
+            SourcePeaks::Ready(list) => Outcome::Made(Made { list, from }),
+            SourcePeaks::Pending => Outcome::Pending,
+            SourcePeaks::Retryable => Outcome::Retryable,
+            SourcePeaks::Failed => Outcome::Failed(from),
+        }
+    }
+}
+
+/// Whether `e` reports a read deferred because its bytes are still loading rather than a real
+/// failure. The pending message travels inside whatever the container wraps it in.
+fn err_is_pending_caused(e: &filmcraft_media::MediaError) -> bool {
+    e.to_string().contains(filmcraft_media::pending::WOULD_BLOCK_MESSAGE)
+}
+
+/// Whether `e` is a real failure that may clear on its own, rather than a permanently broken
+/// source: cancellation or media not available right now. Only permanently broken sources are
+/// negative-cached; a retryable failure is simply retried. `MediaError::Io` alone cannot say
+/// whether a read failed retryably or permanently, so it is not reclassified here.
+fn err_is_retryable(e: &filmcraft_media::MediaError) -> bool {
+    matches!(e, filmcraft_media::MediaError::Cancelled | filmcraft_media::MediaError::Offline(_))
+}
+
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
-pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
+pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> SourcePeaks {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -328,6 +464,10 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
     let mut s = 0usize;
     while s < total {
         let n = chunk.min(total - s);
+        // attribute pending per read, as the render leaf reads do: clear any flag an earlier
+        // read/job left on this thread first, then consume this read's own mark after it, so a
+        // real failure is never misread as pending (and a pending failure is never cached as one)
+        let _ = filmcraft_media::pending::take();
         match src.audio_stream(stream, s as i64, n, sr) {
             Ok(buf) => {
                 let ch = buf.channels.first().cloned().unwrap_or_default();
@@ -336,11 +476,20 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
                     out.push((lo, hi));
                 }
             }
-            Err(_) => break,
+            Err(e) => {
+                let _ = filmcraft_media::pending::take();
+                return if err_is_pending_caused(&e) {
+                    SourcePeaks::Pending
+                } else if err_is_retryable(&e) {
+                    SourcePeaks::Retryable
+                } else {
+                    SourcePeaks::Failed
+                };
+            }
         }
         s += n;
     }
-    out
+    SourcePeaks::Ready(out)
 }
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
@@ -358,11 +507,22 @@ mod tests {
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
 
+    fn ready_peaks(p: SourcePeaks) -> Vec<(f32, f32)> {
+        match p {
+            SourcePeaks::Ready(v) => v,
+            SourcePeaks::Pending => panic!("expected ready peaks, got pending"),
+            SourcePeaks::Retryable => panic!("expected ready peaks, got retryable failure"),
+            SourcePeaks::Failed => panic!("expected ready peaks, got failure"),
+        }
+    }
+
     #[test]
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
-        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).len() <= MAX_PEAKS);
+        if let SourcePeaks::Ready(list) = source_peaks(&src, 0, Tick(i64::MAX / 8)) {
+            assert!(list.len() <= MAX_PEAKS, "peaks {} <= {MAX_PEAKS}", list.len());
+        } // read stopped; nothing to size - and still no oversized buffer
     }
 
     /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
@@ -400,12 +560,167 @@ mod tests {
             file_size: None,
         };
         let src = TwoStreams(info);
-        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
-        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
+        let first = ready_peaks(source_peaks(&src, 0, Tick(TICKS_PER_SECOND)));
+        let second = ready_peaks(source_peaks(&src, 1, Tick(TICKS_PER_SECOND)));
         assert!(!first.is_empty() && first.len() == second.len());
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
-        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+        assert!(matches!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)), SourcePeaks::Failed), "a missing stream has no peaks");
+    }
+
+    fn one_stream_info() -> filmcraft_media::MediaInfo {
+        filmcraft_media::MediaInfo {
+            name: "broken.mkv".into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: Tick(10 * TICKS_PER_SECOND),
+            video: None,
+            audio_streams: Vec::new(),
+            container: "mkv".into(),
+            start_timecode: None,
+            file_size: None,
+        }
+    }
+
+    /// Reads fine for the first chunk, then a packet fails to decode.
+    struct BreaksAfterFirstChunk(filmcraft_media::MediaInfo);
+
+    impl filmcraft_media::MediaSource for BreaksAfterFirstChunk {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio_stream(0, start, frames, sample_rate)
+        }
+        fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if start == 0 {
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.25; frames]] })
+            } else {
+                Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+            }
+        }
+    }
+
+    /// A retryable real failure on the first read, then success: retried, not permanently
+    /// negative-cached. `Cancelled` is not a permanently broken source.
+    struct RetryableOnce(filmcraft_media::MediaInfo, std::sync::atomic::AtomicBool);
+
+    impl filmcraft_media::MediaSource for RetryableOnce {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio_stream(0, start, frames, sample_rate)
+        }
+        fn audio_stream(&self, _stream: usize, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                Err(filmcraft_media::MediaError::Cancelled)
+            } else {
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.1; frames]] })
+            }
+        }
+    }
+
+    #[test]
+    fn raw_io_reads_are_not_reclassified_as_retryable_without_discrimination() {
+        struct BrokenIo(filmcraft_media::MediaInfo);
+        impl filmcraft_media::MediaSource for BrokenIo {
+            fn info(&self) -> &filmcraft_media::MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+                Err(filmcraft_media::MediaError::NoStream("video"))
+            }
+            fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+                Err(filmcraft_media::MediaError::Io("read failed".into()))
+            }
+            fn audio_stream(&self, _stream: usize, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+                Err(filmcraft_media::MediaError::Io("read failed".into()))
+            }
+        }
+        let src = BrokenIo(one_stream_info());
+        assert!(matches!(source_peaks(&src, 0, Tick(TICKS_PER_SECOND)), SourcePeaks::Failed), "raw Io cannot be split retryable vs permanently broken");
+    }
+
+    #[test]
+    fn a_retryable_real_failure_retries_without_negative_caching() {
+        let src = RetryableOnce(one_stream_info(), std::sync::atomic::AtomicBool::new(false));
+        assert!(matches!(source_peaks(&src, 0, Tick(10 * TICKS_PER_SECOND)), SourcePeaks::Retryable), "a retryable real failure retries");
+        assert!(matches!(source_peaks(&src, 0, Tick(10 * TICKS_PER_SECOND)), SourcePeaks::Ready(_)), "not permanently negative-cached");
+    }
+
+    /// `MediaError::Offline` (media not available right now) is retryable, not permanently
+    /// negative-cached.
+    struct RetryableOfflineOnce(filmcraft_media::MediaInfo, std::sync::atomic::AtomicBool);
+
+    impl filmcraft_media::MediaSource for RetryableOfflineOnce {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio_stream(0, start, frames, sample_rate)
+        }
+        fn audio_stream(&self, _stream: usize, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                Err(filmcraft_media::MediaError::Offline("media not available right now".into()))
+            } else {
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.1; frames]] })
+            }
+        }
+    }
+
+    #[test]
+    fn a_retryable_offline_failure_retries_without_negative_caching() {
+        let src = RetryableOfflineOnce(one_stream_info(), std::sync::atomic::AtomicBool::new(false));
+        assert!(matches!(source_peaks(&src, 0, Tick(10 * TICKS_PER_SECOND)), SourcePeaks::Retryable), "an offline read retries");
+        assert!(matches!(source_peaks(&src, 0, Tick(10 * TICKS_PER_SECOND)), SourcePeaks::Ready(_)), "not permanently negative-cached");
+    }
+
+    /// A decode failure part-way through leaves nothing to cache as peaks: the read is a
+    /// failure (negative-cached by `take`), never the first chunk's peaks shown as the whole
+    /// clip's waveform.
+    #[test]
+    fn a_decode_failure_part_way_makes_no_peaks_to_cache() {
+        let src = BreaksAfterFirstChunk(one_stream_info());
+        assert!(
+            matches!(source_peaks(&src, 0, Tick(10 * TICKS_PER_SECOND)), SourcePeaks::Failed),
+            "the peaks read before the failure must not be returned as the clip's peaks"
+        );
+    }
+
+    /// Every read is still loading (pending-marked).
+    struct StillLoading(filmcraft_media::MediaInfo);
+
+    impl filmcraft_media::MediaSource for StillLoading {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            filmcraft_media::pending::mark();
+            Err(filmcraft_media::MediaError::Io("media data is still loading".into()))
+        }
+    }
+
+    /// A still-loading source: also no peaks, but as pending (retried next pass, never
+    /// negative-cached), and the job consumes the pending flag instead of leaving it set on
+    /// the pool thread.
+    #[test]
+    fn a_pending_read_makes_no_peaks_and_clears_the_flag() {
+        let _ = filmcraft_media::pending::take();
+        let src = StillLoading(one_stream_info());
+        assert!(matches!(source_peaks(&src, 0, Tick(TICKS_PER_SECOND)), SourcePeaks::Pending), "a pending read has no peaks yet");
+        assert!(!filmcraft_media::pending::is_set(), "the deferral was consumed by leaving the peaks uncached");
     }
 
     /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
@@ -422,18 +737,114 @@ mod tests {
         {
             let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
             for key in [old, other] {
-                queue.submit(key, Priority::VISIBLE, |_| Some(Made { list: vec![(-0.5, 0.5)], from: None }));
+                queue.submit(key, Priority::VISIBLE, |_| Outcome::Made(Made { list: vec![(-0.5, 0.5)], from: None }));
             }
         }
         cache.forget(old.0);
-        let PeakCache { shown, made_from, lane, .. } = &mut cache;
+        let PeakCache { shown, made_from, failed, failed_from, lane, .. } = &mut cache;
         if let Some(queue) = lane.existing() {
             while let Some(done) = queue.try_recv() {
-                take(shown, made_from, done.key, done.result);
+                take(shown, made_from, failed, failed_from, done.key, done.result);
             }
         }
         assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
         assert!(cache.get(other).is_some(), "another item's result is kept");
+    }
+
+    /// A failed source is negative-cached so later passes do not resubmit it; a pending source
+    /// is not, so it does resubmit; `forget` clears the failure so the source is tried again.
+    /// Jobs run as they are submitted (InlineJobs), so a resubmission shows as a finished job.
+    #[test]
+    fn a_failed_source_is_not_resubmitted_until_forgotten_but_a_pending_one_is() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let _ = filmcraft_media::pending::take();
+        let mut project = filmcraft_project::Project::new("waveform retries");
+        let (failed_item, pending_item) = {
+            let mut add = |name: &str| {
+                project.add_item(
+                    name,
+                    filmcraft_project::Label::Iris,
+                    filmcraft_project::ItemKind::Media(Box::new(filmcraft_project::MediaClip {
+                        media: filmcraft_project::MediaRef::File { path: name.into() },
+                        info: one_stream_info(),
+                        interpret: Default::default(),
+                        mark_in: None,
+                        mark_out: None,
+                        markers: vec![],
+                        offline: false,
+                        proxy: None,
+                        identity: None,
+                    })),
+                    None,
+                )
+            };
+            (add("broken.mkv"), add("loading.mkv"))
+        };
+        let mut session = filmcraft_engine::Session::default();
+        session.project = Arc::new(project);
+        session.media.insert(failed_item, Arc::new(BreaksAfterFirstChunk(one_stream_info())));
+        session.media.insert(pending_item, Arc::new(StillLoading(one_stream_info())));
+        let app = FilmcraftApp::new(session, &ctx);
+        let mut cache = PeakCache::default();
+        cache.lane.ready(&ctx).expect("a queue on the context's host");
+        let pump = |cache: &mut PeakCache| {
+            let PeakCache { shown, made_from, failed, failed_from, lane, .. } = cache;
+            if let Some(queue) = lane.existing() {
+                while let Some(done) = queue.try_recv() {
+                    take(shown, made_from, failed, failed_from, done.key, done.result);
+                }
+            }
+        };
+
+        assert!(cache.peaks_for(&app, None, failed_item, 0).is_none());
+        assert_eq!(cache.lane.existing().map(|q| q.counts().finished), Some(1), "the first request submitted the failing source");
+        pump(&mut cache);
+        let failed_key = (failed_item, 0);
+        assert!(cache.known_failed(failed_key, None));
+        assert!(cache.peaks_for(&app, None, failed_item, 0).is_none());
+        assert_eq!(cache.lane.existing().map(|q| q.counts().finished), Some(0), "the second request did not resubmit a known failure");
+
+        assert!(cache.peaks_for(&app, None, pending_item, 0).is_none());
+        assert_eq!(cache.lane.existing().map(|q| q.counts().finished), Some(1), "the first pending request submitted");
+        pump(&mut cache);
+        assert!(!cache.known_failed((pending_item, 0), None), "pending is not a permanent failure");
+        assert!(cache.peaks_for(&app, None, pending_item, 0).is_none());
+        assert_eq!(cache.lane.existing().map(|q| q.counts().finished), Some(1), "the next pending request resubmitted");
+        pump(&mut cache);
+
+        cache.forget(failed_item);
+        assert!(cache.peaks_for(&app, None, failed_item, 0).is_none());
+        assert_eq!(cache.lane.existing().map(|q| q.counts().finished), Some(1), "forget re-enabled the failed source");
+    }
+
+    /// A retryable real failure caches nothing. Only permanently broken sources are
+    /// negative-cached.
+    #[test]
+    fn retryable_real_failures_are_not_negative_cached() {
+        let mut cache = PeakCache::default();
+        let key = (ItemId(9), 0);
+        take(&mut cache.shown, &mut cache.made_from, &mut cache.failed, &mut cache.failed_from, key, Outcome::Retryable);
+        assert!(!cache.known_failed(key, None), "a retryable real failure is not negative-cached");
+        take(&mut cache.shown, &mut cache.made_from, &mut cache.failed, &mut cache.failed_from, key, Outcome::Retryable);
+        assert!(!cache.known_failed(key, None), "a retryable real failure is not negative-cached");
+    }
+
+    /// A nested sequence's failed mix is negative-cached for that content only: the same sound
+    /// is not re-mixed, a changed sound (new content key) retries, shown peaks are untouched,
+    /// and `forget` clears it.
+    #[test]
+    fn a_failed_nested_mix_is_negative_cached_for_its_content_only() {
+        let mut cache = PeakCache::default();
+        let key = (ItemId(9), 0);
+        take(&mut cache.shown, &mut cache.made_from, &mut cache.failed, &mut cache.failed_from, key, Outcome::Failed(Some(42)));
+        assert!(cache.known_failed(key, Some(42)), "the failed content is negative-cached");
+        assert!(!cache.known_failed(key, Some(43)), "a changed sound retries");
+        assert!(cache.get(key).is_none(), "no peaks were shown or stored for the failure");
+        cache.forget(key.0);
+        assert!(!cache.known_failed(key, Some(42)), "forget clears the nested failure");
     }
 
     /// A nested sequence's peaks sit on the 48 kHz grid the painter reads at any rate: a click a minute in lands in

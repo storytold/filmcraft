@@ -31,10 +31,14 @@ pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
 }
 
+/// The message [`would_block`] returns; a pending read's `Err` says so inside whatever the
+/// container wraps it in.
+pub const WOULD_BLOCK_MESSAGE: &str = "media data is still loading";
+
 /// The error a deferring reader returns.
 pub fn would_block() -> std::io::Error {
     mark();
-    std::io::Error::new(std::io::ErrorKind::WouldBlock, "media data is still loading")
+    std::io::Error::new(std::io::ErrorKind::WouldBlock, WOULD_BLOCK_MESSAGE)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 //! 5.1 clips, and Channel Volume's left/right levels apply to L and R.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
@@ -29,15 +30,132 @@ pub fn db_to_gain(db: f64) -> f32 {
     if db <= -96.0 { 0.0 } else { 10f64.powf(db / 20.0) as f32 }
 }
 
+/// What a checked mix or clip read learned from its leaf source reads: the first decode failure
+/// (a [`filmcraft_media::MediaError`] from a clip's `audio_stream` call, recorded instead of
+/// being turned into silence) and whether any read was deferred as still-loading (pending).
+/// Shared across the mixer graph's parallel tracks, because the tracks run on a thread pool where
+/// a thread-local (the `pending` flag's mechanism) would not be seen by the caller. `None` in
+/// place of a sink means the tolerant read, which keeps the old silence-on-error behaviour for
+/// live playback and preview.
+#[derive(Default)]
+pub(crate) struct DecodeSink {
+    error: Option<filmcraft_media::MediaError>,
+    pending_seen: bool,
+}
+
+pub(crate) type DecodeErrors = Arc<Mutex<DecodeSink>>;
+
+pub(crate) fn new_decode_errors() -> DecodeErrors {
+    Arc::new(Mutex::new(DecodeSink::default()))
+}
+
+/// Records `e` as the checked read's first failure. The caller has already attributed this read
+/// (see [`checked_stream_read`]): a pending read never reaches here.
+pub(crate) fn note_decode_error(errors: &Option<DecodeErrors>, e: filmcraft_media::MediaError) {
+    let Some(sink) = errors else { return };
+    let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.error.is_none() {
+        slot.error = Some(e);
+    }
+}
+
+/// Records that at least one read of this checked read was deferred (still loading).
+fn note_pending_read(errors: &Option<DecodeErrors>) {
+    let Some(sink) = errors else { return };
+    sink.lock().unwrap_or_else(|p| p.into_inner()).pending_seen = true;
+}
+
+/// Whether `e` reports a read deferred because its bytes are still loading rather than a real
+/// failure. A pending read's `Err` carries [`filmcraft_media::pending::WOULD_BLOCK_MESSAGE`]
+/// inside whatever the container wraps it in; the pending *mark* (`was_pending`) alone cannot
+/// say which read caused it or whether a real failure was returned alongside it.
+pub(crate) fn err_is_pending_caused(e: &filmcraft_media::MediaError) -> bool {
+    e.to_string().contains(filmcraft_media::pending::WOULD_BLOCK_MESSAGE)
+}
+
+/// One leaf source read, attributed per read: any pending flag left on this thread by an earlier
+/// read is cleared first, the read runs, and the flag is consumed again right after, so
+/// `was_pending` describes **this** read and not a stale mark from an earlier chunk or job on the
+/// same (possibly pooled) thread. A pending read is recorded as pending-seen, never as a decode
+/// failure; a non-pending failure is the checked read's first failure, and a real error returned
+/// alongside a pending mark (a deferred read and a permanently broken read in one call) is a
+/// permanently broken read, not a retry. Either way the read plays silence through the caller's
+/// closure (effects/stretch/remix read the same way), and [`finish_checked_read`] decides what
+/// the checked entry point returns.
+pub(crate) fn checked_stream_read(
+    errors: &Option<DecodeErrors>,
+    src: &filmcraft_media::SharedSource,
+    stream: usize,
+    start: i64,
+    frames: usize,
+    sr: u32,
+) -> Option<AudioBuffer> {
+    let _ = filmcraft_media::pending::take();
+    let read = src.audio_stream(stream, start, frames, sr);
+    let was_pending = filmcraft_media::pending::take();
+    if was_pending {
+        note_pending_read(errors);
+    }
+    match read {
+        Ok(b) => Some(b),
+        Err(e) => {
+            // A permanently broken read is reported even when a pending mark is left over (e.g.
+            // a deferred pre-roll read ahead of the real failure): a real error is never hidden
+            // by a pending mark. Only an error that itself says the read was deferred retries.
+            if !err_is_pending_caused(&e) {
+                note_decode_error(errors, e);
+            } else {
+                note_pending_read(errors);
+            }
+            None
+        }
+    }
+}
+
+/// Ends a checked read and settles its outcome, with this precedence: a recorded decode failure
+/// wins — the caller gets `Err` and its pending flag is left alone (the export is refused, so a
+/// retry decision is moot). Only when no failure was recorded does a pending-seen read re-mark
+/// the **caller's** thread ([`filmcraft_media::pending::mark`]), so the stepped export's existing
+/// `pending::take()` checks after its phases see the deferral that leaf reads may have happened
+/// on pool threads.
+pub(crate) fn finish_checked_read(errors: &DecodeErrors) -> Option<filmcraft_media::MediaError> {
+    let sink = std::mem::take(&mut *errors.lock().unwrap_or_else(|p| p.into_inner()));
+    if sink.error.is_some() {
+        return sink.error;
+    }
+    if sink.pending_seen {
+        filmcraft_media::pending::mark();
+    }
+    None
+}
+
 /// Mix `frames` stereo samples of sequence audio starting at sample `start` (sequence rate), through
 /// the full mixer graph ([`crate::mixer`]). A 5.1 Mix is folded to stereo with the ITU-R BS.775
 /// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
+///
+/// A clip whose audio cannot be read contributes silence: this is the live-playback mix, which
+/// must not stop for one broken packet. Callers that deliver the mix (export) use
+/// [`mix_sequence_checked`] so a decode failure surfaces instead of leaving a silent window.
 pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
 }
 
+/// [`mix_sequence`] as a checked read: the first clip audio read that fails (a decode error,
+/// other than a pending still-loading read) makes the whole mix an `Err`, so export can refuse
+/// to deliver a mix with a silent window where sound should be.
+pub fn mix_sequence_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+) -> filmcraft_media::Result<AudioBuffer> {
+    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, Layout::Stereo, Mixdown::FrontRear))
+}
+
 /// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
-/// (BS.775 for [`Mixdown::FrontRear`]), a stereo Mix is upmixed onto the front speakers.
+/// (BS.775 for [`Mixdown::FrontRear`]), a stereo Mix is upmixed onto the front speakers. A clip
+/// whose audio cannot be read contributes silence (see [`mix_sequence`]).
 pub fn mix_sequence_layout(
     project: &Project,
     seq: &Sequence,
@@ -48,6 +166,20 @@ pub fn mix_sequence_layout(
     mixdown: Mixdown,
 ) -> AudioBuffer {
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), layout, mixdown)
+}
+
+/// [`mix_sequence_layout`] as a checked read (see [`mix_sequence_checked`]): export pulls its
+/// audio through here so a decode failure is an export error, not a silent gap in the file.
+pub fn mix_sequence_layout_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    layout: Layout,
+    mixdown: Mixdown,
+) -> filmcraft_media::Result<AudioBuffer> {
+    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, layout, mixdown))
 }
 
 /// Convert a mixed buffer (2 or 6 channels) to `layout`.
@@ -82,7 +214,7 @@ pub fn track_input_live(
     sources: &dyn SourceProvider,
     ovs: &HashMap<(TrackId, String), Override>,
 ) -> AudioBuffer {
-    track_input_at(project, track, Window { start, frames, sr }, sources, ovs, 0)
+    track_input_at(project, track, Window { start, frames, sr }, sources, ovs, 0, &None)
 }
 
 /// A run of `frames` samples starting at sample `start`, counted at `sr` samples per second.
@@ -101,11 +233,16 @@ pub(crate) fn track_input_at(
     sources: &dyn SourceProvider,
     ovs: &HashMap<(TrackId, String), Override>,
     depth: u32,
+    errors: &Option<DecodeErrors>,
 ) -> AudioBuffer {
     let Window { start, frames, sr } = win;
     let w = crate::mixer::width_of(track.channels);
-    let live =
-        ClipLive { vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(), pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(), depth };
+    let live = ClipLive {
+        vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(),
+        pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(),
+        depth,
+        errors: errors.clone(),
+    };
     let range = TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
     let mut dry = AudioBuffer::silence(sr, w, frames);
     for item in track.items.iter().filter(|i| i.enabled && i.range().overlaps(&range)) {
@@ -197,6 +334,8 @@ struct ClipLive {
     pan: Option<Override>,
     /// How many nested sequences deep this track is ([`crate::MAX_NEST_DEPTH`] ends the descent).
     depth: u32,
+    /// The checked read's failure sink (`None` plays a failed read silent, for live playback).
+    errors: Option<DecodeErrors>,
 }
 
 /// Balance for stereo signals (clip Panner, stereo track pan): centre = unity on both sides, turning
@@ -240,14 +379,16 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         };
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
-        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
+        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth, &live.errors));
         effected(item, &read, a0, n, sr, w, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
+        // a failed read still plays silence here (effects, stretch and remix read through the
+        // same closure), but a checked mix records the failure and refuses the delivered mix
+        effected(item, &|m0, len| checked_stream_read(&live.errors, &src, item.audio_stream, m0, len, sr), a0, n, sr, w, Some(&src))
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -302,7 +443,15 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
 /// `sr` (the rate of the sequence the nest is in), as `w` channels. The nested sequence is mixed at
 /// its own sample rate and converted when the two differ; time before its start is silent.
 /// `depth` is the nesting depth of the sequence the nest is in.
-fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn SourceProvider, w: usize, depth: u32) -> AudioBuffer {
+fn nested_mix(
+    project: &Project,
+    nested: &Sequence,
+    win: Window,
+    sources: &dyn SourceProvider,
+    w: usize,
+    depth: u32,
+    errors: &Option<DecodeErrors>,
+) -> AudioBuffer {
     let Window { start: m0, frames: len, sr } = win;
     // a damaged project can claim any rate: keep the buffer below sized by a real one
     let own = bounded_sample_rate(nested.settings.sample_rate);
@@ -315,7 +464,15 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
     let lead = first.min(0).unsigned_abs().min(count as u64) as usize;
     let mut mix = AudioBuffer::silence(own, w, count);
     if count > lead {
-        let b = crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, depth + 1);
+        let b = crate::mixer::mix_graph_at(
+            project,
+            nested,
+            first + lead as i64,
+            count - lead,
+            sources,
+            None,
+            crate::mixer::GraphAt { depth: depth + 1, errors: errors.clone() },
+        );
         let b = to_layout(b, Layout::from_channels(w), Mixdown::FrontRear);
         for (dst, src) in mix.channels.iter_mut().zip(&b.channels) {
             let m = src.len().min(count - lead);
@@ -356,6 +513,37 @@ fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: u
 /// the clip). Loudness Auto-Match and ducking analyse this. `None` when the clip has no audio
 /// source (nested sequences are not analysed).
 pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources: &dyn SourceProvider) -> Option<[Vec<f32>; 2]> {
+    clip_signal_with(item, start, frames, sr, sources, &None)
+}
+
+/// [`clip_signal`] as a checked read: a clip audio read that fails (other than a pending
+/// still-loading read, which leaves the caller's pending flag set for a `pending::take()` retry;
+/// a recorded decode failure wins over pending, see `finish_checked_read`) is an `Err` rather
+/// than the silence a failed read plays in [`clip_signal`], so a measurement over the clip
+/// cannot present a part that never sounded as the whole clip's level.
+pub fn clip_signal_checked(
+    item: &TrackItem,
+    start: i64,
+    frames: usize,
+    sr: u32,
+    sources: &dyn SourceProvider,
+) -> filmcraft_media::Result<Option<[Vec<f32>; 2]>> {
+    let errors = new_decode_errors();
+    let out = clip_signal_with(item, start, frames, sr, sources, &Some(errors.clone()));
+    match finish_checked_read(&errors) {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
+fn clip_signal_with(
+    item: &TrackItem,
+    start: i64,
+    frames: usize,
+    sr: u32,
+    sources: &dyn SourceProvider,
+    errors: &Option<DecodeErrors>,
+) -> Option<[Vec<f32>; 2]> {
     let src = sources.source(item.item)?;
     if !src.info().has_audio() {
         return None;
@@ -367,7 +555,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
+        let buf = effected(item, &|m0, len| checked_stream_read(errors, &src, item.audio_stream, m0, len, sr), a0, n, sr, 2, Some(&src));
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;
@@ -577,6 +765,34 @@ mod tests {
         assert_eq!(ext.source_in, Tick::from_seconds_f64(550.0));
         // read at the capped speed, the extended item is at the original in point where the clip starts
         assert_eq!(TrackItem { speed: MAX_CLIP_SPEED, ..ext }.source_time_at(it.start), it.source_in);
+    }
+
+    /// A pending-only checked read finishes with no failure and re-marks the caller's thread, so
+    /// a caller deciding retries by `pending::take()` (the stepped export) sees the deferral.
+    #[test]
+    fn a_pending_only_checked_read_marks_the_caller_thread() {
+        let _ = filmcraft_media::pending::take();
+        let errors = new_decode_errors();
+        note_pending_read(&Some(errors.clone()));
+        assert!(finish_checked_read(&errors).is_none(), "a pending read is retried by the caller, not a decode failure");
+        assert!(filmcraft_media::pending::take(), "the deferral is marked on the caller thread for the export caller to retry");
+    }
+
+    /// Precedence within one checked read: a recorded decode failure wins over pending reads —
+    /// the first failure is returned, later failures do not replace it, and the caller's pending
+    /// flag is not marked (the read is refused, not retried).
+    #[test]
+    fn a_decode_error_wins_over_pending_and_is_the_first_failure() {
+        let _ = filmcraft_media::pending::take();
+        let errors = new_decode_errors();
+        note_pending_read(&Some(errors.clone()));
+        note_decode_error(&Some(errors.clone()), filmcraft_media::MediaError::Decode("bad packet".into()));
+        note_decode_error(&Some(errors.clone()), filmcraft_media::MediaError::Decode("later packet".into()));
+        match finish_checked_read(&errors) {
+            Some(filmcraft_media::MediaError::Decode(m)) => assert!(m.contains("bad packet"), "the first failure wins, got {m}"),
+            other => panic!("expected the first decode failure, got {other:?}"),
+        }
+        assert!(!filmcraft_media::pending::is_set(), "a refused read does not mark pending: the decode error wins");
     }
 
     #[test]

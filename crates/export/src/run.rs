@@ -168,7 +168,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             let io = |e: std::io::Error| ExportError::Io(e.to_string());
             out.write_all(&head).map_err(io)?;
             let mut buf = Vec::new();
-            while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+            while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources)? {
                 if cancelled() {
                     return Err(ExportError::Cancelled);
                 }

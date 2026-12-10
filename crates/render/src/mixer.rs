@@ -53,7 +53,7 @@ use filmcraft_time::Tick;
 use rayon::prelude::*;
 
 use crate::SourceProvider;
-use crate::audio::{pan_gains, track_input_at};
+use crate::audio::{DecodeErrors, pan_gains, track_input_at};
 use crate::audio_fx::{Mapping, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
@@ -888,11 +888,47 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
-    mix_graph_at(project, seq, start, frames, sources, live, 0)
+    mix_graph_at(project, seq, start, frames, sources, live, GraphAt::root(None))
 }
 
-/// [`mix_graph`] for a sequence `depth` nests down from the one being mixed (see
-/// [`crate::MAX_NEST_DEPTH`]).
+/// Where in the nesting a graph mix runs: how many sequences deep it is (see
+/// [`crate::MAX_NEST_DEPTH`]), and the checked read's failure sink (`None` plays a failed read
+/// silent, for live playback).
+#[derive(Clone)]
+pub(crate) struct GraphAt {
+    pub(crate) depth: u32,
+    pub(crate) errors: Option<DecodeErrors>,
+}
+
+impl GraphAt {
+    fn root(errors: Option<DecodeErrors>) -> Self {
+        GraphAt { depth: 0, errors }
+    }
+}
+
+/// [`mix_graph`] as a checked read: the first clip audio read that fails (a decode error, other
+/// than a pending still-loading read) makes the mix an `Err` instead of playing that part silent.
+/// A recorded decode failure wins over pending reads in the same mix; a pending-only mix leaves
+/// the caller's pending flag set instead (see `crate::audio::finish_checked_read`), so the
+/// stepped export retries the step. Export mixes through here; live playback uses [`mix_graph`],
+/// which never stops for one clip.
+pub fn mix_graph_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+) -> filmcraft_media::Result<AudioBuffer> {
+    let errors = crate::audio::new_decode_errors();
+    let buf = mix_graph_at(project, seq, start, frames, sources, live, GraphAt::root(Some(errors.clone())));
+    match crate::audio::finish_checked_read(&errors) {
+        Some(e) => Err(e),
+        None => Ok(buf),
+    }
+}
+
+/// [`mix_graph`] at the nesting position and failure sink in `at`.
 pub(crate) fn mix_graph_at(
     project: &Project,
     seq: &Sequence,
@@ -900,7 +936,7 @@ pub(crate) fn mix_graph_at(
     frames: usize,
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
-    depth: u32,
+    at: GraphAt,
 ) -> AudioBuffer {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
@@ -957,7 +993,8 @@ pub(crate) fn mix_graph_at(
                 return None;
             }
             let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
+                let mut v =
+                    track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, at.depth, &at.errors).channels;
                 v.resize(s.width, vec![0.0; total]);
                 v
             } else {

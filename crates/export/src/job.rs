@@ -534,7 +534,12 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         let finishing = web_time::Instant::now();
-        let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
+        // a decode failure refuses the export; a pending read is not one (checked mixes do not
+        // record it) and is retried below as before
+        let mixed = match self.audio.as_mut() {
+            Some(a) => a.rest(sources)?,
+            None => None,
+        };
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
@@ -666,7 +671,8 @@ impl Exporter {
             let t = web_time::Instant::now();
             for &g in &cuts {
                 let until = self.sample_at_frame(g, sr);
-                mixed.push(self.audio.as_mut().and_then(|a| a.pull(until, sources)));
+                let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
+                mixed.push(a.pull(until, sources)?);
             }
             note_stage(Stage::Audio, t.elapsed());
         }

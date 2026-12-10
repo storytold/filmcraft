@@ -90,6 +90,168 @@ fn audio_clips_from_one_container_mix_distinct_streams() {
     assert!(buffer.channels.iter().all(|c| c.iter().all(|&v| close(v, 0.125, 1e-6))));
 }
 
+fn broken_audio_info() -> MediaInfo {
+    MediaInfo {
+        name: "broken.mkv".into(),
+        kind: MediaKind::AudioOnly,
+        duration: Tick(TICKS_PER_SECOND),
+        video: None,
+        audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "Opus".into(), bits_per_sample: None }],
+        container: "mkv".into(),
+        start_timecode: None,
+        file_size: None,
+    }
+}
+
+/// A one-track project whose only clip plays `source` (reporting `info`).
+fn one_clip_rig(info: MediaInfo, source: filmcraft_media::SharedSource) -> (Project, ItemId, SourceMap) {
+    let mut p = Project::new("broken");
+    let seq = p.new_sequence("mix", SequenceSettings::default(), 0, 1, None);
+    let id = p.add_item(
+        "broken.mkv",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: "broken.mkv".into() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            identity: None,
+        })),
+        None,
+    );
+    let mut map = SourceMap::default();
+    map.0.insert(id, source);
+    let clip = p.make_track_item(id, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), FrameRate::FPS_24).unwrap();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(clip);
+    (p, seq, map)
+}
+
+/// A clip whose audio read fails to decode: the checked mix refuses the block instead of
+/// delivering it with that clip silent, while the tolerant live mix still plays (silent there).
+#[test]
+fn a_decoding_failure_is_an_error_in_the_checked_mix_and_silence_in_the_live_one() {
+    struct BrokenAudio(MediaInfo);
+    impl MediaSource for BrokenAudio {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            Err(MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+            self.audio_stream(0, start, frames, sr)
+        }
+        fn audio_stream(&self, _stream: usize, _start: i64, _frames: usize, _sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+            Err(MediaError::Decode("bad packet".into()))
+        }
+    }
+    let info = broken_audio_info();
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(BrokenAudio(info)));
+    let sequence = p.sequence(seq).unwrap();
+    let checked = crate::audio::mix_sequence_checked(&p, sequence, 0, 480, &map);
+    assert!(
+        matches!(&checked, Err(MediaError::Decode(m)) if m.contains("bad packet")),
+        "the checked mix must refuse a block it could not decode, got {checked:?}"
+    );
+    let live = crate::audio::mix_sequence(&p, sequence, 0, 480, &map);
+    assert!(
+        live.channels.len() == 2 && live.channels.iter().all(|c| c.len() == 480 && c.iter().all(|&v| v == 0.0)),
+        "live playback keeps playing, silent where the read failed"
+    );
+}
+
+/// How a scripted source's reads fail, by media sample.
+#[derive(Clone, Copy)]
+enum Script {
+    /// Still-loading (`pending` marked) below `until` samples, a decode failure from there on.
+    PendingBelow { until: i64 },
+    /// Every read is still loading.
+    AlwaysPending,
+    /// A permanently broken read that also leaves a pending mark: a real error is not hidden.
+    PendingAndPermanent,
+}
+
+struct ScriptedAudio(MediaInfo, Script);
+
+impl MediaSource for ScriptedAudio {
+    fn info(&self) -> &MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        Err(MediaError::NoStream("video"))
+    }
+    fn audio(&self, start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.audio_stream(0, start, frames, sr)
+    }
+    fn audio_stream(&self, _stream: usize, start: i64, _frames: usize, _sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+        match self.1 {
+            Script::AlwaysPending => {
+                filmcraft_media::pending::mark();
+                Err(MediaError::Io("media data is still loading".into()))
+            }
+            Script::PendingBelow { until } if start < until => {
+                filmcraft_media::pending::mark();
+                Err(MediaError::Io("media data is still loading".into()))
+            }
+            Script::PendingBelow { .. } => Err(MediaError::Decode("bad packet".into())),
+            Script::PendingAndPermanent => {
+                filmcraft_media::pending::mark();
+                Err(MediaError::Decode("bad packet".into()))
+            }
+        }
+    }
+}
+
+/// A pending mark on this read must not hide a permanently broken read in the same read:
+/// permanent failure wins over pending, so a real error is never classified as a retry.
+#[test]
+fn a_permanently_broken_read_is_not_hidden_by_a_pending_mark() {
+    let _ = filmcraft_media::pending::take();
+    let info = broken_audio_info();
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info, Script::PendingAndPermanent)));
+    let checked = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
+    assert!(
+        matches!(&checked, Err(MediaError::Decode(m)) if m.contains("bad packet")),
+        "a permanently broken read returns its error even when a pending mark was left, got {checked:?}"
+    );
+    assert!(!filmcraft_media::pending::is_set(), "a permanently broken read is not retried as pending");
+}
+
+/// A pending read in one block must not swallow a real decode failure in the next: pending is
+/// attributed per read, so the second checked mix is an `Err` even though the first left the
+/// pending flag set on this (caller) thread, exactly as in export's chunk loop.
+#[test]
+fn a_pending_block_then_a_decoding_block_is_not_swallowed_by_the_pending_flag() {
+    let _ = filmcraft_media::pending::take();
+    let info = broken_audio_info();
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info, Script::PendingBelow { until: 480 })));
+    let first = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
+    assert!(first.is_ok(), "a pending-only block is not a decode failure, got {first:?}");
+    assert!(filmcraft_media::pending::is_set(), "the pending-only mix marks the caller thread (left set, as export's loop leaves it)");
+    let second = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 480, 480, &map);
+    assert!(
+        matches!(&second, Err(MediaError::Decode(m)) if m.contains("bad packet")),
+        "the decode failure after the pending block must surface, got {second:?}"
+    );
+    assert!(!filmcraft_media::pending::is_set(), "the decode error wins: the caller flag is not marked for a refused read");
+}
+
+/// A pending-only checked mix succeeds (silent there) and marks the caller thread pending, so
+/// the stepped export's existing `pending::take()` after the pull retries the step.
+#[test]
+fn a_pending_only_checked_mix_is_ok_and_marks_the_caller_pending() {
+    let _ = filmcraft_media::pending::take();
+    let info = broken_audio_info();
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info, Script::AlwaysPending)));
+    let checked = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
+    assert!(checked.is_ok(), "a pending-only read is retried, not refused, got {checked:?}");
+    assert!(filmcraft_media::pending::take(), "the caller thread is marked pending for the stepped export to retry");
+}
+
 #[test]
 fn fader_gain_is_sample_exact() {
     let mut r = Rig::new(&[dc]);

@@ -1589,6 +1589,43 @@ impl MediaSource for CrestSource {
     }
 }
 
+/// A source whose every audio read fails to decode, over an otherwise ordinary matte fixture.
+struct BrokenAudio(filmcraft_media::SharedSource);
+
+impl MediaSource for BrokenAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, _stream: usize, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+    }
+}
+
+#[test]
+fn a_decode_failure_in_the_mix_is_an_export_error_not_a_silent_gap() {
+    let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    for source in sources.0.values_mut() {
+        *source = Arc::new(BrokenAudio(source.clone()));
+    }
+    let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+    // the plain delivery pull refuses the file
+    let mut audio = audio_out::AudioOut::new(p.clone(), seq, &ExportSettings::default(), range).unwrap();
+    let pulled = audio.pull(audio.out.saturating_add(audio.sr as i64), &sources);
+    assert!(matches!(&pulled, Err(ExportError::Decode(m)) if m.contains("bad packet")), "a failed decode must surface from the export pull, got {pulled:?}");
+    // and so does the loudness measuring pass over the same range
+    let mut settings = ExportSettings::default();
+    settings.effects.loudness = LoudnessNormalization { enabled: true, target_lufs: -14.0, true_peak_dbtp: -2.0 };
+    let mut audio = audio_out::AudioOut::new(p, seq, &settings, range).unwrap();
+    let measured = audio.measure(&settings, &sources, &|| false);
+    assert!(matches!(&measured, Err(ExportError::Decode(m)) if m.contains("bad packet")), "a failed decode must surface from measuring, got {measured:?}");
+}
+
 #[test]
 fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() {
     use std::cell::Cell;
@@ -1611,7 +1648,7 @@ fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() 
             })
             .unwrap();
         let report = audio.loudness.unwrap();
-        let result = audio.rest(&sources).unwrap();
+        let result = audio.rest(&sources).unwrap().unwrap();
         let (integrated, peak) = lufs(&result, 48_000);
         eprintln!("target {target}: output {integrated:.3} LUFS, {peak:.3} dBTP, gain {:.3}, chunks {}", report.gain_db, chunks.get());
         assert!(chunks.get() <= 5, "one raw pass plus at most four limited trials");
@@ -1709,12 +1746,12 @@ fn export_audio(
     audio.measure(settings, sources, &|| false).unwrap();
     between();
     let Some(chunk) = chunk else {
-        return audio.rest(sources).unwrap();
+        return audio.rest(sources).unwrap().unwrap();
     };
     let mut out: Vec<Vec<f32>> = Vec::new();
     while audio.remaining() > 0 {
         let until = audio.out + chunk as i64;
-        if let Some(buf) = audio.pull(until, sources) {
+        if let Some(buf) = audio.pull(until, sources).unwrap() {
             out.resize(buf.len(), Vec::new());
             for (o, b) in out.iter_mut().zip(buf) {
                 o.extend(b);
@@ -1737,7 +1774,7 @@ fn loudness_normalization_mixes_the_range_once() {
     let mut plain = audio_out::AudioOut::new(p.clone(), *seq, &ExportSettings::default(), store_range()).unwrap();
     while plain.remaining() > 0 {
         let until = plain.out + plain.sr as i64;
-        plain.pull(until, sources);
+        plain.pull(until, sources).unwrap();
     }
     let one_pass = reads.swap(0, Ordering::Relaxed);
     assert!(one_pass > 0);
