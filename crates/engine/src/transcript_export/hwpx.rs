@@ -14,9 +14,17 @@ const VERSION: &str =
     r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><hv:version xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" appVersion="12.0.0.0"/>"##;
 
 fn paragraph(text: &str, id: usize, char_pr_id: usize) -> String {
+    let mut content = String::new();
+    for (index, line) in text.split(['\r', '\n']).enumerate() {
+        if index > 0 {
+            content.push_str("<hp:lineBreak/>");
+        }
+        content.push_str("<hp:t>");
+        content.push_str(&super::xml_escape(line));
+        content.push_str("</hp:t>");
+    }
     format!(
-        "<hp:p id=\"{id}\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{char_pr_id}\"><hp:t>{}</hp:t></hp:run></hp:p>",
-        super::xml_escape(text)
+        "<hp:p id=\"{id}\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{char_pr_id}\">{content}</hp:run></hp:p>"
     )
 }
 
@@ -28,12 +36,7 @@ pub(crate) fn write(script: &Script) -> Result<Vec<u8>, String> {
     let mut id = 0usize;
     if !script.title.trim().is_empty() {
         let title = script.title.trim().replace("\r\n", "\n").replace('\r', "\n");
-        for (line_index, line) in title.split('\n').enumerate() {
-            if line_index > 0 {
-                id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
-            }
-            body.push_str(&paragraph(line, id, 1));
-        }
+        body.push_str(&paragraph(&title, id, 1));
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
         body.push_str(&paragraph("\u{00a0}", id, 0));
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
@@ -43,13 +46,8 @@ pub(crate) fn write(script: &Script) -> Result<Vec<u8>, String> {
             body.push_str(&paragraph("\u{00a0}", id, 0));
             id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
         }
-        let text = format!("{}{}", script.prefix(p), p.text.replace("\r\n", "\n").replace('\r', "\n"));
-        for (n, line) in text.split('\n').enumerate() {
-            if n > 0 {
-                id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
-            }
-            body.push_str(&paragraph(line, id, 0));
-        }
+        let text = format!("{}{}", script.prefix(p), p.text);
+        body.push_str(&paragraph(&text, id, 0));
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
     }
     body.push_str("</hs:sec>");

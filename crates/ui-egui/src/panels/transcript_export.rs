@@ -12,12 +12,11 @@
 //! `hwpx`), `transcriptExport.timecodes`, `transcriptExport.speakers`, `transcriptExport.ok`,
 //! `transcriptExport.cancel`.
 
-use crate::widgets::CenteredDialog as _;
 use filmcraft_engine::transcript_export::Format;
 use serde_json::{Map, Value, json};
 
 use crate::FilmcraftApp;
-use crate::native_dialogs::FileDialog;
+use craft::host::PickRequest;
 
 #[derive(Clone, Debug)]
 struct Draft {
@@ -29,7 +28,7 @@ struct Draft {
 }
 
 fn draft_id() -> egui::Id {
-    egui::Id::unique("transcript-export-draft")
+    egui::Id::new("transcript-export-draft")
 }
 
 fn format_label(f: Format) -> &'static str {
@@ -56,57 +55,55 @@ pub fn open(app: &FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<V
     for k in ["format", "timecodes", "speakers"] {
         params.remove(k);
     }
-    ctx.data_mut(|m| m.insert_temp(draft_id(), Some(Draft { format, timecodes, speakers, params })));
+    ctx.data_mut(|m| m.insert_persisted(draft_id(), Some(Draft { format, timecodes, speakers, params })));
     Ok(json!({"dialog": "transcriptExport"}))
 }
 
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) else { return };
+    let Some(Some(mut d)) = ctx.data_mut(|m| m.get_persisted::<Option<Draft>>(draft_id())) else { return };
     let mut close = false;
     let mut apply = false;
     let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
     let shown = tl!("Transcript Export Settings");
-    egui::Window::new(shown).id(egui::Id::unique("Transcript Export Settings")).collapsible(false).resizable(false).centered(ctx).show(ctx, |ui| {
-        ui.set_min_width(340.0);
-        egui::Grid::new("transcript-export-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label(tl!("File Format"));
-            let r = crate::legacy_dropdown::Dropdown::from_id_salt("transcript-export-format").selected_text(format_label(d.format)).width(240.0).show_ui(
-                ui,
-                |ui| {
+    egui::Window::new(shown)
+        .id(egui::Id::new("Transcript Export Settings"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_min_width(340.0);
+            egui::Grid::new("transcript-export-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label(tl!("File Format"));
+                let r = egui::ComboBox::from_id_salt("transcript-export-format").selected_text(format_label(d.format)).width(240.0).show_ui(ui, |ui| {
                     for f in Format::ALL {
                         let o = ui.selectable_value(&mut d.format, f, format_label(f));
                         elems.push((format!("transcriptExport.format.option.{}", f.extension()), o.rect, f.name().into()));
                     }
-                },
-            );
-            let r = crate::widgets::accessible_name(r.response, tl!("File Format"));
-            elems.push(("transcriptExport.format".into(), r.rect, d.format.name().into()));
-            ui.end_row();
+                });
+                elems.push(("transcriptExport.format".into(), r.response.rect, d.format.name().into()));
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            let c = ui.checkbox(&mut d.timecodes, tl!("Include timecodes"));
+            elems.push(("transcriptExport.timecodes".into(), c.rect, "Include timecodes".into()));
+            let c = ui.checkbox(&mut d.speakers, tl!("Include speaker names"));
+            elems.push(("transcriptExport.speakers".into(), c.rect, "Include speaker names".into()));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let c = ui.button(tl!("Cancel"));
+                elems.push(("transcriptExport.cancel".into(), c.rect, "Cancel".into()));
+                if c.clicked() {
+                    close = true;
+                }
+                let o = ui.button(tl!("OK"));
+                elems.push(("transcriptExport.ok".into(), o.rect, "OK".into()));
+                if o.clicked() {
+                    apply = true;
+                }
+            });
         });
-        ui.add_space(6.0);
-        let c = ui.checkbox(&mut d.timecodes, tl!("Include timecodes"));
-        elems.push(("transcriptExport.timecodes".into(), c.rect, "Include timecodes".into()));
-        let c = ui.checkbox(&mut d.speakers, tl!("Include speaker names"));
-        elems.push(("transcriptExport.speakers".into(), c.rect, "Include speaker names".into()));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let c = ui.button(tl!("Cancel"));
-            elems.push(("transcriptExport.cancel".into(), c.rect, "Cancel".into()));
-            if c.clicked() {
-                close = true;
-            }
-            let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
-            elems.push(("transcriptExport.ok".into(), o.rect, "OK".into()));
-            if o.clicked() {
-                apply = true;
-            }
-        });
-    });
     for (id, r, l) in elems {
         app.auto.add(&id, r, &l);
-    }
-    if crate::widgets::escape_closes(ctx) {
-        close = true;
     }
     if apply {
         close = true;
@@ -114,14 +111,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.ui.transcript_export = crate::state::TranscriptExportChoice { format: Some(ext.to_string()), timecodes: d.timecodes, speakers: d.speakers };
         let name = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
         let stem = if name.trim().is_empty() { "Transcript".to_string() } else { name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_") };
-        let dialog = FileDialog::save_as_named(format_label(d.format), &[ext], &format!("{stem}.{ext}"));
-        if dialog.available(&app.hooks) {
+        let request = PickRequest::save("transcriptExport").file_name(format!("{stem}.{ext}")).suggested_extension(ext).filter(format_label(d.format), &[ext]);
+        if craft::host::Host::try_of_ctx(ctx).is_some_and(|host| host.files().can_pick() || host.files().browser_saves()) {
             let chosen = d.format;
             let mut p = d.params.clone();
             p.insert("timecodes".into(), json!(d.timecodes));
             p.insert("speakers".into(), json!(d.speakers));
-            app.pick_ui(dialog, move |app, paths| {
-                let Some(answered) = paths.into_iter().next() else { return };
+            app.pick_ui(request, move |app, picked| {
+                let Some(answered) = picked.first_path().map(|p| p.to_string_lossy().into_owned()) else { return };
                 let (path, format) = destination(&answered, chosen);
                 if path != answered {
                     match app.session.services.file_size(&path) {
@@ -152,7 +149,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             app.ui.status = "no save dialog available: run the command with a `path`".into();
         }
     }
-    ctx.data_mut(|m| m.insert_temp(draft_id(), if close { None } else { Some(d) }));
+    ctx.data_mut(|m| m.insert_persisted(draft_id(), if close { None } else { Some(d) }));
 }
 
 /// Where to write, and in which format: a name with one of the transcript formats' extensions (in

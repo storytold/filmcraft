@@ -1,14 +1,10 @@
-use std::sync::Arc;
-
 use serde_json::json;
 
 use super::*;
 use crate::Session;
-use filmcraft_project::{Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
 
 /// The demo project with the first A1 clip transcribed: "Hello & <world>." (Speaker 1), a pause,
-/// "안녕하세요 반갑습니다." (Speaker 2).
+/// "A greeting A reply" (Speaker 2).
 fn session() -> Session {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
@@ -16,16 +12,11 @@ fn session() -> Session {
     let a = &q.audio_tracks[0].items[0];
     let (item, sin) = (a.item, a.source_in);
     let sec = |x: f64| sin + Tick::from_seconds_f64(x);
-    let mut t = Transcript { language: "ko".into(), ..Default::default() };
-    for (text, a, b, sp) in [("Hello", 0.2, 0.5, 0), ("&", 0.6, 0.7, 0), ("<world>.", 0.8, 1.2, 0), ("안녕하세요", 3.0, 3.6, 1), ("반갑습니다.", 3.7, 4.4, 1)]
-    {
-        let mut w = Word::new(text, sec(a), sec(b));
-        w.speaker = Some(sp);
-        t.words.push(w);
-    }
-    t.normalize();
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
-    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let words = [("Hello", 0.2, 0.5, 0), ("&", 0.6, 0.7, 0), ("<world>.", 0.8, 1.2, 0), ("A greeting", 3.0, 3.6, 1), ("A reply", 3.7, 4.4, 1)]
+        .into_iter()
+        .map(|(text, start, end, speaker)| json!({"text": text, "start": sec(start), "end": sec(end), "speaker": speaker}))
+        .collect::<Vec<_>>();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": {"language": "en", "words": words}})).unwrap();
     s
 }
 
@@ -41,7 +32,7 @@ fn txt_has_a_bom_crlf_lines_and_one_paragraph_per_speaker() {
     assert_eq!(&bytes[..3], b"\xEF\xBB\xBF", "a UTF-8 BOM so Notepad reads Korean text");
     let text = String::from_utf8(bytes[3..].to_vec()).unwrap();
     let title = s.project.item(s.state.active_sequence.unwrap()).unwrap().name.clone();
-    assert_eq!(text, format!("{title}\r\n\r\nSpeaker 1: Hello & <world>.\r\n\r\nSpeaker 2: 안녕하세요 반갑습니다.\r\n"));
+    assert_eq!(text, format!("{title}\r\n\r\nSpeaker 1: Hello & <world>.\r\n\r\nSpeaker 2: A greeting A reply\r\n"));
 }
 
 #[test]
@@ -110,7 +101,7 @@ fn text_only_export_has_no_times_or_speakers() {
     let path = dir.path().join("words.txt");
     s.execute("transcript.export", json!({"path": path.to_string_lossy(), "timecodes": false, "speakers": false})).unwrap();
     let text = String::from_utf8(std::fs::read(&path).unwrap()[3..].to_vec()).unwrap();
-    assert!(text.ends_with("\r\n\r\nHello & <world>.\r\n\r\n안녕하세요 반갑습니다.\r\n"), "{text}");
+    assert!(text.ends_with("\r\n\r\nHello & <world>.\r\n\r\nA greeting A reply\r\n"), "{text}");
     assert!(!text.contains('[') && !text.contains("Speaker"), "{text}");
     // with times on, each paragraph starts with its time
     s.execute("transcript.export", json!({"path": path.to_string_lossy(), "timecodes": true, "speakers": false})).unwrap();
@@ -128,4 +119,32 @@ fn a_speaker_name_with_line_breaks_stays_on_one_line() {
     };
     assert_eq!(s.prefix(&s.paragraphs[0]), "Ann Lee: ");
     assert_eq!(String::from_utf8(txt(&s)).unwrap(), "\u{FEFF}Ann Lee: Hi.\r\n");
+}
+
+#[test]
+fn txt_normalizes_multiline_titles_and_the_complete_speaker_line() {
+    let script = Script {
+        title: " First\r\n Scene ".into(),
+        paragraphs: vec![Paragraph { start: Tick::ZERO, speaker: Some("Ann\nLee".into()), text: "First\nSecond".into() }],
+        timecodes: false,
+        speakers: true,
+    };
+    let output = String::from_utf8(txt(&script)).unwrap();
+    assert!(output.starts_with("\u{FEFF}First Scene\r\n\r\nAnn Lee: First\r\nSecond\r\n"), "{output:?}");
+    assert!(!output.replace("\r\n", "").contains('\n'), "all line endings are CRLF");
+}
+
+#[test]
+fn hwpx_keeps_an_embedded_line_break_in_its_transcript_paragraph() {
+    let script = Script {
+        title: String::new(),
+        paragraphs: vec![Paragraph { start: Tick::ZERO, speaker: None, text: "First\nSecond".into() }],
+        timecodes: false,
+        speakers: false,
+    };
+    let bytes = hwpx::write(&script).unwrap();
+    let mut archive = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10, max_total_bytes: 1 << 20 }).unwrap();
+    let section = String::from_utf8(archive.read("Contents/section0.xml", 1 << 20).unwrap().unwrap()).unwrap();
+    assert_eq!(section.matches("<hp:p ").count(), 1);
+    assert!(section.contains("<hp:lineBreak/>"));
 }

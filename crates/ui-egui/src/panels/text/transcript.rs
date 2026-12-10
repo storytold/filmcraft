@@ -84,6 +84,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 ("lift", "transcript.lift", true),
                 ("removeFillers", "transcript.removeFillers", false),
                 ("createCaptions", "transcript.createCaptions", false),
+                ("export", "transcript.export", false),
             ]
             .into_iter()
             .map(|(part, command, needs_range)| {

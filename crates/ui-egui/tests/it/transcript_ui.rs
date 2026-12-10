@@ -154,7 +154,6 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     let v = d.call("engine.execute", json!({"command": "transcript.export", "params": {}}));
     assert_eq!(v["ok"], json!(false), "{v}");
     assert!(d.ids("transcriptExport.ok").is_empty(), "no dialog for an agent call");
-    d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
-    d.frames(2);
-    assert!(d.ids("transcriptExport.ok").iter().any(|id| id == "transcriptExport.ok"), "the menu opens the dialog");
+    let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
+    assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }

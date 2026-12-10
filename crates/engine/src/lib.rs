@@ -72,6 +72,7 @@ pub mod still_migration;
 pub mod sync;
 pub mod transcript;
 pub mod transcript_cache;
+pub mod transcript_export;
 pub mod transcript_long;
 pub mod trim;
 pub mod voiceover;

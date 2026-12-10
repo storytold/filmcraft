@@ -126,16 +126,17 @@ pub(crate) fn render(script: &Script, format: Format) -> std::result::Result<Vec
 /// UTF-8 with a BOM and CRLF line ends; a blank line between paragraphs.
 fn txt(script: &Script) -> Vec<u8> {
     let mut s = String::from("\u{FEFF}");
-    if !script.title.trim().is_empty() {
-        s.push_str(script.title.trim());
+    let title = script.title.split(['\r', '\n']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    if !title.is_empty() {
+        s.push_str(&title);
         s.push_str("\r\n\r\n");
     }
     for (i, p) in script.paragraphs.iter().enumerate() {
         if i > 0 {
             s.push_str("\r\n\r\n");
         }
-        s.push_str(&script.prefix(p));
-        s.push_str(&p.text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        let line = format!("{}{}", script.prefix(p), p.text);
+        s.push_str(&line.replace("\r\n", "\n").replace(['\r', '\n'], "\r\n"));
     }
     s.push_str("\r\n");
     s.into_bytes()
