@@ -1215,12 +1215,18 @@ mod tests {
         first.append(&mut damaged);
         let mut dec = craft_audio::aac::Decoder::from_adts(&craft_audio::aac::AdtsHeader::parse(&first).unwrap()).unwrap();
         assert!(dec.decode(&first[header..]).is_err(), "the first frame must not decode");
+        let whole = crate::open_bytes("whole.aac", frames.concat().into()).unwrap();
         frames[0] = first;
         let units = frames.iter().map(|f| crate::audio::adts_split(f).unwrap().1.to_vec());
         let asc = crate::audio::adts_pce_config(&frames[0], units).expect("the element of the damaged frame");
         assert_eq!(crate::audio::aac_channels(&asc), Some(6));
         let src = crate::open_bytes("damaged.aac", frames.concat().into()).unwrap();
         assert_eq!(src.info().audio().unwrap().channels, 6);
+        // the damaged frame is silence, so what follows keeps its time
+        assert_eq!(src.info().duration, whole.info().duration);
+        let after = |s: &dyn MediaSource| s.audio(2048, 33_600, 48_000).unwrap().channels;
+        assert!(after(&*src) == after(&*whole), "the audio after the damaged frame moved");
+        assert!(src.audio(0, 1024, 48_000).unwrap().channels.iter().flatten().all(|&v| v == 0.0));
     }
 
     /// Channel configuration 0 and no program config element anywhere: there is no layout to

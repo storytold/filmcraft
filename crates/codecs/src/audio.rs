@@ -770,6 +770,10 @@ fn adts_frame_len(b: &[u8]) -> Option<usize> {
     (h.frame_length > h.header_length && h.frame_length <= b.len()).then_some(h.frame_length)
 }
 
+fn adts_too_long() -> CodecError {
+    CodecError::Unsupported("AAC file too long to import as raw ADTS (over 4 GiB decoded): remux it to .m4a".into())
+}
+
 /// A raw ADTS stream (`.aac`) decoded with our AAC decoder: (output sample rate, planar samples).
 /// Frames follow each other from the first header (after an ID3v2 tag); damaged data is skipped
 /// up to the next header, frames with another configuration than the first are skipped, and a
@@ -797,6 +801,8 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
     let mut out: Vec<Vec<f32>> = Vec::new();
     let mut total = 0usize;
     let mut last = 0usize;
+    // frames before the first that decodes: silence of its length, once that is known
+    let mut lead = 0usize;
     for (cfg, payload) in frames {
         if !asc.starts_with(&cfg) {
             continue;
@@ -805,7 +811,15 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
         match decoded {
             Some(c) if out.is_empty() => {
                 last = c.first().map_or(0, Vec::len);
+                let silence = lead.saturating_mul(last);
+                total = silence.saturating_mul(c.len());
+                if total > MAX_ADTS_SAMPLES {
+                    return Err(adts_too_long());
+                }
                 out = c;
+                for o in out.iter_mut() {
+                    o.splice(0..0, std::iter::repeat_n(0.0, silence));
+                }
             }
             Some(c) => {
                 last = c.first().map_or(0, Vec::len);
@@ -813,6 +827,7 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
                     o.extend(s);
                 }
             }
+            None if out.is_empty() => lead += 1,
             None => {
                 for o in out.iter_mut() {
                     o.resize(o.len() + last, 0.0);
@@ -821,7 +836,7 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
         }
         total = total.saturating_add(last.saturating_mul(out.len()));
         if total > MAX_ADTS_SAMPLES {
-            return Err(CodecError::Unsupported("AAC file too long to import as raw ADTS (over 4 GiB decoded): remux it to .m4a".into()));
+            return Err(adts_too_long());
         }
     }
     Ok(out.first().is_some_and(|c| !c.is_empty()).then_some((rate, out)))
