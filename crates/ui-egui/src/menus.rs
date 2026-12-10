@@ -891,8 +891,9 @@ fn route_command(
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
     }
-    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
-    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params) {
+    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. New
+    // Project's and Demo Project's are only for the interface.
+    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params, menu) {
         return r;
     }
     if let Some(r) = crate::panels::menu_commands::route(app, ctx, id, &params, menu) {

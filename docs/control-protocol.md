@@ -281,7 +281,8 @@ reports them, instead of showing them. The same goes for the Clip Mismatch Warni
 the sequence as it is), and for the export settings dialogs and file pickers of commands sent without a
 `path`: the engine command runs as given, which is an error for most of them, while `file.save` saves a
 project that already has a path to that path. Confirmations (`file.revert`, `file.recover`, Close
-Project and Quit with unsaved changes) still ask.
+Project and Quit with unsaved changes) still ask, except New Project's and Demo Project's: the
+[copy they keep](project-files.md#auto-save) of the unsaved changes stands in for the question.
 
 ## Panel docking commands
 
