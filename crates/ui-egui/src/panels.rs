@@ -18,6 +18,7 @@ pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
 pub mod frame_export;
+pub(crate) mod fx_spectrum;
 pub mod graphics;
 pub mod graphics_templates;
 pub mod home;
