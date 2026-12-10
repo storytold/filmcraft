@@ -31,6 +31,8 @@ mod marker_export;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+
+use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -1284,7 +1286,8 @@ impl Session {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
         self.history.merge_key = None;
-        self.project = to.project;
+        let previous = std::mem::replace(&mut self.project, to.project);
+        self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
         self.bump();
     }
@@ -1311,7 +1314,8 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
-            self.project = prev;
+            let cur = std::mem::replace(&mut self.project, prev);
+            self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
             self.fix_state();
             self.bump();
@@ -1374,7 +1378,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
-        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
+        self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
@@ -1386,19 +1390,32 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
-        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
+        self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
     }
 
-    fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+    fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
         if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }
             relink::refresh(self);
+        }
+        // A history change swaps the whole project, offline flags and all, without touching the
+        // pool. The watcher stops looking at the file of media made offline, so that file may have
+        // changed unseen while the flag said offline: for every media item whose flag the swap
+        // moved, let go of what the pool holds and move the item's pictures off their old keys, so
+        // the file opened after the swap is never stood in for by a frame decoded before it.
+        let offline_in = |p: &Project, id: ItemId| p.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
+        let moved: std::collections::BTreeSet<ItemId> =
+            self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
+        for id in moved {
+            // The record says the flag as the swap left it: a job that queued from the other
+            // side's snapshot is superseded by it, not the other way round.
+            self.media.let_go(id, MediaPool::made_offline_status(&self.project, id).map_or(OfflineChange::Online, OfflineChange::Set));
         }
     }
 
