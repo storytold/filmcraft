@@ -168,9 +168,29 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     .sizing(Sizing::Fill)
     .automation_key("effectControls.dropTarget")
     .show(ui, |ui, _| show_body(app, ui, rect, &clips));
+    let response = shown.response.clone();
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
         drop_effect(app, &effect, &clips);
     }
+    // Right-clicking the panel copies the selected clip's effects, or pastes the copied ones onto it
+    // (Edit ▸ Copy / Paste Effects), so a look can be carried across clips without the Timeline menu.
+    let target: Vec<u64> = clips.iter().map(|(c, _, _)| c.0).collect();
+    response.context_menu(|ui| {
+        if ui.button(tl!("Copy Effects")).clicked() {
+            let clips: Vec<u64> = target.clone();
+            if let Err(e) = app.session.execute("edit.copy", json!({"clips": clips})) {
+                app.ui.status = e.to_string();
+            }
+            ui.close();
+        }
+        if ui.button(tl!("Paste Effects")).clicked() {
+            let clips: Vec<u64> = target.clone();
+            if let Err(e) = app.session.execute("edit.pasteEffects", json!({"clips": clips})) {
+                app.ui.status = e.to_string();
+            }
+            ui.close();
+        }
+    });
 }
 
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
