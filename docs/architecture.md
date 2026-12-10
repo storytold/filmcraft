@@ -244,7 +244,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   and on Windows a Media Foundation one (below). The factory
   declines (our decoder is used) when Settings ▸ Playback ▸ Hardware decoding is Off
   (`codecs::hw::set_hardware_decoding`, applied by the engine whenever preferences change), for
-  formats it does not take, and when the OS cannot create a *hardware* session for the stream.
+  formats it does not take, and when the OS cannot create a *hardware* session for the stream
+  (VideoToolbox VP9 makes its session at the first key frame, so a rejected session surfaces
+  there and falls back instead).
   Its decoder is a `platform::HybridDecoder`: VideoToolbox decodes asynchronously (two access
   units in flight), a reorder buffer restores presentation order (the stream's own depth,
   `max_num_reorder_frames` / `sps_max_num_reorder_pics`, from `codecs::hw::NalStreamInfo`, for

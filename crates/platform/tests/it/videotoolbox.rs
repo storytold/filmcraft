@@ -130,7 +130,7 @@ fn mid_stream_failure_continues_in_software() {
         for fail_at in [0, 5, k, k + 1, k + 9] {
             let mut vt = VtDecoder::new(info.clone()).unwrap();
             vt.fail_after(fail_at as u64);
-            let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone());
+            let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone()).defer_vp9_baseline();
             let before = filmcraft_codecs::hw::hw_stats().fallbacks;
             let out = decode_all(&mut d, &s.samples);
             assert!(!d.is_hardware(), "{name}: switched to software");

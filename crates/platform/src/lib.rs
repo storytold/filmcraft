@@ -17,7 +17,9 @@
 //! - the factory declines (falls through to the software decoder) when Settings ▸ Playback ▸
 //!   Hardware decoding is Off (`filmcraft_codecs::hw::set_hardware_decoding`), when the stream's
 //!   format is one the hardware path does not take, or when the OS cannot create a hardware
-//!   session for it (profile, size, no hardware decoder);
+//!   session for it (profile, size, no hardware decoder). The one exception is VideoToolbox VP9,
+//!   whose session is made at the first key frame (the entry may carry provisional defaults):
+//!   a session it rejects is reported by that first decode and falls back, not declined here;
 //! - a decoder that fails mid-stream switches to the software decoder transparently
 //!   ([`HybridDecoder`]) and logs it.
 //!
@@ -245,7 +247,9 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
         .and_then(|r| r.ok().map(filmcraft_codecs::hw::StreamInfo::Nal))
         .or_else(|| filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)?.ok().map(filmcraft_codecs::hw::StreamInfo::Frame))?;
     match videotoolbox::VtDecoder::new(info.clone()) {
-        Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info)))),
+        // VideoToolbox builds its VP9 session from the first key frame, so the hybrid takes
+        // that key frame as the parameter baseline; entry-based backends keep the entry's.
+        Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info).defer_vp9_baseline()))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();

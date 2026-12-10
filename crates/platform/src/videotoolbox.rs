@@ -7,9 +7,9 @@
 //! software decoder.
 //!
 //! A session is created from the parameter sets or configuration box of the sample entry
-//! (`avcC` / `hvcC` / `vpcC` / `av1C`) with hardware decoding required, so streams the hardware
-//! cannot take are declined up front; a VP9 session is made at the first sample instead, whose key
-//! frame header is authoritative (see [`VtDecoder::new`]). Samples
+//! (`avcC` / `hvcC` / `av1C`) with hardware decoding required, so streams the hardware
+//! cannot take are declined up front; a VP9 session is made at its first key frame instead, whose
+//! header is authoritative (see [`VtDecoder::new`]). Samples
 //! are fed as `CMSampleBuffer`s with asynchronous decompression (a couple in flight); the output
 //! callback (on a VideoToolbox thread) copies each decoded
 //! `CVPixelBuffer` (NV12 / P010-style biplanar) into planar [`PixelData::Yuv8`] /
@@ -453,7 +453,8 @@ fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRet
             let key = unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
             let extensions = CFDictionary::<CFString, CFType>::from_slices(&[key], &[atoms.as_ref()]);
             let mut out: *const CMFormatDescription = std::ptr::null();
-            // SAFETY: the extensions and output pointer remain valid for the duration of the call.
+            // SAFETY: dimensions are nonzero, the extensions dictionary outlives the call (CoreMedia
+            // copies it), and `out` is a valid local for the returned description.
             let status = unsafe {
                 CMVideoFormatDescriptionCreate(None, u32::from_be_bytes(*b"av01"), w as i32, h as i32, Some(extensions.as_opaque()), NonNull::from(&mut out))
             };
@@ -526,7 +527,9 @@ pub fn hardware_available_frame(codec: FrameCodec) -> bool {
         FrameCodec::Vp9 => u32::from_be_bytes(*b"vp09"),
         FrameCodec::Av1 => u32::from_be_bytes(*b"av01"),
     };
-    // SAFETY: registers the supplemental hardware decoder on macOS 11+ if available, then queries support.
+    // SAFETY: both calls take the codec type by value and no pointers, so there is nothing to
+    // keep valid; registering makes a supplemental hardware decoder available where the OS
+    // offers one (macOS 11+), and the query then reports whether hardware decode is supported.
     unsafe {
         objc2_video_toolbox::VTRegisterSupplementalVideoDecoderIfAvailable(t);
         objc2_video_toolbox::VTIsHardwareDecodeSupported(t)

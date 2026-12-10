@@ -323,7 +323,11 @@ impl FrameStreamInfo {
     /// Whether `sample` declares parameters the hardware session was not set up for: an AV1
     /// sequence header whose picture format (profile, size, colour configuration) differs from
     /// `av1C`'s, a VP9 key frame of another size, bit depth, chroma format or colour. The decoder
-    /// then hands the stream to our software decoder.
+    /// then hands the stream to our software decoder. VP9 colour counts only when the stream's
+    /// colour is known (`color` is `Some`): a VP9 entry carries none, so the first key frame's
+    /// colour must not read as a change against an assumed default. Backends that follow colour
+    /// changes themselves (Media Foundation) never set it; a deferred VideoToolbox baseline does,
+    /// after which later colour changes fall back.
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
         match self.codec {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
@@ -331,7 +335,7 @@ impl FrameStreamInfo {
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
             FrameCodec::Av1 => obus(sample).into_iter().any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
             FrameCodec::Vp9 => self.picture_params(sample).is_some_and(|p| {
-                p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling || p.color != self.color.unwrap_or(ColorInfo::REC709)
+                p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling || self.color.is_some_and(|c| p.color != c)
             }),
         }
     }
@@ -414,5 +418,46 @@ mod tests {
         // and so is a description without a record
         let synthetic = FrameStreamInfo::for_tests(FrameCodec::Vp9, 0, 8, (1, 1), (1920, 1080));
         assert_eq!(synthetic.vpc_config().unwrap().chroma_subsampling, 1);
+    }
+
+    /// A minimal VP9 key frame header for `w`x`h` (profile 0, no colour signalled: the software
+    /// decoder reports the size-based default matrix, BT.601 at SD sizes).
+    fn vp9_keyframe_header(w: u16, h: u16) -> Vec<u8> {
+        let wm1 = w - 1;
+        let hm1 = h - 1;
+        let mut out = vec![0u8; 32];
+        out[0] = 0x82;
+        out[1] = 0x49;
+        out[2] = 0x83;
+        out[3] = 0x42;
+        out[4] = (wm1 >> 12) as u8;
+        out[5] = (wm1 >> 4) as u8;
+        out[6] = ((wm1 & 0x0f) << 4) as u8 | (hm1 >> 12) as u8;
+        out[7] = (hm1 >> 4) as u8;
+        out[8] = ((hm1 & 0x0f) << 4) as u8;
+        // header_size_in_bytes = 1 (bits 96..112 -> bytes 12..14)
+        out[13] = 1;
+        out
+    }
+
+    #[test]
+    fn vp9_colour_counts_only_when_the_baseline_knows_it() {
+        let mut info = vp9_info(1);
+        info.size = (640, 360);
+        let kf = vp9_keyframe_header(640, 360);
+        let declared = info.picture_params(&kf).unwrap();
+        assert_ne!(declared.color, ColorInfo::REC709, "the SD key frame is not BT.709");
+        // a VP9 entry carries no colour: its first key frame is not a change (a backend that
+        // follows colour itself, such as Media Foundation, must not fall back here)
+        assert!(info.color.is_none());
+        assert!(!info.parameters_changed(&kf), "unknown baseline colour");
+        // once a baseline colour is known, a different one is a change and the same one is not
+        info.color = Some(ColorInfo::REC709);
+        assert!(info.parameters_changed(&kf), "known baseline, other colour");
+        info.color = Some(declared.color);
+        assert!(!info.parameters_changed(&kf), "known baseline, same colour");
+        // a size change counts whatever the colour baseline
+        info.color = None;
+        assert!(info.parameters_changed(&vp9_keyframe_header(320, 360)), "another size");
     }
 }
