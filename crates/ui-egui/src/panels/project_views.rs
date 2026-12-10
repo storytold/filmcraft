@@ -1,455 +1,421 @@
-//! The Project panel's three views: List (columns from Metadata Display, sortable and resizable
-//! headers, inline rename, label column, optional thumbnails), Icon (thumbnail cards with hover
-//! scrub, In/Out bar, poster frames, Sort Icons) and Freeform (clip cards placed freely, stacks,
-//! grid).
+//! What the Project panel's `MediaBin` reads: the project as a [`BinModel`] ([`FilmBins`]), the
+//! item thumbnails as a [`ThumbSource`] ([`FilmThumbs`]), and the context menus of items, bins,
+//! Freeform cards and the empty view, as menu nodes.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use filmcraft_engine::project_panel::{self as pp, Card, SortSpec, ViewMode};
-use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use craft::behavior::{ColumnKey, IconId};
+use craft::browse::ui::bin::{BinEntry as ModelEntry, BinItem, BinModel, BinView, sorted_entries};
+use craft::keymap::CommandRef;
+use craft::menu::{Item, Node};
+use craft::theme::{
+    color::Srgba,
+    variant::{Emphasis, Tone},
+};
+use craft::ui::display::BadgeShape;
+use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
+use filmcraft_engine::project_panel as pp;
+use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind, SearchBin, marked_end};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::panels::project::{Actions, Hover, Inst, View, commit_rename, font, open_bin, quantize};
-use crate::theme::Tokens;
+use crate::frames::{FrameKey, Target};
+use crate::i18n::{I18N, lang};
+use crate::panels::project::{Panel, ProjectKey, parent_bin, quantize};
 
-const OFFLINE: Color32 = Color32::from_rgb(0xe8, 0x5c, 0x5c);
-const BIN_COLOR: Color32 = Color32::from_rgb(237, 150, 58);
-/// Width of the label chip lead-in before the Name column.
-const LEAD: f32 = 26.0;
+/// The project as one bin panel reads it: `top` is the bin the panel opened on (the project's root
+/// for the Project panel), so the panel's breadcrumb and Up stop there.
+pub(crate) struct FilmBins<'a> {
+    pub app: &'a FilmcraftApp,
+    pub top: BinId,
+    /// The search bins listed at the top of the Project panel's List view.
+    pub search_bins: bool,
+    /// The cards say their clips' durations (the Freeform view's Show Durations; the other views always do).
+    pub durations: bool,
+    /// Each search bin's matches, found once per pass: the view asks for a bin's children and its row's name
+    /// (which counts them) many times a frame, and every find matches every project item.
+    search_results: RefCell<HashMap<BinId, Rc<[ItemId]>>>,
+}
 
-pub fn item_icon(k: &ItemKind) -> Icon {
-    match k {
-        ItemKind::Media(m) => match m.info.kind {
-            filmcraft_media::MediaKind::AudioOnly => Icon::Audio,
-            filmcraft_media::MediaKind::Still | filmcraft_media::MediaKind::ImageSequence => Icon::Image,
-            _ => Icon::Film,
-        },
-        ItemKind::Sequence(_) => Icon::Sequence,
-        ItemKind::Subclip { .. } => Icon::Film,
-        ItemKind::Script(_) => Icon::Captions,
-        ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => Icon::Adjust,
+impl<'a> FilmBins<'a> {
+    pub(crate) fn new(app: &'a FilmcraftApp, top: BinId, search_bins: bool, durations: bool) -> Self {
+        Self { app, top, search_bins, durations, search_results: RefCell::default() }
     }
+
+    /// The items `search` matches, found on the first ask of this pass.
+    fn search_matches(&self, search: &SearchBin) -> Rc<[ItemId]> {
+        let mut results = self.search_results.borrow_mut();
+        Rc::clone(results.entry(search.id).or_insert_with(|| search.query.find(&self.app.session.project).into()))
+    }
+}
+
+impl BinModel<ProjectKey> for FilmBins<'_> {
+    fn children(&self, parent: Option<&ProjectKey>, out: &mut Vec<ModelEntry<ProjectKey>>) {
+        let project = &self.app.session.project;
+        let id = match parent {
+            None => self.top,
+            Some(ProjectKey::Bin(id)) => BinId(*id),
+            Some(ProjectKey::Item(_)) => return,
+        };
+        if let Some(search) = project.search_bins.iter().find(|bin| bin.id == id) {
+            out.extend(self.search_matches(search).iter().map(|item| ModelEntry::Item(ProjectKey::Item(item.0))));
+            return;
+        }
+        let Some(bin) = project.root.find_bin(id) else { return };
+        // The bin's own order (User Order): the view sorts it by its own column, the list's or Sort Icons'.
+        let (bins, items) = pp::bin_children(project, bin, &pp::SortSpec::default());
+        out.extend(bins.into_iter().map(|bin| ModelEntry::Bin(ProjectKey::Bin(bin.0))));
+        if parent.is_none() && self.search_bins {
+            out.extend(project.search_bins.iter().map(|bin| ModelEntry::Bin(ProjectKey::Bin(bin.id.0))));
+        }
+        out.extend(items.into_iter().filter(|item| listed(self.app, *item)).map(|item| ModelEntry::Item(ProjectKey::Item(item.0))));
+    }
+
+    fn item(&self, key: &ProjectKey, item: &mut BinItem) {
+        let project = &self.app.session.project;
+        match key {
+            ProjectKey::Bin(id) => {
+                if let Some(bin) = project.root.find_bin(BinId(*id)) {
+                    item.name.clone_from(&bin.name);
+                    item.hue = Some(super::labels::FOLDER);
+                } else if let Some(bin) = project.search_bins.iter().find(|bin| bin.id.0 == *id) {
+                    item.name = format!("{} ({})", bin.name, self.search_matches(bin).len());
+                    item.icon = Some(IconId::new("search"));
+                }
+            }
+            ProjectKey::Item(id) => {
+                let Some(source) = project.item(ItemId(*id)) else { return };
+                item.name.clone_from(&source.name);
+                item.icon = Some(item_icon(&source.kind));
+                let labels = &self.app.session.prefs.labels;
+                item.label_color = Some(super::labels::rgba(labels, source.label, source.custom_label_color));
+                item.label_name = Some(super::labels::name(labels, source.label, source.custom_label_color));
+                let badge = media_badge(self.app, source);
+                if badge.offline {
+                    item.status = if badge.unreadable { TileStatus::Unreadable } else { TileStatus::Offline(badge.offline_text.map(Into::into)) };
+                    item.status_tip = badge.offline_reason.map(Into::into);
+                }
+                if badge.proxy {
+                    // Production's proxy chip: a small-cornered grey tag with light ink (a control tile's fill), the
+                    // accent's solid fill while proxies are on. A stale proxy is not read: its chip reads the List
+                    // view's words for it on the warning fill, whether proxies are on or off, since colour alone must
+                    // not carry the state. The tip, which is the badge's accessible name, leads with the same translated
+                    // words, so it starts with the visible label.
+                    let (tone, emphasis) = match (badge.proxy_stale, badge.proxy_on) {
+                        (true, _) => (Tone::Warn, Emphasis::Solid),
+                        (false, true) => (Tone::Accent, Emphasis::Solid),
+                        (false, false) => (Tone::Neutral, Emphasis::Filled),
+                    };
+                    let (kind, tip) = if badge.proxy_stale {
+                        let [.., out_of_date] = pp::PROXY_WORDS;
+                        let label = I18N.t(lang(), out_of_date);
+                        let why = tlf!(
+                            "{label}: the proxy was made from another file than the clip uses now, so the original plays. Create Proxies makes a new one.",
+                            label
+                        );
+                        (BadgeKind::Text(label.into()), why)
+                    } else {
+                        (BadgeKind::Text("P".into()), tl!("Proxy").to_owned())
+                    };
+                    let proxy = TileBadge::new(BadgeSlot::EndTop, kind, tone, Some(tip.into()));
+                    item.badges.push(proxy.shape(BadgeShape::Tag).emphasis(emphasis).keyed("proxy"));
+                }
+                let sequence = matches!(source.kind, ItemKind::Sequence(_));
+                for (present, glyph, name) in [
+                    (source.has_audio(), "audio", tl!("Audio")),
+                    (source.has_video() && !sequence, "film", tl!("Video")),
+                    (sequence, "sequence", tl!("Sequence")),
+                ] {
+                    // Production's media badges: the glyph in a light accent blue on the dark chip.
+                    if present {
+                        item.tile_badges.push(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Accent, Some(name.into())));
+                    }
+                }
+                let duration = source.duration();
+                item.duration = self.durations.then(|| duration_text(duration));
+                if duration.0 > 0 {
+                    let marks = match &source.kind {
+                        ItemKind::Media(media) => (media.mark_in, media.mark_out),
+                        ItemKind::Sequence(sequence) => (sequence.mark_in, sequence.mark_out),
+                        _ => (None, None),
+                    };
+                    if marks.0.is_some() || marks.1.is_some() {
+                        let fraction = |time: Tick| (time.0 as f64 / duration.0 as f64).clamp(0.0, 1.0) as f32;
+                        // Out is inclusive: the bar ends one frame past it
+                        let end = marked_end(marks.1, source.frame_rate()).unwrap_or(duration);
+                        item.range = Some((fraction(marks.0.unwrap_or(Tick::ZERO)), fraction(end)));
+                    }
+                }
+            }
+        }
+    }
+
+    fn cell(&self, key: &ProjectKey, column: &ColumnKey) -> String {
+        let ProjectKey::Item(id) = key else { return String::new() };
+        let Some(item) = self.app.session.project.item(ItemId(*id)) else { return String::new() };
+        let name = column.as_str().unwrap_or_default();
+        if name == "Label" {
+            return super::labels::name(&self.app.session.prefs.labels, item.label, item.custom_label_color).as_str().to_owned();
+        }
+        let value = pp::cell(&self.app.session.project, item, name).0;
+        if matches!(name, "Media Type" | "Proxy") { I18N.t(lang(), &value).to_owned() } else { value }
+    }
+
+    /// The engine's numeric sort key (File Size in bytes, durations and times in ticks, the frame rate, usage counts),
+    /// so those columns sort by value and not by their text (`900 bytes` before `12.0 KB` before `1.5 MB`).
+    fn sort_value(&self, key: &ProjectKey, column: &ColumnKey) -> Option<f64> {
+        let ProjectKey::Item(id) = key else { return None };
+        let item = self.app.session.project.item(ItemId(*id))?;
+        let name = column.as_str()?;
+        if name == "Label" {
+            return None;
+        }
+        match pp::cell(&self.app.session.project, item, name).1 {
+            pp::SortKey::Num(value) => Some(value),
+            pp::SortKey::Text(_) => None,
+        }
+    }
+
+    fn cell_swatch(&self, key: &ProjectKey, column: &ColumnKey) -> Option<Srgba> {
+        let ProjectKey::Item(id) = key else { return None };
+        let item = self.app.session.project.item(ItemId(*id))?;
+        (column.as_str() == Some("Label")).then(|| super::labels::rgba(&self.app.session.prefs.labels, item.label, item.custom_label_color))
+    }
+
+    fn is_bin(&self, key: &ProjectKey) -> bool {
+        matches!(key, ProjectKey::Bin(_))
+    }
+
+    fn parent(&self, key: &ProjectKey) -> Option<ProjectKey> {
+        let root = &self.app.session.project.root;
+        let id = match key {
+            ProjectKey::Bin(id) => parent_bin(root, BinId(*id)),
+            ProjectKey::Item(id) => root.parent_of(ItemId(*id)),
+        }?;
+        (id != self.top).then_some(ProjectKey::Bin(id.0))
+    }
+
+    fn count(&self, key: &ProjectKey) -> usize {
+        let ProjectKey::Bin(id) = key else { return 0 };
+        let project = &self.app.session.project;
+        // A search bin holds no items of its own: its matches live in their bins and count there, so the count line
+        // counts each item once, as production's (its row names its matches, `item`).
+        if project.search_bins.iter().any(|bin| bin.id.0 == *id) {
+            return 0;
+        }
+        let mut items = Vec::new();
+        if let Some(bin) = project.root.find_bin(BinId(*id)) {
+            bin.all_items(&mut items);
+        }
+        items.into_iter().filter(|id| listed(self.app, *id)).count()
+    }
+}
+
+/// Whether the panel lists `id` (the engine's rule: no internal items).
+fn listed(app: &FilmcraftApp, id: ItemId) -> bool {
+    app.session.project.item(id).is_some_and(|item| pp::listed(&app.session.project, item))
+}
+
+fn duration_text(duration: Tick) -> String {
+    let seconds = duration.seconds().max(0.0) as u64;
+    if seconds >= 3600 { format!("{}:{:02}:{:02}", seconds / 3600, (seconds / 60) % 60, seconds % 60) } else { format!("{}:{:02}", seconds / 60, seconds % 60) }
+}
+
+/// The glyph of an item's kind.
+pub fn item_icon(k: &ItemKind) -> IconId {
+    IconId::new(match k {
+        ItemKind::Media(m) => match m.info.kind {
+            filmcraft_media::MediaKind::AudioOnly => "audio",
+            filmcraft_media::MediaKind::Still | filmcraft_media::MediaKind::ImageSequence => "image",
+            _ => "film",
+        },
+        ItemKind::Sequence(_) => "sequence",
+        ItemKind::Subclip { .. } => "film",
+        ItemKind::Script(_) => "captions",
+        ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => "adjustment_layer",
+    })
 }
 
 /// Offline / proxy state of a project item for the badges.
 pub struct Badge {
     pub offline: bool,
-    pub offline_text: &'static str,
+    pub unreadable: bool,
+    /// What the offline mark says after the framework's own "Offline": `None` for media that is
+    /// simply offline, so the mark does not say the word twice.
+    pub offline_text: Option<&'static str>,
     /// Why an Unreadable item cannot be read: the error the media pool recorded, shown on hover.
     pub offline_reason: Option<String>,
     pub proxy: bool,
     /// Proxies are enabled (the badge is lit).
     pub proxy_on: bool,
+    /// The proxy was made from another file than the item reads now, so it is not read.
+    pub proxy_stale: bool,
 }
 
-/// An item's badges in the Project panel, read from its media (a subclip reads its parent's):
-/// offline, with the word the badge shows and, for an Unreadable file, the error the media pool
-/// recorded; then whether a proxy is attached and whether proxies are on.
+/// An item's badges in the Project panel, read from its media (a subclip reads the media its chain
+/// of subclips ends in, and the offline state recorded for that media item): offline, with the
+/// word the badge shows and, for an Unreadable file, the error the media pool recorded; then
+/// whether a proxy is attached, whether it is stale and whether proxies are on.
 pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Badge {
-    let mut b = Badge { offline: false, offline_text: "", offline_reason: None, proxy: false, proxy_on: false };
-    let target = match &it.kind {
-        ItemKind::Subclip { parent, .. } => app.session.project.item(*parent),
-        _ => Some(it),
-    };
-    let Some(m) = target.and_then(|t| t.as_media()) else { return b };
-    let id = target.map(|t| t.id).unwrap_or(it.id);
+    let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false, proxy_stale: false };
+    let Some((id, m, _)) = app.session.project.resolve_media(it.id) else { return b };
     if m.offline {
-        (b.offline, b.offline_text) = (true, tl!("Offline"));
+        b.offline = true;
     } else if app.session.offline.missing.contains(&id) {
-        (b.offline, b.offline_text) = (true, tl!("Media missing"));
+        (b.offline, b.offline_text) = (true, Some(tl!("Media missing")));
     } else if let Some(st) = app.session.media.offline_status(id) {
         b.offline = true;
         if st.reason == filmcraft_render::offline::OfflineReason::Unreadable {
-            b.offline_text = tl!("Unreadable");
+            b.unreadable = true;
+            b.offline_text = Some(tl!("Unreadable"));
             b.offline_reason = Some(st.error).filter(|e| !e.is_empty());
         } else {
-            b.offline_text = tl!("Media missing");
+            b.offline_text = Some(tl!("Media missing"));
         }
     }
     b.proxy = m.proxy.is_some();
+    b.proxy_stale = m.proxy_is_stale();
     b.proxy_on = app.session.media.use_proxies();
     b
 }
 
-/// Paint the List view's offline icon and proxy chip from `at`, and register the offline badge.
-fn paint_badges(app: &mut FilmcraftApp, ui: &egui::Ui, b: &Badge, at: egui::Pos2, pre: &str, id: ItemId) {
-    let t = app.tokens;
-    let mut x = at.x;
-    if b.offline {
-        let r = Rect::from_center_size(pos2(x + 7.0, at.y), vec2(13.0, 13.0));
-        icons::paint(ui.painter(), r, Icon::Offline, OFFLINE);
-        offline_badge(app, ui, r, pre, id, b);
-        x += 18.0;
-    }
-    if b.proxy {
-        let pr = Rect::from_min_size(pos2(x, at.y - 7.0), vec2(16.0, 14.0));
-        ui.painter().rect_filled(pr, 2.0, if b.proxy_on { t.accent } else { Color32::from_gray(70) });
-        ui.painter().text(pr.center(), Align2::CENTER_CENTER, "P", Tokens::ui(10.0), Color32::WHITE);
-    }
-}
-
-/// The part of a List-view name column `name_r` the item's name may use, and whether its badges
-/// get the rest. The badges (6 px after the name, then the offline icon's 18 px and the proxy chip's
-/// 16 px, as [`paint_badges`] draws them) keep their room at the column's end and a long name is cut
-/// short before them, so the name never hides an Unreadable badge and its reason. Only a column too
-/// narrow for the badges leaves them out.
-fn name_room(b: &Badge, name_r: Rect) -> (Rect, bool) {
-    let mut w = 6.0;
-    if b.offline {
-        w += 18.0;
-    }
-    if b.proxy {
-        w += 16.0;
-    }
-    // the name starts 2 px into the column
-    let fits = (b.offline || b.proxy) && name_r.width() >= w + 2.0;
-    let text_r = if fits { Rect::from_min_max(name_r.min, pos2(name_r.max.x - w, name_r.max.y)) } else { name_r };
-    (text_r, fits)
-}
-
-/// Register the offline badge drawn at `rect`. An Unreadable badge shows on hover why the file
-/// cannot be read, such as "no decoder for Apple Intermediate Codec video" (#3646).
-fn offline_badge(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect, pre: &str, id: ItemId, badge: &Badge) {
-    app.auto.add(&format!("{pre}.item.{}.offline", id.0), rect, badge.offline_text);
-    if let Some(why) = &badge.offline_reason {
-        ui.interact(rect, egui::Id::unique((pre, "offline", id.0)), Sense::hover()).on_hover_text(why);
-    }
-}
-
 fn matches_filter(app: &FilmcraftApp, id: ItemId, filter: &str) -> bool {
-    app.session.project.item(id).is_some_and(|i| pp::listed(&app.session.project, i) && name_matches(&i.name, filter))
+    app.session.project.item(id).is_some_and(|i| pp::listed(&app.session.project, i) && craft::browse::ui::bin::name_matches(&i.name, filter))
 }
 
-/// The search finds a name holding every word typed, in any order: "comedy manager smiling" finds
-/// "Comedy manager · medium · smiling", where the typed text as one run of letters would not.
-/// `filter` is already lowercase.
-fn name_matches(name: &str, filter: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    filter.split_whitespace().all(|word| name.contains(word))
-}
-
-fn label_color(app: &FilmcraftApp, l: filmcraft_project::Label, custom: Option<filmcraft_project::HexColor>) -> Color32 {
-    let c = custom.map_or_else(|| app.session.prefs.labels.rgb(l), |c| c.0);
-    Color32::from_rgb(c[0], c[1], c[2])
-}
-
-/// Items in display order for a view (keyboard navigation): the list's expanded rows, or the icon
-/// / freeform cards.
-pub fn items_in_view(app: &FilmcraftApp, v: &View, filter: &str) -> Vec<ItemId> {
+/// Items of a panel in display order (Select All while a search filters, keyboard stepping): the List view's rows
+/// with open bins followed, or the Icon / Freeform cards; with a search, every match under the shown bin, ordered as
+/// `MediaBin` draws them (the List view's matches under their bins with every bin open, the Icon and Freeform views'
+/// flat). The List and Icon views order them as `MediaBin` draws them ([`sorted_entries`], numeric columns by
+/// [`FilmBins`]' sort value), by the panel's own sort (a bin panel keeps its own), so a step lands on the row drawn next.
+pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
     let p = &app.session.project;
-    let Some(bin) = p.root.find_bin(v.bin) else { return Vec::new() };
-    match v.mode {
-        ViewMode::List => {
-            let sort = &app.session.prefs.project_panel.view.sort;
-            let mut out = Vec::new();
-            fn walk(app: &FilmcraftApp, b: &Bin, sort: &SortSpec, filter: &str, out: &mut Vec<ItemId>) {
-                let (bins, items) = pp::bin_children(&app.session.project, b, sort);
-                for bid in bins {
-                    if (app.ui.expanded_bins.contains(&bid.0) || !filter.is_empty())
-                        && let Some(sub) = app.session.project.root.find_bin(bid)
-                    {
-                        walk(app, sub, sort, filter, out);
-                    }
-                }
-                out.extend(items.into_iter().filter(|i| matches_filter(app, *i, filter)));
+    let shown = crate::panels::project::shown_bin_of(app, panel);
+    let Some(bin) = p.root.find_bin(shown) else { return Vec::new() };
+    let Some((view, search, expanded)) = crate::panels::project::view_state(app, panel) else { return Vec::new() };
+    let filter = search.trim().to_lowercase();
+    let searching = !filter.is_empty();
+    let settings = crate::panels::project::settings_of(app, panel);
+    let model = FilmBins::new(app, shown, false, true);
+    let collator = craft::i18n::Collator::new(&crate::i18n::bcp47(lang()));
+    let item = |entry: &ModelEntry<ProjectKey>| match entry {
+        ModelEntry::Item(ProjectKey::Item(id)) => Some(ItemId(*id)),
+        _ => None,
+    };
+    /// How the List view's rows are walked: each bin level sorted by `sort`, a bin's items when `open` says it is, and
+    /// only the items whose names match `filter` when one is given.
+    struct Walk<'a> {
+        model: &'a FilmBins<'a>,
+        sort: Option<&'a craft::ui::contract::ColumnSort>,
+        collator: &'a craft::i18n::Collator,
+        open: &'a dyn Fn(&ProjectKey) -> bool,
+        filter: Option<&'a str>,
+    }
+    impl Walk<'_> {
+        fn items(&self, parent: Option<&ProjectKey>, out: &mut Vec<ItemId>, depth: usize) {
+            // a project file can nest bins arbitrarily deep
+            if depth > 256 {
+                return;
             }
-            walk(app, bin, sort, filter, &mut out);
+            let mut children = Vec::new();
+            self.model.children(parent, &mut children);
+            for entry in sorted_entries(self.model, self.sort, self.collator, children) {
+                match entry {
+                    ModelEntry::Bin(key) if (self.open)(&key) => self.items(Some(&key), out, depth + 1),
+                    ModelEntry::Item(ProjectKey::Item(id)) if self.filter.is_none_or(|f| matches_filter(self.model.app, ItemId(id), f)) => out.push(ItemId(id)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    match view {
+        BinView::Icon | BinView::Freeform if searching => {
+            let mut matches = Vec::new();
+            Walk { model: &model, sort: None, collator: &collator, open: &|_| true, filter: Some(&filter) }.items(None, &mut matches, 0);
+            let flat = matches.into_iter().map(|id| ModelEntry::Item(ProjectKey::Item(id.0))).collect();
+            sorted_entries(&model, settings.icon_sort.as_ref(), &collator, flat).iter().filter_map(item).collect()
+        }
+        BinView::Icon => {
+            let mut children = Vec::new();
+            model.children(None, &mut children);
+            sorted_entries(&model, settings.icon_sort.as_ref(), &collator, children).iter().filter_map(item).collect()
+        }
+        BinView::Freeform => bin.children.iter().filter_map(|e| if let BinEntry::Item(i) = e { Some(*i) } else { None }).filter(|i| listed(app, *i)).collect(),
+        _ => {
+            let mut out = Vec::new();
+            let open = |key: &ProjectKey| searching || expanded.is_open(key);
+            Walk { model: &model, sort: settings.sort.as_ref(), collator: &collator, open: &open, filter: searching.then_some(filter.as_str()) }
+                .items(None, &mut out, 0);
             out
         }
-        ViewMode::Icon => icon_order(app, bin, filter),
-        ViewMode::Freeform => {
-            let mut ids: Vec<ItemId> = Vec::new();
-            for e in &bin.children {
-                if let BinEntry::Item(i) = e
-                    && matches_filter(app, *i, filter)
-                {
-                    ids.push(*i);
-                }
-            }
-            ids
-        }
     }
 }
 
-/// Icon view order: Sort Icons column, else the bin's order (User Order). A search shows matches
-/// from sub-bins too.
-fn icon_order(app: &FilmcraftApp, bin: &Bin, filter: &str) -> Vec<ItemId> {
-    let mut ids = Vec::new();
-    if filter.is_empty() {
-        for e in &bin.children {
-            if let BinEntry::Item(i) = e {
-                ids.push(*i);
-            }
-        }
-    } else {
-        bin.all_items(&mut ids);
-    }
-    ids.retain(|i| matches_filter(app, *i, filter));
-    pp::sort_items(&app.session.project, &mut ids, &app.session.prefs.project_panel.view.icon_sort);
-    ids
+// ------------------------------------------------------------------------------------ thumbnails
+
+/// The items' pictures for the bin's thumbnails: the poster frame (or 30% in), or the hover-scrubbed
+/// frame, decoded by the frame server. A frame not decoded yet asks for it and shows the kind glyph;
+/// its revision changes when it lands, so the picture follows.
+pub(crate) struct FilmThumbs<'a> {
+    pub app: &'a FilmcraftApp,
 }
 
-// ------------------------------------------------------------------------------------ shared
-
-/// Modifiers of this frame's click (the pointer event's own, so synthetic Cmd-clicks count too).
-pub fn click_modifiers(ui: &egui::Ui) -> egui::Modifiers {
-    ui.input(|i| {
-        i.events
-            .iter()
-            .rev()
-            .find_map(|e| match e {
-                egui::Event::PointerButton { pressed: false, modifiers, .. } => Some(*modifiers),
-                _ => None,
-            })
-            .unwrap_or(i.modifiers)
-    })
-}
-
-/// The selection after a click on `id`. Shift selects the range from `anchor` to `id` in the
-/// shown `order` (plus the current selection with Ctrl/Cmd too), Ctrl/Cmd toggles `id`, a plain
-/// click selects only `id`. Without a usable anchor Shift acts like a plain click.
-fn click_selection(current: &[ItemId], order: &[ItemId], anchor: Option<ItemId>, id: ItemId, shift: bool, command: bool) -> Vec<ItemId> {
-    if shift {
-        let pos = |x: ItemId| order.iter().position(|o| *o == x);
-        if let (Some(a), Some(b)) = (anchor.and_then(pos), pos(id)) {
-            let mut sel = if command { current.to_vec() } else { Vec::new() };
-            for i in order.get(a.min(b)..=a.max(b)).unwrap_or_default() {
-                if !sel.contains(i) {
-                    sel.push(*i);
-                }
-            }
-            return sel;
-        }
-    } else if command {
-        let mut sel = current.to_vec();
-        match sel.iter().position(|x| *x == id) {
-            Some(p) => {
-                sel.remove(p);
-            }
-            None => sel.push(id),
-        }
-        return sel;
-    }
-    vec![id]
-}
-
-/// What a right-click menu command acts on: the whole selection when the item right-clicked is
-/// part of it, else just that item (Premiere's rule).
-fn menu_targets(selection: &[ItemId], id: ItemId) -> Vec<ItemId> {
-    if selection.contains(&id) { selection.to_vec() } else { vec![id] }
-}
-
-/// Click / double-click / drag / context menu of an item (row, card).
-pub(super) struct ItemInteraction<'a> {
-    view: &'a View,
-    response: &'a egui::Response,
-    item: ItemId,
-    kind: &'a ItemKind,
-    allow_drag: bool,
-    allow_menu: bool,
-}
-
-pub(super) fn item_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: &mut Actions, interaction: ItemInteraction<'_>) {
-    let ItemInteraction { view: v, response: resp, item: id, kind, allow_drag: drag, allow_menu: menu } = interaction;
-    if resp.clicked() {
-        let mods = click_modifiers(ui);
-        let order = if mods.shift { items_in_view(app, v, &app.ui.project_search.to_ascii_lowercase()) } else { Vec::new() };
-        let anchor = app.ui.project_panel.anchor.map(ItemId);
-        let sel = click_selection(&app.session.state.project_selection, &order, anchor, id, mods.shift, mods.command);
-        // a Shift-click keeps the anchor; a plain or Ctrl/Cmd click sets it
-        if !mods.shift {
-            app.ui.project_panel.anchor = Some(id.0);
-        }
-        app.ui.project_panel.selected_bin = None;
-        actions.push(("project.select".into(), json!({"items": sel.iter().map(|i| i.0).collect::<Vec<_>>()})));
-    }
-    if resp.double_clicked() {
-        let matte = matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { .. })));
-        if matte {
-            // like Premiere: double-clicking a Color Matte opens its color picker
-            actions.push(("project.select".into(), json!({"items": [id.0]})));
-            actions.push(("project.matteColor".into(), json!({})));
-        } else if matches!(kind, ItemKind::Script(_)) {
-            actions.push(("script.openPanel".into(), json!({"item": id.0})));
-        } else {
-            let cmd = if matches!(kind, ItemKind::Sequence(_)) { "sequence.open" } else { "source.open" };
-            actions.push((cmd.into(), json!({"item": id.0})));
-        }
-    }
-    if drag && resp.drag_started_by(egui::PointerButton::Primary) {
-        crate::panels::start_drag_item(ui, id);
-    }
-    if menu {
-        resp.context_menu(|ui| item_menu(app, ui, id, kind, actions));
+impl FilmThumbs<'_> {
+    /// The frame `key` shows at `side` pixels, its time and the decode scale.
+    fn frame(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, Tick, f32)> {
+        let ProjectKey::Item(id) = key else { return None };
+        let item = self.app.session.project.item(ItemId(*id))?;
+        let source_width = match &item.kind {
+            ItemKind::Media(m) => m.info.video.as_ref()?.width,
+            ItemKind::Sequence(s) => s.settings.width,
+            _ => return None,
+        };
+        let hovered = self.app.ui.project_panel.hover.filter(|h| h.item == *id).map(|h| Tick(h.time));
+        let time = hovered.or_else(|| filmcraft_engine::keyboard::poster_frame(item)).unwrap_or(Tick(item.duration().0 * 3 / 10));
+        let rate = item.frame_rate();
+        let frame = rate.frame_at(quantize(time));
+        let key = FrameKey { target: Target::Item(item.id), frame, size: side, revision: self.app.item_revision(item.id), draft: false };
+        Some((key, rate.tick_of(frame), side as f32 / source_width.max(1) as f32))
     }
 }
 
-fn script_and_source_menu(ui: &mut egui::Ui, id: ItemId, kind: &ItemKind, actions: &mut Actions) {
-    if !matches!(kind, ItemKind::Script(_)) && ui.button(tl!("Open in Source Monitor")).clicked() {
-        actions.push(("source.open".into(), json!({"item": id.0})));
-        ui.close();
-    }
-    if matches!(kind, ItemKind::Script(_)) {
-        if ui.button(tl!("Open Script")).clicked() {
-            actions.push(("script.openPanel".into(), json!({"item": id.0})));
-            ui.close();
+impl ThumbSource<ProjectKey> for FilmThumbs<'_> {
+    fn revision(&self, key: &ProjectKey, request: &ThumbRequest) -> Revision {
+        match self.frame(key, request.side) {
+            Some((frame, ..)) => Revision::of(&(frame, self.app.frames.get(&frame).is_some())),
+            None => Revision::of(&()),
         }
-    } else if ui.button(tl!("Find in Script")).clicked() {
-        actions.push(("script.findInScript".into(), json!({"item": id.0})));
-        ui.close();
     }
-}
 
-fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemKind, actions: &mut Actions) {
-    let sel = || json!({"items": [id.0]});
-    if ui.button(tl!("Rename")).clicked() {
-        actions.push(("projectPanel.rename".into(), json!({"item": id.0})));
-        ui.close();
-    }
-    script_and_source_menu(ui, id, kind, actions);
-    if matches!(kind, ItemKind::Sequence(_)) && ui.button(tl!("Open in Timeline")).clicked() {
-        actions.push(("sequence.open".into(), json!({"item": id.0})));
-        ui.close();
-    }
-    if matches!(kind, ItemKind::Sequence(_)) {
-        let b = ui.button(tl!("Sequence Settings…"));
-        app.auto.add("project.itemMenu.sequenceSettings", b.rect, "Sequence Settings…");
-        if b.clicked() {
-            // the dialog edits the active sequence: open the clicked one first, as Premiere does
-            actions.push(("sequence.open".into(), json!({"item": id.0})));
-            actions.push(("sequence.settings".into(), json!({})));
-            ui.close();
-        }
-    }
-    if !matches!(kind, ItemKind::Script(_)) && ui.button(tl!("New Sequence From Clip")).clicked() {
-        actions.push(("file.newSequence".into(), json!({"fromItem": id.0})));
-        ui.close();
-    }
-    if ui.button(tl!("Duplicate")).clicked() {
-        actions.push(("project.select".into(), sel()));
-        actions.push(("edit.duplicate".into(), json!({})));
-        ui.close();
-    }
-    if !matches!(kind, ItemKind::Script(_)) && ui.button(tl!("Set Poster Frame")).clicked() {
-        // the hover-scrubbed time when there is one
-        let h = app.ui.project_panel.hover.filter(|h| h.item == id.0);
-        actions.push(("project.select".into(), sel()));
-        actions.push(("clip.setPosterFrame".into(), h.map(|h| json!({"item": id.0, "time": h.time})).unwrap_or(json!({}))));
-        ui.close();
-    }
-    if !matches!(kind, ItemKind::Script(_)) {
-        let b = ui.button(tl!("Interpret Footage…"));
-        app.auto.add("project.itemMenu.interpretFootage", b.rect, tl!("Interpret Footage…"));
-        if b.clicked() {
-            let items = menu_targets(&app.session.state.project_selection, id);
-            actions.push(("clip.interpretFootage".into(), json!({"items": items.iter().map(|i| i.0).collect::<Vec<_>>()})));
-            ui.close();
-        }
-    }
-    // subclips: Make Subclip (media), Edit Subclip and Convert to Master Clip (subclips)
-    let subclip_items: Vec<(&str, &str, &str)> = match kind {
-        ItemKind::Media(_) => vec![("makeSubclip", tl!("Make Subclip…"), "clip.makeSubclip")],
-        ItemKind::Subclip { .. } => {
-            vec![("editSubclip", tl!("Edit Subclip…"), "clip.editSubclip"), ("convertToMaster", tl!("Convert to Master Clip"), "clip.editSubclip")]
-        }
-        _ => Vec::new(),
-    };
-    for (key, label, cmd) in &subclip_items {
-        let b = ui.button(*label);
-        app.auto.add(&format!("project.itemMenu.{key}"), b.rect, label);
-        if b.clicked() {
-            actions.push(("project.select".into(), sel()));
-            let p = if *key == "convertToMaster" { json!({"item": id.0, "convertToMaster": true}) } else { json!({}) };
-            actions.push((cmd.to_string(), p));
-            ui.close();
-        }
-    }
-    let r = ui.menu_button(tl!("Label"), |ui| {
-        // the user's label names and colours, as in Edit ▸ Label (#786)
-        let labels = app.session.prefs.labels.clone();
-        for l in filmcraft_project::Label::ALL {
-            if crate::menus::label_choice(ui, &mut app.auto, &labels, l, "project.itemMenu.label").clicked() {
-                actions.push(("project.select".into(), json!({"items": [id.0]})));
-                actions.push(("edit.label".into(), json!({"label": l.name()})));
-                ui.close();
+    fn render(&self, key: &ProjectKey, request: &ThumbRequest) -> ThumbRender {
+        let Some((frame, time, scale)) = self.frame(key, request.side) else { return ThumbRender::Blank };
+        match self.app.frames.get(&frame) {
+            Some(image) => ThumbRender::Ready(image.color_image(false)),
+            None => {
+                self.app.frames.request(frame, time, scale, &self.app.session.project, 50);
+                ThumbRender::Blank
             }
         }
-        super::custom_colors::menu(app, ui, json!({"items":[id.0]}), "project.itemMenu.label");
-    });
-    app.auto.add("project.itemMenu.label", r.response.rect, tl!("Label"));
-    let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }));
-    let b = ui.add_enabled(can_reveal, egui::Button::new(tl!("Reveal in Finder")));
-    app.auto.add("project.itemMenu.file.reveal", b.rect, "Reveal in Finder");
-    if b.clicked() {
-        actions.push(("file.reveal".into(), json!({"items": [id.0]})));
-        ui.close();
-    }
-    if matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_project::MediaRef::File { .. })) {
-        ui.separator();
-        for (label, cmd) in [(tl!("Link Media…"), "media.linkMedia"), (tl!("Make Offline…"), "media.makeOffline")] {
-            if ui.button(label).clicked() {
-                actions.push(("project.select".into(), sel()));
-                actions.push((cmd.into(), json!({})));
-                ui.close();
-            }
-        }
-        // Create and Detach act on every selected clip when the one right-clicked is among them, as
-        // in Premiere (#1885); Attach and Reconnect pick a file for one clip.
-        let many: Vec<u64> = menu_targets(&app.session.state.project_selection, id).iter().map(|i| i.0).collect();
-        let r = ui.menu_button(tl!("Proxy"), |ui| {
-            for (key, label, cmd, items) in [
-                ("create", tl!("Create Proxies…"), "media.createProxies", many.clone()),
-                ("attach", tl!("Attach Proxies…"), "media.attachProxies", vec![id.0]),
-                ("reconnect", tl!("Reconnect Full Resolution Media…"), "media.reconnectFullRes", vec![id.0]),
-                ("detach", tl!("Detach Proxies"), "media.detachProxies", many.clone()),
-            ] {
-                let b = ui.button(label);
-                app.auto.add(&format!("project.itemMenu.proxy.{key}"), b.rect, label);
-                if b.clicked() {
-                    actions.push(("project.select".into(), json!({"items": items})));
-                    actions.push((cmd.into(), json!({})));
-                    ui.close();
-                }
-            }
-        });
-        app.auto.add("project.itemMenu.proxy", r.response.rect, tl!("Proxy"));
-    }
-    ui.separator();
-    if ui.button(tl!("Clear")).clicked() {
-        actions.push(("project.delete".into(), json!({"items": [id.0]})));
-        ui.close();
     }
 }
 
-fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actions: &mut Actions) {
-    for (label, how) in [(tl!("Open in Place"), "inPlace"), (tl!("Open in New Tab"), "newTab"), (tl!("Open in New Window"), "newWindow")] {
-        let b = ui.button(label);
-        app.auto.add(&format!("{}.binMenu.{how}", v.prefix), b.rect, label);
-        if b.clicked() {
-            let r = open_bin(app, v.inst, bin, Some(&format!("open{}{}", how[..1].to_uppercase(), &how[1..])), egui::Modifiers::NONE);
-            if let Err(e) = r {
-                app.ui.status = e;
-            }
-            ui.close();
-        }
+/// Hover scrub: the media time at `fraction` across `item`'s picture, on a frame and before its
+/// last frame's end. A subclip's frames are those of the media its chain of subclips ends in.
+pub fn hover_time(project: &filmcraft_project::Project, item: ItemId, fraction: f32) -> Option<Tick> {
+    let duration = project.item(item)?.duration();
+    if duration.0 <= 0 {
+        return None;
     }
-    ui.separator();
-    if ui.button(tl!("Rename")).clicked() {
-        actions.push(("projectPanel.rename".into(), json!({"bin": bin})));
-        ui.close();
-    }
-    if ui.button(tl!("New Bin")).clicked() {
-        actions.push(("file.newBin".into(), json!({"parent": bin, "panel": v.prefix})));
-        ui.close();
-    }
-    ui.separator();
-    if ui.button(tl!("Clear")).clicked() {
-        actions.push(("project.delete".into(), json!({"items": [bin]})));
-        ui.close();
-    }
+    let rate = project.item_rate(item);
+    let at = Tick((duration.0 as f64 * f64::from(fraction.clamp(0.0, 1.0))) as i64);
+    Some(rate.snap(at).min(Tick((duration.0 - rate.frame_duration().0).max(0))))
 }
+
+// ------------------------------------------------------------------------------------ commands
 
 /// Parameters for `project.delete`: the selected items, else the selected bin by id (the engine
 /// deletes a named bin with everything in it). `None` when nothing is selected.
@@ -460,975 +426,221 @@ pub fn clear_params(selection: &[filmcraft_project::ItemId], selected_bin: Optio
     selected_bin.map(|b| json!({"items": [b]}))
 }
 
-/// Drop project items dragged onto a bin: move them (the selection when the dragged item is in it).
-/// A dragged bin nests in it, unless that would put the bin inside itself.
-fn accept_bin_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u64, actions: &mut Actions) -> bool {
-    let items: Vec<u64> = if let Some(item) = crate::panels::dragged_project_item(ui) {
-        let sel = &app.session.state.project_selection;
-        if sel.contains(&item) { sel.iter().map(|i| i.0).collect() } else { vec![item.0] }
-    } else if let Some(dragged) = crate::panels::dragged_bin(ui) {
-        let root = &app.session.project.root;
-        if root.find_bin(BinId(dragged)).is_none_or(|d| d.find_bin(BinId(bin)).is_some()) {
-            return false;
-        }
-        vec![dragged]
+/// The commands that open an item (Enter, a double click): a Color Matte opens its colour picker,
+/// a script its panel, a sequence the Timeline, anything else the Source monitor.
+pub(super) fn activate_commands(id: ItemId, kind: &ItemKind) -> Vec<(String, Value)> {
+    let matte =
+        matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { .. })));
+    if matte {
+        vec![("project.select".into(), json!({"items": [id.0]})), ("project.matteColor".into(), json!({}))]
+    } else if matches!(kind, ItemKind::Script(_)) {
+        vec![("script.openPanel".into(), json!({"item": id.0}))]
     } else {
-        return false;
-    };
-    if !ui.rect_contains_pointer(r) {
-        return false;
+        let command = if matches!(kind, ItemKind::Sequence(_)) { "sequence.open" } else { "source.open" };
+        vec![(command.into(), json!({"item": id.0}))]
     }
-    ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
-    if ui.input(|i| i.pointer.any_released()) {
-        actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
-        crate::panels::clear_drag(ui);
-    }
-    true
 }
 
-/// A bin dropped on empty space moves into the bin the view shows (out of the bin it was nested in).
-fn accept_view_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, v: &View, actions: &mut Actions) {
-    let Some(dragged) = crate::panels::dragged_bin(ui) else { return };
-    let root = &app.session.project.root;
-    // already shown here, or the view is inside the dragged bin
-    let here = root.find_bin(v.bin).is_some_and(|b| b.children.iter().any(|c| matches!(c, BinEntry::Bin(x) if x.id.0 == dragged)));
-    let inside = root.find_bin(BinId(dragged)).is_none_or(|d| d.find_bin(v.bin).is_some());
-    if here || inside || !ui.rect_contains_pointer(r) || !ui.input(|i| i.pointer.any_released()) {
-        return;
-    }
-    let bin = (v.bin != root.id).then_some(v.bin.0);
-    actions.push(("project.moveToBin".into(), json!({"items": [dragged], "bin": bin})));
-    crate::panels::clear_drag(ui);
+// ------------------------------------------------------------------------------------ menus
+
+/// A row running `command` with `params`, keyed `key`.
+fn row(command: &str, params: Value, label: &str, key: String) -> Node {
+    Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), label).to_string()).key(key))
 }
 
-/// The inline rename field at `r`; true while it is shown.
-fn rename_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, item: Option<u64>, bin: Option<u64>, pre: &str) -> bool {
-    let Some(rn) = app.ui.project_panel.rename.clone() else { return false };
-    if rn.item != item || rn.bin != bin || item.is_none() && bin.is_none() || (!rn.panel.is_empty() && rn.panel != pre) {
-        return false;
-    }
-    let mut text = rn.text;
-    let id = egui::Id::unique(("rename-field", pre, item, bin));
-    let resp = crate::widgets::accessible_name(
-        ui.put(r, egui::TextEdit::singleline(&mut text).id(id).font(egui::FontId::proportional(font(app))).margin(vec2(3.0, 1.0))),
-        "Rename",
-    );
-    app.auto.add(&format!("{pre}.rename"), r, "Rename");
-    // take keyboard focus the first frame the field is shown, then select its current name
-    let shown = egui::Id::unique("project-rename-shown");
-    if ui.ctx().data(|d| d.get_temp::<egui::Id>(shown)) != Some(id) {
-        ui.ctx().data_mut(|d| d.insert_temp(shown, id));
-        ui.ctx().data_mut(|d| d.insert_temp(id.with("select-all"), true));
-        resp.request_focus();
-    }
-    let select_all = resp.has_focus() && ui.ctx().data_mut(|d| d.remove_temp::<bool>(id.with("select-all")).is_some());
-    if select_all {
-        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
-        state.store(ui.ctx(), id);
-        ui.ctx().request_repaint();
-    }
-    if let Some(rn) = app.ui.project_panel.rename.as_mut() {
-        rn.text = text;
-    }
-    let done = if crate::framework::escape_pressed(ui.ctx()) {
-        app.ui.project_panel.rename = None;
-        true
-    } else if resp.lost_focus() {
-        commit_rename(app);
-        true
+/// A row that selects `items` and then runs `command` with `params`, as the item menus' commands
+/// act on what they were opened on.
+fn on_items(items: &[u64], command: &str, params: Value, label: &str, key: String) -> Node {
+    row("projectPanel.forItems", json!({"items": items, "command": command, "params": params}), label, key)
+}
+
+/// The rows of an item's context menu; `targets` are what it acts on (the selection when the item
+/// is in it, else the item).
+pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec<Node> {
+    let Some(kind) = app.session.project.item(id).map(|item| item.kind.clone()) else { return Vec::new() };
+    let k = |part: &str| format!("project.itemMenu.{part}");
+    let one = [id.0];
+    let script = matches!(kind, ItemKind::Script(_));
+    let sequence = matches!(kind, ItemKind::Sequence(_));
+    let mut nodes = vec![row("projectPanel.rename", json!({"item": id.0}), "Rename", k("rename"))];
+    if script {
+        nodes.push(row("script.openPanel", json!({"item": id.0}), "Open in Lined Script", k("openScript")));
     } else {
-        false
-    };
-    if done {
-        ui.ctx().data_mut(|d| d.remove::<egui::Id>(shown));
+        nodes.push(row("source.open", json!({"item": id.0}), "Open in Source Monitor", k("openInSource")));
+        nodes.push(row("script.findInScript", json!({"item": id.0}), "Find in Lined Script", k("findInScript")));
     }
-    true
-}
-
-/// A second click on the name of the only selected item starts renaming it (after the
-/// double-click interval, so a double-click still opens it).
-fn slow_click_rename(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Response, name_rect: Rect, id: ItemId, was_selected: bool) {
-    let key = egui::Id::unique("project-rename-pending");
-    let now = ui.input(|i| i.time);
-    if resp.double_clicked() {
-        ui.ctx().data_mut(|d| d.remove::<(u64, f64)>(key));
-        return;
+    if sequence {
+        nodes.push(row("sequence.open", json!({"item": id.0}), "Open in Timeline", k("openInTimeline")));
+        // the dialog edits the active sequence: the clicked one opens first, as in Premiere
+        nodes.push(row("projectPanel.sequenceSettings", json!({"item": id.0}), "Sequence Settings…", k("sequenceSettings")));
     }
-    if resp.clicked()
-        && was_selected
-        && app.session.state.project_selection.len() == 1
-        && ui.input(|i| i.modifiers.is_none())
-        && resp.interact_pointer_pos().is_some_and(|p| name_rect.contains(p))
-    {
-        ui.ctx().data_mut(|d| d.insert_temp(key, (id.0, now + 0.5)));
+    if !script {
+        nodes.push(row("file.newSequence", json!({"fromItem": id.0}), "New Sequence From Clip", k("newSequenceFromClip")));
     }
-    if let Some((pid, at)) = ui.ctx().data(|d| d.get_temp::<(u64, f64)>(key))
-        && pid == id.0
-    {
-        if now >= at {
-            ui.ctx().data_mut(|d| d.remove::<(u64, f64)>(key));
-            if app.session.state.project_selection == [id] {
-                let name = app.session.project.item(id).map(|i| i.name.clone()).unwrap_or_default();
-                app.ui.project_panel.rename = Some(crate::panels::project::Rename { item: Some(id.0), bin: None, text: name, panel: String::new() });
-            }
-        } else {
-            ui.ctx().request_repaint();
+    nodes.push(on_items(&one, "edit.duplicate", json!({}), "Duplicate", k("duplicate")));
+    if !script {
+        // the hover-scrubbed time when there is one
+        let hovered = app.ui.project_panel.hover.filter(|h| h.item == id.0);
+        let params = hovered.map_or_else(|| json!({}), |h| json!({"item": id.0, "time": h.time}));
+        nodes.push(on_items(&one, "clip.setPosterFrame", params, "Set Poster Frame", k("setPosterFrame")));
+        // The menu acts on what it was opened on, selected or not (a subclip stands for its master clip).
+        nodes.push(on_items(targets, "clip.interpretFootage", json!({"items": targets}), "Interpret Footage…", k("interpretFootage")));
+    }
+    match kind {
+        ItemKind::Media(_) => nodes.push(on_items(&one, "clip.makeSubclip", json!({}), "Make Subclip…", k("makeSubclip"))),
+        ItemKind::Subclip { .. } => {
+            nodes.push(on_items(&one, "clip.editSubclip", json!({}), "Edit Subclip…", k("editSubclip")));
+            nodes.push(on_items(&one, "clip.editSubclip", json!({"item": id.0, "convertToMaster": true}), "Convert to Master Clip", k("convertToMaster")));
         }
-    }
-}
-
-// ------------------------------------------------------------------------------------ list view
-
-struct ListCtx {
-    cols: Vec<pp::Column>,
-    row_h: f32,
-    font: f32,
-    thumbs: bool,
-    width: f32,
-}
-
-pub fn list_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, filter: &str, actions: &mut Actions) {
-    let t = app.tokens;
-    let f = font(app);
-    let thumbs = app.session.prefs.project_panel.thumbnails;
-    let mut cols = app.session.prefs.project_panel.view.columns.clone();
-    if let Some((name, w)) = &app.ui.project_panel.column_drag
-        && let Some(c) = cols.iter_mut().find(|c| c.name == *name)
-    {
-        c.width = *w;
-    }
-    let row_h = if thumbs { list_thumb_row_height(v.icon_size, f) } else { (f * 2.0).max(22.0) };
-    // a zoomed thumbnail keeps room for the name beside it: the Name column is drawn wide enough
-    // (its saved width is unchanged)
-    if thumbs && let Some(name) = cols.first_mut() {
-        name.width = name.width.max(list_name_width(row_h));
-    }
-    let width = LEAD + cols.iter().map(|c| c.width).sum::<f32>() + 8.0;
-    let lc = ListCtx { row_h, font: f, thumbs, width: width.max(rect.width()), cols };
-    let header_h = (f * 1.8).max(20.0);
-    let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + header_h), rect.max);
-    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt((&v.prefix, "list-body")));
-    bui.set_clip_rect(body.intersect(ui.clip_rect()));
-    let root = app.session.project.root.find_bin(v.bin).cloned().unwrap_or_default();
-    let out = egui::ScrollArea::both().id_salt((&v.prefix, "list-scroll")).auto_shrink([false, false]).show(&mut bui, |ui| {
-        ui.set_min_width(lc.width);
-        let bg = background(ui, v);
-        let mut row = 0usize;
-        list_bin(app, ui, &root, 0, filter, &mut row, actions, v, &lc);
-        if v.inst == Inst::Main && v.bin == app.session.project.root.id {
-            let mut draw = |app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, row: &mut usize, actions: &mut Actions| {
-                list_bin(app, ui, bin, 1, "", row, actions, v, &lc);
-            };
-            crate::panels::menu_dialogs::search_bin_rows(app, ui, &mut row, actions, &mut draw);
-        }
-        empty_space(app, ui, v, &bg, actions);
-    });
-    // pinned header, scrolled horizontally with the rows
-    let hr = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
-    let hp = ui.painter().with_clip_rect(hr.intersect(ui.clip_rect()));
-    hp.rect_filled(hr, 0.0, t.panel_bg);
-    hp.line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0, t.separator));
-    let mut x = rect.min.x + LEAD - out.state.clamped_offset().x;
-    let sort = app.session.prefs.project_panel.view.sort.clone();
-    for c in &lc.cols {
-        let cr = Rect::from_min_size(pos2(x, hr.min.y), vec2(c.width, header_h));
-        let vis = cr.intersect(hr);
-        if vis.width() > 1.0 {
-            let id = egui::Id::unique((&v.prefix, "col", &c.name));
-            let resp = ui.interact(vis, id, Sense::click()).on_hover_text(crate::i18n::t(&c.name));
-            app.auto.add(&format!("{}.list.header.{}", v.prefix, c.name), vis, &c.name);
-            if resp.hovered() {
-                hp.rect_filled(cr, 0.0, t.hover);
-            }
-            let g = hp.layout_no_wrap(crate::i18n::t(&c.name).to_string(), Tokens::ui(f - 0.5), t.text_dim);
-            // The sort arrow sits in the right of the header. Leave it a gap so it does not cover the name (#1295).
-            let arrow = if sort.column == c.name { 14.0 } else { 0.0 };
-            let label = cr.shrink2(vec2(4.0, 0.0));
-            let label = egui::Rect::from_min_max(label.min, pos2((label.max.x - arrow).max(label.min.x), label.max.y)).intersect(hr);
-            hp.with_clip_rect(label).galley(pos2(cr.min.x + 6.0, cr.center().y - g.size().y / 2.0), g, t.text_dim);
-            if sort.column == c.name {
-                let ax = cr.max.x - 8.0;
-                let (a, b) = if sort.descending { (cr.center().y + 4.0, cr.center().y - 4.0) } else { (cr.center().y - 4.0, cr.center().y + 4.0) };
-                hp.line_segment([pos2(ax, b), pos2(ax, a)], Stroke::new(1.3, t.text_dim));
-                hp.line_segment([pos2(ax - 3.0, a + (b - a).signum() * 3.0), pos2(ax, a)], Stroke::new(1.3, t.text_dim));
-                hp.line_segment([pos2(ax + 3.0, a + (b - a).signum() * 3.0), pos2(ax, a)], Stroke::new(1.3, t.text_dim));
-            }
-            if resp.clicked() {
-                actions.push(("project.sort".into(), json!({"column": c.name})));
-            }
-            resp.context_menu(|ui| {
-                if ui.button(tl!("Metadata Display…")).clicked() {
-                    actions.push(("projectPanel.metadataDisplay".into(), json!({})));
-                    ui.close();
-                }
-            });
-        }
-        // resize handle on the column's right edge
-        let hr2 = Rect::from_center_size(pos2(cr.max.x, hr.center().y), vec2(8.0, header_h));
-        let visible = hr2.intersects(hr);
-        // a handle dragged past the header's end stays registered, or its release would be missed
-        let dragging = app.ui.project_panel.column_drag.as_ref().is_some_and(|(d, _)| *d == c.name);
-        if visible || dragging {
-            let id = egui::Id::unique((&v.prefix, "colsize", &c.name));
-            let resp = ui.interact(if visible { hr2.intersect(hr) } else { hr2 }, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeColumn);
-            if visible {
-                app.auto.add(&format!("{}.list.resize.{}", v.prefix, c.name), hr2.intersect(hr), "Resize column");
-                hp.line_segment([pos2(cr.max.x, hr.min.y + 4.0), pos2(cr.max.x, hr.max.y - 4.0)], Stroke::new(1.0, t.separator));
-            }
-            // the width lives in UI state while dragging: had the drag changed the preferences
-            // already, the command would see nothing new and not write preferences.json
-            if resp.dragged_by(egui::PointerButton::Primary) {
-                app.ui.project_panel.column_drag = Some((c.name.clone(), (c.width + resp.drag_delta().x).clamp(30.0, 800.0)));
-            }
-            if resp.drag_stopped_by(egui::PointerButton::Primary) {
-                let w = app.ui.project_panel.column_drag.take().filter(|(d, _)| *d == c.name).map_or(c.width, |(_, w)| w);
-                actions.push(("project.columns.resize".into(), json!({"column": c.name, "width": w})));
-            }
-        }
-        x += c.width;
-    }
-}
-
-/// The List / Icon view background, under the rows and cards (call it before drawing them, so they
-/// sit on top). Starts the frame's [`note_hit`] list.
-fn background(ui: &egui::Ui, v: &View) -> egui::Response {
-    ui.data_mut(|d| d.remove::<Vec<(u64, Rect)>>(hits_id(v)));
-    ui.interact(ui.clip_rect(), egui::Id::unique((&v.prefix, "background")), Sense::click_and_drag())
-}
-
-/// Empty space under the rows / cards, and the gaps between them (`bg`): click deselects,
-/// double-click imports, right-click menu, drag selects with a marquee.
-fn empty_space(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bg: &egui::Response, actions: &mut Actions) {
-    let rest = ui.available_rect_before_wrap();
-    let r = Rect::from_min_size(rest.min, vec2(rest.width(), rest.height().max(40.0)));
-    ui.allocate_rect(r, Sense::hover());
-    app.auto.add(&format!("{}.empty", v.prefix), r.intersect(ui.clip_rect()), "Empty area");
-    marquee(app, ui, v, bg, ui.max_rect().min, actions);
-    accept_view_drop(app, ui, r, v, actions);
-    if bg.clicked() {
-        app.ui.project_panel.selected_bin = None;
-        actions.push(("project.select".into(), json!({"items": []})));
-    }
-    if bg.double_clicked() {
-        actions.push(("file.import".into(), json!({})));
-    }
-    let bin = (v.bin != app.session.project.root.id).then_some(v.bin.0);
-    bg.context_menu(|ui| background_menu(app, ui, v, bin, actions));
-}
-
-/// Reveal in Project: scroll the revealed item's Name cell (List) or card (`r`, drawn this frame
-/// inside the view's scroll area) into view, once. Only as far as needed: a row already on show
-/// stays put.
-fn scroll_to_revealed(app: &mut FilmcraftApp, ui: &egui::Ui, v: &View, id: ItemId, r: Rect) {
-    if v.inst == Inst::Main && app.ui.project_panel.reveal == Some(id.0) {
-        app.ui.project_panel.reveal = None;
-        ui.scroll_to_rect(r, None);
-    }
-}
-
-fn hits_id(v: &View) -> egui::Id {
-    egui::Id::unique((&v.prefix, "marquee-hits"))
-}
-
-/// Remember where an item's row or card was drawn this frame, for [`marquee`].
-fn note_hit(ui: &egui::Ui, v: &View, id: ItemId, r: Rect) {
-    ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<(u64, Rect)>>(hits_id(v)).push((id.0, r)));
-}
-
-/// Marquee selection: dragging `bg` (empty space) selects every item drawn this frame whose rect
-/// the rectangle touches, live. Shift/Ctrl add to the selection the drag started with; Escape
-/// cancels and restores it. `origin` is the content's top-left, so scrolling keeps the anchor.
-fn marquee(app: &mut FilmcraftApp, ui: &egui::Ui, v: &View, bg: &egui::Response, origin: egui::Pos2, actions: &mut Actions) {
-    // (press point relative to `origin`, selection when the drag began, adds to it)
-    type Drag = (egui::Vec2, Vec<u64>, bool);
-    let key = egui::Id::unique((&v.prefix, "marquee"));
-    let hits: Vec<(u64, Rect)> = ui.data_mut(|d| d.remove_temp(hits_id(v))).unwrap_or_default();
-    let current: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
-    // the left button only: right-click opens the menu, the middle button is not a selection
-    let primary = egui::PointerButton::Primary;
-    if bg.drag_started_by(primary) {
-        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(origin);
-        let m = ui.input(|i| i.modifiers);
-        let add = m.shift || m.command;
-        if !add {
-            app.ui.project_panel.selected_bin = None;
-        }
-        ui.data_mut(|d| d.insert_temp::<Drag>(key, (press - origin, current.clone(), add)));
-    }
-    let Some((anchor, before, add)) = ui.data(|d| d.get_temp::<Drag>(key)) else { return };
-    let cancel = crate::framework::escape_pressed(ui.ctx()) || crate::framework::escape_arrived(ui.ctx());
-    if cancel || !(bg.dragged_by(primary) || bg.drag_stopped_by(primary)) {
-        ui.data_mut(|d| d.remove::<Drag>(key));
-        if cancel && before != current {
-            actions.push(("project.select".into(), json!({"items": before})));
-        }
-        return;
-    }
-    let Some(now) = ui.ctx().pointer_latest_pos() else { return };
-    let r = Rect::from_two_pos(origin + anchor, now);
-    let mut sel = if add { before } else { Vec::new() };
-    for (id, hr) in &hits {
-        if hr.intersects(r) && !sel.contains(id) {
-            sel.push(*id);
-        }
-    }
-    if sel != current {
-        actions.push(("project.select".into(), json!({"items": sel})));
-    }
-    let t = app.tokens;
-    ui.painter().rect_filled(r, 0.0, t.accent.gamma_multiply(0.18));
-    ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
-    app.auto.add(&format!("{}.marquee", v.prefix), r, "Marquee");
-    if bg.drag_stopped_by(primary) {
-        ui.data_mut(|d| d.remove::<Drag>(key));
-    }
-}
-
-fn background_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Option<u64>, actions: &mut Actions) {
-    for (label, cmd) in [
-        (tl!("New Bin"), "file.newBin"),
-        (tl!("New Search Bin"), "file.newSearchBin"),
-        (tl!("Find…"), "edit.find"),
-        (tl!("Automate to Sequence…"), "clip.automateToSequence"),
-        (tl!("Import…"), "file.import"),
-    ] {
-        if ui.button(label).clicked() {
-            let p = if cmd == "file.newBin" { json!({"parent": bin, "panel": v.prefix}) } else { json!({}) };
-            actions.push((cmd.into(), p));
-            ui.close();
-        }
-    }
-    let new_bin = (v.bin != app.session.project.root.id).then_some(v.bin.0);
-    ui.menu_button(tl!("New Item"), |ui| crate::panels::project::new_item_menu(app, ui, &v.prefix, new_bin, actions));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, filter: &str, row: &mut usize, actions: &mut Actions, v: &View, lc: &ListCtx) {
-    let t = app.tokens;
-    let (bins, items) = pp::bin_children(&app.session.project, bin, &app.session.prefs.project_panel.view.sort);
-    for bid in bins {
-        let Some(b) = app.session.project.root.find_bin(bid).cloned() else { continue };
-        let open = app.ui.expanded_bins.contains(&b.id.0) || !filter.is_empty();
-        let (r, resp) = ui.allocate_exact_size(vec2(lc.width, lc.row_h), Sense::click_and_drag());
-        let selected = app.ui.project_panel.selected_bin == Some(b.id.0);
-        if selected {
-            ui.painter().rect_filled(r, 0.0, t.row_selected);
-        } else if *row % 2 == 1 {
-            ui.painter().rect_filled(r, 0.0, t.row_alt);
-        }
-        *row += 1;
-        let x = r.min.x + LEAD + depth as f32 * 14.0;
-        let tri = Rect::from_center_size(pos2(x + 5.0, r.center().y), vec2(14.0, 14.0));
-        icons::paint(ui.painter(), tri.shrink(2.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 20.0, r.center().y), vec2(14.0, 14.0)), Icon::Folder, BIN_COLOR);
-        let name_r = Rect::from_min_max(pos2(x + 30.0, r.min.y + 2.0), pos2((r.min.x + LEAD + lc.cols[0].width - 4.0).max(x + 80.0), r.max.y - 2.0));
-        if !rename_field(app, ui, name_r, None, Some(b.id.0), &v.prefix) {
-            ui.painter().with_clip_rect(name_r).text(pos2(name_r.min.x + 2.0, r.center().y), Align2::LEFT_CENTER, &b.name, Tokens::ui(lc.font), t.text);
-        }
-        app.auto.add(&format!("{}.bin.{}", v.prefix, b.id.0), r.intersect(ui.clip_rect()), &b.name);
-        app.auto.add(&format!("{}.bin.{}.toggle", v.prefix, b.id.0), tri, "Expand");
-        accept_bin_drop(app, ui, r, b.id.0, actions);
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            crate::panels::start_drag_bin(ui, b.id.0);
-        }
-        if resp.clicked() {
-            let on_tri = resp.interact_pointer_pos().is_some_and(|p| p.x < x + 12.0);
-            if on_tri || app.ui.project_panel.selected_bin == Some(b.id.0) && !resp.double_clicked() {
-                if open {
-                    app.ui.expanded_bins.retain(|x| *x != b.id.0);
-                } else {
-                    app.ui.expanded_bins.push(b.id.0);
-                }
-            }
-            app.ui.project_panel.selected_bin = Some(b.id.0);
-            actions.push(("project.select".into(), json!({"items": []})));
-        }
-        if resp.double_clicked() {
-            let mods = click_modifiers(ui);
-            if let Err(e) = open_bin(app, v.inst, b.id.0, None, mods) {
-                app.ui.status = e;
-            }
-        }
-        resp.context_menu(|ui| bin_menu(app, ui, v, b.id.0, actions));
-        if open {
-            list_bin(app, ui, &b, depth + 1, filter, row, actions, v, lc);
-        }
-    }
-    for id in items {
-        if !matches_filter(app, id, filter) {
-            continue;
-        }
-        let Some(it) = app.session.project.item(id).cloned() else { continue };
-        let (r, resp) = ui.allocate_exact_size(vec2(lc.width, lc.row_h), Sense::click_and_drag());
-        note_hit(ui, v, id, r);
-        let name_w = lc.cols.first().map(|c| c.width).unwrap_or(200.0);
-        // The Name cell, not the whole row: a row as wide as the view would leave the list scrolled
-        // sideways past the name.
-        scroll_to_revealed(app, ui, v, id, Rect::from_min_max(r.min, pos2(r.min.x + LEAD + name_w, r.max.y)));
-        let selected = app.session.state.project_selection.contains(&id);
-        if selected {
-            ui.painter().rect_filled(r, 0.0, t.row_selected);
-            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
-        } else if *row % 2 == 1 {
-            ui.painter().rect_filled(r, 0.0, t.row_alt);
-        }
-        *row += 1;
-        // label chip
-        let chip = Rect::from_center_size(pos2(r.min.x + 13.0, r.center().y), vec2(12.0, 12.0));
-        ui.painter().rect_filled(chip, 2.5, label_color(app, it.label, it.custom_label_color));
-        app.auto.add(&format!("{}.item.{}.label", v.prefix, id.0), chip, &it.label_value());
-        let mut x = r.min.x + LEAD;
-        let nx = x + depth as f32 * 14.0 + 14.0;
-        let mut icon_x = nx;
-        if lc.thumbs {
-            let th = Rect::from_min_size(pos2(nx, r.min.y + 3.0), vec2((lc.row_h - 6.0) * 16.0 / 9.0, lc.row_h - 6.0));
-            thumb(app, ui, th, &it, None);
-            icon_x = th.max.x + 4.0;
-        }
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(icon_x + 7.0, r.center().y), vec2(14.0, 14.0)), item_icon(&it.kind), t.icon);
-        let name_r = Rect::from_min_max(pos2(icon_x + 18.0, r.min.y + 2.0), pos2(x + name_w - 4.0, r.max.y - 2.0));
-        let badge = media_badge(app, &it);
-        if !rename_field(app, ui, name_r, Some(id.0), None, &v.prefix) {
-            let (text_r, badges) = name_room(&badge, name_r);
-            // a name cut short ends in "…" and shows in full on hover, as on the cards
-            let color = if badge.offline { OFFLINE } else { t.text };
-            let g = elided_name(ui, &it.name, Tokens::ui(lc.font), color, text_r.max.x - name_r.min.x - 2.0);
-            let elided = g.elided;
-            let at = pos2(name_r.min.x + 2.0, r.center().y - g.size().y / 2.0);
-            let end = at.x + g.size().x;
-            ui.painter().with_clip_rect(text_r).galley(at, g, color);
-            if elided && ui.rect_contains_pointer(text_r) {
-                resp.clone().on_hover_text(&it.name);
-            }
-            if badges {
-                paint_badges(app, ui, &badge, pos2(end.min(text_r.max.x) + 6.0, r.center().y), &v.prefix, id);
-            }
-        }
-        x += name_w;
-        for c in lc.cols.iter().skip(1) {
-            let cr = Rect::from_min_size(pos2(x, r.min.y), vec2(c.width, r.height()));
-            let p = ui.painter().with_clip_rect(cr.shrink2(vec2(2.0, 0.0)).intersect(ui.clip_rect()));
-            if c.name == "Label" {
-                p.rect_filled(
-                    Rect::from_center_size(pos2(cr.min.x + 12.0, cr.center().y), vec2(10.0, 10.0)),
-                    2.0,
-                    label_color(app, it.label, it.custom_label_color),
-                );
-                p.text(pos2(cr.min.x + 22.0, cr.center().y), Align2::LEFT_CENTER, crate::i18n::t(&it.label_value()), Tokens::ui(lc.font - 0.5), t.text_dim);
-            } else {
-                let (text, _) = pp::cell(&app.session.project, &it, &c.name);
-                let text = if c.name == "Media Type" { crate::i18n::t(&text).to_string() } else { text };
-                p.text(pos2(cr.min.x + 6.0, cr.center().y), Align2::LEFT_CENTER, text, Tokens::ui(lc.font - 0.5), t.text_dim);
-            }
-            x += c.width;
-        }
-        app.auto.add(&format!("{}.item.{}", v.prefix, id.0), r.intersect(ui.clip_rect()), &it.name);
-        if selected {
-            app.auto.add(&format!("{}.item.{}.selected", v.prefix, id.0), r.intersect(ui.clip_rect()), "Selected");
-        }
-        slow_click_rename(app, ui, &resp, name_r, id, selected);
-        item_interactions(app, ui, actions, ItemInteraction { view: v, response: &resp, item: id, kind: &it.kind, allow_drag: true, allow_menu: true });
-    }
-}
-
-/// An item's thumbnail at `t` (None: the poster frame or a third in) fitted into `r`.
-fn thumb(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, it: &filmcraft_project::ProjectItem, at: Option<Tick>) {
-    ui.painter().rect_filled(r, 2.0, Color32::from_rgb(12, 12, 12));
-    let tt = at.or_else(|| filmcraft_engine::keyboard::poster_frame(it)).unwrap_or(Tick(it.duration().0 * 3 / 10));
-    let ctx = ui.ctx().clone();
-    let w = (r.width() as u32).clamp(96, 320);
-    if let Some((tex, sz)) = app.thumbnail(&ctx, it.id, quantize(tt), w) {
-        ui.painter().image(tex, crate::panels::monitor::fit(r, sz.x, sz.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    } else {
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(r.center(), vec2(r.height().min(28.0) * 0.8, r.height().min(28.0) * 0.8)),
-            item_icon(&it.kind),
-            app.tokens.text_faint,
-        );
-    }
-}
-
-// ------------------------------------------------------------------------------------ icon view
-
-/// Hover scrub over a thumbnail: the media time under the pointer (recorded for I / O).
-fn hover_time(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Response, r: Rect, it: &filmcraft_project::ProjectItem) -> Option<Tick> {
-    if !(resp.hovered() && app.session.prefs.project_panel.hover_scrub) || it.duration().0 <= 0 {
-        return None;
-    }
-    let p = ui.ctx().pointer_hover_pos()?;
-    let f = ((p.x - r.min.x) / r.width()).clamp(0.0, 1.0) as f64;
-    let rate = it.frame_rate();
-    let t = rate.snap(Tick((it.duration().0 as f64 * f) as i64)).min(Tick((it.duration().0 - rate.frame_duration().0).max(0)));
-    app.ui.project_panel.hover = Some(Hover { item: it.id.0, time: t.0, frame: ui.ctx().cumulative_frame_nr() });
-    Some(t)
-}
-
-/// A clip card: thumbnail (hover scrub, poster frame), In/Out bar, badges, name and duration.
-#[allow(clippy::too_many_arguments)]
-fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &str, show_name: bool, show_dur: bool, sense: Sense) -> Option<egui::Response> {
-    let t = app.tokens;
-    let it = app.session.project.item(id).cloned()?;
-    let mut resp = ui.interact(r.expand(2.0), egui::Id::unique((pre, "card", id.0)), sense);
-    let th = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
-    let selected = app.session.state.project_selection.contains(&id);
-    let card_bg = Rect::from_min_max(th.min - vec2(6.0, 6.0), pos2(th.max.x + 6.0, r.max.y + 2.0));
-    ui.painter().rect_filled(card_bg, 4.0, if selected { t.row_selected } else { t.panel_bg });
-    if selected {
-        ui.painter().rect_stroke(card_bg, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
-        app.auto.add(&format!("{pre}.item.{}.selected", id.0), card_bg.intersect(ui.clip_rect()), "Selected");
-    }
-    let at = hover_time(app, ui, &resp, th, &it);
-    thumb(app, ui, th, &it, at);
-    let dur = it.duration();
-    // In/Out range bar along the bottom of the thumbnail
-    let marks = match &it.kind {
-        ItemKind::Media(m) => (m.mark_in, m.mark_out),
-        ItemKind::Sequence(q) => (q.mark_in, q.mark_out),
-        _ => (None, None),
-    };
-    if (marks.0.is_some() || marks.1.is_some()) && dur.0 > 0 {
-        let fx = |t: Tick| th.min.x + th.width() * (t.0 as f32 / dur.0 as f32).clamp(0.0, 1.0);
-        let a = fx(marks.0.unwrap_or(Tick::ZERO));
-        let b = fx(marks.1.map(|o| o + it.frame_rate().frame_duration()).unwrap_or(dur));
-        let bar = Rect::from_min_max(pos2(a, th.max.y - 4.0), pos2(b.max(a + 2.0), th.max.y));
-        ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(0x5a, 0x9b, 0xf0));
-        app.auto.add(&format!("{pre}.item.{}.inOut", id.0), bar, "In/Out");
-    }
-    // hover scrub playhead
-    if let Some(ht) = at
-        && dur.0 > 0
-    {
-        let x = th.min.x + th.width() * (ht.0 as f32 / dur.0 as f32);
-        ui.painter().line_segment([pos2(x, th.min.y), pos2(x, th.max.y)], Stroke::new(1.0, Color32::from_rgb(0x5a, 0x9b, 0xf0)));
-    }
-    // video / audio badges
-    let mut bx = th.max.x - 4.0;
-    for (has, icon) in [
-        (it.has_audio(), Icon::Audio),
-        (it.has_video() && !matches!(it.kind, ItemKind::Sequence(_)), Icon::Film),
-        (matches!(it.kind, ItemKind::Sequence(_)), Icon::Sequence),
-    ] {
-        if has {
-            let br = Rect::from_min_max(pos2(bx - 15.0, th.max.y - 17.0), pos2(bx, th.max.y - 5.0));
-            ui.painter().rect_filled(br, 2.0, Color32::from_black_alpha(160));
-            icons::paint(ui.painter(), br.shrink(1.5), icon, Color32::from_rgb(0x8f, 0xb8, 0xf5));
-            bx -= 17.0;
-        }
-    }
-    let badge = media_badge(app, &it);
-    if badge.offline {
-        let band = Rect::from_min_max(pos2(th.min.x, th.max.y - 20.0), th.max);
-        ui.painter().rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(0x5c, 0x10, 0x16, 230));
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(band.min.x + 12.0, band.center().y), vec2(13.0, 13.0)), Icon::Offline, Color32::WHITE);
-        ui.painter().text(pos2(band.min.x + 24.0, band.center().y), Align2::LEFT_CENTER, badge.offline_text, Tokens::ui(10.5), Color32::WHITE);
-        offline_badge(app, ui, band, pre, id, &badge);
-    }
-    if badge.proxy {
-        let pr = Rect::from_min_size(pos2(th.max.x - 22.0, th.min.y + 4.0), vec2(18.0, 14.0));
-        ui.painter().rect_filled(pr, 2.0, if badge.proxy_on { t.accent } else { Color32::from_gray(70) });
-        ui.painter().text(pr.center(), Align2::CENTER_CENTER, "P", Tokens::ui(10.0), Color32::WHITE);
-        app.auto.add(&format!("{pre}.item.{}.proxy", id.0), pr, "Proxy attached");
-    }
-    let f = font(app);
-    let ty = th.max.y + 11.0;
-    let mut dw = 0.0;
-    if show_dur {
-        let secs = dur.seconds().max(0.0) as u64;
-        let dtext = if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60) } else { format!("{}:{:02}", secs / 60, secs % 60) };
-        let dg = ui.painter().layout_no_wrap(dtext, Tokens::ui(f - 1.0), t.text_dim);
-        dw = dg.size().x;
-        ui.painter().galley(pos2(th.max.x - dw, ty - dg.size().y / 2.0), dg, t.text_dim);
-    }
-    let nr = Rect::from_min_max(pos2(th.min.x, th.max.y + 2.0), pos2(th.max.x - dw - 6.0, th.max.y + 20.0));
-    if show_name && !rename_field(app, ui, nr, Some(id.0), None, pre) {
-        ui.painter().rect_filled(Rect::from_min_size(pos2(th.min.x, ty - 5.0), vec2(8.0, 10.0)), 1.5, label_color(app, it.label, it.custom_label_color));
-        let g = elided_name(ui, &it.name, Tokens::ui(f - 0.5), if badge.offline { OFFLINE } else { t.text }, nr.max.x - th.min.x - 12.0);
-        let elided = g.elided;
-        ui.painter().galley(pos2(th.min.x + 12.0, ty - g.size().y / 2.0), g, t.text);
-        if elided {
-            resp = resp.on_hover_text(&it.name);
-        }
-    }
-    app.auto.add(&format!("{pre}.item.{}", id.0), th, &it.name);
-    Some(resp)
-}
-
-/// A one-line item name cut to `max_width` with a trailing "…"; `elided` says whether it was cut,
-/// so the caller can show the full name on hover.
-fn elided_name(ui: &egui::Ui, name: &str, font: egui::FontId, color: Color32, max_width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::single_section(name.to_owned(), egui::TextFormat::simple(font, color));
-    job.wrap.max_width = max_width.max(0.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    ui.fonts_mut(|f| f.layout_job(job))
-}
-
-fn bin_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, b: &Bin, v: &View, actions: &mut Actions) {
-    let t = app.tokens;
-    let th = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
-    let mut resp = ui.interact(r.expand(2.0), egui::Id::unique((&v.prefix, "bincard", b.id.0)), Sense::click_and_drag());
-    let selected = app.ui.project_panel.selected_bin == Some(b.id.0);
-    let bg = Rect::from_min_max(th.min - vec2(6.0, 6.0), pos2(th.max.x + 6.0, r.max.y + 2.0));
-    ui.painter().rect_filled(bg, 4.0, if selected { t.row_selected } else { t.panel_bg });
-    if selected {
-        ui.painter().rect_stroke(bg, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
-    }
-    ui.painter().rect_filled(th, 2.0, Color32::from_gray(26));
-    icons::paint(ui.painter(), Rect::from_center_size(th.center(), vec2(th.height() * 0.6, th.height() * 0.6)), Icon::Folder, BIN_COLOR);
-    let mut n = Vec::new();
-    b.all_items(&mut n);
-    let f = font(app);
-    let nr = Rect::from_min_max(pos2(th.min.x, th.max.y + 2.0), pos2(th.max.x, th.max.y + 20.0));
-    if !rename_field(app, ui, nr, None, Some(b.id.0), &v.prefix) {
-        let cg = ui.painter().layout_no_wrap(tlf!("{n} items", n = n.len()), Tokens::ui(f - 1.5), t.text_dim);
-        let cw = cg.size().x;
-        ui.painter().galley(pos2(th.max.x - cw, th.max.y + 11.0 - cg.size().y / 2.0), cg, t.text_dim);
-        // The name gets only what is left beside the count. At the smallest icon sizes that can be
-        // narrower than one letter and "…", which the layout still emits, so the name is also
-        // clipped to its slot and never runs into the count (#2632).
-        let slot = Rect::from_min_max(nr.min, pos2((nr.max.x - cw - 6.0).max(nr.min.x), nr.max.y));
-        let g = elided_name(ui, &b.name, Tokens::ui(f - 0.5), t.text, slot.width());
-        let elided = g.elided || g.size().x > slot.width();
-        ui.painter().with_clip_rect(slot).galley(pos2(th.min.x, th.max.y + 11.0 - g.size().y / 2.0), g, t.text);
-        if elided {
-            resp = resp.on_hover_text(&b.name);
-        }
-    }
-    app.auto.add(&format!("{}.bin.{}", v.prefix, b.id.0), th, &b.name);
-    accept_bin_drop(app, ui, th, b.id.0, actions);
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        crate::panels::start_drag_bin(ui, b.id.0);
-    }
-    if resp.clicked() {
-        app.ui.project_panel.selected_bin = Some(b.id.0);
-        actions.push(("project.select".into(), json!({"items": []})));
-    }
-    if resp.double_clicked() {
-        let mods = click_modifiers(ui);
-        if let Err(e) = open_bin(app, v.inst, b.id.0, None, mods) {
-            app.ui.status = e;
-        }
-    }
-    resp.context_menu(|ui| bin_menu(app, ui, v, b.id.0, actions));
-}
-
-pub fn icon_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, filter: &str, actions: &mut Actions) {
-    let Some(bin) = app.session.project.root.find_bin(v.bin).cloned() else { return };
-    let size = v.icon_size;
-    let th_h = size * 9.0 / 16.0;
-    let cell = vec2(size + 20.0, th_h + 34.0);
-    let ids = icon_order(app, &bin, filter);
-    let bins: Vec<Bin> = if filter.is_empty() {
-        bin.children.iter().filter_map(|e| if let BinEntry::Bin(b) = e { Some(b.clone()) } else { None }).collect()
-    } else {
-        Vec::new()
-    };
-    let n = bins.len() + ids.len();
-    egui::ScrollArea::vertical().id_salt((&v.prefix, "icon-scroll")).auto_shrink([false, false]).show(ui, |ui| {
-        let bg = background(ui, v);
-        let per_row = ((rect.width() - 12.0) / cell.x).floor().max(1.0) as usize;
-        if v.inst == Inst::Main {
-            app.ui.keys.icon_columns = per_row;
-        }
-        let rows = n.div_ceil(per_row);
-        for rr in 0..rows {
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), cell.y), Sense::hover());
-            for k in 0..per_row {
-                let i = rr * per_row + k;
-                if i >= n {
-                    break;
-                }
-                let r = Rect::from_min_size(pos2(row.min.x + 12.0 + k as f32 * cell.x, row.min.y + 8.0), vec2(size, th_h + 20.0));
-                if i < bins.len() {
-                    bin_card(app, ui, r, &bins[i], v, actions);
-                    continue;
-                }
-                let id = ids[i - bins.len()];
-                let Some(kind) = app.session.project.item(id).map(|x| x.kind.clone()) else { continue };
-                let was_selected = app.session.state.project_selection.contains(&id);
-                if let Some(resp) = card(app, ui, r, id, &v.prefix, true, true, Sense::click_and_drag()) {
-                    note_hit(ui, v, id, r);
-                    scroll_to_revealed(app, ui, v, id, r.expand(8.0));
-                    let name_r = Rect::from_min_max(pos2(r.min.x, r.min.y + th_h), r.max);
-                    slow_click_rename(app, ui, &resp, name_r, id, was_selected);
-                    item_interactions(
-                        app,
-                        ui,
-                        actions,
-                        ItemInteraction { view: v, response: &resp, item: id, kind: &kind, allow_drag: true, allow_menu: true },
-                    );
-                }
-            }
-        }
-        empty_space(app, ui, v, &bg, actions);
-    });
-}
-
-// ------------------------------------------------------------------------------------ freeform
-
-pub fn freeform_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, filter: &str, actions: &mut Actions) {
-    let t = app.tokens;
-    let opts = app.session.prefs.project_panel.freeform.clone();
-    // the footer's Zoom scales the canvas (#3774); cards keep their positions and sizes unscaled
-    let z = freeform_zoom(v.icon_size);
-    // the canvas width the cards wrap at, unscaled: the layout commands below get the same one
-    let width = rect.width() / z;
-    let mut cards: Vec<Card> = pp::freeform_layout(&app.session.project, Some(v.bin), &opts, width);
-    cards.retain(|c| matches_filter(app, ItemId(c.item), filter));
-    let drag_key = egui::Id::unique((&v.prefix, "ff-drag"));
-    // (dragged item, offset so far)
-    let dragging: Option<(u64, egui::Vec2)> = ui.ctx().data(|d| d.get_temp(drag_key));
-    let sel: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
-    let moving = |c: &Card| -> bool {
-        dragging.is_some_and(|(d, _)| {
-            let stack_of_d = cards_stack(&cards, d);
-            c.item == d || (sel.contains(&d) && sel.contains(&c.item)) || (stack_of_d.is_some() && c.stack == stack_of_d)
-        })
-    };
-    let extent =
-        cards.iter().fold(vec2(rect.width(), rect.height()), |e, c| vec2(e.x.max((c.x + c.size + 40.0) * z), e.y.max((c.y + c.size * 9.0 / 16.0 + 60.0) * z)));
-    // a middle-button drag anywhere on the canvas pans it, the content following the pointer, as in
-    // the Timeline and the monitors (#579); cards move only with the primary button
-    let (offset_key, pan_key) = (egui::Id::unique((&v.prefix, "ff-offset")), egui::Id::unique((&v.prefix, "ff-pan")));
-    let view = ui.max_rect();
-    let (middle, origin, pos) = ui.input(|i| (i.pointer.middle_down(), i.pointer.press_origin(), i.pointer.latest_pos()));
-    let mut area = egui::ScrollArea::both().id_salt((&v.prefix, "ff-scroll")).auto_shrink([false, false]);
-    // (where the middle button went down, the scroll offset then)
-    let pan: Option<(egui::Pos2, egui::Vec2)> = ui.ctx().data(|d| d.get_temp(pan_key));
-    match (middle, pan, origin, pos) {
-        (true, Some((from, start)), _, Some(p)) => area = area.scroll_offset((start - (p - from)).max(egui::Vec2::ZERO)),
-        (true, None, Some(o), _) if view.contains(o) => {
-            let start: egui::Vec2 = ui.ctx().data(|d| d.get_temp(offset_key)).unwrap_or_default();
-            ui.ctx().data_mut(|d| d.insert_temp(pan_key, (o, start)));
-        }
-        (false, Some(_), _, _) => ui.ctx().data_mut(|d| d.remove::<(egui::Pos2, egui::Vec2)>(pan_key)),
         _ => {}
     }
-    let out = area.show(ui, |ui| {
-        ui.data_mut(|d| d.remove::<Vec<(u64, Rect)>>(hits_id(v)));
-        let (canvas, bg) = ui.allocate_exact_size(extent, Sense::click_and_drag());
-        app.auto.add(&format!("{}.freeform", v.prefix), canvas, "Freeform canvas");
-        if opts.snap {
-            let g = opts.grid.max(4.0) * z;
-            let mut x = canvas.min.x;
-            while x < canvas.max.x {
-                ui.painter().line_segment([pos2(x, canvas.min.y), pos2(x, canvas.max.y)], Stroke::new(0.5, t.separator.gamma_multiply(0.5)));
-                x += g;
-            }
-            let mut y = canvas.min.y;
-            while y < canvas.max.y {
-                ui.painter().line_segment([pos2(canvas.min.x, y), pos2(canvas.max.x, y)], Stroke::new(0.5, t.separator.gamma_multiply(0.5)));
-                y += g;
-            }
-        }
-        // stack sizes for the "×N" badge
-        let mut stack_n: std::collections::BTreeMap<u64, usize> = Default::default();
-        for c in &cards {
-            if let Some(s) = c.stack {
-                *stack_n.entry(s).or_default() += 1;
-            }
-        }
-        // stacked cards behind their stack's first card: draw deeper cards first
-        let mut order: Vec<usize> = (0..cards.len()).collect();
-        order.sort_by_key(|i| cards[*i].stack == Some(cards[*i].item));
-        let mut released: Option<(u64, egui::Vec2)> = None;
-        for i in order {
-            let c = cards[i].clone();
-            let off = if moving(&c) { dragging.map(|d| d.1).unwrap_or_default() } else { egui::Vec2::ZERO };
-            let r = Rect::from_min_size(canvas.min + vec2(c.x, c.y) * z + off, vec2(c.size * z, c.size * z * 9.0 / 16.0 + 20.0));
-            let Some(kind) = app.session.project.item(ItemId(c.item)).map(|x| x.kind.clone()) else { continue };
-            let Some(resp) = card(app, ui, r, ItemId(c.item), &v.prefix, opts.show_names, opts.show_durations, Sense::click_and_drag()) else { continue };
-            note_hit(ui, v, ItemId(c.item), r);
-            scroll_to_revealed(app, ui, v, ItemId(c.item), r.expand(8.0));
-            if let Some(s) = c.stack
-                && s == c.item
-                && let Some(n) = stack_n.get(&s)
-            {
-                let br = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(26.0, 16.0));
-                ui.painter().rect_filled(br, 3.0, t.accent);
-                ui.painter().text(br.center(), Align2::CENTER_CENTER, format!("×{n}"), Tokens::ui(10.0), Color32::WHITE);
-                app.auto.add(&format!("{}.stack.{s}", v.prefix), br, &format!("Stack of {n}"));
-            }
-            item_interactions(
-                app,
-                ui,
-                actions,
-                ItemInteraction { view: v, response: &resp, item: ItemId(c.item), kind: &kind, allow_drag: false, allow_menu: false },
-            );
-            // Escape puts the cards back and drops nothing until the button comes up (#580); egui
-            // also ends the drag on Escape, so it arrives as a stop as often as during the drag
-            let escape = crate::framework::escape_pressed(ui.ctx());
-            // only the primary button moves cards: a middle-button drag pans the canvas (#579)
-            let (dragged, stopped) = (resp.dragged_by(egui::PointerButton::Primary), resp.drag_stopped_by(egui::PointerButton::Primary));
-            if (dragged || stopped) && (escape || crate::panels::drag_cancelled(ui)) {
-                ui.ctx().data_mut(|d| d.remove::<(u64, egui::Vec2)>(drag_key));
-                crate::panels::cancel_drag(ui);
-            } else if dragged {
-                let total = dragging.filter(|d| d.0 == c.item).map(|d| d.1).unwrap_or_default() + resp.drag_delta();
-                ui.ctx().data_mut(|d| d.insert_temp(drag_key, (c.item, total)));
-                // leaving the panel turns the move into an item drag (to the Timeline, a monitor)
-                if let Some(p) = ui.ctx().pointer_latest_pos()
-                    && !rect.contains(p)
-                    && crate::panels::dragged_project_item(ui).is_none()
-                {
-                    crate::panels::start_drag_item(ui, ItemId(c.item));
-                }
-            }
-            if stopped && !crate::panels::drag_cancelled(ui) {
-                released = dragging.filter(|d| d.0 == c.item).map(|d| (d.0, d.1 + resp.drag_delta()));
-            }
-            resp.context_menu(|ui| card_menu(app, ui, v, c.item, width, actions));
-        }
-        marquee(app, ui, v, &bg, canvas.min, actions);
-        if let Some((item, off)) = released {
-            ui.ctx().data_mut(|d| d.remove::<(u64, egui::Vec2)>(drag_key));
-            let inside = ui.ctx().pointer_latest_pos().is_some_and(|p| rect.contains(p));
-            if inside && off.length() > 1.0 {
-                let c = cards.iter().find(|c| c.item == item).cloned();
-                if let Some(c) = c {
-                    // the dragged card and the selection (or its stack) move together
-                    let mut items = vec![item];
-                    if sel.contains(&item) {
-                        items.extend(sel.iter().filter(|i| **i != item));
-                    }
-                    if let Some(s) = cards_stack(&cards, item) {
-                        let more: Vec<u64> = cards.iter().filter(|x| x.stack == Some(s) && !items.contains(&x.item)).map(|x| x.item).collect();
-                        items.extend(more);
-                        // the stack's first card leads so the others keep their offsets
-                        items.retain(|i| *i != s);
-                        items.insert(0, s);
-                    }
-                    let lead = cards.iter().find(|x| x.item == items[0]).cloned().unwrap_or(c);
-                    // the drag moved on screen, the cards live on the unscaled canvas
-                    actions.push((
-                        "project.freeform.move".into(),
-                        json!({"items": items, "x": (lead.x + off.x / z).max(0.0), "y": (lead.y + off.y / z).max(0.0), "width": width}),
-                    ));
-                }
-            }
-        }
-        if bg.clicked() {
-            app.ui.project_panel.selected_bin = None;
-            actions.push(("project.select".into(), json!({"items": []})));
-        }
-        if bg.double_clicked() {
-            actions.push(("file.import".into(), json!({})));
-        }
-        let bin = Some(v.bin.0);
-        bg.context_menu(|ui| canvas_menu(app, ui, v, bin, width, actions));
-    });
-    ui.ctx().data_mut(|d| d.insert_temp(offset_key, out.state.unclamped_offset()));
-}
-
-/// The Freeform canvas scale for the footer's Zoom: 1 at the default size, as Icon view's card size.
-pub(crate) fn freeform_zoom(icon_size: f32) -> f32 {
-    if icon_size.is_finite() { (icon_size / pp::ViewSettings::default().icon_size).clamp(0.25, 4.0) } else { 1.0 }
-}
-
-/// The List view row height with thumbnails for the footer's Zoom: the thumbnail follows it
-/// (#3774), never smaller than a row without one.
-fn list_thumb_row_height(icon_size: f32, font: f32) -> f32 {
-    let plain = (font * 2.0).max(22.0);
-    if icon_size.is_finite() { (icon_size * 0.4).max(plain) } else { (font * 3.6).max(44.0) }
-}
-
-/// The narrowest Name column that shows a row's thumbnail and still 120 points of its name, for
-/// items one bin deep (the row draws the thumbnail 16:9 at the row height less 6).
-fn list_name_width(row_h: f32) -> f32 {
-    (row_h - 6.0).max(0.0) * 16.0 / 9.0 + 14.0 * 2.0 + 18.0 + 120.0
-}
-
-fn cards_stack(cards: &[Card], item: u64) -> Option<u64> {
-    cards.iter().find(|c| c.item == item).and_then(|c| c.stack)
-}
-
-fn card_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, item: u64, width: f32, actions: &mut Actions) {
-    let sel: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
-    // the selection's cards in this bin: its width lays them out, not another bin's cards
-    let here = |i: &u64| app.session.project.root.parent_of(ItemId(*i)) == Some(v.bin);
-    let items: Vec<u64> = if sel.contains(&item) { sel.iter().copied().filter(here).collect() } else { vec![item] };
-    let b = ui.add_enabled(items.len() > 1, egui::Button::new(tl!("Stack")));
-    app.auto.add(&format!("{}.cardMenu.stack", v.prefix), b.rect, "Stack");
-    if b.clicked() {
-        actions.push(("project.freeform.stack".into(), json!({"items": items, "width": width})));
-        ui.close();
+    nodes.push(label_node(app, id));
+    let file = |m: &filmcraft_project::MediaRef| matches!(m, filmcraft_project::MediaRef::File { .. });
+    let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| file(&m.media));
+    nodes.push(row("file.reveal", json!({"items": [id.0]}), "Reveal in Finder", k("file.reveal")).enabled(can_reveal));
+    if matches!(&kind, ItemKind::Media(m) if file(&m.media)) {
+        nodes.push(Node::Separator);
+        nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
+        nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
+        // Create, Attach and Detach act on every target (#1885, #2280): Attach picks one file per clip and
+        // pairs them by name, so it takes only the file clips (a sequence selected with one clip would be
+        // the one a single pick attaches to). Reconnect picks a file for one clip
+        let file_targets: Vec<u64> =
+            targets.iter().copied().filter(|t| app.session.project.item(ItemId(*t)).and_then(|i| i.as_media()).is_some_and(|m| file(&m.media))).collect();
+        let proxy = vec![
+            on_items(targets, "media.createProxies", json!({}), "Create Proxies…", k("proxy.create")),
+            on_items(&file_targets, "media.attachProxies", json!({}), "Attach Proxies…", k("proxy.attach")),
+            on_items(&one, "media.reconnectFullRes", json!({}), "Reconnect Full Resolution Media…", k("proxy.reconnect")),
+            on_items(targets, "media.detachProxies", json!({}), "Detach Proxies", k("proxy.detach")),
+        ];
+        nodes.push(Node::submenu(I18N.t(lang(), "Proxy").to_string(), proxy).keyed(k("proxy")));
     }
-    let stacked = app.session.project.item(ItemId(item)).is_some_and(|i| i.metadata.contains_key(pp::FREEFORM_STACK));
-    let b = ui.add_enabled(stacked, egui::Button::new(tl!("Unstack")));
-    app.auto.add(&format!("{}.cardMenu.unstack", v.prefix), b.rect, "Unstack");
-    if b.clicked() {
-        actions.push(("project.freeform.unstack".into(), json!({"items": items, "width": width})));
-        ui.close();
-    }
-    ui.menu_button(tl!("Clip Size"), |ui| {
-        for (label, step) in [(tl!("Larger"), 1), (tl!("Smaller"), -1)] {
-            if ui.button(label).clicked() {
-                actions.push(("project.freeform.resize".into(), json!({"items": items, "step": step, "width": width})));
-                ui.close();
-            }
-        }
-        if ui.button(tl!("Default")).clicked() {
-            actions
-                .push(("project.freeform.resize".into(), json!({"items": items, "size": app.session.prefs.project_panel.freeform.card_size, "width": width})));
-            ui.close();
-        }
-    });
-    ui.separator();
-    let kind = app.session.project.item(ItemId(item)).map(|x| x.kind.clone());
-    if let Some(kind) = kind {
-        item_menu(app, ui, ItemId(item), &kind, actions);
-    }
+    nodes.push(Node::Separator);
+    nodes.push(on_items(targets, "project.delete", json!({"items": targets}), "Clear", k("clear")));
+    nodes
 }
 
-fn canvas_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Option<u64>, width: f32, actions: &mut Actions) {
-    fn entry(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, actions: &mut Actions, id: &str, label: &str, (cmd, p): (&str, serde_json::Value)) {
-        let b = ui.button(label);
-        app.auto.add(&format!("{}.canvasMenu.{id}", v.prefix), b.rect, label);
-        if b.clicked() {
-            actions.push((cmd.into(), p));
-            ui.close();
-        }
-    }
-    entry(app, ui, v, actions, "alignToGrid", tl!("Align to Grid"), ("project.freeform.alignToGrid", json!({"bin": bin, "width": width})));
-    entry(app, ui, v, actions, "resetToGrid", tl!("Reset to Grid"), ("project.freeform.reset", json!({"bin": bin})));
-    ui.separator();
-    entry(app, ui, v, actions, "saveArrangement", tl!("Save Arrangement…"), ("projectPanel.saveArrangement", json!({"bin": bin, "width": width})));
-    let names: Vec<String> = app
-        .session
-        .execute("project.freeform.arrangements", json!({"bin": bin}))
-        .ok()
-        .and_then(|v| serde_json::from_value(v["arrangements"].clone()).ok())
-        .unwrap_or_default();
-    ui.add_enabled_ui(!names.is_empty(), |ui| {
-        ui.menu_button(tl!("Restore Arrangement"), |ui| {
-            for n in &names {
-                if ui.button(n).clicked() {
-                    actions.push(("project.freeform.restoreArrangement".into(), json!({"name": n, "bin": bin})));
-                    ui.close();
-                }
-            }
-        });
-        ui.menu_button(tl!("Delete Arrangement"), |ui| {
-            for n in &names {
-                if ui.button(n).clicked() {
-                    actions.push(("project.freeform.deleteArrangement".into(), json!({"name": n, "bin": bin})));
-                    ui.close();
-                }
-            }
-        });
-    });
-    ui.separator();
-    entry(app, ui, v, actions, "options", "Freeform View Options…", ("projectPanel.freeformOptions", json!({})));
-    ui.separator();
-    background_menu(app, ui, v, bin.filter(|b| *b != app.session.project.root.id.0), actions);
+/// The Label submenu: the user's label names and colours, then the custom colours.
+fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
+    let prefs = &app.session.prefs.labels;
+    let prefix = "project.itemMenu.label";
+    let mut children: Vec<Node> = filmcraft_project::Label::ALL
+        .into_iter()
+        .map(|l| {
+            Node::from(
+                Item::new(
+                    CommandRef::with_params("projectPanel.forItems", json!({"items": [id.0], "command": "edit.label", "params": {"label": l.name()}})),
+                    super::labels::menu_name(prefs, l),
+                )
+                .swatch(super::labels::rgba(prefs, l, None))
+                .key(format!("{prefix}.{}", l.name())),
+            )
+        })
+        .collect();
+    children.extend(super::custom_colors::items(app, &json!({"items": [id.0]}), prefix));
+    Node::submenu(I18N.t(lang(), "Label").to_string(), children).keyed(prefix)
+}
+
+/// The rows of a bin's context menu in the panel keyed `prefix`.
+pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
+    let k = |part: &str| format!("{prefix}.binMenu.{part}");
+    vec![
+        row("projectPanel.openBin", json!({"bin": bin, "how": "inPlace"}), "Open in Place", k("inPlace")),
+        row("projectPanel.openBin", json!({"bin": bin, "how": "newTab"}), "Open in New Tab", k("newTab")),
+        row("projectPanel.openBin", json!({"bin": bin, "how": "newWindow"}), "Open in New Window", k("newWindow")),
+        Node::Separator,
+        row("projectPanel.rename", json!({"bin": bin}), "Rename", k("rename")),
+        row("file.newBin", json!({"parent": bin}), "New Bin", k("newBin")),
+        Node::Separator,
+        row("project.delete", json!({"items": [bin]}), "Clear", k("clear")),
+    ]
+}
+
+/// The rows of a search bin's context menu in the panel keyed `prefix`: a search bin lists its matches under its
+/// disclosure and opens nowhere else, and it is deleted as a search bin, not cleared as a bin of the project.
+pub(crate) fn search_bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
+    vec![row("project.deleteSearchBin", json!({"bin": bin}), "Delete Search Bin", format!("{prefix}.binMenu.deleteSearchBin"))]
+}
+
+/// The New Item rows, making their item in `bin` (`None`: the root).
+pub(crate) fn new_item_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
+    crate::panels::project::NEW_ITEMS
+        .iter()
+        .map(|(label, command)| {
+            // Demo Footage has no bin
+            let params = if *command == "file.importDemoFootage" { json!({}) } else { json!({"bin": bin, "newItem": true}) };
+            row(command, params, label, format!("{prefix}.newItem.{command}"))
+        })
+        .collect()
+}
+
+/// The rows of the empty view's context menu; `bin` is the bin shown (`None`: the root).
+pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
+    let k = |part: &str| format!("{prefix}.backgroundMenu.{part}");
+    vec![
+        row("file.newBin", json!({"parent": bin}), "New Bin", k("newBin")),
+        row("file.newSearchBin", json!({}), "New Search Bin", k("newSearchBin")),
+        row("edit.find", json!({}), "Find…", k("find")),
+        row("clip.automateToSequence", json!({}), "Automate to Sequence…", k("automateToSequence")),
+        // a floating bin's own Import goes to that bin; the root's to the default
+        row("file.import", bin.map_or_else(|| json!({}), |bin| json!({"bin": bin})), "Import…", k("import")),
+        Node::submenu(I18N.t(lang(), "New Item").to_string(), new_item_nodes(prefix, bin)).keyed(k("newItem")),
+    ]
+}
+
+/// The rows of a Freeform card's menu: stacking and card size for `targets` in `bin`, whose canvas
+/// is `width` wide (unscaled), then the item's own rows.
+pub(crate) fn card_nodes(app: &FilmcraftApp, prefix: &str, id: ItemId, targets: &[u64], bin: BinId, width: f32) -> Vec<Node> {
+    let k = |part: &str| format!("{prefix}.cardMenu.{part}");
+    // the targets' cards in this bin: its width lays them out, not another bin's cards
+    let here: Vec<u64> = targets.iter().copied().filter(|i| app.session.project.root.parent_of(ItemId(*i)) == Some(bin)).collect();
+    let stacked = app.session.project.item(id).is_some_and(|i| i.metadata.contains_key(pp::FREEFORM_STACK));
+    let card_size = app.session.prefs.project_panel.freeform.card_size;
+    let size = vec![
+        row("project.freeform.resize", json!({"items": here, "step": 1, "width": width}), "Larger", k("size.larger")),
+        row("project.freeform.resize", json!({"items": here, "step": -1, "width": width}), "Smaller", k("size.smaller")),
+        row("project.freeform.resize", json!({"items": here, "size": card_size, "width": width}), "Default", k("size.default")),
+    ];
+    let mut nodes = vec![
+        row("project.freeform.stack", json!({"items": here, "width": width}), "Stack", k("stack")).enabled(here.len() > 1),
+        row("project.freeform.unstack", json!({"items": here, "width": width}), "Unstack", k("unstack")).enabled(stacked),
+        Node::submenu(I18N.t(lang(), "Clip Size").to_string(), size).keyed(k("size")),
+        Node::Separator,
+    ];
+    nodes.extend(item_nodes(app, id, targets));
+    nodes
+}
+
+/// The rows of the empty Freeform canvas's menu for `bin`, whose canvas is `width` wide (unscaled).
+pub(crate) fn canvas_nodes(app: &FilmcraftApp, prefix: &str, bin: BinId, width: f32) -> Vec<Node> {
+    let k = |part: &str| format!("{prefix}.canvasMenu.{part}");
+    let root = app.session.project.root.id;
+    let names = pp::arrangement_names(&app.session.project, Some(bin));
+    let named = |command: &str, part: &str| -> Vec<Node> {
+        names.iter().map(|n| row(command, json!({"name": n, "bin": bin.0}), n, format!("{}.{n}", k(part)))).collect()
+    };
+    let mut nodes = vec![
+        row("project.freeform.alignToGrid", json!({"bin": bin.0, "width": width}), "Align to Grid", k("alignToGrid")),
+        row("project.freeform.reset", json!({"bin": bin.0}), "Reset to Grid", k("resetToGrid")),
+        Node::Separator,
+        row("projectPanel.saveArrangement", json!({"bin": bin.0, "width": width}), "Save Arrangement…", k("saveArrangement")),
+        Node::submenu(I18N.t(lang(), "Restore Arrangement").to_string(), named("project.freeform.restoreArrangement", "restore"))
+            .keyed(k("restoreArrangement"))
+            .enabled(!names.is_empty()),
+        Node::submenu(I18N.t(lang(), "Delete Arrangement").to_string(), named("project.freeform.deleteArrangement", "delete"))
+            .keyed(k("deleteArrangement"))
+            .enabled(!names.is_empty()),
+        Node::Separator,
+        row("projectPanel.freeformOptions", json!({}), "Freeform View Options…", k("options")),
+        Node::Separator,
+    ];
+    nodes.extend(background_nodes(prefix, (bin != root).then_some(bin.0)));
+    nodes
 }
 
 #[cfg(test)]
 mod clear_tests {
-    use super::{clear_params, click_selection, menu_targets};
+    use super::clear_params;
     use filmcraft_project::ItemId;
     use serde_json::json;
 
@@ -1438,56 +650,73 @@ mod clear_tests {
         assert_eq!(clear_params(&[ItemId(3)], Some(7)), Some(json!({})));
         assert_eq!(clear_params(&[], None), None);
     }
+}
 
-    fn ids(v: &[u64]) -> Vec<ItemId> {
-        v.iter().map(|i| ItemId(*i)).collect()
-    }
+#[cfg(test)]
+mod search_bin_tests {
+    use super::*;
+    use filmcraft_project::{FindOp, FindQuery, SearchBin, SequenceSettings};
 
+    /// A search bin is queried once per pass however often the view asks for its row and its children, and lists
+    /// what the query finds.
     #[test]
-    fn shift_click_selects_the_range_from_the_anchor() {
-        let order = ids(&[1, 2, 3, 4, 5]);
-        let sel = click_selection(&ids(&[2]), &order, Some(ItemId(2)), ItemId(4), true, false);
-        assert_eq!(sel, ids(&[2, 3, 4]));
-        // backwards, and replacing a different selection
-        let sel = click_selection(&ids(&[5]), &order, Some(ItemId(4)), ItemId(2), true, false);
-        assert_eq!(sel, ids(&[2, 3, 4]));
-        // Ctrl/Cmd+Shift extends the selection
-        let sel = click_selection(&ids(&[1]), &order, Some(ItemId(3)), ItemId(4), true, true);
-        assert_eq!(sel, ids(&[1, 3, 4]));
-        // no anchor in the shown items: like a plain click
-        assert_eq!(click_selection(&ids(&[1]), &order, Some(ItemId(9)), ItemId(4), true, false), ids(&[4]));
-    }
-
-    #[test]
-    fn a_right_click_inside_the_selection_acts_on_all_of_it() {
-        assert_eq!(menu_targets(&ids(&[1, 2, 3]), ItemId(2)), ids(&[1, 2, 3]));
-        // outside the selection: only the item right-clicked
-        assert_eq!(menu_targets(&ids(&[1, 2, 3]), ItemId(9)), ids(&[9]));
-        assert_eq!(menu_targets(&[], ItemId(4)), ids(&[4]));
-    }
-
-    #[test]
-    fn command_click_toggles_and_plain_click_replaces() {
-        let order = ids(&[1, 2, 3]);
-        assert_eq!(click_selection(&ids(&[1]), &order, None, ItemId(3), false, true), ids(&[1, 3]));
-        assert_eq!(click_selection(&ids(&[1, 3]), &order, None, ItemId(3), false, true), ids(&[1]));
-        assert_eq!(click_selection(&ids(&[1, 3]), &order, None, ItemId(2), false, false), ids(&[2]));
+    fn search_bin_matches_are_found_once_per_pass() {
+        let mut session = filmcraft_engine::Session::default();
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        let a = project.new_sequence("Beach A", SequenceSettings::default(), 1, 1, None);
+        project.new_sequence("Interview", SequenceSettings::default(), 1, 1, None);
+        let b = project.new_sequence("Beach B", SequenceSettings::default(), 1, 1, None);
+        let id = BinId(project.alloc_id());
+        let query = FindQuery::simple("Name", FindOp::Contains, "beach");
+        project.search_bins.push(SearchBin { id, name: "Beach".into(), query: query.clone() });
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let top = app.session.project.root.id;
+        let model = FilmBins::new(&app, top, true, true);
+        let key = ProjectKey::Bin(id.0);
+        let mut row = BinItem::default();
+        for _ in 0..3 {
+            model.item(&key, &mut row);
+            let mut children = Vec::new();
+            model.children(Some(&key), &mut children);
+            let items: Vec<ItemId> =
+                children.iter().filter_map(|c| if let ModelEntry::Item(ProjectKey::Item(i)) = c { Some(ItemId(*i)) } else { None }).collect();
+            assert_eq!(items, vec![a, b]);
+        }
+        assert_eq!(row.name, "Beach (2)");
+        let results = model.search_results.borrow();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results.get(&id).map(|r| r.len()), Some(2));
+        assert_eq!(query.find(&app.session.project), vec![a, b]);
     }
 }
 
 #[cfg(test)]
-mod search_tests {
-    use super::name_matches;
+mod badge_tests {
+    use super::*;
+    use filmcraft_project::Label;
+    use filmcraft_time::TimeRange;
 
+    /// Every subclip in a chain over missing media shows the badge its media shows: the badge reads
+    /// the media the chain ends in, and the missing state recorded for that media item.
     #[test]
-    fn every_typed_word_must_appear_in_any_order() {
-        let name = "Comedy manager · medium · smiling · enjoys the show · img385 · A";
-        assert!(name_matches(name, ""));
-        assert!(name_matches(name, "comedy manager"));
-        assert!(name_matches(name, "comedy manager s"));
-        assert!(name_matches(name, "comedy manager smiling"));
-        assert!(name_matches(name, "smiling  comedy "));
-        assert!(!name_matches(name, "comedy manager laughing"));
-        assert!(!name_matches("Comedy club", "comedy manager"));
+    fn a_subclip_of_a_subclip_of_missing_media_shows_its_media_badge() {
+        let mut session = filmcraft_engine::Session::default();
+        let media = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        let range = TimeRange::new(Tick::ZERO, project.item(media).unwrap().duration());
+        let subclip = project.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: true }, None);
+        let nested = project.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: subclip, range, restrict_trims: true }, None);
+        session.offline.missing.push(media);
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let model = FilmBins::new(&app, app.session.project.root.id, true, true);
+        let status = |id: ItemId| {
+            let mut row = BinItem::default();
+            model.item(&ProjectKey::Item(id.0), &mut row);
+            row.status
+        };
+        assert!(matches!(status(media), TileStatus::Offline(Some(_))), "the missing media shows its badge: {:?}", status(media));
+        for id in [subclip, nested] {
+            assert_eq!(format!("{:?}", status(id)), format!("{:?}", status(media)), "subclip {id:?}");
+        }
     }
 }

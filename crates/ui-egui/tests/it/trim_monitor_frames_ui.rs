@@ -8,7 +8,7 @@
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::support::{builder, demo_session, launch};
+use crate::support::{bars_and_subclip, builder, demo_session, launch};
 use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_project::ItemId;
@@ -52,7 +52,7 @@ impl Driver {
         let info = filmcraft_engine::trim::monitor_info(&app.session);
         let frame = |side: &Value| {
             let item = ItemId(side["item"].as_u64().expect("item"));
-            let rate = app.session.project.item(item).expect("item").frame_rate();
+            let rate = app.session.project.item_rate(item);
             rate.frame_at(Tick(side["mediaTime"].as_i64().expect("mediaTime")))
         };
         (frame(&info["outgoing"]), frame(&info["incoming"]))
@@ -126,6 +126,33 @@ fn both_pictures_of_a_cut_inside_one_take_arrive_and_follow_a_roll() {
     let (out2, _) = d.wanted();
     assert_eq!(out2, out + 6, "rolled 6 frames");
     assert!(d.settle(Duration::from_secs(20)).is_some(), "both pictures follow the roll");
+}
+
+/// A clip of a subclip shows the frame its movie's clip shows at the same media time, at the same size: a subclip has
+/// no frames or picture of its own.
+#[test]
+fn a_subclip_side_shows_the_frame_and_size_its_movie_shows() {
+    // The incoming picture of a cut at sequence frame 25 into media frame 60 of the movie or of a subclip of all of it,
+    // each in an app of its own, so no picture of the other is still on screen.
+    let incoming = |into_subclip: bool| {
+        // pictures smaller than the default frame, so a side sized as one shows
+        let (mut session, bars, subclip) = bars_and_subclip((640, 360), (0, 100), true);
+        let rate = session.project.item_rate(bars);
+        assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+        let mut place = |item: ItemId, at: i64, source_in: i64| {
+            let p = json!({"item": item.0, "track": "V1", "audio": false, "time": rate.tick_of(at).0, "sourceIn": rate.tick_of(source_in).0, "duration": rate.tick_of(25).0});
+            session.execute("timeline.place", p).unwrap()["clips"][0].as_u64().unwrap()
+        };
+        let cut = place(bars, 0, 10);
+        place(if into_subclip { subclip } else { bars }, 25, 60);
+        let mut d = Driver::new(session);
+        d.exec("trim.selectEditPoint", json!({"clip": cut, "edge": "out", "kind": "roll"}));
+        assert!(d.settle(Duration::from_secs(20)).is_some(), "both pictures show their media frames");
+        d.harness.state().texture_key("trim-incoming").map(|k| (k.frame, k.size))
+    };
+    let movie = incoming(false);
+    assert!(movie.is_some(), "the movie's side shows a picture");
+    assert_eq!(incoming(true), movie);
 }
 
 /// A 20 s 3840×2160 25 fps movie in `codec` (ffmpeg's libx264 / libx265), a keyframe every `gop`

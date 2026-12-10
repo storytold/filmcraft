@@ -39,7 +39,7 @@ Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_en
 | History panel | Delete (Delete Redoable Actions, which asks for OK first) | Backspace |
 | Project panel | List/Icon/Toggle View, Hover Scrub, Thumbnail Size Next/Previous (and = / -), Move/Extend Selection, Mark In / Out of the hover-scrubbed clip | Cmd+PageUp/PageDown, Shift+\, Shift+H, Shift+] / Shift+[, arrows, Home/End, PageUp/PageDown, I / O |
 | Text panel | Navigate/Select to Previous/Next Word and Line, Start/End of Segment, Delete (lift), Ripple Delete (extract), Show Program Transcript, Merge/Split Segments | arrows, Shift+arrows, Home/End, Shift+Home, Cmd+Shift+Down, Alt+Backspace, Backspace, Shift+X, Alt+M / Alt+S |
-| Script panel | Clear selected mark, candle, or setup thumbnail (the whole setup); text fields keep normal editing | Backspace / Delete |
+| Lined Script panel | Clear selected mark, candle, or setup thumbnail (the whole setup); text fields keep normal editing | Backspace / Delete |
 | Other | Help (F1), Quit (Cmd+Q), Media Browser ▸ Open In Source Monitor (imports the file first), Send to Media Encoder (= Send to Export Queue, Alt+Shift+M), Metadata panel Play/Loop | |
 
 Existing commands that only lacked their Premiere key were added to the table too (Close, Close
@@ -52,6 +52,17 @@ Show/Hide Tracks… and Meter Input(s) Only are the commands `mixer.showHideTrac
 
 FilmCraft Default keeps its own keys where they differ (Shift+E is Clip ▸ Enable there, so Export
 Frame has no default key; the Premiere preset moves Shift+E to Export Frame and Enable to ⇧⌘E).
+
+## One key per marker color
+
+Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors
+(`markers.add.<color>`, under Markers), unbound in every built-in preset. Bind one to add a
+marker of that color in one keystroke; it marks the Source clip when the Source monitor has
+focus, as Add Marker does. On a frame that already has a marker, the key opens that marker's
+Edit Marker dialog instead of adding a second one, as Add Marker's key does. A color renamed in Settings ▸ Labels shows under its new name in
+the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names the built-in color.
+Tests: `crates/engine/src/marker_color_commands.rs` and
+`crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
 ## Skipped Premiere default shortcuts
 

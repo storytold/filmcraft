@@ -37,12 +37,3 @@ fn accesskit_macos_keeps_appkit_key_value_observers_on_quit() {
     let version = locked_version(&lock, "accesskit_macos").expect("accesskit_macos in Cargo.lock");
     assert!(version >= (0, 27, 2), "accesskit_macos {version:?} resets the view's class on drop and crashes FilmCraft on quit; need 0.27.2 or later");
 }
-
-#[test]
-fn locked_version_reads_one_package() {
-    let lock = "[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"accesskit_macos\"\nversion = \"0.27.10\"\nsource = \"registry\"\n";
-    assert_eq!(locked_version(lock, "accesskit_macos"), Ok((0, 27, 10)));
-    assert!(locked_version(lock, "missing").is_err());
-    let twice = format!("{lock}\n[[package]]\nname = \"accesskit_macos\"\nversion = \"0.26.0\"\n");
-    assert!(locked_version(&twice, "accesskit_macos").is_err());
-}

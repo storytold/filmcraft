@@ -10,12 +10,35 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# The framework, through its one facade at the workspace's one rev: each feature is a framework
+# crate the app reaches as `craft::<module>` (`behavior`, `host` and `theme` are always there).
+craft = { workspace = true, features = [
+    "ui",
+    "automation",
+    "platform",
+    "platform-clipboard",
+    "window",
+    "theme-store",
+    "font-manager",
+    "font-catalog",
+    "color-ui",
+    "keymap-egui",
+    "menu",
+    "quit",
+    "timeline",
+    "draw",
+    "text",
+    "audio",
+    "imaging",
+    # The project panel's bins are a craft-browse `BinState`.
+    "browse",
+    # The GPU compositor turns down a software rasterizer (`craft::gpu::startup::software_rasterizer`), on the web too.
+    "gpu-startup",
+] }
+# Kept for readers not yet migrated: direct `craft_ui::` paths; remove when they migrate
 craft-ui = { workspace = true }
+# Kept for readers not yet migrated: direct `craft_behavior::` paths; remove when they migrate
 craft-behavior = { workspace = true }
-craft-host = { workspace = true }
-craft-window = { workspace = true }
-craft-keymap = { workspace = true }
-craft-theme = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
@@ -33,17 +56,13 @@ filmcraft-export = { workspace = true }
 filmcraft-gpu = { workspace = true }
 filmcraft-scopes = { workspace = true }
 egui = { workspace = true }
-egui_extras = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 rayon = { workspace = true }
 web-time = "1"
-# Unicode Bidirectional Algorithm for Arabic and Hebrew captions in reading order (MIT OR Apache-2.0).
-unicode-bidi = "0.3.18"
-# ArtCraft wordmark (PNG) for the About dialog and Home screen.
-image = { version = "0.25", default-features = false, features = ["png"] }
+image ={ version = "0.25", default-features = false, features = ["png"] }
 
 # Thread/process CPU clocks for frame-job profiling (safe wrappers; see frames.rs).
 [target.'cfg(unix)'.dependencies]
@@ -53,6 +72,8 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 cpu-time = "1"
 
 [dev-dependencies]
+craft = { workspace = true, features = ["ui-testing"] }
+craft-asr = { workspace = true }
 pollster = "1"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }
 filmcraft-codecs = { workspace = true }
@@ -60,10 +81,13 @@ filmcraft-codecs = { workspace = true }
 # itself stays OS-independent and web-portable)
 filmcraft-platform = { workspace = true }
 filmcraft-interchange = { workspace = true }
+filmcraft-testkit = { workspace = true }
 # A dependency's dev-dependencies do not propagate through egui_kittest: name the fonts this
 # test root needs explicitly so glyph and accessibility assertions run against the bundled faces.
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
+# synthetic DNG footage for the Source Settings dialog test
+filmcraft-dng = { workspace = true, features = ["writer"] }
 tempfile = "3"
 
 # build.rs bakes contributors/contributors.json into the binary (About ▸ Contributors).
@@ -71,5 +95,11 @@ tempfile = "3"
 serde_json = { workspace = true }
 toml = "1"
 
+# The updater downloads and installs through `getrandom`, which has no wasm support. The file panels the frame
+# pumps (`craft::dialogs`) are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-craft-update = { workspace = true }
+# Connected displays, to choose where Full Screen on Monitor opens (Apache-2.0).
+display-info = "0.5.10"
+# Agents in the open window (`automation-agents`): the agent link (control server, token, connection file), the
+# launcher's switch and the Agents page of Settings (desktop only; the web build has no control server).
+craft = { workspace = true, features = ["update", "dialogs", "automation-agents"] }
