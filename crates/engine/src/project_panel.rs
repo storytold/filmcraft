@@ -330,10 +330,10 @@ pub enum SortKey {
     Text(String),
 }
 
-fn media_of<'a>(p: &'a Project, it: &'a ProjectItem) -> Option<&'a filmcraft_project::MediaClip> {
+fn media_of<'a>(p: &'a Project, it: &'a ProjectItem) -> Option<(ItemId, &'a filmcraft_project::MediaClip)> {
     match &it.kind {
-        ItemKind::Media(m) => Some(m),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
+        ItemKind::Media(m) => Some((it.id, m)),
+        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| Some((x.id, x.as_media()?))),
         _ => None,
     }
 }
@@ -354,18 +354,21 @@ pub fn usage(p: &Project, id: ItemId) -> (usize, usize) {
 }
 
 /// The Proxy column's words for a media item with no proxy, with one, and with a stale one
-/// ([`filmcraft_project::MediaClip::proxy_is_stale`]), in English: the Project panel translates
+/// ([`crate::MediaPool::proxy_is_stale`]), in English: the Project panel translates
 /// them, and its proxy badge shows the stale words too, so the column and the badge agree.
 pub const PROXY_WORDS: [&str; 3] = ["None", "Attached", "Out of date"];
 
-/// The text and sort key of one List view cell.
-pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
+/// The text and sort key of one List view cell. The session's media pool tells whether a proxy is
+/// stale.
+pub fn cell(s: &Session, it: &ProjectItem, column: &str) -> (String, SortKey) {
+    let p = &*s.project;
     if let Some(key) = filmcraft_project::find::metadata_key(column) {
         let value = it.metadata.get(key).cloned().unwrap_or_default();
         let sort = SortKey::Text(value.to_lowercase());
         return (value, sort);
     }
-    let media = media_of(p, it);
+    let media_item = media_of(p, it);
+    let media = media_item.map(|(_, m)| m);
     let rate = match &it.kind {
         ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
         _ => it.frame_rate(),
@@ -456,9 +459,9 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         }),
         "Proxy" => {
             let [none, attached, out_of_date] = PROXY_WORDS;
-            text(match media {
-                Some(m) if m.proxy_is_stale() => out_of_date.into(),
-                Some(m) if m.proxy.is_some() => attached.into(),
+            text(match media_item {
+                Some((id, m)) if s.media.proxy_is_stale(id, m, &*s.services) => out_of_date.into(),
+                Some((_, m)) if m.proxy.is_some() => attached.into(),
                 Some(_) => none.into(),
                 None => String::new(),
             })
@@ -492,15 +495,15 @@ pub fn listed(p: &Project, it: &ProjectItem) -> bool {
 }
 
 /// Sort item ids by a column (ties keep their order; bins are sorted separately by the caller).
-pub fn sort_items(p: &Project, ids: &mut [ItemId], sort: &SortSpec) {
+pub fn sort_items(s: &Session, ids: &mut [ItemId], sort: &SortSpec) {
     if sort.column.is_empty() {
         return;
     }
     let mut keyed: Vec<(SortKey, String, ItemId)> = ids
         .iter()
-        .filter_map(|i| p.item(*i))
+        .filter_map(|i| s.project.item(*i))
         .map(|it| {
-            let (_, k) = cell(p, it, &sort.column);
+            let (_, k) = cell(s, it, &sort.column);
             (k, it.name.to_lowercase(), it.id)
         })
         .collect();
@@ -515,7 +518,8 @@ pub fn sort_items(p: &Project, ids: &mut [ItemId], sort: &SortSpec) {
 
 /// A bin's direct sub-bins and items (items sorted by `sort`; bins by name, following the
 /// direction when the panel sorts by Name).
-pub fn bin_children(p: &Project, bin: &Bin, sort: &SortSpec) -> (Vec<BinId>, Vec<ItemId>) {
+pub fn bin_children(s: &Session, bin: &Bin, sort: &SortSpec) -> (Vec<BinId>, Vec<ItemId>) {
+    let p = &*s.project;
     let mut bins: Vec<(String, BinId)> = Vec::new();
     let mut items = Vec::new();
     for e in &bin.children {
@@ -534,7 +538,7 @@ pub fn bin_children(p: &Project, bin: &Bin, sort: &SortSpec) -> (Vec<BinId>, Vec
             bins.reverse();
         }
     }
-    sort_items(p, &mut items, sort);
+    sort_items(s, &mut items, sort);
     (bins.into_iter().map(|b| b.1).collect(), items)
 }
 
@@ -1091,22 +1095,22 @@ fn items(s: &mut Session, p: &Value) -> Result<Value> {
     let view = &s.prefs.project_panel.view;
     let recursive = bool_p(p, "recursive").unwrap_or(false);
     let mut rows = Vec::new();
-    fn walk(pr: &Project, b: &Bin, view: &ViewSettings, depth: usize, recursive: bool, rows: &mut Vec<Value>) {
-        let (bins, items) = bin_children(pr, b, &view.sort);
+    fn walk(s: &Session, b: &Bin, view: &ViewSettings, depth: usize, recursive: bool, rows: &mut Vec<Value>) {
+        let (bins, items) = bin_children(s, b, &view.sort);
         for bid in bins {
-            let Some(sub) = pr.root.find_bin(bid) else { continue };
+            let Some(sub) = s.project.root.find_bin(bid) else { continue };
             rows.push(json!({"bin": bid.0, "name": sub.name, "depth": depth}));
             if recursive {
-                walk(pr, sub, view, depth + 1, recursive, rows);
+                walk(s, sub, view, depth + 1, recursive, rows);
             }
         }
         for id in items {
-            let Some(it) = pr.item(id) else { continue };
-            let cells: serde_json::Map<String, Value> = view.columns.iter().map(|c| (c.name.clone(), json!(cell(pr, it, &c.name).0))).collect();
+            let Some(it) = s.project.item(id) else { continue };
+            let cells: serde_json::Map<String, Value> = view.columns.iter().map(|c| (c.name.clone(), json!(cell(s, it, &c.name).0))).collect();
             rows.push(json!({"item": id.0, "name": it.name, "label": it.label_value(), "depth": depth, "cells": cells}));
         }
     }
-    walk(pr, bin, view, 0, recursive, &mut rows);
+    walk(s, bin, view, 0, recursive, &mut rows);
     Ok(json!({"bin": bin.id.0, "columns": view.columns, "sort": view.sort, "rows": rows}))
 }
 

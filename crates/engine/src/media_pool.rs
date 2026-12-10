@@ -8,7 +8,7 @@
 //!   do the frames of a file that opens but whose picture FilmCraft cannot decode (a codec or
 //!   profile without a decoder).
 //! - With proxies enabled ([`MediaPool::set_use_proxies`]) items with an attached proxy are read
-//!   from it, unless it is missing, unreadable or stale ([`MediaClip::proxy_is_stale`]). Proxy
+//!   from it, unless it is missing, unreadable or stale ([`MediaPool::proxy_is_stale`]). Proxy
 //!   frames are smaller; the source still reports the full-resolution size, and the compositor
 //!   derives its pixel scale from the frame it gets, so effects and Motion render the same picture
 //!   at lower resolution. Export asks for [`MediaPool::full_res_provider`].
@@ -28,7 +28,7 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
-use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
+use filmcraft_project::{FileStamp, ItemId, MediaClip, MediaIdentity, MediaRef, Project, ProxyOrigin};
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
@@ -58,6 +58,17 @@ struct CachedSource {
     reopened_for: Option<RawSettings>,
 }
 
+/// An item's original file as the pool last looked at it ([`MediaPool::proxy_is_stale`]).
+struct Look {
+    /// The path the item names, and the file it follows to.
+    path: String,
+    file: String,
+    stamp: Option<FileStamp>,
+    /// The file's identity, read only when its stamp can't tell (None until then): reading it
+    /// costs two MiB of the file, a stamp only a look at its directory entry.
+    identity: Option<Option<MediaIdentity>>,
+}
+
 pub struct MediaPool {
     sources: RwLock<HashMap<ItemId, CachedSource>>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource)>>,
@@ -70,6 +81,10 @@ pub struct MediaPool {
     /// Media and proxy paths that came from a document, with that document's path (see
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
+    /// Per item, its original file as last looked at. Kept here, outside the project, because it
+    /// is what the file is, not an edit: an undo can't bring back a file written over since, and a
+    /// project opened again gets a new pool, which looks again.
+    looks: RwLock<HashMap<ItemId, Look>>,
 }
 
 impl Default for MediaPool {
@@ -83,6 +98,7 @@ impl Default for MediaPool {
             failures: Arc::default(),
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
+            looks: RwLock::default(),
         }
     }
 }
@@ -190,6 +206,8 @@ impl MediaPool {
     }
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
+        // a source opened on the file anew (refreshed, relinked): the file is looked at again too
+        self.looks.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
         self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
         let source = self.unsupported_as_slate(item, path, src);
         self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, CachedSource { key: format!("file:{path}"), source, reopened_for });
@@ -205,6 +223,96 @@ impl MediaPool {
         self.sources.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
         self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+        self.looks.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+    }
+
+    /// Whether the proxy `m` (`item`'s media) has attached was made from another file than the one
+    /// the item reads now, or from that file before it was written over: its pictures are not the
+    /// ones export renders, so the original is read in its place. A proxy attached by an older
+    /// build records nothing and is never stale.
+    ///
+    /// The record ([`MediaClip::proxy_made_from`]) is part of the project, so it follows undo and
+    /// is saved; what the file is now is this pool's look at it, which neither does.
+    pub fn proxy_is_stale(&self, item: ItemId, m: &MediaClip, services: &dyn Services) -> bool {
+        match (&m.proxy, &m.proxy_made_from) {
+            (Some(_), Some(made)) => !self.made_from(item, m, made, services),
+            _ => false,
+        }
+    }
+
+    /// Whether `item`'s original (`m`'s file), as last looked at, is still the one `made`
+    /// describes. The same stamp (size and modification time) is the same bytes, as far as
+    /// anything short of reading them all can tell, at the same path or another (a moved project,
+    /// a copy that kept its time), and nothing is read. The same file with another stamp was
+    /// written over, even at the same size with the same first and last MiB, which is all its
+    /// identity reads. Another file with another stamp is compared by identity, since a copy
+    /// needn't keep its modification time (`cp` without `-p` gives it a new one, and FAT and exFAT
+    /// drives store times far more coarsely); its two MiB are read once per look.
+    pub(crate) fn made_from(&self, item: ItemId, m: &MediaClip, made: &ProxyOrigin, services: &dyn Services) -> bool {
+        let MediaRef::File { path } = &m.media else { return true };
+        let Some((file, stamp)) = self.look(item, path) else { return true };
+        match (stamp, made.stamp) {
+            (Some(now), Some(then)) if now == then => true,
+            (Some(_), Some(_)) if file == made.file => false,
+            _ => match (self.looked_identity(item, services), made.identity) {
+                (Some(now), Some(then)) => now == then,
+                // made while its original couldn't be read: only the file ties the proxy to it
+                (Some(_), None) => file == made.file,
+                // the original can't be read now: the proxy stands in for it, as for a missing file
+                (None, _) => true,
+            },
+        }
+    }
+
+    /// What a proxy attached to `item` now is made from: its original at `path` (the path the item
+    /// names) looked at afresh, and remembered as the pool's latest look. A file that can't be
+    /// read leaves its stamp and identity out; a path the pool doesn't follow stands for the file.
+    pub fn proxy_origin(&self, item: ItemId, path: &str, services: &dyn Services) -> ProxyOrigin {
+        let Ok(file) = self.follow(path) else { return ProxyOrigin { file: path.to_string(), stamp: None, identity: None } };
+        let stamp = crate::media_watch::stamp(&file);
+        let identity = crate::relink::identity_of(services, &file).ok();
+        self.looks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(item, Look { path: path.to_string(), file: file.clone(), stamp, identity: Some(identity) });
+        ProxyOrigin { file, stamp, identity }
+    }
+
+    /// Look at `item`'s original again on next use: it changed on disk, or may have (a job's file
+    /// written over while it ran, whether or not the media watcher saw it).
+    pub(crate) fn look_again(&self, item: ItemId) {
+        self.looks.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+    }
+
+    /// `item`'s original at `path` as last looked at: the file it follows to and that file's stamp.
+    /// It is looked at once, then again only once the pool lets go of the item (the watcher saw
+    /// the file change, a relink) or the item names another path. None for a path the pool
+    /// doesn't follow.
+    fn look(&self, item: ItemId, path: &str) -> Option<(String, Option<FileStamp>)> {
+        if let Some(l) = self.looks.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+            && l.path == path
+        {
+            return Some((l.file.clone(), l.stamp));
+        }
+        let file = self.follow(path).ok()?;
+        let stamp = crate::media_watch::stamp(&file);
+        self.looks.write().unwrap_or_else(PoisonError::into_inner).insert(item, Look { path: path.to_string(), file: file.clone(), stamp, identity: None });
+        Some((file, stamp))
+    }
+
+    /// The identity of the file `item` was last looked at in, read once per look.
+    fn looked_identity(&self, item: ItemId, services: &dyn Services) -> Option<MediaIdentity> {
+        let file = match self.looks.read().unwrap_or_else(PoisonError::into_inner).get(&item)? {
+            Look { identity: Some(identity), .. } => return *identity,
+            l => l.file.clone(),
+        };
+        let identity = crate::relink::identity_of(services, &file).ok();
+        if let Some(l) = self.looks.write().unwrap_or_else(PoisonError::into_inner).get_mut(&item)
+            && l.file == file
+        {
+            l.identity = Some(identity);
+        }
+        identity
     }
 
     /// Record the media and proxy paths of `p`, loaded from the document at `document` (None: one
@@ -264,6 +372,7 @@ impl MediaPool {
         self.sources.write().unwrap_or_else(PoisonError::into_inner).clear();
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).clear();
         self.offline.write().unwrap_or_else(PoisonError::into_inner).clear();
+        self.looks.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     pub fn cached(&self, item: ItemId) -> Option<SharedSource> {
@@ -476,7 +585,7 @@ impl MediaPool {
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
-        if m.proxy_is_stale() {
+        if self.proxy_is_stale(item, m, services) {
             // made from another file than the item reads now: the original is read, as for a
             // missing proxy, and the stale proxy's decoder is let go
             self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);

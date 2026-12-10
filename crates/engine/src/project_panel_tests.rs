@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaIdentity, MediaRef};
+use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaRef};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -298,14 +298,14 @@ fn usage_counts_sequence_uses() {
     let (v, a) = project_panel::usage(&s.project, used);
     assert!(v + a > 0);
     let it = s.project.item(used).unwrap();
-    let (text, _) = project_panel::cell(&s.project, it, if v > 0 { "Video Usage" } else { "Audio Usage" });
+    let (text, _) = project_panel::cell(&s, it, if v > 0 { "Video Usage" } else { "Audio Usage" });
     assert_eq!(text, (if v > 0 { v } else { a }).to_string());
     assert!(!matches!(it.kind, ItemKind::Graphic { .. }));
 }
 
-/// The List view's Proxy column follows the stale rule the proxy badge shows: once the item reads
-/// another file than its proxy was made from, the column no longer says the proxy is attached but
-/// that it is out of date, in the badge's words.
+/// The List view's Proxy column follows the stale rule the proxy badge shows: once the file its
+/// proxy was made from is written over, the column no longer says the proxy is attached but that
+/// it is out of date, in the badge's words.
 #[test]
 fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
@@ -313,16 +313,23 @@ fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     }
     let mut s = demo();
     let id = media(&s)[0];
-    let proxy_cell = |s: &Session| project_panel::cell(&s.project, s.project.item(id).unwrap(), "Proxy").0;
-    let file = |fingerprint| Some(MediaIdentity { size: 1, fingerprint });
-    clip(&mut s, id).identity = file(1);
-    clip(&mut s, id).attach_proxy(MediaRef::File { path: "proxy.mp4".into() });
+    let proxy_cell = |s: &Session| project_panel::cell(s, s.project.item(id).unwrap(), "Proxy").0;
+    let dir = crate::media_test_util::tmp_dir("proxy-column");
+    let file = dir.join("a.mov");
+    std::fs::write(&file, b"the file the proxy is made from").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    clip(&mut s, id).media = MediaRef::File { path: path.clone() };
+    let origin = s.media.proxy_origin(id, &path, &*s.services);
+    clip(&mut s, id).attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, origin);
+    s.execute("media.refreshChanged", json!({})).unwrap();
     let current = proxy_cell(&s);
-    clip(&mut s, id).identity = file(2);
+    std::fs::write(&file, b"another file, written over the one the proxy is made from").unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
     let stale = proxy_cell(&s);
     assert_ne!(stale, current, "a stale proxy is not reported as the current one is");
     let [.., out_of_date] = project_panel::PROXY_WORDS;
     assert_eq!(stale, out_of_date, "the column and the proxy badge say the same of a stale proxy");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -446,16 +453,16 @@ fn metadata_identity_survives_columns_sort_edit_and_reload() {
     assert_ne!(cols.iter().find(|c| c.name == "Mood").unwrap().width, 171.0);
     s.execute("project.sort", json!({"column": "metadata:Name", "descending": false})).unwrap();
     let mut order = vec![a, b];
-    project_panel::sort_items(&s.project, &mut order, &s.prefs.project_panel.view.sort);
+    project_panel::sort_items(&s, &mut order, &s.prefs.project_panel.view.sort);
     assert_eq!(order, vec![b, a]);
     let it = s.project.item(a).unwrap();
     for (key, expected) in
         [("Name", name.as_str()), ("metadata:Name", "z custom"), ("Scene", "upper"), ("metadata:scene", "lower"), ("Mood", "z"), ("mood", "a")]
     {
-        assert_eq!(project_panel::cell(&s.project, it, key).0, expected);
+        assert_eq!(project_panel::cell(&s, it, key).0, expected);
     }
-    assert_eq!(project_panel::cell(&s.project, it, "Name (metadata)").0, "literal suffix");
-    assert_eq!(project_panel::cell(&s.project, it, "metadata:metadata:Name").0, "literal prefix");
+    assert_eq!(project_panel::cell(&s, it, "Name (metadata)").0, "literal suffix");
+    assert_eq!(project_panel::cell(&s, it, "metadata:metadata:Name").0, "literal prefix");
     assert_eq!(FindQuery::simple(&metadata_id("Name"), FindOp::Matches, "z custom").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("scene", FindOp::Matches, "lower").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("SCENE", FindOp::Matches, "upper").find(&s.project), vec![]);

@@ -74,10 +74,10 @@ pub struct MediaClip {
     pub offline: bool,
     /// Proxy media, if attached.
     pub proxy: Option<MediaRef>,
-    /// The [`identity`](Self::identity) of the original when the proxy was attached: the file it
-    /// was made from ([`Self::proxy_is_stale`]). None for proxies attached by older builds.
+    /// The original the proxy was made from, as it was when the proxy was attached
+    /// ([`Self::attach_proxy`]). None for proxies attached by older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_made_from: Option<MediaIdentity>,
+    pub proxy_made_from: Option<ProxyOrigin>,
     /// Size and content fingerprint of the file when it was imported (or last linked); relinking
     /// checks a candidate against it. None for generators and projects from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +93,34 @@ pub struct MediaIdentity {
     /// Hex-encoded in JSON (`"9f3c…"`), so the value survives JavaScript readers.
     #[serde(with = "hex_u64")]
     pub fingerprint: u64,
+}
+
+/// A file's size and modification time (nanoseconds since 1970). Two looks at one file with the
+/// same stamp saw the same bytes, as far as anything short of reading all of them can tell: the
+/// media watcher reads a file again when its stamp moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileStamp {
+    pub size: u64,
+    /// Hex-encoded in JSON, as [`MediaIdentity::fingerprint`] is.
+    #[serde(with = "hex_u64")]
+    pub modified: u64,
+}
+
+/// The original file a proxy was made from, as it was when the proxy was attached. The engine's
+/// media pool compares it with the file the item reads now to tell whether the proxy still shows
+/// it: by its stamp, which changes when the file is written over in place whatever its size, and
+/// another file with another stamp (a relink, a copy that didn't keep its time) by its identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyOrigin {
+    /// The file the item read, as the media pool opened it.
+    pub file: String,
+    /// Its stamp then; None where the host keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<FileStamp>,
+    /// Its identity then; None when it could not be read (a missing original), so that only
+    /// `file` ties the proxy to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<MediaIdentity>,
 }
 
 mod hex_u64 {
@@ -119,22 +147,15 @@ impl MediaClip {
     pub fn duration(&self) -> Tick {
         self.info.duration
     }
-    /// Attach `proxy`, made from the file the item reads now.
-    pub fn attach_proxy(&mut self, proxy: MediaRef) {
+    /// Attach `proxy`, made from `origin`.
+    pub fn attach_proxy(&mut self, proxy: MediaRef, origin: ProxyOrigin) {
         self.proxy = Some(proxy);
-        self.proxy_made_from = self.identity;
+        self.proxy_made_from = Some(origin);
     }
     /// Detach the proxy (returned), and forget what it was made from.
     pub fn detach_proxy(&mut self) -> Option<MediaRef> {
         self.proxy_made_from = None;
         self.proxy.take()
-    }
-    /// Whether the attached proxy was made from another file than the one the item reads now (the
-    /// file was replaced on disk and read again, or the item was linked to another file): its
-    /// pictures are not the ones an export renders, so the original is read in its place. A proxy
-    /// with nothing recorded (attached by an older build) is never stale.
-    pub fn proxy_is_stale(&self) -> bool {
-        self.proxy.is_some() && self.proxy_made_from.is_some_and(|made| self.identity != Some(made))
     }
 }
 

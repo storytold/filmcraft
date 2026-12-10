@@ -274,9 +274,9 @@ fn a_transcript_made_while_a_proxy_is_stale_is_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A file written over by one that won't open, behind an item with a proxy: the item takes the new
-/// file's identity, so its proxy is stale, but the decoder the project opened on the old file must
-/// not read the new bytes into a transcript cached under that identity
+/// A file written over by one that won't open, behind an item with a proxy: the proxy is stale and
+/// the item reads the source the project opened on the old file, so the new bytes it reads through
+/// that file's index are cached under no identity
 /// ([`a_changed_file_is_cached_only_once_the_project_reopens_it`] on the watcher's other path).
 #[test]
 fn a_file_replaced_by_one_that_wont_open_is_not_cached_from_the_old_decoder() {

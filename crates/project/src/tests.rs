@@ -196,25 +196,23 @@ fn projects_without_caption_tracks_load() {
     assert!(q.sequence(seq).unwrap().caption_tracks.is_empty());
 }
 
-/// A proxy saved by a build that recorded nothing beside it is read whatever file the item reads
-/// later (never stale, today's behaviour), and saving the project again writes it as it was read.
+/// A proxy saved by a build that recorded nothing beside it loads with nothing recorded, and
+/// saving the project again writes it as it was read.
 #[test]
-fn a_proxy_saved_without_what_it_was_made_from_is_never_stale_and_saves_unchanged() {
+fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     let (mut p, clip, _) = demo_project();
     let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
     m.media = MediaRef::File { path: "a.mov".into() };
-    m.identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
-    m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() });
+    let origin =
+        ProxyOrigin { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity: Some(MediaIdentity { size: 1, fingerprint: 1 }) };
+    m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);
     let mut old: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
     let media = old["items"].as_object_mut().unwrap().values_mut().find_map(|it| it["kind"].get_mut("Media")).unwrap();
     assert!(media.as_object_mut().unwrap().remove("proxy_made_from").is_some(), "the field an older build doesn't write");
-    let mut q = Project::from_json(&old.to_string()).unwrap();
+    let q = Project::from_json(&old.to_string()).unwrap();
+    let m = q.item(clip).unwrap().as_media().unwrap();
+    assert!(m.proxy.is_some() && m.proxy_made_from.is_none(), "the proxy, with nothing recorded beside it");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&q.to_json()).unwrap(), old, "saved again unchanged");
-    let m = q.item_mut(clip).unwrap().as_media_mut().unwrap();
-    assert!(m.proxy.is_some() && !m.proxy_is_stale());
-    // the file the item reads changes (replaced on disk, linked to another)
-    m.identity = Some(MediaIdentity { size: 2, fingerprint: 2 });
-    assert!(!m.proxy_is_stale(), "nothing recorded to tell");
 }
 
 #[test]

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ItemId, ItemKind, MediaClip, MediaIdentity, MediaRef, Project};
+use filmcraft_project::{ItemId, ItemKind, MediaIdentity, MediaRef, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,26 +66,6 @@ pub fn identity_of(services: &dyn Services, path: &str) -> std::io::Result<Media
     let tail =
         if size > 2 * n { services.read_range(path, size - n, FINGERPRINT_SPAN)? } else { services.read_range(path, head.len() as u64, FINGERPRINT_SPAN)? };
     Ok(MediaIdentity { size, fingerprint: fingerprint(size, &head, &tail) })
-}
-
-/// A watched file has been replaced on disk by one FilmCraft will not or cannot read as media
-/// (a refusal, or bytes that will not open): take the new file's identity — read from its bytes
-/// without opening it as media — so the item, its relink checks and its proxy's staleness
-/// describe the file that is really there. A proxy made from the file the item read before is
-/// stale from then on ([`MediaClip::proxy_is_stale`]) and stops standing in. The pool's source
-/// of `item` is let go too: it was opened on the file that is gone and would read the new bytes
-/// through that file's index, under the new identity (a transcript cached from it, say). The file
-/// is opened again on its next read, and shows as unreadable while it won't open. Returns whether
-/// the file's identity differs from what the item had recorded (the file really changed).
-pub(crate) fn note_replaced_file(m: &mut MediaClip, item: ItemId, pool: &MediaPool, services: &dyn Services, file: &str) -> bool {
-    match identity_of(services, file) {
-        Ok(identity) if m.identity != Some(identity) => {
-            m.identity = Some(identity);
-            pool.remove(item);
-            true
-        }
-        _ => false,
-    }
 }
 
 /// What the Link Media dialog lists.
@@ -145,7 +125,7 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
             && !exists(pp)
         {
             "proxyMissing"
-        } else if m.proxy_is_stale() {
+        } else if pool.proxy_is_stale(it.id, m, services) {
             "proxyStale"
         } else {
             continue;
@@ -390,6 +370,14 @@ fn apply(
             ),
         ));
     }
+    // Reconnect Full Resolution Media names the new file as the one a current proxy was made from;
+    // a stale proxy stays stale.
+    let reconnected = full_res_of_proxy.and_then(|item| {
+        let plan = plans.iter().find(|p| p.item == item)?;
+        let m = s.project.item(item)?.as_media()?;
+        let proxy = m.proxy.clone().filter(|_| !s.media.proxy_is_stale(item, m, &*s.services))?;
+        Some((item, proxy, s.media.proxy_origin(item, &plan.cand.path, &*s.services)))
+    });
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
@@ -398,16 +386,13 @@ fn apply(
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
-            // A proxy still made from the file being replaced stays current when the new file is
-            // named as its full-resolution media; one that was stale stays stale.
-            let current_proxy = m.proxy.clone().filter(|_| full_res_of_proxy == Some(p.item) && !m.proxy_is_stale());
             m.media = MediaRef::File { path: p.cand.path.clone() };
             m.offline = false;
             if p.cand.identity.is_some() {
                 m.identity = p.cand.identity;
             }
-            if let Some(proxy) = current_proxy {
-                m.attach_proxy(proxy);
+            if let Some((_, proxy, origin)) = reconnected.as_ref().filter(|(item, ..)| *item == p.item) {
+                m.attach_proxy(proxy.clone(), origin.clone());
             }
             let mut shift = Tick::ZERO;
             if let Some(info) = &p.cand.info {
@@ -732,7 +717,7 @@ fn status_json(s: &Session, id: ItemId) -> Option<Value> {
         Some(MediaRef::File { path }) => json!({
             "path": path,
             "online": s.media.follow(path).is_ok_and(|file| s.services.file_size(&file).is_ok()),
-            "stale": m.proxy_is_stale(),
+            "stale": s.media.proxy_is_stale(id, m, &*s.services),
         }),
         _ => Value::Null,
     };
