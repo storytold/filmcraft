@@ -293,7 +293,7 @@ impl ByteReader for BlobReader {
             for c in missing.iter().copied().chain(c1 + 1..=(c1 + READ_AHEAD).min(last)) {
                 request(self.id, c);
             }
-            return Err(filmcraft_media::pending::would_block_with(cached_bytes(self.id, self.size)));
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing[0]));
         }
         let complete = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
@@ -312,7 +312,8 @@ impl ByteReader for BlobReader {
             true
         });
         if !complete {
-            return Err(filmcraft_media::pending::would_block_with(cached_bytes(self.id, self.size)));
+            let missing = FS.with(|fs| (c0..=c1).find(|c| !fs.borrow().chunks.contains_key(&(self.id, *c)))).unwrap_or(c0);
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing));
         }
         // read-ahead for sequential access
         for c in c1 + 1..=(c1 + READ_AHEAD).min(last) {

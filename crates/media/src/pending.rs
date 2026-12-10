@@ -16,11 +16,14 @@ thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
     /// Bytes the last deferral reported available, when its reader counts them.
     static AVAILABLE: Cell<Option<u64>> = const { Cell::new(None) };
+    /// First unavailable chunk the last deferral requested, when its reader reports ranges.
+    static REQUESTED_CHUNK: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Record that a read on this thread could not be served yet (its data is being fetched).
 pub fn mark() {
     AVAILABLE.with(|a| a.set(None));
+    REQUESTED_CHUNK.with(|c| c.set(None));
     PENDING.with(|p| p.set(true));
 }
 
@@ -41,6 +44,11 @@ pub fn available_bytes() -> Option<u64> {
     AVAILABLE.with(Cell::get)
 }
 
+/// The first unavailable chunk requested by the reader on the last deferral, if it reported one.
+pub fn requested_chunk() -> Option<u64> {
+    REQUESTED_CHUNK.with(Cell::get)
+}
+
 /// The error a deferring reader returns.
 pub fn would_block() -> std::io::Error {
     mark();
@@ -52,6 +60,13 @@ pub fn would_block_with(available: u64) -> std::io::Error {
     mark();
     AVAILABLE.with(|a| a.set(Some(available)));
     std::io::Error::new(std::io::ErrorKind::WouldBlock, "media data is still loading")
+}
+
+/// [`would_block_with`] for a reader that knows the first unavailable chunk it requested.
+pub fn would_block_with_request(available: u64, chunk: u64) -> std::io::Error {
+    let error = would_block_with(available);
+    REQUESTED_CHUNK.with(|c| c.set(Some(chunk)));
+    error
 }
 
 #[cfg(test)]

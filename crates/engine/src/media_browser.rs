@@ -128,16 +128,14 @@ impl Default for MediaBrowserPrefs {
 const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
 const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
 /// Deferrals without progress before a pending probe is marked exhausted: at the capped
-/// backoff, about a minute. A deferral whose available-byte count is higher than every earlier
-/// one resets the count, so a slowly loading file keeps retrying; a count that only falls and
-/// rises again is a cache refilling the same ranges, not progress, so a source that never
-/// progresses does not restart its retry cycle on every repaint. An exhausted probe is not
-/// retried again until Refresh clears the probe caches.
+/// backoff, about a minute. For readers that report missing chunks, each newly reached chunk is
+/// progress and a repeated chunk is a stall. Other readers use their available-byte count.
+/// Exhausted probes are not retried until Refresh clears the probe caches.
 const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
 
 /// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
 /// result is not cached as a miss, and it is tried again once the backoff has passed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PendingProbe {
     /// Deferrals without progress so far: each doubles the wait, up to [`PROBE_RETRY_MAX`].
     pub attempts: u32,
@@ -145,21 +143,48 @@ pub struct PendingProbe {
     pub retry_at: Option<Instant>,
     /// The retry cap was reached: no attempt until Refresh clears the probe caches.
     pub exhausted: bool,
-    /// The highest byte count the reader has reported at a deferral: a later deferral with more
-    /// is progress (the file is loading), not a stall. The count is of cached bytes, so eviction
-    /// can lower it; keeping the highest means a refill of the same ranges is not progress.
+    /// The highest byte count reported by readers that cannot identify the unavailable range.
     last_available: Option<u64>,
+    /// Requested unavailable chunk intervals; a repeated chunk is not progress when the cache
+    /// evicts and refetches the same ranges. Adjacent requests merge to keep sequential scans small.
+    requested_ranges: BTreeMap<u64, u64>,
 }
 
 impl PendingProbe {
-    /// Record one more deferral and schedule the next attempt. A deferral whose count is above
-    /// every earlier one reached new bytes: it is progress, retries promptly and does not count
-    /// towards the retry cap, so a slowly loading file is not given up on. A count that falls
-    /// (eviction) and later rises only back to where it was is a refill of the same ranges, not
-    /// progress, so a churning source still exhausts. Only deferrals without progress count,
-    /// which bounds a source that never becomes readable.
-    fn defer(&mut self, now: Instant, available: Option<u64>) {
-        let progressed = matches!((available, self.last_available), (Some(a), Some(b)) if a > b);
+    /// Record a requested chunk, returning whether it is new. Consecutive chunks merge into one
+    /// interval so scanning a large file does not keep one allocation per chunk.
+    fn record_requested_chunk(&mut self, chunk: u64) -> bool {
+        let previous = self.requested_ranges.range(..=chunk).next_back().map(|(&start, &end)| (start, end));
+        if previous.is_some_and(|(_, end)| chunk <= end) {
+            return false;
+        }
+        let next = self.requested_ranges.range(chunk..).next().map(|(&start, &end)| (start, end));
+        if next.is_some_and(|(start, _)| start == chunk) {
+            return false;
+        }
+        let joins_previous = previous.and_then(|(_, end)| end.checked_add(1)) == Some(chunk);
+        let joins_next = chunk.checked_add(1).is_some_and(|next_chunk| next.is_some_and(|(start, _)| start == next_chunk));
+        let start = if joins_previous { previous.map_or(chunk, |(start, _)| start) } else { chunk };
+        let end = if joins_next { next.map_or(chunk, |(_, end)| end) } else { chunk };
+        if joins_previous && let Some((old_start, _)) = previous {
+            self.requested_ranges.remove(&old_start);
+        }
+        if joins_next && let Some((old_start, _)) = next {
+            self.requested_ranges.remove(&old_start);
+        }
+        self.requested_ranges.insert(start, end);
+        true
+    }
+
+    /// Record one more deferral and schedule the next attempt. A newly requested chunk is
+    /// progress, including a range below an earlier high-water mark; a repeated chunk is a stall,
+    /// even if the cache is refilling. Readers without range information use available bytes.
+    fn defer(&mut self, now: Instant, available: Option<u64>, requested_chunk: Option<u64>) {
+        let progressed = if let Some(chunk) = requested_chunk {
+            self.record_requested_chunk(chunk)
+        } else {
+            matches!((available, self.last_available), (Some(a), Some(b)) if a > b)
+        };
         if let Some(a) = available {
             self.last_available = Some(self.last_available.map_or(a, |b| b.max(a)));
         }
@@ -775,16 +800,17 @@ pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<Medi
     if filmcraft_media::pending::is_set() {
         // Still fetching: no answer yet, so nothing is cached as a miss; the next attempt is
         // scheduled after the backoff. This probe's flag is consumed, and a flag taken from
-        // another operation is put back. The available byte count (when the reader reports one)
-        // tells a loading source from a stalled one.
+        // another operation is put back. The reader's missing chunk distinguishes new ranges
+        // from cache refills; available bytes remain a fallback for readers without range data.
         let available = filmcraft_media::pending::available_bytes();
+        let requested_chunk = filmcraft_media::pending::requested_chunk();
         let _ = filmcraft_media::pending::take();
         if stale {
             filmcraft_media::pending::mark();
         }
         let attempts = {
             let p = s.browser.pending_probes.entry(path.to_string()).or_default();
-            p.defer(now, available);
+            p.defer(now, available, requested_chunk);
             p.attempts
         };
         if attempts >= PROBE_RETRY_ATTEMPTS_MAX {
