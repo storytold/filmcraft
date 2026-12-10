@@ -138,7 +138,7 @@ impl FilmcraftApp {
         if self.scrub.open {
             return;
         }
-        let mix = crate::playback_mix(&self.session, seq_id, sr);
+        let mix = crate::audio::scrub_mix(&self.session, seq_id, sr);
         let fill = grain_fill(mix, self.scrub.grain.clone(), ((RAMP_S * sr as f64) as i64).max(1));
         if let Some(out) = self.scrub_out.as_mut() {
             // Opens on the output's own thread: a cold device takes ~0.6 s, too long for this frame.
