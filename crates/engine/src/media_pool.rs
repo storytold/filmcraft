@@ -1154,9 +1154,10 @@ impl MediaSource for UnsupportedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
-    /// The inner source's profile: its frames are the inner source's.
+    /// The inner source's profile, while its frames are the inner source's: none once a frame
+    /// showed the slate (the item is then unreadable), which is no picture from the file.
     fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
-        self.inner.embedded_profile()
+        if self.offline.read().unwrap_or_else(PoisonError::into_inner).contains_key(&self.item) { None } else { self.inner.embedded_profile() }
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
@@ -1230,9 +1231,11 @@ impl MediaSource for DamagedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
-    /// The inner source's profile: its frames are the inner source's.
+    /// The inner source's profile, while its frames are the inner source's: none while the file
+    /// counts as damaged and its frames show the slate, which is no picture from the file.
     fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
-        self.inner.embedded_profile()
+        let slate = self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&self.item).is_some_and(|n| *n >= DAMAGED_AFTER);
+        if slate { None } else { self.inner.embedded_profile() }
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
@@ -1494,6 +1497,55 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// `inner` with an embedded colour profile (#5831).
+    struct Profiled(SharedSource);
+    impl MediaSource for Profiled {
+        fn info(&self) -> &MediaInfo {
+            self.0.info()
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            self.0.video_frame(req)
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+            self.0.audio(start, frames, sample_rate)
+        }
+        fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+            let decode = filmcraft_color::DecodeTable::new(0.0, 1.0, 2, |v| v);
+            Some(Arc::new(filmcraft_media::profile::EmbeddedProfile { decode, to_rec709: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }))
+        }
+    }
+
+    /// A file's colour profile converts its own frames, never the slate drawn in their place
+    /// (#5831): the wrappers pass it on only while the frames are the file's.
+    #[test]
+    fn the_slate_is_not_read_through_the_files_colour_profile() {
+        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        // unsupported frames
+        let pool = MediaPool::default();
+        let item = ItemId(1);
+        pool.insert_file(item, "/media/a.png", Arc::new(Profiled(Arc::new(PartlyDecodable(info)))));
+        let src = pool.cached(item).unwrap();
+        assert!(src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 }).is_ok());
+        assert!(src.embedded_profile().is_some(), "the file's frames");
+        assert!(src.video_frame(FrameRequest { time: filmcraft_time::Tick(2), scale: 1.0 }).is_ok());
+        assert!(src.embedded_profile().is_none(), "the unreadable slate");
+        // a damaged file in the monitors
+        let (pool, item, flaky) = flaky();
+        let mon = pool.monitor_source(item, Arc::new(Profiled(flaky.clone())));
+        assert!(frame(&mon).is_ok() && mon.embedded_profile().is_some());
+        flaky.set(IO);
+        for _ in 1..DAMAGED_AFTER {
+            assert!(frame(&mon).is_err());
+            assert!(mon.embedded_profile().is_some(), "not the slate yet");
+        }
+        assert!(frame(&mon).is_ok());
+        assert!(mon.embedded_profile().is_none(), "the slate");
+        flaky.set(OK);
+        assert!(frame(&mon).is_ok() && mon.embedded_profile().is_some(), "the file's frames again");
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.

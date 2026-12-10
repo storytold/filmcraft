@@ -57,7 +57,7 @@ impl EmbeddedProfile {
         for i in 0..TABLE {
             let v = i as f32 / (TABLE - 1) as f32;
             let r = curve(0, v)?;
-            if i % 64 == 0 && (1..3).any(|j| curve(j, v).is_none_or(|x| (x - r).abs() > TOLERANCE)) {
+            if i.is_multiple_of(64) && (1..3).any(|j| curve(j, v).is_none_or(|x| (x - r).abs() > TOLERANCE)) {
                 return None;
             }
             values.push(r);
