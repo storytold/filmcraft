@@ -336,16 +336,21 @@ fn main() -> eframe::Result {
     let os_requests = OsRequests::new();
     #[cfg(target_os = "macos")]
     let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
+    let prefer_hdr = filmcraft_engine::settings::hdr_display_enabled(
+        filmcraft_engine::settings::read_extended_dynamic_range(data_root.as_deref()),
+        std::env::var(filmcraft_engine::settings::HDR_DISPLAY_ENV).ok().as_deref(),
+    );
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     let started = loop {
         let mut options = native_options(launch.control.port.is_some());
+        options.wgpu_options.prefer_hdr = prefer_hdr;
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
             apply_graphics(setup, lock_graphics(&graphics).mode());
         }
         let app_created = Arc::new(AtomicBool::new(false));
-        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone(), os_requests.clone());
+        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone(), os_requests.clone(), prefer_hdr);
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
         let app_created = app_created.load(Ordering::Relaxed);
         let result = match run {
@@ -525,6 +530,7 @@ fn app_creator(
     created: Arc<AtomicBool>,
     session_notice: Option<SessionNotice>,
     os_requests: OsRequests,
+    prefer_hdr: bool,
 ) -> eframe::AppCreator<'static> {
     let Launch { control, control_input_only, mut files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
@@ -560,14 +566,7 @@ fn app_creator(
                 }
             }),
         );
-        // macOS colour-matches the picture to each display once its Metal layer says what it is
-        // (sRGB); wgpu leaves it untagged and resets it on resize, so this runs every frame (#2115)
-        cc.egui_ctx.on_end_pass(
-            "display-color",
-            Arc::new(|_| {
-                filmcraft_platform::display_color::tag_windows_srgb();
-            }),
-        );
+        configure_display_hdr(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), prefer_hdr);
         let mut session = Session::default();
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
@@ -634,6 +633,7 @@ fn app_creator(
             // A project opened at launch shows in the editor, whatever page the last session left.
             app.ui.mode = filmcraft_ui_egui::state::Mode::Edit;
         }
+        app.hdr_requested = prefer_hdr;
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.
@@ -655,10 +655,11 @@ fn app_creator(
         if recover == Some(false) {
             app = app.with_offer_recovery(false);
         }
-        if let Some(rs) = cc.wgpu_render_state.clone()
-            && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
-        {
-            app.set_wgpu(rs);
+        if let Some(rs) = cc.wgpu_render_state.clone() {
+            app.set_surface_hdr(&rs);
+            if std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none() {
+                app.set_wgpu(rs);
+            }
         }
         // Keep device selection available even when the default device is unavailable.
         // Settings ▸ Audio Hardware is applied on the first frame (`apply_prefs`).
@@ -693,6 +694,34 @@ fn app_creator(
         app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })
+}
+
+/// Log the display HDR surface state once on startup and install the per-frame macOS sRGB tagging
+/// hook only for SDR surfaces (skipping active HDR/EDR surfaces so macOS EDR layers are not
+/// clamped back to SDR sRGB).
+fn configure_display_hdr(ctx: &egui::Context, rs: Option<&eframe::egui_wgpu::RenderState>, prefer_hdr: bool) {
+    let hdr_surface = rs.is_some_and(|rs| rs.hdr_color_space.is_some());
+    if let Some(rs) = rs {
+        let headroom = *rs.display_headroom.read();
+        let sdr_white_nits = *rs.sdr_white_nits.read();
+        log::info!(
+            "display HDR: requested={prefer_hdr}, target_format={:?}, color_space={:?}, headroom={headroom:?}, sdr_white_nits={sdr_white_nits:?}",
+            rs.target_format,
+            rs.hdr_color_space,
+        );
+    } else {
+        log::info!("display HDR: requested={prefer_hdr}, render_state=none");
+    }
+    // macOS colour-matches the picture to each display once its Metal layer says what it is
+    // (sRGB); wgpu leaves it untagged and resets it on resize, so this runs every frame (#2115).
+    if !hdr_surface {
+        ctx.on_end_pass(
+            "display-color",
+            Arc::new(|_| {
+                filmcraft_platform::display_color::tag_windows_srgb();
+            }),
+        );
+    }
 }
 
 /// Agents in the open window: while agents may use FilmCraft (Settings ▸ AI Integrations; with the

@@ -788,10 +788,22 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         edit.insert("caret".into(), json!(caret));
         edit.insert("anchor".into(), json!(anchor));
     }
+    let hdr_display = json!({
+        "requested": app.hdr_requested,
+        "preference": app.session.prefs.color.extended_dynamic_range,
+        "active": app.hdr_surface_active(),
+        "monitorHdr": app.hdr_display_headroom(ctx.viewport_id()).is_some(),
+        "targetFormat": app.surface_hdr.as_ref().map(|s| format!("{:?}", s.target_format)),
+        "colorSpace": app.surface_hdr.as_ref().and_then(|s| s.hdr_color_space).map(|cs| format!("{cs:?}")),
+        "headroom": app.hdr_surface_headroom(ctx.viewport_id()),
+        "sdrWhiteNits": app.hdr_sdr_white_nits(),
+        "graphicsWhiteNits": app.session.prefs.color.hdr_graphics_white_nits(),
+    });
     json!({
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
         "fps": app.fps,
+        "hdrDisplay": hdr_display,
         "keyboardFocus": keyboard_focus(ctx),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
@@ -826,5 +838,77 @@ mod listener_tests {
         assert_eq!(inspect(&app, &ctx)["control"], json!({"port": 9886, "listening": true, "error": null}));
         app.control_status = Some(ControlStatus { port: 9886, error: Some("port in use".into()) });
         assert_eq!(inspect(&app, &ctx)["control"], json!({"port": 9886, "listening": false, "error": "port in use"}));
+    }
+
+    #[test]
+    fn inspect_reports_hdr_display_state() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        assert_eq!(
+            inspect(&app, &ctx)["hdrDisplay"],
+            json!({
+                "requested": false,
+                "preference": false,
+                "active": false,
+                "monitorHdr": false,
+                "targetFormat": null,
+                "colorSpace": null,
+                "headroom": null,
+                "sdrWhiteNits": null,
+                "graphicsWhiteNits": 203.0,
+            })
+        );
+        app.hdr_requested = true;
+        app.session.prefs.color.extended_dynamic_range = true;
+        app.session.prefs.color.hdr_graphics_white = "300".into();
+        let hdr = inspect(&app, &ctx)["hdrDisplay"].clone();
+        assert_eq!(hdr["requested"], json!(true));
+        assert_eq!(hdr["preference"], json!(true));
+        assert_eq!(hdr["active"], json!(false));
+        assert_eq!(hdr["monitorHdr"], json!(false));
+        assert_eq!(hdr["graphicsWhiteNits"], json!(300.0));
+    }
+
+    #[test]
+    fn active_hdr_surface_without_gpu_compositor_keeps_linear_clear_and_inspect_state() {
+        use eframe::App as _;
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let mut headrooms = egui::ViewportIdMap::default();
+        headrooms.insert(ViewportId::ROOT, Some(1.4286));
+        app.surface_hdr = Some(crate::SurfaceHdrInfo {
+            target_format: eframe::wgpu::TextureFormat::Rgba16Float,
+            hdr_color_space: Some(eframe::wgpu::SurfaceColorSpace::ExtendedSrgbLinear),
+            display_headroom: Arc::new(egui::epaint::mutex::RwLock::new(Some(1.4286))),
+            display_headrooms: Arc::new(egui::epaint::mutex::RwLock::new(headrooms)),
+            sdr_white_nits: Arc::new(egui::epaint::mutex::RwLock::new(Some(280.0))),
+        });
+        app.hdr_requested = true;
+        app.session.prefs.color.extended_dynamic_range = true;
+
+        assert!(app.gpu.is_none());
+        assert!(app.hdr_surface_active());
+        assert_eq!(app.hdr_display_headroom(ViewportId::ROOT), None, "monitor HDR callback requires GPU compositor");
+        assert_eq!(app.hdr_surface_headroom(ViewportId::ROOT), Some(1.4286));
+        assert_eq!(app.hdr_sdr_white_nits(), Some(280.0));
+
+        // clear_color() must still return linear scRGB for an active Rgba16Float surface even when gpu == None.
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = egui::Color32::from_rgb(29, 29, 29);
+        visuals.window_fill = egui::Color32::from_rgb(29, 29, 29);
+        let clear = app.clear_color(&visuals);
+        let expected_linear = crate::app::hdr_monitor::clear_color_linear(visuals.window_fill());
+        assert_eq!(clear, expected_linear);
+        assert!(clear[0] < 0.02, "dark grey sRGB 29 linearised must be < 0.02 (not gamma 0.114), got {}", clear[0]);
+
+        let hdr = inspect(&app, &ctx)["hdrDisplay"].clone();
+        assert_eq!(hdr["active"], json!(true));
+        assert_eq!(hdr["monitorHdr"], json!(false));
+        assert_eq!(hdr["targetFormat"], json!("Rgba16Float"));
+        assert_eq!(hdr["colorSpace"], json!("ExtendedSrgbLinear"));
+        assert!((hdr["headroom"].as_f64().unwrap() - 1.4286).abs() < 1e-4, "surface headroom reported: {hdr}");
+        assert_eq!(hdr["sdrWhiteNits"], json!(280.0));
     }
 }

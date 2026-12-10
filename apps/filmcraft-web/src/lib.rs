@@ -255,12 +255,14 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 set_info("backend", json!(backend.map(|b| format!("{b:?}"))));
                 // The GPU compositor needs float render targets everywhere: WebGPU only (WebGL2
                 // composites on the CPU).
-                if let Some(rs) = cc.wgpu_render_state.clone()
-                    && backend == Some(eframe::wgpu::Backend::BrowserWebGpu)
-                    && !query_flag("cpu")
-                {
-                    app.set_wgpu(rs);
-                    set_info("compositor", json!("gpu"));
+                if let Some(rs) = cc.wgpu_render_state.clone() {
+                    app.set_surface_hdr(&rs);
+                    if backend == Some(eframe::wgpu::Backend::BrowserWebGpu) && !query_flag("cpu") {
+                        app.set_wgpu(rs);
+                        set_info("compositor", json!("gpu"));
+                    } else {
+                        set_info("compositor", json!("cpu"));
+                    }
                 } else {
                     set_info("compositor", json!("cpu"));
                 }

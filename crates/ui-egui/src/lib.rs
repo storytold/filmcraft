@@ -430,6 +430,12 @@ pub struct FilmcraftApp {
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
+    /// HDR surface metadata cloned from `eframe::egui_wgpu::RenderState`, kept independently of
+    /// `gpu` so linear clear colours and `ui.inspect["hdrDisplay"]` stay accurate even when GPU
+    /// compositing is disabled or falls back to CPU.
+    pub surface_hdr: Option<SurfaceHdrInfo>,
+    /// Whether HDR display output (`prefer_hdr`) was requested at startup (from preferences or env).
+    pub hdr_requested: bool,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
     /// Running jobs' texts in the export queue and the Progress panel as last shown.
@@ -448,12 +454,32 @@ pub struct FilmcraftApp {
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 
+/// HDR surface metadata shared from `eframe::egui_wgpu::RenderState`, tracked independently of
+/// [`GpuState`] so linear surface clear colours and `ui.inspect["hdrDisplay"]` stay accurate even
+/// when GPU compositing is disabled (`FILMCRAFT_CPU_COMPOSITE=1`, unsupported adapter, or fallback).
+#[derive(Clone)]
+pub struct SurfaceHdrInfo {
+    pub target_format: eframe::wgpu::TextureFormat,
+    pub hdr_color_space: Option<eframe::wgpu::SurfaceColorSpace>,
+    pub display_headroom: Arc<egui::epaint::mutex::RwLock<Option<f32>>>,
+    pub display_headrooms: Arc<egui::epaint::mutex::RwLock<egui::ViewportIdMap<Option<f32>>>>,
+    pub sdr_white_nits: Arc<egui::epaint::mutex::RwLock<Option<f32>>>,
+}
+
 pub struct GpuState {
     pub render_state: eframe::egui_wgpu::RenderState,
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
     pub last_key: Option<FrameKey>,
     pub size: (u32, u32),
+    /// Linear `Rgba16Float` Program monitor view from `composite_prepared_linear` for HDR display.
+    pub program_hdr_view: Option<eframe::wgpu::TextureView>,
+    pub program_hdr_key: Option<FrameKey>,
+    pub program_hdr_size: (u32, u32),
+    /// Reusable linear `Rgba16Float` upload cache for Source monitor HDR frames.
+    pub source_hdr_tex: filmcraft_gpu::hdr_present::HdrImageTexture,
+    pub source_hdr_key: Option<FrameKey>,
+    pub source_hdr_size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,
     /// Set by the device's uncaptured-error handler: the GPU path failed (validation, lost
