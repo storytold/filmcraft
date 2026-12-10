@@ -11,6 +11,8 @@ only). "Tested" names the evidence.
 
 ## Project and interchange
 
+The Timeline Import Details dialog lists omitted features and media that FilmCraft could not open during each file's import.
+
 | Format | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
 | **Premiere project `.prproj`** | native | import only (sequences, bins, media, clips, transitions, markers, Motion, audio levels, basic Color Grading) | **no** | unit tests | not measured ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) |
