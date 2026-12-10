@@ -357,7 +357,8 @@ pub fn fill_into(path: &Path, m: &mut Mask, dx: f32, dy: f32) {
     let mut next = 0usize;
     let mut active: Vec<usize> = Vec::new();
     let mut xs: Vec<(f32, i32)> = Vec::new();
-    let mut row = vec![0.0f32; w + 1];
+    let mut row = vec![0.0f32; w];
+    let mut full = vec![0i32; w];
     let weight = 1.0 / SUB as f32;
     for y in ymin..ymax {
         let mut lo = usize::MAX;
@@ -389,7 +390,7 @@ pub fn fill_into(path: &Path, m: &mut Mask, dx: f32, dy: f32) {
                     span_start = x;
                 } else if before != 0
                     && wind == 0
-                    && let Some((a, b)) = add_span(&mut row, span_start, x, weight, w)
+                    && let Some((a, b)) = add_span(&mut row, &mut full, span_start, x, weight)
                 {
                     lo = lo.min(a);
                     hi = hi.max(b);
@@ -399,31 +400,45 @@ pub fn fill_into(path: &Path, m: &mut Mask, dx: f32, dy: f32) {
         if lo <= hi && lo < w {
             let hi = hi.min(w - 1);
             let out = &mut m.a[y * w..(y + 1) * w];
+            let mut acc = 0i32;
             for x in lo..=hi {
-                out[x] = (out[x] + row[x]).min(1.0);
+                acc += full[x];
+                full[x] = 0;
+                let cov = row[x] + acc as f32 * weight;
                 row[x] = 0.0;
+                out[x] = (out[x] + cov).min(1.0);
             }
-            row[w] = 0.0;
         }
     }
 }
 
-/// Add coverage `weight` over `[x0, x1)` with fractional ends; returns the touched pixel range.
-fn add_span(row: &mut [f32], x0: f32, x1: f32, weight: f32, w: usize) -> Option<(usize, usize)> {
-    let x0 = x0.clamp(0.0, w as f32);
-    let x1 = x1.clamp(0.0, w as f32);
-    if x1 <= x0 {
+/// Record coverage `weight` over `[x0, x1)` with fractional ends in `row` and interior full-pixel
+/// intervals as start/end deltas in `full`; returns the touched pixel range.
+fn add_span(row: &mut [f32], full: &mut [i32], x0: f32, x1: f32, weight: f32) -> Option<(usize, usize)> {
+    let w = row.len().min(full.len());
+    if w == 0 {
         return None;
     }
-    let i0 = x0.floor() as usize;
-    let i1 = x1.floor() as usize;
+    let x0 = x0.clamp(0.0, w as f32);
+    let x1 = x1.clamp(0.0, w as f32);
+    if x0.is_nan() || x1.is_nan() || x1 <= x0 {
+        return None;
+    }
+    let i0 = (x0.floor() as usize).min(w);
+    if i0 >= w {
+        return None;
+    }
+    let i1 = (x1.floor() as usize).min(w);
     if i0 == i1 {
         row[i0] += (x1 - x0) * weight;
         return Some((i0, i0));
     }
     row[i0] += (i0 as f32 + 1.0 - x0) * weight;
-    for v in &mut row[i0 + 1..i1] {
-        *v += weight;
+    if i0 + 1 < i1 {
+        full[i0 + 1] += 1;
+        if i1 < w {
+            full[i1] -= 1;
+        }
     }
     if i1 < w {
         row[i1] += (x1 - i1 as f32) * weight;
@@ -589,5 +604,85 @@ mod tests {
         let total: f32 = m.a.iter().sum();
         let want = 200.0 - (4.0 - std::f32::consts::PI) * 9.0;
         assert!((total - want).abs() < 1.0, "{total} {want}");
+    }
+
+    #[test]
+    fn full_span_deltas_match_per_pixel_and_clear_clipped_rows() {
+        let w = 12usize;
+        let weight = 1.0 / SUB as f32;
+        let spans = [
+            (2.25f32, 2.75f32),
+            (1.5, 2.25),
+            (0.25, 9.5),
+            (-3.0, 15.0),
+            (4.0, 12.0),
+            (6.5, 10.25),
+            (5.0, 5.0),
+            (6.0, 3.0),
+            (12.0, 15.0),
+            (-5.0, -1.0),
+            (f32::NAN, 3.0),
+        ];
+
+        let mut row = vec![0.0f32; w];
+        let mut full = vec![0i32; w];
+        let mut lo = usize::MAX;
+        let mut hi = 0usize;
+        for &(x0, x1) in &spans {
+            if let Some((a, b)) = add_span(&mut row, &mut full, x0, x1, weight) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+        }
+        assert!(lo <= hi && hi < w);
+        let mut got = vec![0.0f32; w];
+        let mut acc = 0i32;
+        for x in lo..=hi {
+            acc += full[x];
+            full[x] = 0;
+            got[x] = row[x] + acc as f32 * weight;
+            row[x] = 0.0;
+        }
+        assert!(row.iter().all(|&v| v == 0.0));
+        assert!(full.iter().all(|&v| v == 0));
+
+        let mut want = vec![0.0f32; w];
+        for &(x0, x1) in &spans {
+            if x0.is_nan() || x1.is_nan() {
+                continue;
+            }
+            let x0 = x0.clamp(0.0, w as f32);
+            let x1 = x1.clamp(0.0, w as f32);
+            if x1 <= x0 {
+                continue;
+            }
+            for x in 0..w {
+                let overlap = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).max(0.0);
+                want[x] += overlap * weight;
+            }
+        }
+        for x in 0..w {
+            assert!((got[x] - want[x]).abs() < 1e-6, "pixel {x}: got {}, want {}", got[x], want[x]);
+        }
+
+        let mut p = Path::rect(-2.0, 0.0, 14.0, 3.0);
+        p.extend(&Path::rect(2.5, 3.0, 5.5, 6.0));
+        let m = fill(&p, 10, 6, 0.0, 0.0);
+        for y in 0..3 {
+            for x in 0..10 {
+                assert!((m.get(x, y) - 1.0).abs() < 1e-5, "({x}, {y}) = {}", m.get(x, y));
+            }
+        }
+        for y in 3..6 {
+            for x in [0, 1, 6, 7, 8, 9] {
+                assert_eq!(m.get(x, y), 0.0, "({x}, {y}) = {}", m.get(x, y));
+            }
+            for x in [2, 5] {
+                assert!((m.get(x, y) - 0.5).abs() < 1e-5, "({x}, {y}) = {}", m.get(x, y));
+            }
+            for x in [3, 4] {
+                assert!((m.get(x, y) - 1.0).abs() < 1e-5, "({x}, {y}) = {}", m.get(x, y));
+            }
+        }
     }
 }
