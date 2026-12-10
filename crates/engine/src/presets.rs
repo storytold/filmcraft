@@ -1023,12 +1023,8 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has more than one {effect_name} effect")));
     }
     let keep_uid = current.layer.as_ref().map(|layer| layer.uid);
-    let mut used: std::collections::BTreeSet<u64> = target
-        .effects
-        .iter()
-        .filter_map(|e| e.layer.as_ref().map(|layer| layer.uid))
-        .filter(|uid| *uid != 0)
-        .collect();
+    let mut used: std::collections::BTreeSet<u64> =
+        target.effects.iter().filter_map(|e| e.layer.as_ref().map(|layer| layer.uid)).filter(|uid| *uid != 0).collect();
     // Start from 1 rather than the highest used UID: an imported preset may contain `u64::MAX`,
     // and saturating past it would loop forever in the synchronous apply command.
     let mut next = 1;
@@ -1054,6 +1050,19 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(param) = e.params.get_mut("stabilize") {
                 param.value = filmcraft_project::ParamValue::Bool(false);
                 param.keyframes.clear();
+            }
+        }
+        // A preset saved as a subset can pin a layer to a parent that was not saved with it. That
+        // target is external: reserve it, so a fresh UID never reuses it and the pin keeps
+        // pointing at the same absent layer instead of following an unrelated new one.
+        let preset_uids: std::collections::BTreeSet<u64> =
+            batch.iter().filter_map(|e| e.layer.as_ref().map(|layer| layer.uid)).filter(|uid| *uid != 0).collect();
+        for e in &batch {
+            if let Some(filmcraft_project::graphic_design::PinTarget::Layer(uid)) = e.layer.as_ref().and_then(|layer| layer.pin.as_ref()).map(|pin| &pin.to)
+                && *uid != 0
+                && !preset_uids.contains(uid)
+            {
+                used.insert(*uid);
             }
         }
         let mut remap = BTreeMap::new();
