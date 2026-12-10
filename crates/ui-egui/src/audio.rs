@@ -116,6 +116,7 @@ mod tests {
     use super::{Session, playback_mix};
 
     const RATE: u32 = 48_000;
+    const DEVICE_RATE: u32 = 44_100;
     const CHANNELS: usize = 2;
     const FRAMES: usize = 512;
     const ORIGINAL: &str = "original.wav";
@@ -170,17 +171,21 @@ mod tests {
         buffer
     }
 
+    fn detach_proxy(session: &mut Session, item: ItemId) {
+        let prior = session.project.clone();
+        assert_eq!(session.execute("media.detachProxies", json!({"items": [item.0]})).unwrap()["detached"], 1);
+        assert!(!Arc::ptr_eq(&prior, &session.project));
+        assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
+        assert!(session.media.use_proxies());
+    }
+
     #[test]
     fn same_rate_playback_mixes_original_in_next_block_after_detaching_proxy() {
         let (mut session, files, item, seq_id) = proxied_playback();
         let mut mix = playback_mix(&session, seq_id, RATE);
         assert!(mix_buffer(&mut mix, 0, &files).iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
 
-        let prior = session.project.clone();
-        assert_eq!(session.execute("media.detachProxies", json!({"items": [item.0]})).unwrap()["detached"], 1);
-        assert!(!Arc::ptr_eq(&prior, &session.project));
-        assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
-        assert!(session.media.use_proxies());
+        detach_proxy(&mut session, item);
         assert!(mix_buffer(&mut mix, FRAMES as i64, &files).iter().all(|&sample| sample > 0.05), "the next block must come from the original");
     }
 
@@ -193,5 +198,37 @@ mod tests {
         assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn unequal_rate_playback_switches_new_pulls_after_detaching_proxy() {
+        let (mut session, files, item, seq_id) = proxied_playback();
+        let mut mix = playback_mix(&session, seq_id, DEVICE_RATE);
+        let before = mix_buffer(&mut mix, 0, &files);
+        assert!(before[CHANNELS..].iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
+
+        detach_proxy(&mut session, item);
+        let after = mix_buffer(&mut mix, FRAMES as i64, &files);
+        assert!(after[CHANNELS..].iter().all(|&sample| sample > 0.05), "new source pulls must use the original");
+        for channel in 0..CHANNELS {
+            // Output frame 512 is at source position 557 + 41/147. It
+            // interpolates from retained proxy frame 556 to new original frame 557.
+            let proxy = before[CHANNELS + channel];
+            let original = after[CHANNELS + channel];
+            let expected = proxy + (original - proxy) * (41.0 / 147.0);
+            assert!((after[channel] - expected).abs() < 1e-5, "the boundary frame must retain its interpolation and phase");
+        }
+    }
+
+    #[test]
+    fn unequal_rate_playback_keeps_proxy_across_unchanged_snapshot() {
+        let (session, files, _, seq_id) = proxied_playback();
+        let mut mix = playback_mix(&session, seq_id, DEVICE_RATE);
+        let first = mix_buffer(&mut mix, 0, &files);
+        assert!(first[CHANNELS..].iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
+        assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
+        let second = mix_buffer(&mut mix, FRAMES as i64, &files);
+        let proxy_frame = &first[CHANNELS..2 * CHANNELS];
+        assert!(second.chunks_exact(CHANNELS).all(|frame| frame == proxy_frame), "an unchanged snapshot must keep the prewarmed proxy");
     }
 }
