@@ -64,7 +64,7 @@ pub fn note_hw_encode_declined_by(encoder: &str, why: &str) {
 
 /// Take the reason [`note_hw_encode_declined_by`] kept on this thread; the next walk does not
 /// inherit it.
-pub(crate) fn take_hw_encode_decline() -> Option<String> {
+fn take_hw_encode_decline() -> Option<String> {
     HW_DECLINE.take()
 }
 
@@ -75,15 +75,19 @@ pub(crate) fn take_hw_encode_decline() -> Option<String> {
 pub(crate) struct HwEncodeWalk {
     /// Declines an enclosing walk had pending, handed back when this one ends.
     outer_pending: u64,
+    /// The last decline reason from an enclosing walk, restored when this one ends.
+    outer_reason: Option<String>,
     /// Whether [`Self::took_hardware`] or [`Self::finish`] decided the outcome.
     decided: bool,
 }
 
 impl HwEncodeWalk {
     pub(crate) fn begin() -> Self {
+        let nested = HW_WALKS.with(|w| w.get() > 0);
         let outer_pending = HW_DECLINE_PENDING.with(|c| c.replace(0));
+        let outer_reason = if nested { HW_DECLINE.take() } else { take_hw_encode_decline() };
         HW_WALKS.with(|w| w.set(w.get().saturating_add(1)));
-        Self { outer_pending, decided: false }
+        Self { outer_pending, outer_reason, decided: false }
     }
 
     /// A hardware encoder registered later in the walk took the export: the declines before it
@@ -118,6 +122,7 @@ impl Drop for HwEncodeWalk {
             HW_DECLINE.with(|d| d.set(None));
         }
         HW_DECLINE_PENDING.with(|c| c.set(self.outer_pending));
+        HW_DECLINE.set(self.outer_reason.take());
         HW_WALKS.with(|w| w.set(w.get().saturating_sub(1)));
     }
 }
