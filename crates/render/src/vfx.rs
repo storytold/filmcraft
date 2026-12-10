@@ -197,7 +197,11 @@ impl FxEnv for ItemEnv<'_> {
 /// speed invalidates it. The project-stored analysis uses the same key.
 pub fn clip_key(item: &TrackItem) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for v in [item.item.0, item.duration.0 as u64, item.source_in.0 as u64, item.speed.to_bits(), item.reverse as u64] {
+    // Frame Hold changes which source frame the decoder reads at every timeline frame, so it is
+    // part of the analysed footage (the held frame's time included). The timeline start stays
+    // out: moving a clip alone still keeps its analysis.
+    let held = item.frame_hold.map_or(0, |t| t.0 as u64);
+    for v in [item.item.0, item.duration.0 as u64, item.source_in.0 as u64, item.speed.to_bits(), item.reverse as u64, item.frame_hold.is_some() as u64, held] {
         h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
     }
     h

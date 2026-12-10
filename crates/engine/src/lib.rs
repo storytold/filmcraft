@@ -976,6 +976,11 @@ impl Session {
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
         }
+        // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
+        // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
+        if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
+            stabilizer::poll(self);
+        }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);

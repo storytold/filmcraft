@@ -235,6 +235,7 @@ impl StabilizerPath {
     /// was taken from; the analysis is only used again while that still matches.
     pub fn to_analysis(&self, clip: u64, method: TrackMethod, detailed: bool) -> filmcraft_project::effect::StabilizerAnalysis {
         let packed: Vec<[f32; 4]> = self.steps.iter().map(|m| decompose(m).map(|v| v as f32)).collect();
+        let steps = filmcraft_project::effect::pack_steps(&packed);
         filmcraft_project::effect::StabilizerAnalysis {
             clip,
             fps: self.fps,
@@ -242,7 +243,8 @@ impl StabilizerPath {
             height: self.h.min(u32::MAX as usize) as u32,
             method,
             detailed,
-            steps: filmcraft_project::effect::pack_steps(&packed),
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
         }
     }
 }
@@ -374,7 +376,10 @@ fn usable_steps(a: &StabilizerAnalysis, clip_key: u64, method: TrackMethod, deta
     if a.clip != clip_key || a.method != method || a.detailed != detailed {
         return None;
     }
-    if !a.fps.is_finite() || a.fps <= 0.0 || (a.fps - seq_fps).abs() > 1e-3 || !(1..=16_384).contains(&a.width) || !(1..=16_384).contains(&a.height) {
+    // The analysis samples at the sequence rate, but never below 1 fps (a 0.5 fps sequence is
+    // analysed at 1 fps); validate against the same rule used to produce it.
+    let sampling_fps = seq_fps.max(1.0);
+    if !a.fps.is_finite() || a.fps <= 0.0 || (a.fps - sampling_fps).abs() > 1e-3 || !(1..=16_384).contains(&a.width) || !(1..=16_384).contains(&a.height) {
         return None;
     }
     if a.steps.len() > MAX_STEPS_TEXT {
@@ -388,7 +393,19 @@ fn usable_steps(a: &StabilizerAnalysis, clip_key: u64, method: TrackMethod, deta
     let sane = |p: &[f32; 4]| {
         p.iter().all(|v| v.is_finite()) && p[0].abs() <= maxx && p[1].abs() <= maxy && p[2].abs() <= std::f32::consts::PI && p[3].abs() <= 8f32.ln()
     };
-    packed.iter().all(sane).then_some(packed)
+    if !packed.iter().all(sane) {
+        return None;
+    }
+    // A cumulative path must stay finite: individually allowed steps can still overflow when
+    // composed, and a non-finite transform would reach the image warp.
+    let mut cum = Affine::IDENTITY;
+    for p in &packed {
+        cum = compose([p[0] as f64, p[1] as f64, p[2] as f64, p[3] as f64]).then_apply(&cum);
+        if !(cum.a.is_finite() && cum.b.is_finite() && cum.c.is_finite() && cum.d.is_finite() && cum.e.is_finite() && cum.f.is_finite()) {
+            return None;
+        }
+    }
+    Some(packed)
 }
 
 /// Whether `a` is an analysis the renderer will use for the clip `clip_key` (a clip `clip_seconds`
@@ -398,7 +415,48 @@ pub fn analysis_usable(a: &StabilizerAnalysis, clip_key: u64, method: TrackMetho
     usable_steps(a, clip_key, method, detailed, seq_fps, clip_seconds).is_some()
 }
 
-type StoredCache = Mutex<HashMap<(u64, u64, u64), Arc<StabilizerPath>>>;
+/// Path key, packed-step identity, analysis rate and size, and the sequence rate and clip length
+/// that validated it: separate equality-checked fields, not a XOR that can cancel out.
+type StoredKey = (u64, u64, u64, u64, u64, u64, u64);
+type StoredCache = Mutex<HashMap<StoredKey, Arc<StabilizerPath>>>;
+
+/// Identity of a packed `steps` string, memoised per allocation: a frame lookup does not rehash a
+/// long analysis, but a string whose contents were changed after packing still gets a new identity
+/// (the cheap prefix/suffix in the key catches it) instead of matching a cached valid path.
+type IdentityMemo = Mutex<HashMap<(usize, usize, u64, u64), u64>>;
+fn identity_memo() -> &'static IdentityMemo {
+    static C: OnceLock<IdentityMemo> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+fn word(bytes: &[u8]) -> u64 {
+    let mut b = [0u8; 8];
+    let n = bytes.len().min(8);
+    b[..n].copy_from_slice(&bytes[..n]);
+    u64::from_le_bytes(b)
+}
+fn packed_identity(a: &StabilizerAnalysis) -> u64 {
+    let steps = &a.steps;
+    // Short analyses are cheap to hash outright, and doing so catches a string edited after it was
+    // packed (the identity field then no longer describes it). Long ones are memoised: that is
+    // where rehashing hundreds of kilobytes per frame was measured.
+    if steps.len() <= 8 * 1024 {
+        return filmcraft_project::effect::steps_identity(steps);
+    }
+    let k = (steps.as_ptr() as usize, steps.len(), word(steps.as_bytes()), word(&steps.as_bytes()[steps.len().saturating_sub(8)..]));
+    if let Ok(m) = identity_memo().lock()
+        && let Some(h) = m.get(&k)
+    {
+        return *h;
+    }
+    let h = filmcraft_project::effect::steps_identity(steps);
+    if let Ok(mut m) = identity_memo().lock() {
+        if m.len() > 128 {
+            m.clear();
+        }
+        m.insert(k, h);
+    }
+    h
+}
 fn stored_cache() -> &'static StoredCache {
     static C: OnceLock<StoredCache> = OnceLock::new();
     C.get_or_init(Default::default)
@@ -415,13 +473,11 @@ pub fn stored_stabilizer_path(env: &dyn FxEnv, e: &EffectInstance, method: Track
     if a.clip != ck || a.method != method || a.detailed != detailed || a.steps.len() > MAX_STEPS_TEXT {
         return None;
     }
-    let content = a.steps.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
-    // the sequence frame rate and clip length are part of what makes the analysis usable
-    let key = (
-        path_key(env, method, detailed),
-        content ^ (a.fps.to_bits() ^ ((a.width as u64) << 32 | a.height as u64)),
-        env.frame_rate().to_bits() ^ env.clip_seconds().to_bits().rotate_left(17),
-    );
+    // Memoised per allocation: no rehash on every frame, but a packed string whose contents no
+    // longer match what was analysed still gets a different identity.
+    let content = packed_identity(a);
+    let key: StoredKey =
+        (path_key(env, method, detailed), content, a.fps.to_bits(), a.width as u64, a.height as u64, env.frame_rate().to_bits(), env.clip_seconds().to_bits());
     if let Some(p) = stored_cache().lock().ok().and_then(|c| c.get(&key).cloned()) {
         return Some(p);
     }
@@ -473,6 +529,10 @@ pub fn stabilizer_path_with(
         filmcraft_media::cancel::cancelled,
         on_frame,
     )?;
+    // A stop that arrived during the last block still has to win: do not publish its path.
+    if filmcraft_media::cancel::cancelled() {
+        return None;
+    }
     let path = Arc::new(StabilizerPath { w, h, steps, fps });
     if let Ok(mut c) = path_cache().lock() {
         if c.len() > 64 {

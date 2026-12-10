@@ -44,6 +44,7 @@ fn fake_analysis(s: &Session, clip: ClipId) -> StabilizerAnalysis {
     let it = item(s, clip);
     let fps = s.active_sequence().unwrap().settings.frame_rate.as_f64();
     let frames = (it.duration.seconds() * fps).round() as usize;
+    let steps = filmcraft_project::effect::pack_steps(&vec![[0.0; 4]; frames - 1]);
     StabilizerAnalysis {
         clip: filmcraft_render::vfx::clip_key(&it),
         fps,
@@ -51,7 +52,8 @@ fn fake_analysis(s: &Session, clip: ClipId) -> StabilizerAnalysis {
         height: 36,
         method: TrackMethod::PositionScaleRotation,
         detailed: false,
-        steps: filmcraft_project::effect::pack_steps(&vec![[0.0; 4]; frames - 1]),
+        identity: filmcraft_project::effect::steps_identity(&steps),
+        steps,
     }
 }
 /// Turn the flag on by hand, as the press does (without analysing).

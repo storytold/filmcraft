@@ -340,6 +340,7 @@ mod tests {
         let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
         let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
         let mut fx = filmcraft_project::find_effect("warp_stabilizer").expect("Warp Stabilizer is a built-in effect").instance();
+        let steps = pack_steps(&[[1.0, -2.0, 0.01, 0.0], [0.5, 0.25, -0.02, 0.001]]);
         let analysis = StabilizerAnalysis {
             clip: 42,
             fps: 25.0,
@@ -347,7 +348,8 @@ mod tests {
             height: 270,
             method: TrackMethod::Position,
             detailed: false,
-            steps: pack_steps(&[[1.0, -2.0, 0.01, 0.0], [0.5, 0.25, -0.02, 0.001]]),
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
         };
         fx.analysis = Some(analysis.clone());
         item.effects.push(fx);

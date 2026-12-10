@@ -3960,14 +3960,15 @@ fn build() -> Vec<CommandSpec> {
                     Value::String(sid) => s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| it.effects.iter().position(|e| &e.effect == sid)),
                     _ => None,
                 };
-                let stops_stabilizer = pid != "stabilize" && p.get("mask").is_none_or(Value::is_null);
+                // One resolved mask selector for the checks and for `target_param`: an empty or
+                // otherwise malformed `mask` targets the effect's own parameter in both, instead
+                // of being "present" to the checks and "absent" to the edit.
+                let mask_arg = u64_p(p, "mask").map(|m| m as usize);
+                let stops_stabilizer = pid != "stabilize" && mask_arg.is_none();
                 // switching the flag off stops a running analysis (the stored one stays, so on again
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
-                let stabilize_off = pid == "stabilize" && p.get("mask").is_none_or(Value::is_null) && val.as_bool() == Some(false);
-                let stabilize_on = pid == "stabilize" && p.get("mask").is_none_or(Value::is_null) && val.as_bool() == Some(true);
-                if stabilize_off && let Some(idx) = effect_at {
-                    crate::stabilizer::cancel(s, c, idx);
-                }
+                let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
+                let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let fps = q.settings.frame_rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -4002,7 +4003,7 @@ fn build() -> Vec<CommandSpec> {
                     // Stabilize button again, as Premiere does.
                     if e.effect == "warp_stabilizer"
                         && pid != "stabilize"
-                        && pq.get("mask").is_none_or(Value::is_null)
+                        && mask_arg.is_none()
                         && let Some(sp) = e.param_mut("stabilize")
                     {
                         sp.value = filmcraft_project::ParamValue::Bool(false);
@@ -4012,7 +4013,7 @@ fn build() -> Vec<CommandSpec> {
                         e.analysis = None;
                     }
                     // the parameter's definition (a mask's own parameters have none)
-                    let def = if pq.get("mask").is_none_or(Value::is_null) { e.def().and_then(|d| d.param(&pid)) } else { None };
+                    let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
                     // a choice takes its option name as well as its index, as transition parameters do
                     let val = match (def.map(|d| &d.kind), &val) {
                         (Some(filmcraft_project::ParamKind::Choice(opts)), Value::String(name)) => {
@@ -4079,7 +4080,11 @@ fn build() -> Vec<CommandSpec> {
                     }
                     Ok((keyframes, accepted_value))
                 })?;
-                if stops_stabilizer && let Some(idx) = effect_at {
+                // Only a committed edit may stop the running analysis: a request the edit refuses
+                // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
+                if (stabilize_off || stops_stabilizer)
+                    && let Some(idx) = effect_at
+                {
                     crate::stabilizer::cancel(s, c, idx);
                 }
                 // 0 keyframes: the value is static (`time` was not used)

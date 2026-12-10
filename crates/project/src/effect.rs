@@ -150,6 +150,16 @@ pub struct StabilizerAnalysis {
     pub detailed: bool,
     /// [`pack_steps`] output.
     pub steps: String,
+    /// FNV-1a identity of `steps`, computed when the analysis is packed: rendering caches the
+    /// decoded path by it instead of rehashing the whole string on every frame. Zero on analyses
+    /// written by older builds; [`steps_identity`] recomputes it then.
+    #[serde(default)]
+    pub identity: u64,
+}
+
+/// FNV-1a identity of a packed `steps` string (the renderer's stored-path cache key).
+pub fn steps_identity(steps: &str) -> u64 {
+    steps.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Pack per-frame similarity parameters (tx, ty, angle, log scale) into [`StabilizerAnalysis::steps`].
@@ -1025,7 +1035,17 @@ mod tests {
         assert!(unpack_steps(&packed[..packed.len() - 4]).is_none());
         assert!(unpack_steps("").unwrap().is_empty());
         // an empty analysis round-trips (a still clip has no steps)
-        let a = StabilizerAnalysis { clip: 7, fps: 24.0, width: 480, height: 270, method: TrackMethod::Position, detailed: false, steps: pack_steps(&[]) };
+        let steps = pack_steps(&[]);
+        let a = StabilizerAnalysis {
+            clip: 7,
+            fps: 24.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: steps_identity(&steps),
+            steps,
+        };
         assert!(unpack_steps(&a.steps).unwrap().is_empty());
         let json = serde_json::to_string(&a).unwrap();
         assert_eq!(serde_json::from_str::<StabilizerAnalysis>(&json).unwrap(), a);
