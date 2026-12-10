@@ -41,10 +41,12 @@ use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer, PlanStep};
 pub mod adapter;
 pub mod export_renderer;
 pub mod fx;
+pub mod hdr_present;
 pub mod lut;
 pub mod mask;
 mod transition;
 pub use export_renderer::ExportRenderer;
+pub use hdr_present::{HdrImageTexture, HdrPresentParams, HdrPresentPipeline};
 pub use lut::GpuLut;
 pub use mask::GpuMask;
 
@@ -235,13 +237,18 @@ impl PreparedPlan {
 /// Values per parallel chunk when converting.
 const CHUNK: usize = 1 << 15;
 
-fn f32_to_f16_bytes(v: &[f32]) -> Vec<u8> {
-    let mut out = vec![0u8; v.len() * 2];
+pub(crate) fn f32_to_f16_bytes_into(v: &[f32], out: &mut Vec<u8>) {
+    out.resize(v.len().saturating_mul(2), 0);
     out.par_chunks_mut(CHUNK * 2).zip(v.par_chunks(CHUNK)).for_each(|(o, s)| {
         for (o, x) in o.as_chunks_mut::<2>().0.iter_mut().zip(s) {
             o.copy_from_slice(&f32_to_f16(*x).to_le_bytes());
         }
     });
+}
+
+fn f32_to_f16_bytes(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    f32_to_f16_bytes_into(v, &mut out);
     out
 }
 
@@ -876,6 +883,13 @@ impl GpuCompositor {
         self.render_plan(plan, prep, true, true)
     }
 
+    /// Composite a plan into the linear premultiplied `Rgba16Float` accumulator without running
+    /// the 8-bit sRGB resolve pass. Returns the linear accumulator view and its dimensions for
+    /// HDR display presentation via [`HdrPresentPipeline`].
+    pub fn composite_prepared_linear(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> (wgpu::TextureView, (u32, u32)) {
+        self.render_plan(plan, prep, true, false)
+    }
+
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
         let owned;
         let (w, h, layers): (u32, u32, &[PlanLayer]) = match plan {
@@ -904,7 +918,6 @@ impl GpuCompositor {
         } else {
             None
         };
-        let out_view = Self::target(&self.device, &mut self.output, w, h, OUTPUT_FORMAT, wgpu::TextureUsages::COPY_SRC);
         // Layers whose effects the GPU stage can't run (no stage on this device, or a working image
         // larger than a texture) are rendered on the CPU here and drawn as plain RGBA layers.
         let max_side = self.device.limits().max_texture_dimension_2d;
@@ -1024,11 +1037,6 @@ impl GpuCompositor {
         if let Some(f) = self.fx.as_mut() {
             f.end_frame();
         }
-        let final_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("final"),
-            layout: &self.final_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&accum_view) }],
-        });
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite") });
         // Runs of fixed-function layers draw in one pass. A layer that reads the destination
         // ends it, copies the accumulator under its quad into the backdrop and draws on its own.
@@ -1075,7 +1083,13 @@ impl GpuCompositor {
             }
             i = end;
         }
-        if resolve {
+        let out_view = if resolve {
+            let out_view = Self::target(&self.device, &mut self.output, w, h, OUTPUT_FORMAT, wgpu::TextureUsages::COPY_SRC);
+            let final_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("final"),
+                layout: &self.final_bgl,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&accum_view) }],
+            });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1092,9 +1106,12 @@ impl GpuCompositor {
             pass.set_pipeline(&self.final_pipeline);
             pass.set_bind_group(0, &final_bg, &[]);
             pass.draw(0..3, 0..1);
-        }
+            Some(out_view)
+        } else {
+            None
+        };
         self.queue.submit([enc.finish()]);
-        (if resolve { out_view } else { accum_view }, (w, h))
+        (out_view.unwrap_or(accum_view), (w, h))
     }
 
     fn composite_steps(
@@ -1460,21 +1477,22 @@ impl GpuCompositor {
 
     /// Resolve `accum` (`Rgba16Float`) over black into `output` (`Rgba8Unorm`) through the
     /// 4096-entry sRGB LUT (`filmcraft_color::linear_to_srgb_u8_table`).
-    pub(crate) fn resolve_export_rgba8(&self, enc: &mut wgpu::CommandEncoder) -> Option<()> {
-        let (_, accum_view, _) = self.accum.as_ref()?;
-        let (_, out_view, _) = self.output.as_ref()?;
+    pub(crate) fn resolve_export_rgba8(&mut self, enc: &mut wgpu::CommandEncoder) -> Option<()> {
+        let (_, accum_view, (w, h)) = self.accum.as_ref()?;
+        let (accum_view, w, h) = (accum_view.clone(), *w, *h);
+        let out_view = Self::target(&self.device, &mut self.output, w, h, OUTPUT_FORMAT, wgpu::TextureUsages::COPY_SRC);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("export-resolve"),
             layout: &self.export_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(accum_view) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&accum_view) },
                 wgpu::BindGroupEntry { binding: 1, resource: self.srgb_lut_buf.as_entire_binding() },
             ],
         });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("export-resolve"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: out_view,
+                view: &out_view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
@@ -1727,5 +1745,7 @@ fn quad_bounds(l: &PlanLayer, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
 mod blend_tests;
 #[cfg(test)]
 mod fx_tests;
+#[cfg(test)]
+mod hdr_present_tests;
 #[cfg(test)]
 mod tests;
