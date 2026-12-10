@@ -112,9 +112,13 @@ pub enum Format {
     Aaf,
     /// OMF Interchange 2.0 (Bento container).
     Omf,
+    /// Premiere Pro project (`.prproj`: gzip-compressed XML), read through `craft-prproj`. Found by
+    /// its extension. Import only: it is not in [`Format::ALL`], and [`export`] refuses it.
+    Prproj,
 }
 
 impl Format {
+    /// The formats FilmCraft both imports and exports. [`Format::Prproj`] is import only.
     pub const ALL: [Format; 6] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf];
 
     pub fn name(self) -> &'static str {
@@ -125,6 +129,7 @@ impl Format {
             Format::Otio => "OpenTimelineIO",
             Format::Aaf => "AAF",
             Format::Omf => "OMF",
+            Format::Prproj => "Premiere Pro project",
         }
     }
 
@@ -137,6 +142,7 @@ impl Format {
             Format::Otio => "otio",
             Format::Aaf => "aaf",
             Format::Omf => "omf",
+            Format::Prproj => "prproj",
         }
     }
 
@@ -150,6 +156,7 @@ impl Format {
             "otio" => Some(Format::Otio),
             "aaf" => Some(Format::Aaf),
             "omf" | "omfi" => Some(Format::Omf),
+            "prproj" => Some(Format::Prproj),
             _ => None,
         }
     }
@@ -157,6 +164,11 @@ impl Format {
 
 /// Sniff the format of a document from its bytes, using the file extension as a hint.
 pub fn detect(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
+    // Premiere saves gzip-compressed XML that nothing else here reads, so the name decides; a damaged
+    // file then gets the Premiere reader's parse error, not "unsupported".
+    if extension.and_then(Format::from_extension) == Some(Format::Prproj) {
+        return Some(Format::Prproj);
+    }
     if aaf::sniff(bytes) {
         return Some(Format::Aaf);
     }
@@ -333,6 +345,13 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         }
         return Ok((imported, report));
     }
+    if format == Format::Prproj {
+        // gzip or plain XML: `craft-prproj` takes the bytes as they are on disk.
+        let mut report = Report::default();
+        let mut imported = timeline_model::import_prproj(bytes, opts, &mut report)?;
+        bound_start_timecodes(&mut imported, &mut report);
+        return Ok((imported, report));
+    }
     let text = decode_text(bytes);
     let mut report = Report::default();
     let imported = match format {
@@ -341,6 +360,7 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         Format::Fcpxml => timeline_model::import_fcpxml(&text, opts, &mut report)?,
         Format::Otio => timeline_model::import_otio(&text, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are binary documents".into())),
     };
     let mut imported = imported;
     bound_start_timecodes(&mut imported, &mut report);
@@ -495,6 +515,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         Format::Fcpxml => timeline_model::export_fcpxml(project, sequence, opts, &mut report)?,
         Format::Otio => timeline_model::export_otio(project, sequence, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are read, not written".into())),
     };
     Ok((text.into_bytes(), report))
 }

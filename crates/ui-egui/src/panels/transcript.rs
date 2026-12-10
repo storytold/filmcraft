@@ -926,9 +926,21 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut Transcri
         st.moving = None;
         st.shown = Some(showing);
     }
+    // Transcribe without the speech model asked to download it (G19): the notice stands above the
+    // transcript, in place of the invitation to transcribe while there is none.
+    let mut rect = rect;
+    if app.ui.speech_download.is_some() {
+        use craft::ui::contract::{Pad, ShowContainer as _};
+        use craft::ui::layout_components::Stack;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("transcript-speech-download"));
+        Stack::new().pad(Pad::Regular).fill_width().show(&mut child, |ui, _| crate::panels::speech_model::show(app, ui));
+        rect.min.y = child.cursor().min.y.min(rect.max.y);
+    }
     let Some(cx) = shown(app, st, item) else {
         st.editing = None;
-        empty_state(app, ui, rect, item, out);
+        if app.ui.speech_download.is_none() {
+            empty_state(app, ui, rect, item, out);
+        }
         return;
     };
     // the words under the text field were changed from somewhere else: what was typed belonged

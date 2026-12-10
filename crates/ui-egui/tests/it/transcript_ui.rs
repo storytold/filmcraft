@@ -1198,7 +1198,7 @@ fn a_transcript_export_is_not_written_for_another_project() {
     d.click_settle("text.transcript.exportFile.json", 3);
     let first = d.harness.state().session.state.active_sequence;
     // the demo project opened again, with a transcript on the same clip: the same ids
-    d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
+    d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {"force": true}}));
     assert_eq!(d.harness.state().session.state.active_sequence, first);
     let tick = |s| filmcraft_time::Tick::from_seconds_f64(s).0;
     let at = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].source_in.0 + tick(0.2);
@@ -1234,7 +1234,7 @@ fn an_import_or_merge_is_not_applied_to_another_project() {
         d.click_settle("text.transcript.menu", 3);
         d.click_settle(entry, 3);
         // the demo project opened again, the same clip with a transcript of its own
-        d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
+        d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {"force": true}}));
         let tick = |s| filmcraft_time::Tick::from_seconds_f64(s).0;
         let at = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].source_in.0 + tick(0.2);
         let words = json!([{"text": "Other", "start": at, "end": at + tick(0.4)}]);
@@ -1258,7 +1258,7 @@ fn opening_another_project_drops_the_selected_words() {
     d.click_settle("text.transcript.word.1", 3);
     assert!(d.harness.state().ui.transcript_sel.is_some());
     let (id, words) = d.harness.state().session.project.transcripts.iter().find(|(i, _)| i.0 == item).map(|(i, t)| (*i, t.clone())).unwrap();
-    d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
+    d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {"force": true}}));
     std::sync::Arc::make_mut(&mut d.harness.state_mut().session.project).transcripts.insert(id, words);
     d.frames(3);
     assert_eq!(d.harness.state().ui.transcript_sel, None);
@@ -1277,7 +1277,7 @@ fn a_key_in_the_frame_another_project_opens_leaves_its_words_alone() {
     // the demo project opened again with the same words, and Backspace, all in one frame
     let tx = d.parts().1.clone();
     let mut replies = Vec::new();
-    for (command, params) in [("file.openDemoProject", json!({})), ("transcript.set", json!({"item": item, "transcript": words}))] {
+    for (command, params) in [("file.openDemoProject", json!({"force": true})), ("transcript.set", json!({"item": item, "transcript": words}))] {
         let (req, reply) = filmcraft_ui_egui::control::ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
         tx.send(req).unwrap();
         replies.push(reply);

@@ -170,9 +170,12 @@ impl PlaybackRes {
     }
 }
 
-/// Header mode (Import / Edit / Export).
+/// Header mode: the Home page behind the house, or the Import / Edit / Export tabs of an open project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
+    /// The start page: New Project, the demo, the recent projects. The launch screen while no project is open.
+    Home,
+    /// The open project's media sources.
     Import,
     #[default]
     Edit,
@@ -496,6 +499,10 @@ pub struct UiState {
     // Kept for readers not yet migrated: UiState::sync_dialog; remove when they migrate
     #[serde(default)]
     pub sync_dialog: Option<SyncDraft>,
+    /// The speech model download asked for by Transcribe without the model (G19), shown in the Text panel's Transcript
+    /// tab. Its job id is not serialized: it lives only in this run.
+    #[serde(default)]
+    pub speech_download: Option<SpeechDownload>,
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
     // Kept for readers not yet migrated: UiState::text_props_dialog; remove when they migrate
     #[serde(default)]
@@ -561,6 +568,14 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
+    /// What the last caption import skipped or changed (`captions.import`'s `warnings`), shown
+    /// until closed ([`crate::panels::caption_import::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_import_warnings: Option<crate::panels::caption_import::ImportWarnings>,
+    /// What the last caption export could not write as it is (`captions.export`'s `warnings`),
+    /// shown until closed ([`crate::panels::caption_export::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_export_warnings: Option<crate::panels::caption_export::ExportWarnings>,
     /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
@@ -752,6 +767,7 @@ impl Default for UiState {
             sequence_settings: SequenceSettingsDraft::default(),
             show_scopes: false,
             sync_dialog: None,
+            speech_download: None,
             text_props_dialog: None,
             transition_duration: TransitionDurationDraft::default(),
             tool: Tool::Selection,
@@ -776,6 +792,8 @@ impl Default for UiState {
             dark: true,
             status: String::new(),
             failed_link: None,
+            caption_import_warnings: None,
+            caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
@@ -1128,6 +1146,36 @@ impl Default for AddTracksDraft {
     fn default() -> Self {
         Self { video: 1, video_after: 0, audio: 1, audio_after: 0, audio_type: "standard".into(), submix: 0, submix_after: 0, submix_type: "stereo".into() }
     }
+}
+
+/// The speech model download (G19): the model, the running download job, and the transcription to run once it is
+/// there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeechDownload {
+    pub model: String,
+    #[serde(skip)]
+    pub job: Option<u64>,
+    pub then_command: String,
+    pub then_params: serde_json::Value,
+    pub error: String,
+    /// `error` is a failed download (worth retrying), not a refusal such as a build without downloads.
+    pub failed: bool,
+    /// The session's `document_epoch` when Transcribe was asked for: the transcription is not run in a project opened
+    /// since.
+    pub epoch: u64,
+    /// Another download of the model was running or stopping at the last poll: Download waits.
+    #[serde(skip)]
+    pub waited: bool,
+    /// That wait has ended: the notice says Download is available again, until it starts.
+    #[serde(skip)]
+    pub ready: bool,
+    /// Download (or Try Again) was pressed in this pass; the poll after the panels starts it.
+    #[serde(skip)]
+    pub start: bool,
+    /// Cancel was pressed in this pass; the poll after the panels stops the download and closes the notice.
+    #[serde(skip)]
+    pub cancel: bool,
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).

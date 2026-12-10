@@ -892,21 +892,7 @@ fn menu_commands() -> Vec<CommandSpec> {
                 if q.get("size").is_none() {
                     q["size"] = json!([300, 300]);
                 }
-                let r = new_shape_cmd(s, &q, "polygon")?;
-                if let Some(n) = f64_p(p, "sides") {
-                    // fold the side count into the same undo step
-                    let clip = ClipId(r["clip"].as_u64().unwrap_or(0));
-                    let (_, ei) = layer_effect_index(s, clip, &json!({"layer": r["layer"]}))?;
-                    let mut props = serde_json::Map::new();
-                    props.insert("sides".into(), json!(n));
-                    let ph = s.playhead();
-                    let before = s.history.undo.len();
-                    set_props(s, clip, ei, &props, ph, "Change Graphic Property", None)?;
-                    if s.history.undo.len() > before {
-                        s.history.undo.pop();
-                    }
-                }
-                Ok(r)
+                new_shape_cmd(s, &q, "polygon")
             },
         ),
         spec(
@@ -1080,7 +1066,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Shape",
             &[],
             None,
-            r#"{"shape":"rectangle|ellipse|polygon|path","position":[x,y]? (the shape's centre),"size":[w,h]=[400,200],"points":[[x,y],…]?,"clip":id? (add the shape to this graphic),"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"shape":"rectangle|ellipse|polygon|path","position":[x,y]? (the shape's centre),"size":[w,h]=[400,200],"points":[[x,y],…]?,"sides":n=6 (of a polygon),"clip":id? (add the shape to this graphic),"seconds":f64=5,"track":index?,"time":ticks?}"#,
             has_seq,
             |s, p| {
                 let shape = str_p(p, "shape").unwrap_or("rectangle").to_ascii_lowercase();
@@ -1099,7 +1085,12 @@ pub fn commands() -> Vec<CommandSpec> {
                 if k == 3 && points.len() < 3 {
                     return Err(bad("graphics.newShape", "a path needs at least 3 points"));
                 }
-                let layer = new_shape_layer(k, pos, size, points);
+                let mut layer = new_shape_layer(k, pos, size, points);
+                if shape == "polygon"
+                    && let Some(n) = f64_p(p, "sides")
+                {
+                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, false)?;
+                }
                 let into = u64_p(p, "clip").map(ClipId).filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {
                     Some(c) => (c, add_layer(s, c, layer)?),

@@ -1440,3 +1440,14 @@ fn trim_caption_shorter_than_min_duration_does_not_cross_bounds() {
         assert!(c.duration >= Tick(1000), "{edge:?}: caption shrank: {:?}", c.duration);
     }
 }
+
+#[test]
+fn ripple_delete_of_an_unknown_clip_changes_nothing() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let a = fx.put(v, 0, 10, 0);
+    fx.put(v, 10, 10, 0);
+    let before = fx.seq.clone();
+    assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
+    assert_eq!(fx.seq, before);
+}

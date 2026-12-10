@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{By, Queryable};
 use filmcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -64,6 +64,12 @@ impl Driver {
 
     fn ui_panels(&mut self) -> Value {
         self.ok("ui.inspect", json!({}))["ui"]["panels"].clone()
+    }
+
+    /// The value the Info panel's row named `row` shows; `None` when Info shows no such row.
+    fn info_row(&mut self, row: &str) -> Option<String> {
+        let panel = self.harness.get(By::new().predicate(|n| n.author_id() == Some("panel.Info")));
+        panel.query_all(By::new().label(row)).find_map(|n| n.value())
     }
 }
 
@@ -507,6 +513,55 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
     assert!(!d.label("info.sequence").is_empty());
     assert!(d.harness.query_all_by_label("Settings").next().is_some(), "Info keeps its lower sequence-information section");
     d.snapshot("panels-info-timeline-selection", None);
+}
+
+/// A subclip has no media of its own: Info shows it the media rows of the movie it subclips.
+#[test]
+fn info_shows_a_subclip_the_media_rows_of_its_movie() {
+    let mut d = Driver::demo();
+    let movie = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .filter(|i| i.as_media().is_some_and(|m| m.info.has_video() && m.info.has_audio()))
+        .map(|i| i.id)
+        .min()
+        .expect("a movie with picture and sound");
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    d.exec("project.select", json!({"items":[movie.0]}));
+    d.frames(3);
+    let rows = |d: &mut Driver| ["Video", "Codec", "Audio"].map(|row| d.info_row(row));
+    let movie_rows = rows(&mut d);
+    assert!(movie_rows.iter().all(Option::is_some), "the movie shows every media row: {movie_rows:?}");
+    // Make Subclip selects the subclip it makes
+    let subclip = d.exec("clip.makeSubclip", json!({"item": movie.0, "startFrame": 24, "endFrame": 48}))["item"].as_u64().unwrap();
+    d.frames(3);
+    let name = d.app().session.project.item(filmcraft_project::ItemId(subclip)).unwrap().name.clone();
+    assert_eq!(d.label("info.item"), name, "Info shows the subclip");
+    assert_eq!(rows(&mut d), movie_rows);
+}
+
+/// A subclip item reads its own rate as the default; Info shows its Duration at its media's rate.
+#[test]
+fn info_shows_a_subclip_duration_at_its_media_rate() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    // media at a rate other than the one a subclip item reports for itself, so the timecodes differ
+    d.exec("file.newSequence", json!({"fps": 25}));
+    let bars = d.exec("file.newBarsAndTone", json!({"seconds": 4}))["item"].as_u64().unwrap();
+    // Make Subclip selects the subclip it makes
+    let subclip = d.exec("clip.makeSubclip", json!({"item": bars, "startFrame": 10, "endFrame": 40}))["item"].as_u64().unwrap();
+    d.frames(3);
+    let want = {
+        let project = &d.app().session.project;
+        let it = project.item(filmcraft_project::ItemId(subclip)).unwrap();
+        let rate = project.resolve_media(it.id).expect("the subclip has its media").1.frame_rate();
+        assert_ne!(rate, filmcraft_time::FrameRate::default(), "the media carries a rate of its own");
+        filmcraft_time::format_time(it.duration(), rate, false, filmcraft_time::TimeDisplay::Timecode, 48000)
+    };
+    assert_eq!(d.info_row("Duration"), Some(want), "Info reads the subclip's duration at the media's rate");
 }
 
 #[test]

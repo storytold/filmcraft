@@ -553,6 +553,11 @@ async fn cli_export(a: &Args) {
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
             }
+            // what the caption sidecar could not hold as it is (STL, SCC and MCC character sets and rows)
+            let sidecar = &v["captionSidecar"];
+            for warning in sidecar["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                diag(format_args!("filmcraft-cli: warning: {}: {warning}", sidecar["path"].as_str().unwrap_or_default()));
+            }
             check_offline(a, &offline_media(&v), &format!("export: {written}"));
             diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
         }

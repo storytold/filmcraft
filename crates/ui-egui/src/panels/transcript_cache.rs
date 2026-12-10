@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(cache.hits("hello hello", SearchOptions::default()).flags, &[false, false, false]);
         s.undo();
         assert_eq!(cache.view_content(&s, View::Sequence).words[1].text, "hello");
-        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.openDemoProject", json!({"force": true})).unwrap();
         assert!(cache.view_content(&s, View::Sequence).words.is_empty());
         assert!(cache.hits("hello", SearchOptions::default()).flags.is_empty());
     }

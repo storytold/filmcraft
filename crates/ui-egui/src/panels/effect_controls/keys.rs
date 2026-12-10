@@ -111,8 +111,10 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
     app.ui.keyframe_selection = retained;
 }
 
-/// Applies only the key events reported by this pass.
-pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRef]) {
+/// Applies only the key events reported by this pass. When `copy` (Alt held for the
+/// drag) a commit duplicates the selected keys instead of moving them, as in Premiere's
+/// Effect Controls: originals stay, the drop creates copies, one undo step selects the copies.
+pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRef], copy: bool) {
     let find = |id: KeyframeId| refs.iter().find(|r| key_id(r) == id).cloned();
     if let Some(change) = &keys.select {
         select(app, change, refs);
@@ -136,14 +138,25 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         }
         return;
     }
-    if let Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = &keys.delta {
+    if let Some(event) = &keys.delta {
         // A row may have become disabled during the gesture.
         let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
         prune(app, &clips);
-        if *after == Tick::ZERO || app.ui.keyframe_selection.is_empty() {
+        let (is_commit, after) = match event {
+            EditEvent::Commit { after, .. } => (true, *after),
+            EditEvent::Set { after, .. } => (false, *after),
+            _ => return,
+        };
+        if after == Tick::ZERO || app.ui.keyframe_selection.is_empty() {
             return;
         }
-        match app.session.execute("effects.moveKeyframes", json!({"keyframes": app.ui.keyframe_selection, "delta": after.0})) {
+        let mut params = json!({"keyframes": app.ui.keyframe_selection, "delta": after.0});
+        // Keyboard nudges (Set) always move: only a drag commit copies, so Alt held for a
+        // nudge does not duplicate keys.
+        if copy && is_commit {
+            params["copy"] = json!(true);
+        }
+        match app.session.execute("effects.moveKeyframes", params) {
             Ok(result) => {
                 if let Ok(selection) = serde_json::from_value(result["keyframes"].clone()) {
                     app.ui.keyframe_selection = selection;

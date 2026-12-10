@@ -81,7 +81,7 @@ impl FilmcraftApp {
     /// save path (its file service saves through `Files::save`). There the file is written at once to
     /// `dir` in the in-memory file table, under the suggested name, and the web app hands each file
     /// written there to the browser's download or the hosting page, once.
-    fn pick_save(
+    pub(crate) fn pick_save(
         &mut self,
         ctx: &egui::Context,
         request: PickRequest,
@@ -122,7 +122,8 @@ impl FilmcraftApp {
                     .iter()
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "prfpset", "fcproj"])
+                    .chain(&filmcraft_engine::interchange::EXTENSIONS)
+                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
@@ -182,7 +183,12 @@ impl FilmcraftApp {
             }
             "captions.import" => {
                 let request = PickRequest::open("captions").filter(tl!("Captions"), &["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "captions.import"))
+                self.pick(request, |app, picked| {
+                    if let Some(path) = picked_paths(&picked).into_iter().next() {
+                        let r = panels::caption_import::import(app, &path);
+                        report(app, r);
+                    }
+                })
             }
             _ => match EXPORT_SAVE_DIALOGS.iter().find(|(c, ..)| *c == id) {
                 Some(&(_, filter, ext)) => self.export_save_dialog(ctx, id, filter, ext, params),
