@@ -12,10 +12,10 @@ pub enum Format {
     #[serde(rename = "h264", alias = "H264")]
     H264,
     /// MPEG-4 (or QuickTime, see [`Multiplexer`]), H.265 / HEVC Main (8-bit) video + AAC audio. There is no
-    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`]) and says so
-    /// with [`register_format_probe`]; [`available`] is false without it. HDR sequences export as HDR
-    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`]
-    /// ([`hdr_available`]); elsewhere they are tone-mapped to SDR.
+    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`](crate::register_encoder)) and says so
+    /// with [`register_format_probe`](crate::register_format_probe); [`available`](crate::available) is false without it. HDR sequences export as HDR
+    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`](crate::register_hdr_probe)
+    /// ([`hdr_available`](crate::hdr_available)); elsewhere they are tone-mapped to SDR.
     #[serde(rename = "hevc", alias = "Hevc")]
     Hevc,
     /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Like H.265 it has no built-in encoder: offered
@@ -35,7 +35,7 @@ pub enum Format {
     /// QuickTime, Motion-JPEG + PCM.
     #[serde(rename = "mjpeg", alias = "Mjpeg")]
     Mjpeg,
-    /// Numbered PNG stills ([`image_sequence_path`]).
+    /// Numbered PNG stills ([`image_sequence_path`](crate::image_sequence_path)).
     #[serde(rename = "png", alias = "PngSequence")]
     PngSequence,
     /// Numbered TIFF stills.
@@ -66,6 +66,10 @@ pub enum Format {
     /// the path ends in `.aac`.
     #[serde(rename = "aac", alias = "Aac")]
     Aac,
+    /// MP3: the mix alone, MPEG-1 (or, at 16-24 kHz, MPEG-2) Audio Layer III at a constant bit
+    /// rate in a plain `.mp3` stream, from our own encoder (`filmcraft-mp3enc`).
+    #[serde(rename = "mp3", alias = "Mp3")]
+    Mp3,
     /// FLAC (RFC 9639): lossless compressed audio.
     #[serde(rename = "flac", alias = "Flac")]
     Flac,
@@ -73,7 +77,7 @@ pub enum Format {
     #[serde(rename = "mxf-op1a", alias = "MxfOp1a")]
     MxfOp1a,
     /// MXF OP-Atom (SMPTE ST 390, Avid style): the picture in one file, one mono PCM file per
-    /// audio channel ([`opatom_audio_paths`]).
+    /// audio channel ([`opatom_audio_paths`](crate::opatom_audio_paths)).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
 }
@@ -102,6 +106,7 @@ impl Format {
             "wav" | "waveform" | "waveformaudio" => Format::Wav,
             "aif" | "aiff" | "aifc" => Format::Aiff,
             "aac" | "aacaudio" | "m4a" | "adts" => Format::Aac,
+            "mp3" | "mp3audio" | "mpeg3" | "mpeglayer3" => Format::Mp3,
             "flac" | "fla" => Format::Flac,
             _ => return None,
         })
@@ -127,6 +132,7 @@ impl Format {
             Format::Wav => "wav",
             Format::Aiff => "aiff",
             Format::Aac => "aac",
+            Format::Mp3 => "mp3",
             Format::Flac => "flac",
             Format::MxfOp1a => "mxf-op1a",
             Format::MxfOpAtom => "mxf-opatom",
@@ -147,6 +153,7 @@ impl Format {
             Format::Wav => "wav",
             Format::Aiff => "aif",
             Format::Aac => "m4a",
+            Format::Mp3 => "mp3",
             Format::Flac => "flac",
             Format::MxfOp1a | Format::MxfOpAtom => "mxf",
         }
@@ -171,12 +178,13 @@ impl Format {
             Format::Wav => "Waveform Audio",
             Format::Aiff => "AIFF",
             Format::Aac => "AAC Audio",
+            Format::Mp3 => "MP3",
             Format::Flac => "FLAC",
             Format::MxfOp1a => "MXF OP1a",
             Format::MxfOpAtom => "MXF OP-Atom",
         }
     }
-    /// Numbered stills, one per frame ([`image_sequence_path`]).
+    /// Numbered stills, one per frame ([`image_sequence_path`](crate::image_sequence_path)).
     pub fn is_image_sequence(self) -> bool {
         matches!(
             self,
@@ -194,13 +202,13 @@ impl Format {
         matches!(self, Format::MxfOp1a | Format::MxfOpAtom)
     }
     /// Whether the crate carries an encoder for the format; the others need one registered at runtime
-    /// ([`register_format_probe`]).
+    /// ([`register_format_probe`](crate::register_format_probe)).
     pub fn has_builtin_encoder(self) -> bool {
         !matches!(self, Format::Hevc | Format::Av1)
     }
-    /// Sound without picture: Waveform Audio, AIFF, AAC Audio and FLAC.
+    /// Sound without picture: Waveform Audio, AIFF, AAC Audio, MP3 and FLAC.
     pub fn is_audio_only(self) -> bool {
-        matches!(self, Format::Wav | Format::Aiff | Format::Aac | Format::Flac)
+        matches!(self, Format::Wav | Format::Aiff | Format::Aac | Format::Mp3 | Format::Flac)
     }
     /// H.264 or H.265: MPEG-4 (or QuickTime) with AAC audio, set up with the same bitrate controls.
     pub fn is_h26x(self) -> bool {
@@ -214,7 +222,7 @@ impl Format {
     pub fn is_mp4_with(self, mux: Multiplexer) -> bool {
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 21] = [
+    pub const ALL: [Format; 22] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
@@ -233,6 +241,7 @@ impl Format {
         Format::Wav,
         Format::Aiff,
         Format::Aac,
+        Format::Mp3,
         Format::Flac,
         Format::MxfOp1a,
         Format::MxfOpAtom,
@@ -245,7 +254,7 @@ pub enum H264Pass {
     #[default]
     Single,
     First,
-    Second(filmcraft_h264enc::PassStats),
+    Second(craft_video::h264::PassStats),
 }
 
 /// Every Export-mode setting. Serialized in camelCase; every field is optional on input.
@@ -314,6 +323,10 @@ pub struct ExportSettings {
     pub pixel_aspect: Option<(u32, u32)>,
     pub field_order: FieldOrder,
     pub h264_profile: H264Profile,
+    /// H.264 all-intra: every frame is a keyframe (IDR), for edit-friendly intermediates; High 10
+    /// becomes High 10 Intra. The keyframe distance is ignored.
+    #[serde(default)]
+    pub h264_intra_only: bool,
     /// H.264 level × 10 (41 = 4.1); None = the lowest level that fits. A level below what the
     /// stream needs is raised.
     pub h264_level: Option<u8>,
@@ -322,6 +335,18 @@ pub struct ExportSettings {
     /// 18 is visually near-lossless.
     #[serde(default = "default_crf")]
     pub crf: f32,
+    /// Constant QP parameter of [`BitrateMode::Cqp`], 0 (best) to 51 (smallest); None = default (23).
+    #[serde(default)]
+    pub qp: Option<u32>,
+    /// Lookahead frames for rate control (hardware encoders).
+    #[serde(default)]
+    pub lookahead: Option<u32>,
+    /// Multipass rate control for hardware encoders (e.g. NVENC two-pass quarter/full res, AMF two-pass).
+    #[serde(default)]
+    pub multipass: bool,
+    /// Spatial Adaptive Quantization for hardware encoders.
+    #[serde(default)]
+    pub spatial_aq: bool,
     /// May H.264 be encoded by the system's hardware encoder (VideoToolbox on macOS, NVENC on
     /// Windows)? Off unless asked for: hardware output depends on the machine, so it is not
     /// byte-reproducible like the built-in encoder's (`determinism_tests`).
@@ -352,7 +377,7 @@ pub struct ExportSettings {
     /// Two-pass state (set by the exporter).
     #[serde(skip)]
     pub h264_pass: H264Pass,
-    /// Colour signalling chosen by [`export`] for the encoders (not set by callers).
+    /// Colour signalling chosen by [`export`](crate::export) for the encoders (not set by callers).
     #[serde(skip)]
     pub signal: ColorSignal,
     /// Encode into memory and hand each finished file (path, bytes) to this sink instead of
@@ -442,9 +467,14 @@ impl Default for ExportSettings {
             pixel_aspect: None,
             field_order: FieldOrder::Progressive,
             h264_profile: H264Profile::High,
+            h264_intra_only: false,
             h264_level: None,
             bitrate_mode: BitrateMode::default(),
             crf: DEFAULT_CRF,
+            qp: default_qp(),
+            lookahead: None,
+            multipass: false,
+            spatial_aq: false,
             hardware_encoding: HardwareEncoding::default(),
             gpu_rendering: GpuRendering::Off,
             max_bitrate_kbps: None,
@@ -472,6 +502,10 @@ fn default_crf() -> f32 {
     DEFAULT_CRF
 }
 
+fn default_qp() -> Option<u32> {
+    Some(23)
+}
+
 impl ExportSettings {
     fn validate_audio_settings(&self) -> Result<()> {
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
@@ -481,7 +515,10 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("floating-point audio is 32-bit: set the sample size to 32".into()));
         }
         let sample_format = self.audio.sample_format();
-        if (self.has_audio() || self.format.is_audio_only()) && self.audio_codec() != AudioCodec::Aac && !self.supports_sample_format(sample_format) {
+        if (self.has_audio() || self.format.is_audio_only())
+            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3)
+            && !self.supports_sample_format(sample_format)
+        {
             let codec = if self.audio_codec() == AudioCodec::Flac { "FLAC" } else { self.format.label() };
             return Err(ExportError::Unsupported(format!("{codec} audio has no {} samples: choose 16, 24 or 32 bit", sample_format.label())));
         }
@@ -497,13 +534,29 @@ impl ExportSettings {
         }
         if self.bitrate_mode == BitrateMode::Crf {
             if self.format == Format::Hevc {
-                return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR or VBR, 1 pass".into()));
+                return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
             if self.format == Format::Av1 {
-                return Err(ExportError::Unsupported("AV1 export has no CRF mode: choose CBR or VBR, 1 pass".into()));
+                return Err(ExportError::Unsupported("AV1 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
             if !self.crf.is_finite() || !(0.0..=51.0).contains(&self.crf) {
                 return Err(ExportError::Unsupported("CRF must be between 0 and 51".into()));
+            }
+        }
+        if self.bitrate_mode == BitrateMode::Cqp {
+            if (self.format == Format::H264 && self.hardware_encoding == HardwareEncoding::Off) || !crate::cqp_available(self.format) {
+                return Err(ExportError::Unsupported(format!(
+                    "{} export does not support CQP (constant quantizer) without an active hardware encoder: choose CBR or VBR",
+                    self.format.label()
+                )));
+            }
+            if self.format == Format::H264 && (self.h264_profile == H264Profile::High10 || self.h264_intra_only) {
+                return Err(ExportError::Unsupported("H.264 High 10 and all-intra exports do not support CQP: choose CBR, VBR or CRF".into()));
+            }
+            if let Some(qp) = self.qp
+                && qp > 51
+            {
+                return Err(ExportError::Unsupported("QP must be between 0 and 51".into()));
             }
         }
         Ok(())
