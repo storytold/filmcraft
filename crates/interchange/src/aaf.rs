@@ -1,7 +1,7 @@
 //! AAF (Advanced Authoring Format) import and export, following the AAF Edit Protocol.
 //!
 //! Written from the public AMWA specifications: *AAF Object Specification v1.1*, *AAF Low-Level
-//! Container Specification v1.0.1* (structured storage mapping, see [`store`]) and *AAF Edit
+//! Container Specification v1.0.1* (structured storage mapping, see `store`) and *AAF Edit
 //! Protocol v1.0*; the container is Microsoft's Compound File Binary format ([`filmcraft_cfb`]).
 //!
 //! The exported file holds one top-level **CompositionMob** (Edit Protocol usage code

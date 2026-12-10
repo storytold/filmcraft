@@ -107,6 +107,9 @@ sync_github_name = false
 [people.alexanderalber]
 real_name = "Alexander Alber"
 
+[people.justacalico]
+sync_github_name = true
+
 [people.dylanmtaylor]
 sync_github_name = true
 [people.helenkwok]
@@ -118,3 +121,11 @@ sync_github_name = true
 
 [people.Terra854]
 display_name = "Terra854"
+
+[people.gmrmad1]
+real_name = "Madhav Agarwal"
+
+[people.AnarchByte0]
+real_name = "Maksym Sukhanov"
+display_name = "AnarchByte"
+sync_github_name = true

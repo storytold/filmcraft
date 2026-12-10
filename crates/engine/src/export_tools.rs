@@ -231,6 +231,42 @@ fn apply_nested_settings(settings: &mut ExportSettings, params: &Value, cmd: &st
     Ok(())
 }
 
+/// Apply flat bitrate / rate-control override parameters to export settings.
+fn apply_rate_control_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> Result<()> {
+    if let Some(v) = crate::commands::checked_u32_p(p, "bitrateKbps", cmd)? {
+        settings.bitrate_kbps = v;
+        settings.adaptive_bitrate = None;
+    }
+    if let Some(v) = crate::commands::checked_u32_p(p, "maxBitrateKbps", cmd)? {
+        settings.max_bitrate_kbps = Some(v);
+    }
+    if let Some(v) = str_p(p, "bitrateMode") {
+        settings.bitrate_mode = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "bitrateMode: cbr | vbr1Pass | vbr2Pass | crf | cqp"))?;
+    }
+    if let Some(v) = f64_p(p, "crf") {
+        settings.crf = v as f32;
+        if p.get("bitrateMode").is_none() {
+            settings.bitrate_mode = BitrateMode::Crf;
+        }
+    }
+    if let Some(v) = crate::commands::checked_u32_p(p, "qp", cmd)? {
+        settings.qp = Some(v);
+        if p.get("bitrateMode").is_none() {
+            settings.bitrate_mode = BitrateMode::Cqp;
+        }
+    }
+    if let Some(v) = bool_p(p, "multipass") {
+        settings.multipass = v;
+    }
+    if let Some(v) = bool_p(p, "spatialAq") {
+        settings.spatial_aq = v;
+    }
+    if let Some(v) = crate::commands::checked_u32_p(p, "lookahead", cmd)? {
+        settings.lookahead = (v > 0).then_some(v);
+    }
+    Ok(())
+}
+
 /// Apply the legacy flat export parameters after preset and nested settings have been resolved.
 fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> Result<()> {
     // flat overrides (the original file.exportMedia parameters and a few common ones)
@@ -246,25 +282,10 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
     if let Some(v) = u64_p(p, "quality") {
         settings.quality = v.min(100) as u8;
     }
-    if let Some(v) = crate::commands::checked_u32_p(p, "bitrateKbps", cmd)? {
-        settings.bitrate_kbps = v;
-        settings.adaptive_bitrate = None;
-    }
     if let Some(v) = crate::commands::checked_u32_p(p, "maxThreads", cmd)? {
         settings.max_threads = v;
     }
-    if let Some(v) = crate::commands::checked_u32_p(p, "maxBitrateKbps", cmd)? {
-        settings.max_bitrate_kbps = Some(v);
-    }
-    if let Some(v) = str_p(p, "bitrateMode") {
-        settings.bitrate_mode = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "bitrateMode: cbr | vbr1Pass | vbr2Pass | crf"))?;
-    }
-    if let Some(v) = f64_p(p, "crf") {
-        settings.crf = v as f32;
-        if p.get("bitrateMode").is_none() {
-            settings.bitrate_mode = BitrateMode::Crf;
-        }
-    }
+    apply_rate_control_overrides(settings, p, cmd)?;
     if let Some(v) = crate::commands::checked_u32_p(p, "keyframeDistance", cmd)? {
         settings.keyframe_distance = Some(v);
     }
@@ -375,7 +396,7 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     q.check_bounds().map_err(|e| bad(cmd, e))?;
     let fd = q.settings.frame_rate.frame_duration();
-    let whole = TimeRange::from_bounds(Tick::ZERO, q.duration().max(fd));
+    let whole = TimeRange::from_bounds(Tick::ZERO, q.export_end(Tick::ZERO).max(fd));
     let mode = match v {
         None | Some(Value::Null) if time_p(s, p, "start").is_some() || time_p(s, p, "end").is_some() => "custom".to_string(),
         None | Some(Value::Null) => {
@@ -483,7 +504,9 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
 }
 
 /// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
-fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<String>> {
+/// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
+/// (what the format could not hold as it is).
+fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
     let Some(kind) = settings.caption_sidecar.as_deref() else { return Ok(None) };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let Some(track) = q.caption_tracks.first() else { return Ok(None) };
@@ -494,22 +517,29 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         cue.end = cue.end.min(filmcraft_captions::Tick(range.duration.0));
         cue.start < cue.end
     });
-    let bytes = filmcraft_captions::write(
-        &doc,
-        format,
-        filmcraft_captions::write_options(
-            q.settings.drop_frame,
-            Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
-        ),
+    let opts = filmcraft_captions::write_options(
+        q.settings.drop_frame,
+        Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
     );
+    let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
+    let bytes = filmcraft_captions::write(&doc, format, opts);
     let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
     let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(Some(path))
+    Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
 }
 
-/// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id.
-pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut settings: ExportSettings, label: String, wait: bool) -> Result<u64> {
+/// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
+/// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
+pub fn spawn_export(
+    s: &mut Session,
+    project: Arc<Project>,
+    seq: ItemId,
+    mut settings: ExportSettings,
+    label: String,
+    kind: crate::JobKind,
+    wait: bool,
+) -> Result<(u64, Option<Value>)> {
     let format = settings.format;
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
@@ -521,9 +551,9 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    write_sidecar(s, &project, seq, &settings)?;
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
+    let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    let id = s.next_job_id();
+    let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
@@ -535,10 +565,11 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
         exporter.set_batch(1);
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
-        return Ok(id);
+        return Ok((id, sidecar));
     }
     let run = move || {
-        let r = filmcraft_export::export(&project, seq, &settings, &provider, &prog).map_err(|e| e.to_string());
+        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
+            .map_err(|e| e.to_string());
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
@@ -553,7 +584,7 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     } else {
         std::thread::Builder::new().name("filmcraft-export".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
-    Ok(id)
+    Ok((id, sidecar))
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -624,9 +655,12 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
-    let id = spawn_export(s, project, seq, settings, format!("Export {}", file_name(&path)), wait)?;
+    let (id, sidecar) = spawn_export(s, project, seq, settings, format!("Export {}", file_name(&path)), crate::JobKind::Export, wait)?;
     let mut out = json!({"job": id, "warnings": warnings});
     output_json(&mut out, &path, files);
+    if let Some(sidecar) = sidecar {
+        out["captionSidecar"] = sidecar;
+    }
     if let Some(pr) = preset {
         out["preset"] = json!(pr.name);
     }
@@ -675,6 +709,8 @@ pub struct QueueItem {
     /// The background job while encoding / after it ran.
     pub job: Option<u64>,
     pub error: Option<String>,
+    /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
+    pub reached: Option<f64>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -717,7 +753,7 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
     let job = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id));
     let (progress, status_text) = match job {
         Some(j) => (j.progress.fraction() as f64, j.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-        None => (if it.status == QueueStatus::Done { 1.0 } else { 0.0 }, String::new()),
+        None => (if it.status == QueueStatus::Done { 1.0 } else { it.reached.unwrap_or(0.0) }, String::new()),
     };
     json!({
         "id": it.id,
@@ -754,13 +790,18 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
             let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let Some(r) = res else { continue };
+            let reached = f64::from(j.progress.fraction());
             let it = &mut s.export_queue.items[i];
             match r {
                 Ok(_) => it.status = QueueStatus::Done,
-                Err(e) if e == "cancelled" => it.status = QueueStatus::Cancelled,
+                Err(e) if e == "cancelled" => {
+                    it.status = QueueStatus::Cancelled;
+                    it.reached = Some(reached);
+                }
                 Err(e) => {
                     it.status = QueueStatus::Failed;
                     it.error = Some(e);
+                    it.reached = Some(reached);
                 }
             }
             finished_any = true;
@@ -779,8 +820,8 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         };
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
-        match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, wait) {
-            Ok(job) => {
+        match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
+            Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
                 x.job = Some(job);
@@ -858,6 +899,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             status: QueueStatus::Ready,
             job: None,
             error: None,
+            reached: None,
             project: project.clone(),
         });
         ids.push(id);
@@ -940,6 +982,7 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     }
     it.status = QueueStatus::Ready;
     it.error = None;
+    it.reached = None;
     it.job = None;
     if bool_p(p, "start").unwrap_or(false) {
         s.export_queue.running = true;
@@ -1003,7 +1046,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
-    let id = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), wait)?;
+    let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
     let used = preset.map(|x| x.name).unwrap_or(name);
     s.export_queue.quick_preset = Some(used.clone());
     let mut out = json!({"job": id, "preset": used, "warnings": warnings});

@@ -23,8 +23,20 @@ fn help_and_usage_errors() {
     assert_eq!(cli(&["frobnicate"]).status.code(), Some(2));
     assert_eq!(cli(&["exec", "file.newBin", "notkv"]).status.code(), Some(2));
     // Invalid --bridge is a usage error (exit 2) for both exec and mcp (#921).
-    assert_eq!(cli(&["--bridge", "0.0.0.0:9876", "exec", "inspect.project"]).status.code(), Some(2));
-    assert_eq!(cli(&["mcp", "--bridge", "0.0.0.0:9876"]).status.code(), Some(2));
+    assert_eq!(cli(&["--bridge", "0.0.0.0:9886", "exec", "inspect.project"]).status.code(), Some(2));
+    assert_eq!(cli(&["mcp", "--bridge", "0.0.0.0:9886"]).status.code(), Some(2));
+}
+
+/// `mcp`'s window options: `--when-closed` takes one of the three choices and only means something
+/// for a session that may use the window; `mcp --bridge` still works for one release and says it
+/// is going away.
+#[test]
+fn mcp_window_options() {
+    assert_eq!(cli(&["mcp", "--when-closed", "later"]).status.code(), Some(2));
+    assert_eq!(cli(&["mcp", "--headless", "--when-closed", "launch"]).status.code(), Some(2));
+    assert_eq!(cli(&["mcp", "--bridge", "127.0.0.1:1", "--headless"]).status.code(), Some(2));
+    let o = crate::filmcraft_command().args(["mcp", "--bridge", "127.0.0.1:1"]).stdin(Stdio::null()).output().expect("spawn filmcraft-cli");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("deprecated"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
