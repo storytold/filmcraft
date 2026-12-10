@@ -164,7 +164,8 @@ fn live_render_speed_is_available_to_accessibility() {
 
     let mut d = Driver::new("live-fps");
     d.ok("ui.set", json!({"mode": "export"}));
-    d.exec("export.queue.add", json!({"preset": "Match Source – Adaptive Low Bitrate", "path": d.path("rate.mp4")}));
+    d.exec("export.queue.add", json!({"preset": "Match Source – Adaptive Low Bitrate", "path": d.path("rate.mp4"), "settings": {"partOfBatch": true}}));
+    assert!(!d.app().session.export_queue.items[0].settings.part_of_batch);
     let job = Job::new(901, "Exporting".into(), JobKind::Queue);
     job.progress.track_video_frames(1000);
     let start = web_time::Instant::now() + Duration::from_secs(60);
