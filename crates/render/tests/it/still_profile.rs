@@ -165,7 +165,9 @@ fn rendered_at(src: SharedSource, interpret: Option<ColorSpace>, t: Tick) -> Vec
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let id = p.add_item("photo", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     if let ItemKind::Media(m) = &mut p.item_mut(id).unwrap().kind {
@@ -287,7 +289,9 @@ fn sequence_of(src: SharedSource, pipe: filmcraft_color::ColorPipeline, interpre
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let id = p.add_item("photo", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     if let ItemKind::Media(m) = &mut p.item_mut(id).unwrap().kind {
