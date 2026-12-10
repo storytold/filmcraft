@@ -34,9 +34,10 @@
 //!
 //! Every read of a file is also kept by the path its items name ([`Seen::read`]), as the latest
 //! read there. Every item naming the path takes a read of the watcher's at once, a read anew of a
-//! project opened or of files that came back once its job finishes ([`Session::read_anew`],
-//! [`Session::poll_reads`]), and any read at a history change ([`Session::take_latest_reads`]); an
-//! item whose record changes so lets go of the source opened under the old one.
+//! project opened or of files that came back once it lands ([`Session::read_anew`],
+//! [`Session::land_reads`]: the newest read asked for there, or a proxy job's own copy of the same
+//! file made since), and any read at a history change ([`Session::take_latest_reads`]); an item
+//! whose record changes so lets go of the source opened under the old one.
 //!
 //! The file of media made offline is not looked at, but it keeps the stamp it was last seen with
 //! for as long as an item uses it, and a change found while only made-offline media uses the file
@@ -47,6 +48,7 @@
 //! [`MediaClip::last_read`]: filmcraft_project::MediaClip::last_read
 //! [`MediaClip::proxy_is_stale`]: filmcraft_project::MediaClip::proxy_is_stale
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -75,15 +77,10 @@ pub struct Seen {
 /// Stamps of the project's media files taken on a worker thread.
 pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn stamp(path: &str) -> Option<Stamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(Stamp::new(meta.len(), meta.modified().ok()?))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn stamp(_: &str) -> Option<Stamp> {
-    None
+/// The stamp of the file at `path`, where it is there and the host keeps times
+/// ([`Services::file_stamp`]).
+fn stamp(services: &dyn Services, path: &str) -> Option<Stamp> {
+    services.file_stamp(path).ok().flatten()
 }
 
 /// A file a proxy's record needs read anew ([`due_reads`]): the path its items name, the file the
@@ -96,12 +93,68 @@ pub(crate) struct Due {
     stat: FileRecord,
 }
 
+/// The reads anew asked for ([`Session::read_anew`]) and not landed yet.
+#[derive(Default)]
+pub(crate) struct PendingReads {
+    /// How many reads anew have been asked for: one asked for later has a higher number, and is
+    /// the newer read.
+    pub(crate) asked: u64,
+    /// Each path whose items hold the record a stat of its file gave until a whole read of the file
+    /// lands there ([`Session::land_reads`]).
+    awaited: HashMap<String, Awaited>,
+    /// The jobs making the reads, whose reads land once they finish ([`Session::poll_reads`]).
+    jobs: Vec<ReadJob>,
+}
+
+impl PendingReads {
+    /// Whether no job's reads are still to land.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+}
+
+/// What a path awaits: the read asked for last there, by its number, and the record the stat it
+/// was asked with gave.
+struct Awaited {
+    asked: u64,
+    stat: FileRecord,
+}
+
+/// How a whole read of a file came to be made, which decides whether it lands
+/// ([`Session::land_reads`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Made {
+    /// By the job reading anew with this number.
+    Asked(u64),
+    /// By a proxy or transcode job's own copy of the file, opened once this many reads anew had
+    /// been asked for.
+    Since(u64),
+}
+
+impl Awaited {
+    /// Whether `read` takes the place of the stat's record: it tells more than the stat, and it is
+    /// the read asked for last, or a read of the stat's file at its stamp made since that was asked
+    /// for (a job's copy opened after the stat). A read asked for before, or made before, is older
+    /// than the stat and never lands, whatever it read. One that couldn't read the file tells no
+    /// more than the stat, so the path still awaits a read, which a job's copy made once the file
+    /// opens can be.
+    fn taken_by(&self, read: &FileRecord, made: Made) -> bool {
+        *read != self.stat
+            && match made {
+                Made::Asked(n) => n == self.asked,
+                Made::Since(n) => n >= self.asked && read.file == self.stat.file && read.stamp == self.stat.stamp,
+            }
+    }
+}
+
 /// A job reading anew the files of a project opened, or of files that came back after they were
 /// missing ([`Session::read_anew`]), and its reads once it finishes ([`Session::poll_reads`]).
-pub(crate) struct PendingReads {
+struct ReadJob {
     job: u64,
     /// `Session::document_epoch` when the job started: another project's paths are not these.
     epoch: u64,
+    /// The number its reads were asked for by ([`PendingReads::asked`]).
+    asked: u64,
     reads: Arc<Mutex<Vec<(Due, FileRecord)>>>,
 }
 
@@ -111,9 +164,10 @@ pub(crate) struct PendingReads {
 /// stamp, or no identity), each path once, from a stat of each file and nothing read. Nothing
 /// compares the record of an item without such a proxy before the watcher's next look, which
 /// compares its file with it, so it is left as recorded, at no read: opening a project of
-/// thousands of clips reads only what its proxies need. A file that isn't there, or a host without
-/// stamps (the browser), is due no read.
-fn due_reads(p: &Project, pool: &MediaPool, items: &[ItemId]) -> Vec<Due> {
+/// thousands of clips reads only what its proxies need. A file that isn't there is due no read. On
+/// a host without stamps (the browser) a stat can't show a file unchanged, so every such item's
+/// file is due one.
+fn due_reads(p: &Project, pool: &MediaPool, services: &dyn Services, items: &[ItemId]) -> Vec<Due> {
     let mut due: BTreeMap<String, Due> = BTreeMap::new();
     for &item in items {
         let Some(m) = p.item(item).and_then(|it| it.as_media()).filter(|m| !m.offline && m.proxy_made_from.is_some()) else { continue };
@@ -122,12 +176,12 @@ fn due_reads(p: &Project, pool: &MediaPool, items: &[ItemId]) -> Vec<Due> {
             continue;
         }
         let Ok(file) = pool.follow(path) else { continue };
-        let Some(now) = stamp(&file) else { continue };
+        let Ok(now) = services.file_stamp(&file) else { continue };
         let spelled = crate::doc_path::spelled_out(&file);
-        if m.last_read.as_ref().is_some_and(|r| r.file == spelled && r.stamp == Some(now) && r.identity.is_some()) {
+        if now.is_some() && m.last_read.as_ref().is_some_and(|r| r.file == spelled && r.stamp == now && r.identity.is_some()) {
             continue;
         }
-        due.insert(path.clone(), Due { path: path.clone(), file, stat: FileRecord { file: spelled, stamp: Some(now), identity: None } });
+        due.insert(path.clone(), Due { path: path.clone(), file, stat: FileRecord { file: spelled, stamp: now, identity: None } });
     }
     due.into_values().collect()
 }
@@ -175,7 +229,7 @@ pub fn has_media_files(p: &Project) -> bool {
 
 /// `media.refreshChanged`: stamp the project's media files now and read the changed ones again.
 pub(crate) fn refresh_changed(s: &mut Session, _: &Value) -> Result<Value> {
-    let now = media_files(&s.project, &s.media).into_iter().map(|(p, file)| (p, stamp(&file))).collect();
+    let now = media_files(&s.project, &s.media).into_iter().map(|(p, file)| (p, stamp(&*s.services, &file))).collect();
     s.apply_media_stamps(now)
 }
 
@@ -186,11 +240,11 @@ impl Session {
         if self.media_scan.is_some() || cfg!(target_arch = "wasm32") || !has_media_files(&self.project) {
             return;
         }
-        let (project, pool) = (self.project.clone(), self.media.clone());
+        let (project, pool, services) = (self.project.clone(), self.media.clone(), self.services.clone());
         let slot: MediaScan = Arc::default();
         let out = slot.clone();
         let spawned = std::thread::Builder::new().name("media-watch".into()).spawn(move || {
-            let stamps = media_files(&project, &pool).into_iter().map(|(p, file)| (p, stamp(&file))).collect();
+            let stamps = media_files(&project, &pool).into_iter().map(|(p, file)| (p, stamp(&*services, &file))).collect();
             *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(stamps);
         });
         if spawned.is_ok() {
@@ -337,17 +391,22 @@ impl Session {
 
     /// Read anew, on a background job, the files of `items` whose records a proxy needs read
     /// again, where the pool opens them anew without the watcher: a project opened, files that
-    /// came back after they were missing ([`due_reads`]). Nothing is read here. Until a file's read
-    /// lands ([`Self::poll_reads`]), every item on its path records what a stat of it tells, with
-    /// no identity, so a proxy made from the file proves nothing yet and the original plays. Not
-    /// an edit; the items' identities, which relinking checks against, are left as import or a
-    /// link recorded them.
+    /// came back after they were missing ([`due_reads`]). Nothing is read here. Until a whole read
+    /// of a file lands ([`Self::land_reads`]), every item on its path records what a stat of it
+    /// tells, with no identity, so a proxy made from the file proves nothing yet and the original
+    /// plays. A path read anew again awaits only the newer read. Not an edit; the items'
+    /// identities, which relinking checks against, are left as import or a link recorded them.
     pub(crate) fn read_anew(&mut self, items: &[ItemId]) {
-        let due = due_reads(&self.project, &self.media, items);
+        let due = due_reads(&self.project, &self.media, &*self.services, items);
         if due.is_empty() {
             return;
         }
         self.give_reads(due.iter().map(|d| (d.path.clone(), d.stat.clone())).collect::<Vec<_>>());
+        self.pending_reads.asked += 1;
+        let asked = self.pending_reads.asked;
+        for d in &due {
+            self.pending_reads.awaited.insert(d.path.clone(), Awaited { asked, stat: d.stat.clone() });
+        }
         let id = self.next_job_id();
         let job = crate::Job::new(id, "Checking proxies are up to date".into(), crate::JobKind::Other);
         job.progress.total.store(due.len() as u64, Ordering::Relaxed);
@@ -371,7 +430,7 @@ impl Session {
         let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
         let (progress, result) = (job.progress.clone(), job.result.clone());
         self.jobs.push(job);
-        self.pending_reads.push(PendingReads { job: id, epoch: self.document_epoch, reads });
+        self.pending_reads.jobs.push(ReadJob { job: id, epoch: self.document_epoch, asked, reads });
         if cfg!(target_arch = "wasm32") {
             run();
         } else if let Err(e) = std::thread::Builder::new().name("filmcraft-read-anew".into()).spawn(run) {
@@ -383,36 +442,51 @@ impl Session {
         }
     }
 
-    /// Land the reads of finished [`Self::read_anew`] jobs where the record a stat of the file gave
-    /// still stands: as the latest read at its path, and as the record of each item on the path
-    /// still recording it, which lets go of the source opened under it, as the watcher's reads do
-    /// ([`Self::give_reads`]). A read made since (the watcher's, an import's, a link's) is newer,
-    /// and keeps its place. The reads of a project opened before land nowhere. Called with the other
-    /// jobs' results ([`Session::poll_persistence`]) and before each command (headless sessions).
+    /// Land the reads of finished [`Self::read_anew`] jobs ([`Self::land_reads`]). The reads of a
+    /// project opened before land nowhere. Called with the other jobs' results
+    /// ([`Session::poll_persistence`]) and before each command (headless sessions).
     pub(crate) fn poll_reads(&mut self) {
-        let mut landed = Vec::new();
-        for pending in std::mem::take(&mut self.pending_reads) {
+        for pending in std::mem::take(&mut self.pending_reads.jobs) {
             let job = self.jobs.iter().find(|j| j.id == pending.job);
             if pending.epoch != self.document_epoch {
                 if let Some(j) = job {
                     j.progress.cancel.store(true, Ordering::Relaxed);
                 }
             } else if job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)) {
-                landed.append(&mut pending.reads.lock().unwrap_or_else(PoisonError::into_inner));
+                let reads = std::mem::take(&mut *pending.reads.lock().unwrap_or_else(PoisonError::into_inner));
+                self.land_reads(reads.into_iter().map(|(due, read)| (due.path, read)).collect(), Made::Asked(pending.asked));
             } else {
-                self.pending_reads.push(pending);
+                self.pending_reads.jobs.push(pending);
             }
         }
-        let landed: Vec<(Due, FileRecord)> = landed.into_iter().filter(|(due, read)| due.stat != *read).collect();
-        if landed.is_empty() {
-            return;
-        }
-        for (due, read) in &landed {
-            if let Some(seen) = self.media_stamps.get_mut(&due.path)
-                && seen.read.as_ref() == Some(&due.stat)
+    }
+
+    /// Land `reads`, whole reads of the files at their paths made as `made` says, at the paths that
+    /// await one and take them ([`Awaited::taken_by`]): the read asked for last at the path, or a
+    /// proxy or transcode job's own copy of the file the stat names, at its stamp, opened since. A
+    /// read lands as the latest read at its path, where the stat's record is still that, and as the
+    /// record of each item on the path still recording the stat's, which lets go of the source
+    /// opened under it, as the watcher's reads do ([`Self::give_reads`]); the path then awaits no
+    /// read. An older read lands nowhere, and so does any read where a read made since (the
+    /// watcher's, an import's, a link's) took the stat's place.
+    pub(crate) fn land_reads(&mut self, reads: Vec<(String, FileRecord)>, made: Made) {
+        // each path's landed read, with the stat's record it replaces
+        let mut landed: HashMap<String, (FileRecord, FileRecord)> = HashMap::new();
+        for (path, read) in reads {
+            let Entry::Occupied(awaited) = self.pending_reads.awaited.entry(path) else { continue };
+            if !awaited.get().taken_by(&read, made) {
+                continue;
+            }
+            let (path, Awaited { stat, .. }) = awaited.remove_entry();
+            if let Some(seen) = self.media_stamps.get_mut(&path)
+                && seen.read.as_ref() == Some(&stat)
             {
                 seen.read = Some(read.clone());
             }
+            landed.insert(path, (stat, read));
+        }
+        if landed.is_empty() {
+            return;
         }
         let newer: Vec<(ItemId, FileRecord)> = self
             .project
@@ -421,8 +495,8 @@ impl Session {
             .filter_map(|it| {
                 let m = it.as_media()?;
                 let MediaRef::File { path } = &m.media else { return None };
-                let (_, read) = landed.iter().find(|(due, _)| due.path == *path && m.last_read.as_ref() == Some(&due.stat))?;
-                Some((it.id, read.clone()))
+                let (stat, read) = landed.get(path)?;
+                (m.last_read.as_ref() == Some(stat)).then(|| (it.id, read.clone()))
             })
             .collect();
         self.take_records(newer);
@@ -458,7 +532,7 @@ impl Session {
                 let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return false };
                 let (MediaRef::File { path }, Some(read)) = (&m.media, &m.last_read) else { return false };
                 let Ok(file) = self.media.follow(path) else { return false };
-                stamp(&file).is_none() || crate::doc_path::spelled_out(&file) == read.file
+                stamp(&*self.services, &file).is_none() || crate::doc_path::spelled_out(&file) == read.file
             })
             .collect();
         self.note_reads(&saved);
@@ -487,6 +561,7 @@ impl Session {
     /// Forget the reads kept for the project before: another project's history brings back none
     /// of its records.
     pub(crate) fn forget_reads(&mut self) {
+        self.pending_reads.awaited.clear();
         self.media_stamps.retain(|_, seen| {
             seen.read = None;
             seen.stamp.is_some()

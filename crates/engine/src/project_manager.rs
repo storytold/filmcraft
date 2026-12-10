@@ -81,30 +81,44 @@ struct Work {
     /// The read of the original that listed a proxy which records what it was made from
     /// ([`read_before_copy`]); the job takes the proxy along only while the file stays that read.
     pre: Option<FileRecord>,
+    /// Why a proxy made from the original was not listed, where the job's result says so.
+    unlisted: Option<&'static str>,
+}
+
+/// Why a read of an original can't take part in proving its copy is the file a proxy was made
+/// from, if it can't: without a modification time nothing shows an edit in the file's middle,
+/// which an identity can't see. Calculate lists no proxy on such a read before the copy, and the
+/// job takes none along on one after it, so the two always agree.
+fn untimed(read: &FileRecord) -> Option<&'static str> {
+    read.stamp.is_none().then_some("the original's modification time can't be read, so its copy can't be proved unchanged")
 }
 
 /// What Collect Files reads of `m`'s original at `file` before it lists the proxy, from the disk
-/// rather than the project's last read of it: `Some(None)` for a proxy that records nothing it was
-/// made from, which goes as it is; `Some(Some(read))` where the read is the file the proxy was
-/// made from; `None` where it isn't, or can't be read, and the proxy stays behind.
-fn read_before_copy(m: &MediaClip, file: &str, services: &dyn crate::Services) -> Option<Option<FileRecord>> {
-    let Some(origin) = &m.proxy_made_from else { return Some(None) };
-    let pre = crate::media_pool::read_record(file, services, Identify::IfReadable).ok()?;
-    origin.describes(&pre).then_some(Some(pre))
+/// rather than the project's last read of it: `Ok(None)` for a proxy that records nothing it was
+/// made from, which goes as it is; `Ok(Some(read))` where the read is the file the proxy was made
+/// from, with its time known; otherwise the proxy stays behind, `Err(Some(why))` where it was made
+/// from that file but the read can't prove a copy unchanged ([`untimed`]), and `Err(None)` where
+/// it wasn't, or the file can't be read.
+fn read_before_copy(m: &MediaClip, file: &str, services: &dyn crate::Services) -> std::result::Result<Option<FileRecord>, Option<&'static str>> {
+    let Some(origin) = &m.proxy_made_from else { return Ok(None) };
+    let pre = crate::media_pool::read_record(file, services, Identify::IfReadable).map_err(|_| None)?;
+    if !origin.describes(&pre) {
+        return Err(None);
+    }
+    untimed(&pre).map_or(Ok(Some(pre)), |why| Err(Some(why)))
 }
 
-/// Why a proxy listed by `pre` can't go with its original's copy, if it can't. It goes only where
-/// the source stayed the file `pre` read across the copy (`post`, read again once it is copied,
-/// has the same identity and stamp, both stamps known: an identity can't see an edit in a file's
-/// middle) and the copy is that file (`copy`'s identity is `pre`'s).
+/// Why a proxy listed by `pre`, a read with its time known, can't go with its original's copy, if
+/// it can't. It goes only where the source stayed the file `pre` read across the copy (`post`,
+/// read again once it is copied, has its time known and the same identity and stamp: an identity
+/// can't see an edit in a file's middle) and the copy is that file (`copy`'s identity is `pre`'s).
 fn left_behind(pre: &FileRecord, post: Option<&FileRecord>, copy: Option<&FileRecord>) -> Option<&'static str> {
-    match post {
-        Some(post) if pre.stamp.is_none() || post.stamp.is_none() => {
-            Some("the original's modification time can't be read, so its copy can't be proved unchanged")
-        }
-        Some(post) if pre.describes(post) && copy.is_some_and(|copy| copy.identity == pre.identity) => None,
-        _ => Some("the original changed while it was copied"),
+    let changed = Some("the original changed while it was copied");
+    let Some(post) = post else { return changed };
+    if let Some(why) = untimed(post) {
+        return Some(why);
     }
+    if pre.describes(post) && copy.is_some_and(|copy| copy.identity == pre.identity) { None } else { changed }
 }
 
 /// Plan, estimate and (unless `dryRun`) run the Project Manager.
@@ -196,10 +210,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // Only a proxy the job can take along is listed and counted: with an original copied
         // whole, one made from the original as it is on disk now, whatever the project last read
         // of it. The job checks again as it copies, since the file can change after this read.
-        let (proxy, pre) = match (&m.proxy, include_proxies && !transcode) {
+        let (proxy, pre, unlisted) = match (&m.proxy, include_proxies && !transcode) {
             (Some(MediaRef::File { path: pp }), true) => match s.media.follow(pp) {
                 Ok(resolved_proxy) if s.services.file_size(&resolved_proxy).is_ok() => match read_before_copy(&m, &source_path, &*s.services) {
-                    Some(pre) => {
+                    Ok(pre) => {
                         let pf = Path::new(&resolved_proxy);
                         let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -208,15 +222,15 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
                         let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
                         original_bytes += b;
                         result_bytes += b;
-                        (Some((resolved_proxy, o)), pre)
+                        (Some((resolved_proxy, o)), pre, None)
                     }
-                    None => (None, None),
+                    Err(why) => (None, None, why),
                 },
-                _ => (None, None),
+                _ => (None, None, None),
             },
-            _ => (None, None),
+            _ => (None, None, None),
         };
-        work.push(Work { item: id, src_path: source_path, out, range, proxy, pre });
+        work.push(Work { item: id, src_path: source_path, out, range, proxy, pre, unlisted });
     }
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
@@ -341,6 +355,9 @@ fn execute(
         }
         #[cfg(test)]
         crate::media_pool::run_seam(&BEFORE_COLLECT_COPIES);
+        if let Some(why) = w.unlisted {
+            *behind.entry(why).or_default() += 1;
+        }
         match w.range {
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
