@@ -100,6 +100,60 @@ fn a_clip_with_picture_and_sound_previews_its_video_and_audio_tracks() {
 }
 
 #[test]
+fn linked_drop_previews_and_uses_the_patched_audio_track() {
+    for (from_source, lock_a1) in [(false, true), (false, false), (true, true)] {
+        let mut d = Driver::demo();
+        let (item, project_row) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+        d.click("timeline.track.A1.sourcePatch");
+        d.click("timeline.track.A2.sourcePatch");
+        if lock_a1 {
+            d.click("timeline.track.A1.locked");
+        }
+        let app = d.harness.state();
+        let sequence = app.session.active_sequence().unwrap();
+        assert_eq!(app.session.targeting().audio_dest, Some(sequence.audio_tracks[1].id));
+        assert_eq!(sequence.audio_tracks[0].locked, lock_a1);
+
+        let from = if from_source {
+            d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item.0}}));
+            d.frames(4);
+            d.rect("source.drag.both").center()
+        } else {
+            project_row
+        };
+        let shown = d.drag_to_track(from, "V1");
+        assert_eq!(shown, previews(&["V1", "A2"]), "the preview must use the patched audio track");
+        assert_eq!(d.tracks_holding(item), ["V1".to_string(), "A2".to_string()].into_iter().collect(), "the drop must use the previewed tracks");
+        let sequence = d.harness.state().session.active_sequence().unwrap();
+        let video = &sequence.video_tracks[0].items[0];
+        let audio = &sequence.audio_tracks[1].items[0];
+        assert!(video.link.is_some());
+        assert_eq!(video.link, audio.link);
+    }
+}
+
+#[test]
+fn patched_drop_previews_an_added_audio_track_for_a_second_stream() {
+    let mut d = Driver::demo();
+    d.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": "Two audio tracks", "video": 2, "audio": 2}}));
+    let (item, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let project = std::sync::Arc::make_mut(&mut d.harness.state_mut().session.project);
+    let filmcraft_project::ItemKind::Media(media) = &mut project.item_mut(item).unwrap().kind else { panic!("demo clip must be media") };
+    assert_eq!(media.info.audio_streams.len(), 1);
+    media.info.audio_streams.push(media.info.audio_streams[0].clone());
+
+    d.click("timeline.track.A2.sourcePatch");
+    d.ok("ui.set", json!({"timeline": {"audioTrackHeight": 24.0}}));
+    d.frames(3);
+    let shown = d.drag_to_track(from, "V1");
+    assert_eq!(shown, previews(&["V1", "A2", "A3"]));
+    assert_eq!(d.tracks_holding(item), ["V1".to_string(), "A2".to_string(), "A3".to_string()].into_iter().collect());
+    d.ok("ui.menu.invoke", json!({"id": "edit.undo"}));
+    assert!(d.tracks_holding(item).is_empty());
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().audio_tracks.len(), 2);
+}
+
+#[test]
 fn a_picture_only_item_over_an_audio_track_previews_the_video_track_it_goes_to() {
     let mut d = Driver::demo();
     let made = d.ok("engine.execute", json!({"command": "file.newColorMatte", "params": {"width": 64, "height": 36, "color": "#ff0000"}}));
@@ -112,6 +166,11 @@ fn a_picture_only_item_over_an_audio_track_previews_the_video_track_it_goes_to()
     let shown = d.drag_to_track(from, "A2");
     assert_eq!(shown, previews(&["V2"]));
     assert_eq!(d.tracks_holding(item), ["V2".to_string()].into_iter().collect());
+
+    d.click("timeline.track.V2.sourcePatch");
+    let shown = d.drag_to_track(from, "A1");
+    assert_eq!(shown, previews(&["V1"]));
+    assert_eq!(d.tracks_holding(item), ["V1".to_string(), "V2".to_string()].into_iter().collect());
 }
 
 /// Review on #2151: with the nest toggle off a sequence edits in as its clips, one track per
@@ -121,6 +180,7 @@ fn a_picture_only_item_over_an_audio_track_previews_the_video_track_it_goes_to()
 fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     let mut d = Driver::demo();
     d.ok("engine.execute", json!({"command": "sequence.nestSequences", "params": {"on": false}}));
+    d.click("timeline.track.A3.sourcePatch");
     let (seq, bin) = {
         let s = &d.harness.state().session;
         let p = &s.project;
@@ -160,5 +220,6 @@ fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     };
     assert!(filled.len() > 2, "the demo sequence spans several tracks: {filled:?}");
     assert!(!filled.contains("timeline.dropPreview.V1"), "nothing lands below the drop track: {filled:?}");
+    assert!(filled.contains("timeline.dropPreview.A2"), "the unnested sequence follows the numbered track pair");
     assert_eq!(shown, filled, "the previewed rows are the rows the clips land on");
 }

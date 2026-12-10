@@ -55,10 +55,40 @@ fn lane_id(id: TrackId) -> LaneId {
     LaneId(id.0)
 }
 
-/// Where a dropped item lands: on a row, or on a new track below the rows.
+/// The row or new track under the pointer.
+#[derive(Clone, Copy)]
 enum Dest {
-    Row { kind: TrackKind, index: usize, id: u64 },
+    Row { kind: TrackKind, index: usize },
     New(TrackKind),
+}
+
+impl Dest {
+    /// Resolve the first video and audio lanes for both the preview and the placement.
+    fn track_indices(self, seq: &Sequence, patched_index: Option<usize>) -> (Option<usize>, Option<usize>) {
+        let (kind, index, on_row) = match self {
+            Self::Row { kind, index } => (kind, index, true),
+            Self::New(kind) => (kind, seq.tracks(kind).len(), false),
+        };
+        let companion = |kind| {
+            let tracks = seq.tracks(kind);
+            patched_index.or_else(|| tracks.get(index).map(|_| index)).or_else(|| (on_row && !tracks.is_empty()).then_some(0))
+        };
+        let hovered = on_row.then_some(index);
+        match kind {
+            TrackKind::Video => (hovered, companion(TrackKind::Audio)),
+            TrackKind::Audio => (companion(TrackKind::Video), hovered),
+        }
+    }
+
+    fn params(self, seq: &Sequence, patched_index: Option<usize>) -> (Value, Value) {
+        let (video, audio) = self.track_indices(seq, patched_index);
+        let param = |kind, index: Option<usize>| match (index, self) {
+            (Some(index), _) => json!(seq.tracks(kind).get(index).map(|track| track.id.0)),
+            (None, Self::New(_)) => json!("new"),
+            (None, _) => Value::Null,
+        };
+        (param(TrackKind::Video, video), param(TrackKind::Audio, audio))
+    }
 }
 
 /// The destination of `item` at `spot`, refusing a row or a new track of a kind the item (or the
@@ -76,42 +106,48 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
             return None;
         }
         let index = seq.tracks(track.kind).iter().position(|t| t.id == track.id)?;
-        return Some(Dest::Row { kind: track.kind, index, id: track.id.0 });
+        return Some(Dest::Row { kind: track.kind, index });
     }
     let kind = kind_of(spot.new_track?)?;
     let has = app.session.project.item(item).is_some_and(|i| if kind == TrackKind::Video { i.has_video() } else { i.has_audio() });
     (has && carries(kind)).then_some(Dest::New(kind))
 }
 
-/// The `(video, audio)` destination track ids of a drop on the row `index` of `kind`: the other kind
-/// goes on the track of the same number, else the first.
-fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value) {
-    match kind {
-        TrackKind::Video => (json!(id), json!(seq.audio_tracks.get(index).or(seq.audio_tracks.first()).map(|t| t.id.0))),
-        TrackKind::Audio => (json!(seq.video_tracks.get(index).or(seq.video_tracks.first()).map(|t| t.id.0)), json!(id)),
+/// A non-default patch can choose the companion track when one linked media clip is dropped on a row.
+fn companion_patch(app: &FilmcraftApp, seq: &Sequence, dest: Dest, items: &[ItemId], source: Option<SourceDrag>) -> Option<usize> {
+    let Dest::Row { kind, .. } = dest else { return None };
+    let [item] = items else { return None };
+    let (_, media, _) = app.session.project.resolve_media(*item)?;
+    if !media.info.has_video() || !media.info.has_audio() || source.is_some_and(|s| !s.video || !s.audio) {
+        return None;
     }
+    let state = &app.session.state;
+    let targeting = state.targeting.get(&state.active_sequence?)?;
+    let (tracks, patch) = match kind {
+        TrackKind::Video => (&seq.audio_tracks, targeting.audio_dest?),
+        TrackKind::Audio => (&seq.video_tracks, targeting.video_dest?),
+    };
+    tracks.iter().position(|track| track.id == patch).filter(|&index| index > 0)
 }
 
-/// #1887: the rows a Project drop fills, as bands named `dropPreview.<V or A><n>`: the picture from
-/// the video destination up, the sound from the audio destination down.
-fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool) -> Vec<DropBand> {
-    // first track index of each kind, `None` = a new track the drop adds
-    let (video_first, audio_first) = match dest {
-        Dest::Row { kind: TrackKind::Video, index, .. } => (Some(*index), Some(if *index < seq.audio_tracks.len() { *index } else { 0 })),
-        Dest::Row { kind: TrackKind::Audio, index, .. } => (Some(if *index < seq.video_tracks.len() { *index } else { 0 }), Some(*index)),
-        Dest::New(TrackKind::Video) => (None, (seq.video_tracks.len() < seq.audio_tracks.len()).then_some(seq.video_tracks.len())),
-        Dest::New(TrackKind::Audio) => ((seq.audio_tracks.len() < seq.video_tracks.len()).then_some(seq.audio_tracks.len()), None),
-    };
+/// Preview bands over the destination rows. One band at the audio edge can represent added tracks.
+fn bands(seq: &Sequence, dest: Dest, patched_index: Option<usize>, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool) -> Vec<DropBand> {
+    let (video_first, audio_first) = dest.track_indices(seq, patched_index);
     let mut bands = Vec::new();
     for (kind, first, lanes, letter) in [(TrackKind::Video, video_first, vlanes, 'V'), (TrackKind::Audio, audio_first, alanes, 'A')] {
+        let tracks = seq.tracks(kind);
+        let new_track = || DropBand::new(range, format!("dropPreview.{letter}{}", tracks.len().saturating_add(1))).new_track(lane_kind(kind));
         for lane in 0..lanes {
             let band = match first {
                 Some(i) => {
                     let at = i.saturating_add(lane);
-                    seq.tracks(kind).get(at).map(|t| DropBand::new(range, format!("dropPreview.{letter}{}", at.saturating_add(1))).track(lane_id(t.id)))
+                    tracks
+                        .get(at)
+                        .map(|t| DropBand::new(range, format!("dropPreview.{letter}{}", at.saturating_add(1))).track(lane_id(t.id)))
+                        // Added audio tracks share the band's space beyond the last audio row.
+                        .or_else(|| (patched_index.is_some() && kind == TrackKind::Audio && at == tracks.len()).then(new_track))
                 }
-                None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind))
-                    .then(|| DropBand::new(range, format!("dropPreview.{letter}{}", seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
+                None => (lane == 0 && matches!(dest, Dest::New(k) if k == kind)).then(new_track),
             };
             if let Some(band) = band {
                 bands.push(if bands.is_empty() && cmd { band.tag(tl!("Insert").to_string()) } else { band });
@@ -143,11 +179,13 @@ fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<Source
     (dur, source.map_or(TimeRange::new(Tick::ZERO, dur), |s| s.range))
 }
 
-fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, source: Option<SourceDrag>) -> Option<DropPreview> {
+fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId], source: Option<SourceDrag>) -> Option<DropPreview> {
+    let item = *items.first()?;
     let dest = destination(app, seq, spot, item, source)?;
     let (dur, range) = spans(app, seq, item, source);
     let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
-    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd);
+    let patched_index = companion_patch(app, seq, dest, items, source);
+    let bands = bands(seq, dest, patched_index, lanes, TimeRange::new(spot.at, dur), spot.cmd);
     (!bands.is_empty()).then_some(DropPreview::Bands(bands))
 }
 
@@ -241,8 +279,8 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
         match hover.payload {
-            DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
-            DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
+            DragPayload::Item(items) => item_preview(app, seq, &spot, items, None),
+            DragPayload::Source(source) => item_preview(app, seq, &spot, &[source.item], Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
             DragPayload::Files(paths) if !paths.is_empty() => Some(files_placeholder(seq, &spot, paths.len())),
@@ -303,12 +341,7 @@ fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: 
     let params = {
         let Some(seq) = app.session.active_sequence() else { return };
         let Some(dest) = destination(app, seq, spot, *first, source) else { return };
-        let (video, audio) = match dest {
-            Dest::Row { kind, index, id } => pair(seq, kind, index, id),
-            // the other stream goes on the track of the same number, or on a new one as well
-            Dest::New(TrackKind::Video) => (json!("new"), seq.audio_tracks.get(seq.video_tracks.len()).map_or(json!("new"), |t| json!(t.id.0))),
-            Dest::New(TrackKind::Audio) => (seq.video_tracks.get(seq.audio_tracks.len()).map_or(json!("new"), |t| json!(t.id.0)), json!("new")),
-        };
+        let (video, audio) = dest.params(seq, companion_patch(app, seq, dest, items, source));
         let mut params = json!({"track": video, "audioTrack": audio, "time": spot.at.0, "insert": spot.cmd});
         match items {
             [one] => params["item"] = json!(one.0),
@@ -416,7 +449,8 @@ fn place_imported(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, item
         let track = spot.track.and_then(|id| seq.track(TrackId(id.0))).or_else(|| seq.video_tracks.first());
         let Some(track) = track else { return };
         let Some(index) = seq.tracks(track.kind).iter().position(|t| t.id == track.id) else { return };
-        let (video, audio) = pair(seq, track.kind, index, track.id.0);
+        let dest = Dest::Row { kind: track.kind, index };
+        let (video, audio) = dest.params(seq, None);
         let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
         json!({"items": ids, "track": video, "audioTrack": audio, "time": spot.at.0, "insert": false})
     };
