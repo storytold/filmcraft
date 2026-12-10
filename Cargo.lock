@@ -4095,6 +4095,7 @@ dependencies = [
 name = "filmcraft-platform"
 version = "0.21.1"
 dependencies = [
+ "craft-platform",
  "craft-video",
  "filmcraft-bitstream",
  "filmcraft-codecs",
