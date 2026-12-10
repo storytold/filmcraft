@@ -459,6 +459,21 @@ fn synchronize(s: &mut Session, p: &Value) -> Result<Value> {
             placements.push((tid, it));
         }
     }
+    // A clip left in place must stay whole: if a moving clip would land on it, the overwrite would
+    // trim it, so refuse the whole sync and change nothing.
+    let kept: Vec<(TrackId, &TrackItem)> =
+        units.iter().zip(&stays).filter(|(_, stay)| **stay).flat_map(|(u, _)| u.members.iter().filter_map(|m| q.find_item(*m))).collect();
+    for (tid, it) in &placements {
+        if let Some((_, k)) = kept.iter().find(|(kt, k)| kt == tid && it.start < k.end() && k.start < it.end()) {
+            return Err(bad(
+                cmd,
+                format!(
+                    "`{}` (clip {}) stays where it is because its audio does not match, but `{}` (clip {}) would move onto it on the same track; nothing was changed. Move one of them to another track, or pass `moveUnreliable`",
+                    k.name, k.id.0, it.name, it.id.0
+                ),
+            ));
+        }
+    }
     let rep = sync::report(&clips, &anchors, &starts, rate);
     let skipped: Vec<u64> = units.iter().zip(&stays).filter(|(_, stay)| **stay).flat_map(|(u, _)| u.members.iter().map(|c| c.0)).collect();
     if moved > 0 {

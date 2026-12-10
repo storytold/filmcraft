@@ -343,6 +343,11 @@ fn noise(n: usize, seed: u64) -> Vec<f32> {
 /// of music that has nothing to do with them (5 s), as WAVs on A1, A2 and A3 of a 24 fps sequence
 /// at frames 0, 48 and 72, all selected. Returns (session, [recorder, camera, music] items).
 fn recorder_camera_and_music() -> (Session, [ItemId; 3]) {
+    recorder_camera_and_music_at([(0, 0), (1, 48), (2, 72)])
+}
+
+/// [`recorder_camera_and_music`] with each clip at its own (audio track index, frame).
+fn recorder_camera_and_music_at(at: [(usize, i64); 3]) -> (Session, [ItemId; 3]) {
     let dir = tmp_dir("sync-reliable");
     let rec = noise(10 * SR as usize, 7);
     let cam = rec[CAM_IN_REC..CAM_IN_REC + 5 * SR as usize].to_vec();
@@ -359,7 +364,7 @@ fn recorder_camera_and_music() -> (Session, [ItemId; 3]) {
     let mut p = (*s.project).clone();
     let rate = FrameRate::FPS_24;
     let seq = p.new_sequence("Sync", filmcraft_project::SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 3, None);
-    for (track, (it, frame)) in items.iter().zip([0, 48, 72]).enumerate() {
+    for (it, (track, frame)) in items.iter().zip(at) {
         let range = filmcraft_time::TimeRange::new(Tick::ZERO, p.item(*it).unwrap().duration());
         let clip = p.make_track_item(*it, filmcraft_project::TrackKind::Audio, rate.tick_of(frame), range, rate).unwrap();
         p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(clip);
@@ -409,6 +414,38 @@ fn synchronize_reports_where_each_clip_lands() {
         let clip = find_clip(q, ItemId(row["item"].as_u64().unwrap()), false);
         assert_eq!((row["start"].as_i64(), row["startFrame"].as_i64()), (Some(clip.start.0), Some(rate.frame_at(clip.start))), "{row}");
     }
+}
+
+/// A clip left in place stays whole: when a clip that moves would land on it on the same track,
+/// Synchronize refuses, names it, and changes nothing (no edit, no undo step).
+#[test]
+fn synchronize_refuses_to_move_a_clip_onto_one_it_leaves_in_place() {
+    // the camera at frame 0 and the music right after it on A2; synced, the camera would cover it
+    let (mut s, [_, cam, music]) = recorder_camera_and_music_at([(0, 0), (1, 0), (1, 120)]);
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    let music_before = find_clip(s.active_sequence().unwrap(), music, false).clone();
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1"}));
+    let q = s.active_sequence().unwrap();
+    let (music_clip, cam_clip) = (find_clip(q, music, false), find_clip(q, cam, false));
+    let err = match r {
+        Ok(r) => panic!(
+            "synchronized anyway, skipped {}: the music went from start frame {} ({} frames) to start frame {} ({} frames)",
+            r["skipped"],
+            FrameRate::FPS_24.frame_at(music_before.start),
+            FrameRate::FPS_24.frame_at(music_before.duration),
+            FrameRate::FPS_24.frame_at(music_clip.start),
+            FrameRate::FPS_24.frame_at(music_clip.duration)
+        ),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains(&music_clip.name) && err.contains(&format!("clip {}", music_clip.id.0)), "names the clip left in place: {err}");
+    assert!(err.contains(&format!("clip {}", cam_clip.id.0)), "and the one that would move onto it: {err}");
+    assert!(*s.project == *before, "nothing changed");
+    assert_eq!(s.history.undo.len(), undo, "no undo step");
+    // with `moveUnreliable` nothing is left in place, so nothing is refused
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1", "moveUnreliable": true})).unwrap();
+    assert_eq!(r["skipped"], json!([]), "{r}");
 }
 
 // ------------------------------------------------------------------ editing (our own media)
