@@ -2044,19 +2044,31 @@ fn webm_summary_names_the_software_av1_encoder_and_opus_audio() {
 }
 
 #[test]
-fn webm_av1_validate_rejects_51_channels() {
-    // WebM Opus is mono/stereo only: reject a resolved 5.1 choice (6+ channels; 3-5 fold to
-    // stereo in resolve()) in validate(), not late in set_up.
-    for channels in [1, 2, 3] {
-        let s = ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels, ..Default::default() }, ..Default::default() };
-        assert!(s.validate().is_ok(), "{channels}: {}", s.validate().unwrap_err());
-    }
-    let s = ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels: 6, ..Default::default() }, ..Default::default() };
-    let e = s.validate().unwrap_err().to_string();
-    assert!(e.contains("mono or stereo"), "{e}");
-    // No audio track: the channel choice is unused, so there is nothing to refuse.
-    let s = ExportSettings { format: Format::WebmAv1, include_audio: false, audio: AudioSettings { channels: 6, ..Default::default() }, ..Default::default() };
-    assert!(s.validate().is_ok());
+fn webm_av1_derives_stereo_for_a_saved_51_choice_without_rewriting_it() {
+    // WebM's Opus track is mono or stereo: resolve() derives the layout the panel shows and the
+    // export writes (5.1 is downmixed to stereo by the audio path), so a saved 5.1 preset exports
+    // instead of being refused, and the saved choice survives for another format.
+    let saved =
+        ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels: 6, sample_rate: Some(44_100), ..Default::default() }, ..Default::default() };
+    assert!(saved.validate().is_ok());
+    let r = saved.resolve(1920, 1080, FrameRate::FPS_25, 48_000);
+    assert_eq!((r.channels, r.sample_rate), (2, 48_000), "WebM writes stereo Opus at 48 kHz");
+    assert_eq!((saved.audio.channels, saved.audio.sample_rate), (6, Some(44_100)), "resolve leaves the saved settings alone");
+    // mono stays mono; a rate and layout another format asked for are kept there
+    let channels = |channels| {
+        ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels, ..Default::default() }, ..Default::default() }
+            .resolve(1920, 1080, FrameRate::FPS_25, 48_000)
+            .channels
+    };
+    assert_eq!(channels(1), 1);
+    assert_eq!(channels(3), 2);
+    let prores =
+        ExportSettings { format: Format::ProRes, audio: AudioSettings { channels: 6, sample_rate: Some(44_100), ..Default::default() }, ..Default::default() };
+    let r = prores.resolve(1920, 1080, FrameRate::FPS_25, 48_000);
+    assert_eq!((r.channels, r.sample_rate), (6, 44_100));
+    // the summary names the stereo actually written, not the stored 5.1
+    let summary = saved.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(summary.audio.contains("Stereo") && !summary.audio.contains("5.1"), "{}", summary.audio);
 }
 
 #[test]

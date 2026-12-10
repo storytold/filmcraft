@@ -524,11 +524,6 @@ impl ExportSettings {
         if (self.has_audio() || self.format.is_audio_only()) && self.audio.codec == AudioCodec::Opus && self.format != Format::WebmAv1 {
             return Err(ExportError::Unsupported("Opus audio is only supported in WebM exports".into()));
         }
-        // resolve() maps 0|1 to mono, 6.. to 5.1 and everything else (3-5) to stereo, so only a
-        // resolved 5.1 choice is refused here: the set the late set_up check used to reject.
-        if self.format == Format::WebmAv1 && self.has_audio() && self.audio.channels >= 6 {
-            return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
-        }
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));
         }

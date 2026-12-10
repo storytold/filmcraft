@@ -867,8 +867,9 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
-        // WebM Opus is mono/stereo only (validate rejects more): a saved 5.1 choice is shown as the
-        // stereo it would fold to, without rewriting it until the user picks a channel count.
+        // WebM Opus is mono/stereo only (the export derives that in `resolve`, downmixing a wider
+        // mix): a saved 5.1 choice is shown as the stereo it is exported as, without rewriting it
+        // until the user picks a channel count.
         let webm = s.format == Format::WebmAv1;
         let shown_channels = if webm && s.audio.channels > 1 { 2 } else { s.audio.channels };
         let names: &[&str] = if webm { &[tl!("Mono"), tl!("Stereo")] } else { &[tl!("Mono"), tl!("Stereo"), "5.1"] };

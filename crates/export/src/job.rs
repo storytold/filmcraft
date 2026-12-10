@@ -319,10 +319,8 @@ impl Exporter {
         let pipe = q.settings.color;
         let hdr_out = hdr_output(pipe.working.is_hdr(), settings.sdr, settings.video_format(), crate::hdr_available);
         let mut settings = settings.clone();
-        // The WebM audio track is Opus at 48 kHz: the mix is resampled to it.
-        if settings.format == Format::WebmAv1 {
-            settings.audio.sample_rate = Some(OPUS_RATE);
-        }
+        // The WebM audio track is Opus at 48 kHz, mono or stereo: `resolve` derives that rate and
+        // layout (downmixing a wider mix to stereo) without the saved settings being rewritten.
         settings.signal = match (hdr_out, pipe.working) {
             (true, filmcraft_color::WorkingSpace::Rec2100Pq) => ColorSignal::PQ,
             (true, _) => ColorSignal::HLG,
@@ -1164,7 +1162,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// The same with audio: both tracks are written.
+    /// The same with audio, from a saved 5.1 / 44.1 kHz setting: WebM writes stereo Opus at
+    /// 48 kHz (not refused), and the caller's settings keep what another format asked for.
     #[test]
     fn av1_webm_export_with_audio_produces_av1_and_opus_tracks() {
         use filmcraft_project::SequenceSettings;
@@ -1181,6 +1180,7 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             include_audio: true,
             range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            audio: crate::AudioSettings { sample_rate: Some(44_100), channels: 6, ..Default::default() },
             ..Default::default()
         };
 
@@ -1188,6 +1188,7 @@ mod tests {
         let report = crate::export(&project, seq_id, &settings, &NoSources, &progress).expect("export webm av1 with audio");
         assert!(report.bytes > 0);
         assert_eq!(report.frames, 3);
+        assert_eq!((settings.audio.sample_rate, settings.audio.channels), (Some(44_100), 6), "the saved settings are not narrowed");
 
         let file = std::fs::File::open(&path).expect("open webm");
         let mkv = craft_media::matroska::open(file).expect("demux webm");
@@ -1196,6 +1197,9 @@ mod tests {
         // Blocks are written in timestamp order and Opus's CodecDelay is taken off the pts: the
         // first packet is stored at 0 (the demuxer subtracts the delay again).
         let audio = mkv.tracks.iter().find(|t| t.codec_id == "A_OPUS").expect("A_OPUS track");
+        let info = audio.audio.as_ref().expect("the Opus track describes its audio");
+        assert_eq!(info.channels, 2, "a 5.1 setting is downmixed to the stereo WebM carries");
+        assert_eq!(info.sampling_frequency, 48_000.0, "WebM Opus is 48 kHz");
         let delay_ticks = (audio.codec_delay_ns as i64 + 500_000) / 1_000_000;
         assert_eq!(audio.samples.first().map(|s| s.pts), Some(-delay_ticks), "the first Opus packet starts at 0");
         assert!(audio.samples.windows(2).all(|w| w[0].pts < w[1].pts), "audio timestamps increase");
