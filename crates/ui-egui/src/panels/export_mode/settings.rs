@@ -783,6 +783,13 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     s.quality = quality as u8;
                 }
             });
+            if s.format == Format::Vp8 {
+                // craft-video's VP8 encoder is WebP's still-picture encoder: it writes key frames only.
+                let hint = tl!("Every frame is a key frame: VP8 encoding here is intra-only, so WebM files are larger than an inter-frame encoder's.");
+                unlabelled(hint).show(ui, |ui, _| {
+                    Text::new(hint).role(TypeRole::Caption).automation_key("export.video.vp8KeyFrames").show(ui);
+                });
+            }
         }
         _ => {}
     }

@@ -2004,6 +2004,18 @@ fn webm_vp8_refuses_a_non_square_pixel_aspect() {
 }
 
 #[test]
+fn webm_vp8_summary_says_every_frame_is_a_keyframe() {
+    // craft-video's VP8 encoder is WebP's still-picture encoder, so all-intra is not a choice:
+    // the summary (the Export panel and the automation result) must say so.
+    let s = ExportSettings { format: Format::Vp8, quality: 60, ..Default::default() };
+    let sum = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(sum.video.contains("quality 60"), "{}", sum.video);
+    assert!(sum.video.contains("every frame a keyframe"), "{}", sum.video);
+    assert_eq!(sum.format, "WebM (VP8)");
+    assert_eq!(sum.audio, "Opus, 320 kbps, 48000 Hz, Stereo");
+}
+
+#[test]
 fn sample_format_settings_round_trip_summary_and_estimate() {
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "wav", "audio": {"bits": 32, "float": true}})).unwrap();
     assert_eq!(s.audio.sample_format(), SampleFormat::Float32);

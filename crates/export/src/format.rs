@@ -23,6 +23,9 @@ pub enum Format {
     #[serde(rename = "av1", alias = "Av1")]
     Av1,
     /// WebM, VP8 video + Opus audio (pure-Rust `craft-video` VP8 + `craft-audio` Opus).
+    /// craft-video's VP8 encoder is WebP's still-picture encoder: it writes key frames only, so
+    /// every exported frame is a key frame and the file is larger than an inter-frame encoder's
+    /// (the Summary says so).
     #[serde(rename = "vp8", alias = "Vp8")]
     Vp8,
     /// QuickTime, Apple ProRes 422 (HQ unless the settings pick another flavour) + PCM.
@@ -276,7 +279,7 @@ pub struct ExportSettings {
     /// Output scale (1.0 = sequence frame size).
     pub scale: f32,
     pub include_audio: bool,
-    /// Quality 0–100 for lossy codecs (Motion-JPEG, JPEG sequences).
+    /// Quality 0–100 for lossy codecs (Motion-JPEG, JPEG sequences, VP8).
     pub quality: u8,
     /// Target video bitrate (kbps) for bitrate-driven encoders.
     pub bitrate_kbps: u32,
