@@ -220,37 +220,63 @@ fn wants_effect(sel: &AttrSel, e: &filmcraft_project::EffectInstance) -> bool {
 pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel(p);
     let scale = bool_p(p, "scaleTimes").unwrap_or(true);
-    let src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
-    let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
+    let mut src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
+    let mut src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
     let targets = with_links(s, &clips_p(s, p));
-    let n = s.edit_sequence("Paste Attributes", |q, _, _| {
-        let mut n = 0;
-        for c in &targets {
-            let Some((tid, _)) = q.find_item(*c) else { continue };
-            let kind = q.track(tid).map(|t| t.kind).unwrap_or_default();
-            let Some(src) = (if kind == TrackKind::Video { src_v.as_ref() } else { src_a.as_ref() }) else { continue };
-            let Some((_, dst)) = q.find_item_mut(*c) else { continue };
-            let before = dst.clone();
-            for id in &sel.intrinsic {
-                let Some(e) = src.effect(id) else { continue };
-                let mut e = e.clone();
-                retime_effect(&mut e, src, &before, scale);
-                match dst.effects.iter_mut().find(|x| x.effect == *id) {
-                    Some(slot) => *slot = e,
-                    None => dst.effects.push(e),
+    let foreign = s.state.clipboard_source.clone().filter(|src| !std::sync::Arc::ptr_eq(&src.instance, &s.project_instance));
+    let apply = |s: &mut Session, src_v: Option<&filmcraft_project::TrackItem>, src_a: Option<&filmcraft_project::TrackItem>| {
+        s.edit_sequence("Paste Attributes", |q, _, _| {
+            let mut n = 0;
+            for c in &targets {
+                let Some((tid, _)) = q.find_item(*c) else { continue };
+                let kind = q.track(tid).map(|t| t.kind).unwrap_or_default();
+                let Some(src) = (if kind == TrackKind::Video { src_v } else { src_a }) else { continue };
+                let Some((_, dst)) = q.find_item_mut(*c) else { continue };
+                let before = dst.clone();
+                for id in &sel.intrinsic {
+                    let Some(e) = src.effect(id) else { continue };
+                    let mut e = e.clone();
+                    retime_effect(&mut e, src, &before, scale);
+                    match dst.effects.iter_mut().find(|x| x.effect == *id) {
+                        Some(slot) => *slot = e,
+                        None => dst.effects.push(e),
+                    }
+                }
+                for e in src.effects.iter().filter(|e| is_attribute_effect(e) && wants_effect(&sel, e)) {
+                    let mut e = e.clone();
+                    retime_effect(&mut e, src, &before, scale);
+                    dst.effects.push(e);
+                }
+                if *dst != before {
+                    n += 1;
                 }
             }
-            for e in src.effects.iter().filter(|e| is_attribute_effect(e) && wants_effect(&sel, e)) {
-                let mut e = e.clone();
-                retime_effect(&mut e, src, &before, scale);
-                dst.effects.push(e);
-            }
-            if *dst != before {
-                n += 1;
-            }
-        }
-        Ok(n)
-    })?;
+            Ok(n)
+        })
+    };
+    let n = if let Some(src) = foreign {
+        let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let has_video = targets.iter().any(|c| seq.find_item(*c).and_then(|(tid, _)| seq.track(tid)).is_some_and(|t| t.kind == TrackKind::Video));
+        let has_audio = targets.iter().any(|c| seq.find_item(*c).and_then(|(tid, _)| seq.track(tid)).is_some_and(|t| t.kind == TrackKind::Audio));
+        let source_proj = src.project.clone();
+        s.edit_group("Paste Attributes", |s| {
+            s.edit("Paste Attributes", |project, _| {
+                for (active, clip) in [(has_video, src_v.as_mut()), (has_audio, src_a.as_mut())] {
+                    let Some(clip) = clip.filter(|_| active) else { continue };
+                    for e in &mut clip.effects {
+                        let wanted = sel.intrinsic.iter().any(|id| id == &e.effect) || (is_attribute_effect(e) && wants_effect(&sel, e));
+                        if wanted {
+                            crate::paste_across::bring_in_luts(project, &source_proj, std::slice::from_mut(e))?;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            apply(s, src_v.as_ref(), src_a.as_ref())
+        })?
+    } else {
+        apply(s, src_v.as_ref(), src_a.as_ref())?
+    };
     Ok(json!({"clips": n}))
 }
 

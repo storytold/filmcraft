@@ -574,6 +574,9 @@ pub struct Session {
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
+    /// Items already brought into the active project from the current clipboard (cleared on history
+    /// changes, document switches, or new copy).
+    pub(crate) clipboard_brought: Option<paste_across::BroughtClipboard>,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
@@ -750,6 +753,7 @@ impl Session {
                 default_audio_transition: "constant_power".into(),
                 ..Default::default()
             },
+            clipboard_brought: None,
             media: Arc::new(MediaPool::default()),
             services,
             events: Vec::new(),
@@ -1167,7 +1171,6 @@ impl Session {
         }
     }
 
-    /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     /// A fresh editor state for another project document. The clipboards belong to the app, not the document:
     /// they stay, so clips copied in one project paste into the next one opened ([`paste_across`]).
     pub(crate) fn reset_state_for_new_document(&mut self) {
@@ -1177,8 +1180,10 @@ impl Session {
         self.state.clipboard_markers = old.clipboard_markers;
         self.state.clipboard_transitions = old.clipboard_transitions;
         self.state.caption_clipboard = old.caption_clipboard;
+        self.clipboard_brought = None;
     }
 
+    /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
@@ -1413,6 +1418,8 @@ impl Session {
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+        // Undo/redo/rollback can remove brought-in items or rewind `next_id`; re-resolve on next paste.
+        self.clipboard_brought = None;
         if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);

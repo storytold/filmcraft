@@ -1,15 +1,17 @@
 //! Paste timeline clips into another project. Copied clips name their source by project item id, which
 //! means nothing in a different project, so the clipboard remembers the project it was copied from
 //! ([`ClipboardSource`]). Pasting into another project first brings in the items the clips use: media the
-//! target already has (the same file) is reused, and everything else (media, subclips with their parent,
-//! nested, multicam and merged sequences with what they contain, adjustment layers, graphics and the
-//! project LUTs the effects use) is copied in with new ids.
+//! target already has (the same file or identical generator) is reused, and everything else (media, subclips
+//! with their parent, nested, multicam and merged sequences with what they contain, adjustment layers,
+//! graphics and the project LUTs the effects use) is copied in with fresh ids.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use filmcraft_project::{ItemId, ItemKind, MediaRef, Project, ProjectItem, ProjectLut, TrackItem, TrackKind};
-use serde_json::Value;
+use filmcraft_project::{EffectInstance, ItemId, ItemKind, MediaClip, MediaRef, ParamValue, Project, ProjectItem, ProjectLut, Sequence, TrackItem, TrackKind};
+
+use crate::{EngineError, Result};
 
 /// The project the timeline clipboard was copied from.
 #[derive(Clone, Debug)]
@@ -18,69 +20,137 @@ pub struct ClipboardSource {
     pub instance: Arc<()>,
     /// The source project as it was when copied.
     pub project: Arc<Project>,
-    /// The source project's file, which its relative media paths are relative to (None: never saved).
-    pub document: Option<String>,
+    /// Snapshot of the source [`crate::MediaPool`]'s stored-path guards (`path -> document`) at copy time.
+    /// Paths absent from this map were explicitly allowed (e.g. imported by the user) and follow as given.
+    pub stored_paths: HashMap<String, Option<PathBuf>>,
+}
+
+impl ClipboardSource {
+    /// Resolve `path` as the source project's [`crate::MediaPool`] did when copied.
+    /// Returns `Ok(resolved)` if allowed, or `Err((document, reason))` if refused.
+    pub fn follow(&self, path: &str) -> std::result::Result<String, (Option<PathBuf>, crate::doc_path::NotFollowed)> {
+        if cfg!(target_arch = "wasm32") {
+            return Ok(path.to_string());
+        }
+        match self.stored_paths.get(path) {
+            Some(document) => crate::doc_path::resolve(path, document.as_deref()).map_err(|e| (document.clone(), e)),
+            None => Ok(path.to_string()),
+        }
+    }
+}
+
+/// Items already brought into a destination project from the current clipboard, so repeated pastes
+/// without an intervening history change reuse non-media items (nested sequences, subclips, adjustment
+/// layers, graphics) without mutating the original clipboard.
+#[derive(Clone, Debug)]
+pub(crate) struct BroughtClipboard {
+    pub dst_instance: Arc<()>,
+    pub items: BTreeMap<ItemId, ItemId>,
+}
+
+/// Outcome of [`bring_in`]: newly added items `(src_id, dst_id)` and the full `src_id -> dst_id` map.
+#[derive(Debug)]
+pub struct BringInResult {
+    pub added: Vec<(ItemId, ItemId)>,
+    pub map: BTreeMap<ItemId, ItemId>,
 }
 
 /// The most project items one paste brings in (nested sequences contain items, which may be sequences
 /// in turn): a bound on hostile or damaged projects, far past any real edit.
-const MAX_ITEMS: usize = 100_000;
+pub const MAX_ITEMS: usize = 100_000;
 
-/// Bring the items the `clips` use from `src` into `dst`, rewriting the clips (and `transitions`' clips need
-/// nothing: they name clip ids, which a paste renumbers anyway) to the ids they have in `dst`. `resolve_src`
-/// turns a media path stored in `src` into the file it opens; `resolve_dst` does the same for `dst`.
-/// Returns the items added to `dst`.
+/// Bring the items the `clips` use from `src` into `dst`, rewriting `clips` to the ids they have in
+/// `dst`. `resolve_src` returns `Some(path)` when the source pool allows opening `path`, or `None`
+/// when refused; `resolve_dst` does the same for `dst`. `reuse` carries previously brought-in
+/// `src -> dst` mappings that are still valid for this destination project.
 pub fn bring_in(
     dst: &mut Project,
     src: &Project,
     clips: &mut [(TrackKind, usize, TrackItem)],
-    resolve_src: &dyn Fn(&str) -> String,
-    resolve_dst: &dyn Fn(&str) -> String,
-) -> Vec<ItemId> {
+    resolve_src: &dyn Fn(&str) -> Option<String>,
+    resolve_dst: &dyn Fn(&str) -> Option<String>,
+    reuse: Option<&BTreeMap<ItemId, ItemId>>,
+) -> Result<BringInResult> {
     // Every item the clips need, nested sequences' contents included (a seen-set bounds cycles).
     let mut needed: Vec<ItemId> = Vec::new();
     let mut seen = BTreeSet::new();
     let mut todo: Vec<ItemId> = clips.iter().map(|c| c.2.item).collect();
     while let Some(id) = todo.pop() {
-        if needed.len() >= MAX_ITEMS || !seen.insert(id) {
+        if !seen.insert(id) {
             continue;
         }
         let Some(it) = src.item(id) else { continue };
+        if needed.len() >= MAX_ITEMS {
+            return Err(EngineError::Other(format!("paste references more than {MAX_ITEMS} project items")));
+        }
         needed.push(id);
         todo.extend(dependencies(it));
     }
-    // Ids copied along inside items (clips, tracks and markers of nested sequences) must not meet the ones
-    // `dst` hands out next.
-    dst.next_id = dst.next_id.max(src.next_id).min(Project::MAX_NEXT_ID);
-    // Media `dst` already has, by the file it opens (or the same generator), is reused.
-    let existing: BTreeMap<String, ItemId> = dst.items.values().filter_map(|i| Some((media_identity(&i.as_media()?.media, resolve_dst)?, i.id))).collect();
+    // Media `dst` already has, by the file it opens (or an identical generator), is reused.
+    let existing: BTreeMap<String, ItemId> = dst.items.values().filter_map(|i| Some((media_identity(i.as_media()?, resolve_dst)?, i.id))).collect();
     let mut map: BTreeMap<ItemId, ItemId> = BTreeMap::new();
-    let mut added = Vec::new();
+    let mut added: Vec<(ItemId, ItemId)> = Vec::new();
     for id in &needed {
         let Some(it) = src.item(*id) else { continue };
-        let reuse = it.as_media().and_then(|m| media_identity(&m.media, resolve_src)).and_then(|k| existing.get(&k).copied());
-        let new = reuse.unwrap_or_else(|| {
-            // the kind is replaced below, once every new id is known
-            let new = dst.add_item(&it.name, it.label, it.kind.clone(), None);
-            added.push((*id, new));
-            new
-        });
+        let reused = reuse
+            .and_then(|r| r.get(id).copied())
+            .filter(|prev| dst.item(*prev).is_some_and(|d| std::mem::discriminant(&d.kind) == std::mem::discriminant(&it.kind)))
+            .or_else(|| it.as_media().and_then(|m| media_identity(m, resolve_src)).and_then(|k| existing.get(&k).copied()));
+        let new = match reused {
+            Some(prev) => prev,
+            None => {
+                if dst.next_id >= Project::MAX_NEXT_ID {
+                    return Err(EngineError::Other("project ID space exhausted".into()));
+                }
+                // the kind is replaced below, once every new id is known
+                let new = dst.add_item(&it.name, it.label, it.kind.clone(), None);
+                added.push((*id, new));
+                new
+            }
+        };
         map.insert(*id, new);
     }
-    let luts = lut_map(dst, src, clips, &needed);
+    let mut used_luts = BTreeSet::new();
+    for (_, _, c) in clips.iter() {
+        collect_effect_luts(&c.effects, &mut used_luts);
+    }
+    for (old, _) in &added {
+        if let Some(it) = src.item(*old)
+            && let ItemKind::Sequence(q) = &it.kind
+        {
+            collect_sequence_luts(q, &mut used_luts);
+        }
+        if let Some(g) = src.source_graphics.get(old) {
+            collect_effect_luts(&g.layers, &mut used_luts);
+        }
+    }
+    let luts = lut_map(dst, src, &used_luts)?;
     for (old, new) in &added {
         let Some(it) = src.item(*old) else { continue };
         let mut copy = ProjectItem { id: *new, created: new.0, ..it.clone() };
+        let mut overflow = false;
+        copy.kind.reassign_ids(&mut || {
+            if dst.next_id >= Project::MAX_NEXT_ID {
+                overflow = true;
+                Project::MAX_NEXT_ID
+            } else {
+                dst.alloc_id()
+            }
+        });
+        if overflow {
+            return Err(EngineError::Other("project ID space exhausted".into()));
+        }
         remap_kind(&mut copy.kind, &map, resolve_src);
         if let ItemKind::Sequence(q) = &mut copy.kind {
-            rewrite_luts(Arc::make_mut(q), &luts);
+            rewrite_sequence_luts(Arc::make_mut(q), &luts);
         }
         dst.items.insert(*new, copy);
         if let Some(t) = src.transcripts.get(old) {
             dst.transcripts.insert(*new, t.clone());
         }
-        if let Some(g) = src.source_graphics.get(old) {
-            dst.source_graphics.insert(*new, g.clone());
+        if let Some(mut g) = src.source_graphics.get(old).cloned() {
+            rewrite_effect_luts(&mut g.layers, &luts);
+            dst.source_graphics.insert(*new, g);
         }
         if let Some(n) = src.narrations.get(old) {
             dst.narrations.insert(*new, n.clone());
@@ -90,9 +160,22 @@ pub fn bring_in(
         if let Some(new) = map.get(&c.item) {
             c.item = *new;
         }
-        rewrite_luts(c, &luts);
+        rewrite_effect_luts(&mut c.effects, &luts);
     }
-    added.into_iter().map(|(_, new)| new).collect()
+    Ok(BringInResult { added, map })
+}
+
+/// Bring any project LUTs (`lib:<id>`) referenced by `effects` from `src` into `dst`, reusing
+/// identical LUTs in `dst` and rewriting LUT-reference parameters in `effects`.
+pub fn bring_in_luts(dst: &mut Project, src: &Project, effects: &mut [EffectInstance]) -> Result<()> {
+    let mut used = BTreeSet::new();
+    collect_effect_luts(effects, &mut used);
+    if used.is_empty() {
+        return Ok(());
+    }
+    let luts = lut_map(dst, src, &used)?;
+    rewrite_effect_luts(effects, &luts);
+    Ok(())
 }
 
 /// The items `it` uses: a subclip's parent, and what a sequence's clips, cameras and merged clips are made of.
@@ -113,17 +196,22 @@ fn dependencies(it: &ProjectItem) -> Vec<ItemId> {
     }
 }
 
-/// What makes two media items the same media: the file they open, or the generator.
-fn media_identity(media: &MediaRef, resolve: &dyn Fn(&str) -> String) -> Option<String> {
-    match media {
-        MediaRef::File { path } => Some(format!("file:{}", resolve(path))),
-        MediaRef::Generator(g) => serde_json::to_string(g).ok().map(|g| format!("gen:{g}")),
+/// What makes two media items the same media: the file they open (when allowed), or the generator
+/// with its output-defining metadata (duration, stream geometry/rate, interpretation).
+fn media_identity(media: &MediaClip, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    match &media.media {
+        MediaRef::File { path } => Some(format!("file:{}", resolve(path)?)),
+        MediaRef::Generator(g) => {
+            serde_json::to_string(&(g, media.info.duration, &media.info.video, &media.info.audio_streams, media.info.start_timecode, &media.interpret))
+                .ok()
+                .map(|key| format!("gen:{key}"))
+        }
     }
 }
 
 /// Point a copied item at the ids its dependencies have in the target, and store its files as the paths
 /// they open (a path relative to the source project's file would mean another file next to the target's).
-fn remap_kind(kind: &mut ItemKind, map: &BTreeMap<ItemId, ItemId>, resolve_src: &dyn Fn(&str) -> String) {
+fn remap_kind(kind: &mut ItemKind, map: &BTreeMap<ItemId, ItemId>, resolve_src: &dyn Fn(&str) -> Option<String>) {
     let m = |id: &mut ItemId| {
         if let Some(n) = map.get(id) {
             *id = *n;
@@ -132,8 +220,10 @@ fn remap_kind(kind: &mut ItemKind, map: &BTreeMap<ItemId, ItemId>, resolve_src: 
     match kind {
         ItemKind::Media(media) => {
             for r in std::iter::once(&mut media.media).chain(media.proxy.as_mut()) {
-                if let MediaRef::File { path } = r {
-                    *path = resolve_src(path);
+                if let MediaRef::File { path } = r
+                    && let Some(resolved) = resolve_src(path)
+                {
+                    *path = resolved;
                 }
             }
         }
@@ -154,23 +244,17 @@ fn remap_kind(kind: &mut ItemKind, map: &BTreeMap<ItemId, ItemId>, resolve_src: 
     }
 }
 
-/// The project LUTs (`lib:<id>` references) the clips and the copied items use, by their id in `src` → their
-/// id in `dst`: a LUT `dst` already has (the same text) is reused, any other is added under a new id.
-fn lut_map(dst: &mut Project, src: &Project, clips: &[(TrackKind, usize, TrackItem)], needed: &[ItemId]) -> BTreeMap<String, String> {
-    let mut used = BTreeSet::new();
-    for (_, _, c) in clips {
-        lut_refs(&serde_json::to_value(c).unwrap_or_default(), &mut used);
-    }
-    for it in needed.iter().filter_map(|i| src.item(*i)) {
-        if let ItemKind::Sequence(q) = &it.kind {
-            lut_refs(&serde_json::to_value(&**q).unwrap_or_default(), &mut used);
-        }
-    }
+/// The project LUTs (`lib:<id>` references) in `used`, by their id in `src` → their id in `dst`:
+/// a LUT `dst` already has (the same text) is reused, any other is added under a fresh id.
+fn lut_map(dst: &mut Project, src: &Project, used: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for lut in src.luts.iter().filter(|l| used.contains(&l.id)) {
         let id = match dst.luts.iter().find(|l| l.text == lut.text) {
             Some(same) => same.id.clone(),
             None => {
+                if dst.next_id >= Project::MAX_NEXT_ID {
+                    return Err(EngineError::Other("project ID space exhausted".into()));
+                }
                 let id = format!("lut{}", dst.alloc_id());
                 dst.luts.push(ProjectLut { id: id.clone(), ..lut.clone() });
                 id
@@ -180,44 +264,62 @@ fn lut_map(dst: &mut Project, src: &Project, clips: &[(TrackKind, usize, TrackIt
             out.insert(lut.id.clone(), id);
         }
     }
-    out
+    Ok(out)
 }
 
-/// Collect the LUT ids of every `lib:<id>` string in `v`.
-fn lut_refs(v: &Value, out: &mut BTreeSet<String>) {
-    match v {
-        Value::String(s) => {
-            if let Some(id) = s.strip_prefix("lib:") {
-                out.insert(id.to_string());
+/// Collect project LUT ids referenced by Lumetri `input_lut` / `look_lut` parameters.
+fn collect_effect_luts(effects: &[EffectInstance], out: &mut BTreeSet<String>) {
+    for effect in effects.iter().filter(|e| e.effect == "lumetri") {
+        for name in ["input_lut", "look_lut"] {
+            if let Some(param) = effect.param(name) {
+                for value in std::iter::once(&param.value).chain(param.keyframes.iter().map(|k| &k.value)) {
+                    if let ParamValue::Text(reference) = value
+                        && let Some(id) = reference.trim().strip_prefix("lib:")
+                    {
+                        out.insert(id.to_string());
+                    }
+                }
             }
         }
-        Value::Array(a) => a.iter().for_each(|v| lut_refs(v, out)),
-        Value::Object(o) => o.values().for_each(|v| lut_refs(v, out)),
-        _ => {}
     }
 }
 
-/// Rewrite the `lib:<id>` references in `x` by `luts` (old id → new id). Left as it was if it does not
-/// round-trip through JSON (it always does; a failure must not lose the clip).
-fn rewrite_luts<T: serde::Serialize + serde::de::DeserializeOwned>(x: &mut T, luts: &BTreeMap<String, String>) {
+fn collect_sequence_luts(seq: &Sequence, out: &mut BTreeSet<String>) {
+    for track in seq.all_tracks().chain(&seq.submix_tracks) {
+        for item in &track.items {
+            collect_effect_luts(&item.effects, out);
+        }
+    }
+}
+
+/// Rewrite only actual Lumetri LUT-reference parameters (`input_lut`, `look_lut`).
+fn rewrite_effect_luts(effects: &mut [EffectInstance], luts: &BTreeMap<String, String>) {
     if luts.is_empty() {
         return;
     }
-    fn walk(v: &mut Value, luts: &BTreeMap<String, String>) {
-        match v {
-            Value::String(s) => {
-                if let Some(new) = s.strip_prefix("lib:").and_then(|id| luts.get(id)) {
-                    *s = format!("lib:{new}");
+    for effect in effects.iter_mut().filter(|e| e.effect == "lumetri") {
+        for name in ["input_lut", "look_lut"] {
+            if let Some(param) = effect.param_mut(name) {
+                for value in std::iter::once(&mut param.value).chain(param.keyframes.iter_mut().map(|k| &mut k.value)) {
+                    if let ParamValue::Text(reference) = value
+                        && let Some(old) = reference.trim().strip_prefix("lib:")
+                        && let Some(new) = luts.get(old)
+                    {
+                        *reference = format!("lib:{new}");
+                    }
                 }
             }
-            Value::Array(a) => a.iter_mut().for_each(|v| walk(v, luts)),
-            Value::Object(o) => o.values_mut().for_each(|v| walk(v, luts)),
-            _ => {}
         }
     }
-    let Ok(mut v) = serde_json::to_value(&*x) else { return };
-    walk(&mut v, luts);
-    if let Ok(new) = serde_json::from_value(v) {
-        *x = new;
+}
+
+fn rewrite_sequence_luts(seq: &mut Sequence, luts: &BTreeMap<String, String>) {
+    if luts.is_empty() {
+        return;
+    }
+    for track in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks) {
+        for item in &mut track.items {
+            rewrite_effect_luts(&mut item.effects, luts);
+        }
     }
 }

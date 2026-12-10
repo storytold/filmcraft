@@ -458,6 +458,20 @@ impl MediaPool {
         }
     }
 
+    /// Snapshot of stored-path guards (`path -> source document`), so cross-project copy preserves
+    /// the source pool's exact resolution and refusal context.
+    pub(crate) fn stored_paths(&self) -> std::collections::HashMap<String, Option<PathBuf>> {
+        self.stored.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Record stored-path entries with each path's original document context. Existing entries win.
+    pub(crate) fn add_stored_entries(&self, entries: impl IntoIterator<Item = (String, Option<PathBuf>)>) {
+        let mut stored = self.stored.write().unwrap_or_else(PoisonError::into_inner);
+        for (p, doc) in entries {
+            stored.entry(p).or_insert(doc);
+        }
+    }
+
     pub(crate) fn has_stored_path(&self, path: &str) -> bool {
         self.stored.read().unwrap_or_else(PoisonError::into_inner).contains_key(path)
     }
