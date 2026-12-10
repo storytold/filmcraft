@@ -1013,6 +1013,25 @@ impl FrameServer {
         });
     }
 
+    /// Drop any queued hover-scrub jobs for `(target, size)` (for example when scrubbing lands on
+    /// an already-cached frame or leaves hover back to the cached poster frame).
+    pub fn drop_queued_scrub_thumbs(&self, target: Target, size: u32) {
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.is_empty() {
+            return;
+        }
+        self.prune_queued_scrub_thumbs_locked(&mut q, target, size, None);
+    }
+
+    fn prune_queued_scrub_thumbs_locked(&self, q: &mut VecDeque<Job>, target: Target, size: u32, keep: Option<FrameKey>) {
+        let waiting = q.len();
+        q.retain(|j| !(j.scrub_thumb && j.key.target == target && j.key.size == size && keep != Some(j.key)));
+        let dropped = waiting.saturating_sub(q.len()) as u64;
+        if dropped > 0 {
+            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += dropped;
+        }
+    }
+
     /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
     /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
     /// like the frame on screen, and asking for it replaces nothing.
@@ -1044,6 +1063,9 @@ impl FrameServer {
             c.map.contains_key(&key)
         };
         if cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key) {
+            if scrub_thumb {
+                self.drop_queued_scrub_thumbs(key.target, key.size);
+            }
             hit();
             return;
         }
@@ -1061,6 +1083,9 @@ impl FrameServer {
             // only prefetch, so stopping playback must not cancel it
             *running_prefetch &= prefetch;
             share(v);
+            if scrub_thumb {
+                self.drop_queued_scrub_thumbs(key.target, key.size);
+            }
             hit();
             return;
         }
@@ -1075,6 +1100,9 @@ impl FrameServer {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+            if scrub_thumb {
+                self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, Some(key));
+            }
             drop(q);
             hit();
             return;
@@ -1098,9 +1126,7 @@ impl FrameServer {
                 }
             }
         } else if scrub_thumb {
-            let waiting = q.len();
-            q.retain(|j| !(j.scrub_thumb && j.key.target == key.target && j.key.size == key.size));
-            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
+            self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, None);
         }
         q.push_back(Job {
             key,
@@ -2322,6 +2348,17 @@ mod tests {
         assert!(queued.contains(&scrub_b), "newest scrub job should be queued");
         assert!(!queued.contains(&scrub_a), "superseded scrub job should be dropped");
         assert_eq!(server.stats().replaced, 1);
+
+        // Requesting an already-cached scrub frame drops obsolete queued scrub jobs too,
+        // while keeping resting thumbnails and other items intact.
+        let cached_frame = FrameKey { target: Target::Item(ItemId(1)), frame: 15, size: 160, revision: 0, draft: false };
+        server.seed_cached(cached_frame, Arc::new(super::Rgba { w: 1, h: 1, px: vec![1, 2, 3, 255] }));
+        server.request_scrub_thumb(cached_frame, filmcraft_time::Tick::ZERO, 0.25, &p);
+        let queued: Vec<FrameKey> = server.shared.queue.lock().unwrap().iter().map(|j| j.key).collect();
+        assert!(queued.contains(&resting), "resting thumbnail job should remain queued on cache hit");
+        assert!(queued.contains(&other_item), "another item's scrub job should remain queued on cache hit");
+        assert!(!queued.contains(&scrub_b), "stale queued scrub job should be dropped on cache hit");
+        assert_eq!(server.stats().replaced, 2);
     }
 
     /// A job a worker took from the queue before the server was dropped runs cancelled.

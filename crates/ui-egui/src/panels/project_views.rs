@@ -369,6 +369,7 @@ impl FilmThumbs<'_> {
     fn resolve(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, std::sync::Arc<crate::frames::Rgba>)> {
         let (wanted, time, scale, scrubbing) = self.frame(key, side)?;
         if let Some(image) = self.app.frames.get(&wanted) {
+            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size);
             return Some((wanted, image));
         }
         if scrubbing {
@@ -718,7 +719,6 @@ mod badge_tests {
 mod thumb_tests {
     use super::*;
     use crate::panels::project::Hover;
-    use filmcraft_project::MediaRef;
     use filmcraft_time::TICKS_PER_SECOND;
     use std::sync::Arc;
 
@@ -729,12 +729,9 @@ mod thumb_tests {
     fn hover_scrub_holds_cached_picture_while_new_frame_decodes() {
         let mut session = filmcraft_engine::Session::default();
         let item_id = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 10})).unwrap()["item"].as_u64().unwrap());
-        // Point at a missing file so background workers cannot race ahead of our seeded frames.
-        if let Some(ItemKind::Media(m)) = Arc::make_mut(&mut session.project).item_mut(item_id).map(|i| &mut i.kind) {
-            m.media = MediaRef::File { path: "/nonexistent/hover-scrub-test.mp4".into() };
-        }
-
-        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let ctx = egui::Context::default();
+        let frames = Arc::new(crate::frames::FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let mut app = FilmcraftApp::with_frames(session, frames, &ctx);
         let key = ProjectKey::Item(item_id.0);
         let req = ThumbRequest::for_cell(160.0, 1.0);
         let solid = |r: u8, g: u8| Arc::new(crate::frames::Rgba { w: 2, h: 2, px: [r, g, 0, 255].repeat(4) });

@@ -68,6 +68,7 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
     let name = format!("mbthumb-{}-{}", id.0, width);
     let tex = if let Some(img) = app.frames.get(&key) {
+        app.frames.drop_queued_scrub_thumbs(key.target, key.size);
         let tid = app.texture_for(ctx, &name, key, &img);
         Some((tid, vec2(img.w as f32, img.h as f32)))
     } else {
@@ -431,7 +432,8 @@ mod tests {
         }
 
         let ctx = egui::Context::default();
-        let mut app = FilmcraftApp::new(session, &ctx);
+        let frames = Arc::new(crate::frames::FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let mut app = FilmcraftApp::with_frames(session, frames, &ctx);
         let entry = Entry { path, name: "Clip.mp4".into(), is_dir: false, kind: "video", size: Some(0), modified: None, numbered: false };
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 90.0));
         let width = craft::ui::primitives::textures::ThumbRequest::for_cell(rect.width(), ctx.pixels_per_point()).side;
