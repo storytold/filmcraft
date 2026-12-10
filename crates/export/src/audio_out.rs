@@ -142,6 +142,9 @@ impl AudioOut {
         let mut pos = self.out;
         self.store = None;
         let mut store = if pos < self.end { self.new_store() } else { None };
+        // A deferred read plays silence in this mix: keep that pending outcome for the whole
+        // measurement, because a successful read in the next chunk clears the thread-local flag.
+        let mut pending_seen = false;
         while pos < self.end {
             if cancel() {
                 return Err(ExportError::Cancelled);
@@ -149,12 +152,22 @@ impl AudioOut {
             let n = (self.end - pos).min(self.sr as i64) as usize;
             // live: the store being filled is not readable yet
             let buf = self.mix_live(pos, n, sources)?;
+            if filmcraft_media::pending::take() {
+                pending_seen = true;
+            }
             if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
                 store = None;
             }
             let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
             meter.process(&refs);
             pos += n as i64;
+        }
+        if pending_seen {
+            // The measurement covered silence where media was still loading: discard it (and the
+            // stored mix that has the same hole) and re-mark pending so the stepped caller
+            // retries this step instead of accepting a partial measurement.
+            filmcraft_media::pending::mark();
+            return Ok(());
         }
         if store.as_mut().is_some_and(|s| s.finish().is_err()) {
             store = None;

@@ -107,7 +107,18 @@ pub struct PeakCache {
     /// Nested sequence items whose mix failed for this content key: not mixed again for the same
     /// sound (a changed sound gets a new content key and retries).
     failed_from: HashMap<ItemId, u64>,
+    /// Where a scan whose read was deferred got to, so the next pass resumes instead of
+    /// re-reading the whole source. Dropped when the scan finishes and by `forget` / `clear`.
+    scans: Arc<Mutex<Scans>>,
     lane: Lane<PeakKey, Outcome>,
+}
+
+/// Saved scan progress plus the epoch that discards it: `forget` (or `clear`) bumps the epoch,
+/// so a job finishing after it cannot put stale progress back.
+#[derive(Default)]
+struct Scans {
+    progress: HashMap<PeakKey, ScanProgress>,
+    epoch: u64,
 }
 
 impl PeakCache {
@@ -128,7 +139,12 @@ impl PeakCache {
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, failed, failed_from, seen, lane } = self;
+        let PeakCache { shown, made_from, failed, failed_from, seen, scans, lane } = self;
+        {
+            let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
+            scans.progress.retain(|key, _| key.0 != item);
+            scans.epoch += 1;
+        }
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
@@ -179,9 +195,25 @@ impl PeakCache {
         let src = app.session.source(item)?;
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
+        let scans = self.scans.clone();
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            source_peaks(&*src, stream, dur).into_outcome(None)
+            // The lock is held only to take and put back the progress: never across the reads,
+            // which can decode for seconds while `forget` waits on the UI thread.
+            let (mut scan, epoch) = {
+                let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
+                (scans.progress.remove(&key).unwrap_or_default(), scans.epoch)
+            };
+            let r = scan_source(&*src, stream, dur, &mut scan);
+            // a deferred or retryable read resumes from here next pass; a finished scan is done
+            if !matches!(r, SourcePeaks::Ready(_) | SourcePeaks::Failed) {
+                let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
+                // a `forget` during the scan bumped the epoch: its progress is stale
+                if scans.epoch == epoch {
+                    scans.progress.insert(key, scan);
+                }
+            }
+            r.into_outcome(None)
         });
         None
     }
@@ -455,13 +487,38 @@ fn err_is_retryable(e: &filmcraft_media::MediaError) -> bool {
 }
 
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
+#[cfg(test)]
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> SourcePeaks {
+    scan_source(src, stream, dur, &mut ScanProgress::default())
+}
+
+/// Peaks scanned so far and the sample the next read starts at: kept across a deferred read so a
+/// retry resumes instead of re-reading the whole source.
+#[derive(Default)]
+struct ScanProgress {
+    cursor: usize,
+    peaks: Vec<(f32, f32)>,
+    /// The scanned range and source size the progress belongs to: a replaced source (relink,
+    /// proxy, reconnect) restarts instead of splicing its peaks onto the old ones.
+    total: usize,
+    file_size: Option<u64>,
+}
+
+/// Continue the scan in `scan` from its cursor, appending peaks: a deferred (or retryable) read
+/// keeps them and the cursor, so the next pass resumes at the failed chunk.
+fn scan_source(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, scan: &mut ScanProgress) -> SourcePeaks {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
-    let mut out = Vec::with_capacity((total / 256 + 1).min(INITIAL_PEAKS));
+    let file_size = src.info().file_size;
+    // the source changed under the saved scan: start over instead of splicing two sources
+    if scan.total != total || scan.file_size != file_size {
+        *scan = ScanProgress { total, file_size, ..Default::default() };
+    }
+    let mut out = std::mem::take(&mut scan.peaks);
+    out.reserve(((total / 256 + 1).min(INITIAL_PEAKS)).saturating_sub(out.len()));
     let chunk = 48_000 * 4;
-    let mut s = 0usize;
+    let mut s = scan.cursor;
     while s < total {
         let n = chunk.min(total - s);
         // attribute pending per read, as the render leaf reads do: clear any flag an earlier
@@ -472,6 +529,8 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
         match src.audio_stream(stream, s as i64, n, sr) {
             Ok(buf) => {
                 if filmcraft_media::pending::take() {
+                    scan.cursor = s;
+                    scan.peaks = out;
                     return SourcePeaks::Pending;
                 }
                 let ch = buf.channels.first().cloned().unwrap_or_default();
@@ -482,13 +541,19 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
             }
             Err(e) => {
                 let _ = filmcraft_media::pending::take();
-                return if err_is_pending_caused(&e) {
+                // the failed chunk appended nothing: a retry resumes at this same chunk
+                let r = if err_is_pending_caused(&e) {
                     SourcePeaks::Pending
                 } else if err_is_retryable(&e) {
                     SourcePeaks::Retryable
                 } else {
                     SourcePeaks::Failed
                 };
+                if !matches!(r, SourcePeaks::Failed) {
+                    scan.cursor = s;
+                    scan.peaks = out;
+                }
+                return r;
             }
         }
         s += n;
@@ -719,6 +784,68 @@ mod tests {
     /// A still-loading source: also no peaks, but as pending (retried next pass, never
     /// negative-cached), and the job consumes the pending flag instead of leaving it set on
     /// the pool thread.
+    /// A source whose second chunk is deferred once (a web read still loading), then serves.
+    struct DefersSecondChunk {
+        info: filmcraft_media::MediaInfo,
+        starts: std::sync::Mutex<Vec<i64>>,
+        deferred: std::sync::atomic::AtomicBool,
+    }
+
+    impl filmcraft_media::MediaSource for DefersSecondChunk {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio_stream(0, start, frames, sample_rate)
+        }
+        fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.starts.lock().unwrap_or_else(|e| e.into_inner()).push(start);
+            if start > 0 && !self.deferred.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                filmcraft_media::pending::mark();
+                return Err(filmcraft_media::MediaError::Decode("media data is still loading".into()));
+            }
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.1; frames]] })
+        }
+    }
+
+    /// A deferred scan resumes at the chunk it failed on, not from the source's start.
+    #[test]
+    fn a_deferred_scan_resumes_at_the_deferred_chunk() {
+        let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(false) };
+        let dur = Tick(10 * TICKS_PER_SECOND);
+        let mut scan = ScanProgress::default();
+        assert!(matches!(scan_source(&src, 0, dur, &mut scan), SourcePeaks::Pending), "the second chunk defers");
+        let first: Vec<i64> = src.starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let deferred_start = *first.last().expect("the deferred chunk was read");
+        assert!(matches!(scan_source(&src, 0, dur, &mut scan), SourcePeaks::Ready(_)), "the retry completes");
+        let all: Vec<i64> = src.starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(all[first.len()], deferred_start, "the retry resumed at the deferred chunk instead of re-reading from the start");
+    }
+
+    /// Progress saved for another source is discarded: a replaced source is scanned from its
+    /// start instead of splicing its peaks onto the old source's.
+    #[test]
+    fn a_replaced_source_restarts_instead_of_splicing_scans() {
+        let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(true) };
+        let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 7, file_size: None };
+        assert!(matches!(scan_source(&src, 0, Tick(10 * TICKS_PER_SECOND), &mut scan), SourcePeaks::Ready(_)));
+        assert_eq!(src.starts.lock().unwrap_or_else(|e| e.into_inner())[0], 0, "the scan restarted at the source's start, not the old cursor");
+    }
+
+    /// `forget` drops the saved scan progress too (and bumps the epoch, so a job finishing after
+    /// it does not put it back).
+    #[test]
+    fn forget_drops_saved_scan_progress() {
+        let mut cache = PeakCache::default();
+        let key = (ItemId(9), 0);
+        cache.scans.lock().unwrap_or_else(|e| e.into_inner()).progress.insert(key, ScanProgress::default());
+        cache.forget(key.0);
+        assert!(cache.scans.lock().unwrap_or_else(|e| e.into_inner()).progress.is_empty());
+    }
+
     /// A read can complete while an inner read inside it was deferred (e.g. pre-roll priming):
     /// pending-marked `Ok` is a pending read too, retried, never cached as silence.
     #[test]
@@ -805,7 +932,9 @@ mod tests {
                         mark_out: None,
                         markers: vec![],
                         offline: false,
+                        last_read: None,
                         proxy: None,
+                        proxy_made_from: None,
                         identity: None,
                     })),
                     None,

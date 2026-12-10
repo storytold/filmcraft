@@ -274,6 +274,85 @@ fn a_batch_rendered_ahead_with_missing_media_is_never_encoded() {
     assert!(std::fs::read(&s.path).unwrap() == reference, "frames rendered without their media were encoded");
 }
 
+/// A source that defers its first audio read (a web reader whose bytes are still loading),
+/// then serves the real source.
+struct DefersFirstAudio {
+    inner: SharedSource,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl filmcraft_media::MediaSource for DefersFirstAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.deferred.swap(true, Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode("media data is still loading".into()));
+        }
+        self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+struct DefersFirstAudioProvider<'a> {
+    inner: &'a SourceMap,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SourceProvider for DefersFirstAudioProvider<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        let deferred = self.deferred.clone();
+        self.inner.source(item).map(|s| Arc::new(DefersFirstAudio { inner: s, deferred }) as SharedSource)
+    }
+}
+
+/// A deferred read in one measurement chunk must not be measured as silence just because the
+/// next chunk's successful read clears the pending flag: the measurement is discarded and
+/// retried, and the final file equals one measured without any deferral.
+#[test]
+fn a_deferred_measurement_chunk_is_retried_not_measured_as_silence() {
+    let settings = |name: &str| ExportSettings {
+        format: Format::H264,
+        path: tmp(name),
+        effects: ExportEffects { loudness: LoudnessNormalization { enabled: true, target_lufs: -14.0, ..Default::default() }, ..Default::default() },
+        ..Default::default()
+    };
+    // two seconds of audio: the measurement reads two one-second chunks
+    let (p, seq, m) = project();
+    let mut p = Arc::unwrap_or_clone(p);
+    for it in p.sequence_mut(seq).unwrap().audio_tracks[0].items.iter_mut() {
+        it.duration = Tick(2 * filmcraft_time::TICKS_PER_SECOND);
+    }
+    let p = Arc::new(p);
+    let run = |provider: &dyn SourceProvider, s: &ExportSettings| -> (Vec<u8>, usize) {
+        pool(3).install(|| {
+            let prog = Progress::default();
+            let mut ex = Exporter::new(p.clone(), seq, s, &prog).unwrap();
+            let mut pendings = 0;
+            for _ in 0..1000 {
+                match ex.step(provider, &prog).unwrap() {
+                    Step::Done(_) => return (std::fs::read(&s.path).unwrap(), pendings),
+                    Step::Pending => pendings += 1,
+                    Step::Progress => {}
+                }
+            }
+            panic!("the export did not finish");
+        })
+    };
+    let (reference, _) = run(&m, &settings("measure-ref.mp4"));
+    let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let provider = DefersFirstAudioProvider { inner: &m, deferred };
+    let (other, pendings) = run(&provider, &settings("measure-pending.mp4"));
+    assert!(pendings > 0, "the deferred measurement was never noticed");
+    assert!(other == reference, "a chunk deferred during measurement was accepted as silence");
+}
+
 #[test]
 fn cancelling_drops_the_batch_rendered_ahead() {
     let s = ExportSettings { format: Format::Mjpeg, path: tmp("cancel.mov"), ..Default::default() };

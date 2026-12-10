@@ -290,7 +290,10 @@ pub fn clip_loudness(item: &TrackItem, sr: u32, sources: &dyn SourceProvider) ->
         // checked: a part that fails to decode is never measured as silence and matched from
         let Some([l, r]) = filmcraft_render::audio::clip_signal_checked(item, pos, n, sr, sources)? else { return Ok(None) };
         if filmcraft_media::pending::take() {
-            // the read is still loading (web): no measurement yet, rather than a silent one
+            // The read is still loading (web): no measurement yet, rather than a silent one.
+            // Leave the pending mark for the caller, so it can tell loading from silence and
+            // retry instead of accepting a partial measurement.
+            filmcraft_media::pending::mark();
             return Ok(None);
         }
         if mono {
@@ -320,7 +323,14 @@ fn auto_match(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         };
         let target = target_p.unwrap_or_else(|| s.prefs.audio.loudness_target(st.kind)).clamp(-60.0, 0.0);
-        let Some(l) = clip_loudness(it, sr, &provider).map_err(|e| bad(cmd, format!("measuring clip {}: {e}", it.id.0)))? else {
+        let _ = filmcraft_media::pending::take();
+        let measured = clip_loudness(it, sr, &provider).map_err(|e| bad(cmd, format!("measuring clip {}: {e}", it.id.0)))?;
+        if filmcraft_media::pending::take() {
+            // still loading (web): the measurement is incomplete, so write no match at all
+            // instead of reporting the clip as silent or matching from part of its signal
+            return Err(bad(cmd, "audio is still loading; retry when the media is available"));
+        }
+        let Some(l) = measured else {
             report.push(json!({"clip": it.id.0, "skipped": "silent"}));
             continue;
         };
