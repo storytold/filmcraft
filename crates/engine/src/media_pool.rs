@@ -338,6 +338,21 @@ impl MediaPool {
         true
     }
 
+    /// [`Self::commit`]'s guard plus one more: a slate does not evict a source cached under another
+    /// key either. A caller that kept an offline snapshot (an export queued while the media was
+    /// made offline, resolving the item only later) reads the *current* generation when it comes
+    /// round at last, and the media may have come back and opened its file by then: it is the
+    /// other source's key, not the generation, that keeps that open out of the slate's way. The
+    /// superseded request gets its slate uncached either way.
+    fn commit_slate(&self, item: ItemId, seen: u64, entry: CachedSource, offline: OfflineChange) -> bool {
+        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        if sources.generation(item) != seen || sources.cached.get(&item).is_some_and(|c| c.key != entry.key) {
+            return false;
+        }
+        self.store(&mut sources, item, Some(entry), offline);
+        true
+    }
+
     /// Put `entry` in `item`'s place and change its offline record while the caller holds the
     /// sources write lock, so no open checks the generation between the two.
     fn store(&self, sources: &mut Sources, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange) {
@@ -616,7 +631,7 @@ impl MediaPool {
                     // back (an undo's `let_go` moves the generation, and the file the brought-
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
-                    self.commit(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
+                    self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
@@ -775,6 +790,16 @@ impl PoolProvider {
         self
     }
 
+    /// Whether `id`'s media was made offline on purpose in this provider's own snapshot. The
+    /// pool's record of the item can be gone before the provider asks for it (a history swap's
+    /// `let_go`, which the retained snapshot never saw), and the item whose slate rendered from
+    /// this snapshot must still be reported as rendered offline.
+    fn made_offline_in(&self, id: ItemId) -> Option<OfflineStatus> {
+        let m = self.project.item(id)?.as_media()?;
+        let MediaRef::File { path } = &m.media else { return None };
+        m.offline.then(|| OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() })
+    }
+
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
     /// item order (subclips count as their media). Empty when not recording.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
@@ -784,7 +809,7 @@ impl PoolProvider {
         media
             .into_iter()
             .filter_map(|id| {
-                let st = self.pool.offline_status(id)?;
+                let st = self.pool.offline_status(id).or_else(|| self.made_offline_in(id))?;
                 let status = match st.reason {
                     OfflineReason::Missing => "missing",
                     OfflineReason::MadeOffline => "offline",
