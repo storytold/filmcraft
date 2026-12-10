@@ -823,21 +823,26 @@ fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift
     if spans.iter().all(|s| s.2 == Tick::ZERO) && shift == Tick::ZERO {
         return;
     }
-    // one clip's retiming: the times before it stay, the times after it move with the later
-    // clips. `end`: `t` ends a caption, so a caption that ends with the clip ends with its new end.
+    let last = spans.iter().map(|s| s.1).max().unwrap_or_default();
+    // one clip's retiming: the times before it stay, the times after it move with its end until
+    // the last clip of the group ends, and with the later clips after that. `end`: `t` ends a
+    // caption, so a caption that ends with a clip ends with its new end.
     let own = |&(s, e, d): &(Tick, Tick, Tick), t: Tick, end: bool| {
         if t < s || (end && t == s) {
             t
         } else if t < e || (end && t == e) {
             let old_len = (e - s).0 as i128;
             s + Tick(((t - s).0 as i128 * (old_len + d.0 as i128) / old_len) as i64)
+        } else if t < last || (end && t == last) {
+            t + d
         } else {
             t + shift
         }
     };
-    // each retiming is monotonic, and so is the one that moves a time furthest (the clips got
-    // longer or shorter together): the captions keep their order, do not overlap, and do not
-    // depend on the order of the group
+    // each retiming is monotonic (`shift` is the largest change), and so are their largest and
+    // smallest: the captions keep their order, do not overlap, and do not depend on the order of
+    // the group. A group that got longer takes the time that moves furthest out, one that got
+    // shorter the one that moves furthest in.
     let map = |t: Tick, end: bool| {
         let all = spans.iter().map(|sp| own(sp, t, end));
         if shift > Tick::ZERO { all.max() } else { all.min() }.unwrap_or(t)

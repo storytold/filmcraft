@@ -1042,10 +1042,10 @@ fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
 #[test]
 fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
     // a split edit: picture [0,10), its sound [0,14), later clips after both, and a caption at
-    // [12,14) over the sound only. At 2x the sound plays in [0,7), so the caption is retimed to
-    // [6,7) with it, whichever member of the group comes first.
+    // [12,14) over the sound only. At 2x the sound plays in [0,7) and at 0.5x in [0,28), so the
+    // caption is retimed to [6,7) or [24,28) with it, whichever member of the group comes first.
     use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
-    for order in [false, true] {
+    for (speed, order, expected) in [(2.0, false, (f(6), f(1))), (2.0, true, (f(6), f(1))), (0.5, false, (f(24), f(4))), (0.5, true, (f(24), f(4)))] {
         let mut fx = Fx::new();
         let (v1, a1) = (fx.v(0), fx.a(0));
         let a = fx.put(v1, 0, 10, 0);
@@ -1057,9 +1057,9 @@ fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
         fx.seq.caption_tracks.push(tr);
         let group = if order { [sound, a] } else { [a, sound] };
         let mut n = fx.next;
-        set_speed_group(&mut fx.seq, &group, 2.0, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        set_speed_group(&mut fx.seq, &group, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
         let c = fx.seq.find_caption(ClipId(1)).unwrap().1;
-        assert_eq!((c.start, c.duration), (f(6), f(1)), "sound first: {order}");
+        assert_eq!((c.start, c.duration), expected, "speed {speed}, sound first: {order}");
     }
     // the sound starts 10 frames before the picture: sound [0,50), picture [10,60), captions at
     // [0,8), [8,12) and [12,20). At 0.5x the sound plays in [0,100), and the captions stay in
