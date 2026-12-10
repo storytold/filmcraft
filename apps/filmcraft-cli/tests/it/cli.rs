@@ -338,13 +338,15 @@ fn edits_after_switching_projects_warn_with_active_path_not_launch_save() {
     assert_eq!(std::fs::read(&a).unwrap(), before_a);
     assert_eq!(std::fs::read(&b).unwrap(), before_b);
 
-    // Switching to an unsaved new project (`file.newProject`) clears the active path, so no file path is reported.
+    // Switching to an unsaved new project (`file.newProject`) clears the active path; editing it still warns generically and suggests `--save-as`.
     let new_proj = run_script(
         &["--project", &a, "run", "-"],
         &[json!({"id": "file.newProject", "params": {"name": "Scratch"}}), json!({"id": "file.newBin", "params": {"name": "dropped"}})],
     );
     assert!(new_proj.status.success(), "{}", String::from_utf8_lossy(&new_proj.stderr));
-    assert!(!String::from_utf8_lossy(&new_proj.stderr).contains("changes were not saved"), "{}", String::from_utf8_lossy(&new_proj.stderr));
+    let stderr = String::from_utf8_lossy(&new_proj.stderr);
+    assert!(stderr.contains("the changes were not saved;") && stderr.contains("--save-as"), "{stderr}");
+    assert!(!stderr.contains(&a) && !stderr.contains("--save ") && !stderr.contains("file.save"), "{stderr}");
     assert_eq!(std::fs::read(&a).unwrap(), before_a);
 
     // Starting without `--project` and opening B via `file.open` still warns about B with `file.save` / `--save-as`.
