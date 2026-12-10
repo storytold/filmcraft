@@ -259,7 +259,8 @@ fn check_opus_preroll(container: &str, bytes: Arc<[u8]>, pkts: &[Vec<u8>], open:
     // Deferred pre-roll read stops the request immediately instead of re-priming every packet.
     let reader = Arc::new(PendingGate { data: bytes.clone(), at, defer: true, armed: AtomicBool::new(false), reads: AtomicUsize::new(0) });
     let src = open(reader.clone());
-    src.audio(OPUS_WARM * OPUS_PKT_SAMPLES, OPUS_PKT_SAMPLES as usize, RATE).unwrap();
+    // Leave packet `OPUS_WARM + 1` uncached despite the 2-sample look-ahead in MP4 and MKV.
+    src.audio(OPUS_WARM * OPUS_PKT_SAMPLES, OPUS_PKT_SAMPLES as usize - 2, RATE).unwrap();
     reader.armed.store(true, Ordering::SeqCst);
     reader.reads.store(0, Ordering::SeqCst);
     let first = src.audio(OPUS_START, OPUS_FRAMES, RATE);
