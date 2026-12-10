@@ -115,6 +115,11 @@ impl MediaClip {
     pub fn duration(&self) -> Tick {
         self.info.duration
     }
+    /// The file's own timecode at its first frame, as a time at [`MediaClip::frame_rate`]: what a
+    /// media time adds to read as the file's timecode. Zero for a file without one.
+    pub fn timecode_start(&self) -> Tick {
+        self.info.start_timecode.map(|f| self.frame_rate().tick_of(f)).unwrap_or(Tick::ZERO)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -246,6 +251,9 @@ impl ProjectItem {
             ItemKind::Script(_) => Tick::ZERO,
         }
     }
+    /// The item's own frame rate. A subclip has none: its frames are its media's, which only the
+    /// project can find, so it reads the default here. For an item that may be a subclip, use
+    /// [`crate::Project::item_rate`].
     pub fn frame_rate(&self) -> FrameRate {
         match &self.kind {
             ItemKind::Media(m) => m.frame_rate(),

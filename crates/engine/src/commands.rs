@@ -997,9 +997,9 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
-        st.frame_rate = v.frame_rate;
+        st.frame_rate = media.frame_rate();
         st.par = media.pixel_aspect();
-        st.preset = format!("{}x{} {}", v.width, v.height, v.frame_rate.label());
+        st.preset = format!("{}x{} {}", v.width, v.height, st.frame_rate.label());
     }
     if let Some(a) = info.audio() {
         st.sample_rate = a.sample_rate.max(8000);
@@ -1752,13 +1752,14 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range);
     let base = vr.start.min(ar.start);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
+    // equal ranges are one linked edit; the split Ins may still have moved both off the ordinary In
     let ids = if vr == ar {
-        place_item(s, ItemPlacement { item, range, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
+        place_item(s, ItemPlacement { item, range: vr, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
     } else {
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?
     };
     let end =
-        if vr == ar { at + s.sequence_rate().snap_nearest(range.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
+        if vr == ar { at + s.sequence_rate().snap_nearest(vr.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
     s.set_playhead(end);
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
@@ -1836,7 +1837,8 @@ fn build() -> Vec<CommandSpec> {
                     from_ids.insert(0, one);
                 }
                 let mut st = SequenceSettings::default();
-                if let Some(from) = from_ids.first().and_then(|i| s.project.item(*i)).and_then(|i| i.as_media()) {
+                // a subclip's picture and rate are those of the media its chain of subclips ends in
+                if let Some((_, from, _)) = from_ids.first().and_then(|i| s.project.resolve_media(*i)) {
                     st = default_seq_settings_for(from);
                 }
                 if let Some(w) = checked_u32_p(p, "width", "file.newSequence")? {

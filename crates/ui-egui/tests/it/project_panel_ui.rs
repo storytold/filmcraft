@@ -224,6 +224,20 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     assert_ne!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
 }
 
+/// Hover scrub lands on a frame of the media: over a subclip of the whole movie, on the frame the
+/// movie's own scrub lands on at the same place, a subclip having no frames of its own.
+#[test]
+fn hover_scrub_over_a_subclip_lands_on_the_frames_of_its_movie() {
+    let (session, bars, subclip) = crate::support::bars_and_subclip((1920, 1080), (0, 100), true);
+    let project = &session.project;
+    assert_ne!(project.item_rate(bars), filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    assert_eq!(project.item(subclip).unwrap().duration(), project.item(bars).unwrap().duration(), "the subclip spans the movie");
+    for fraction in [0.0, 0.13, 0.5, 0.77, 1.0] {
+        let time = |item| filmcraft_ui_egui::panels::project_views::hover_time(project, item, fraction);
+        assert_eq!(time(subclip), time(bars), "{fraction} across");
+    }
+}
+
 /// Drag with the middle button from `from` to `to`, a frame per step.
 fn middle_drag(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
