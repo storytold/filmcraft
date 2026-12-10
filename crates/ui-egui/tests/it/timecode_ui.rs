@@ -282,13 +282,6 @@ fn right_clicking_the_time_picks_the_display_format() {
     d.ok("ui.click", json!({"id": "program.timecode.display.timecode"}));
     d.frames(2);
     assert_eq!(d.harness.state().session.revision, revision);
-    // the menu opens from the keyboard too
-    d.ok("ui.focus", json!({"id": "timeline.timecode"}));
-    d.ok("ui.key", json!({"key": "F10", "modifiers": {"shift": true}}));
-    d.frames(2);
-    assert!(d.has("timeline.timecode.display.frames"), "Shift+F10 opens it");
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(2);
     // one undo step each, as in the dialog
     d.exec("edit.undo", json!({}));
     assert_eq!(display(&d), TimeDisplay::Frames);
@@ -308,5 +301,40 @@ fn the_reference_monitor_time_follows_the_display_format() {
         d.frames(3);
         assert_eq!(shown(&d, "reference.timecode"), shown(&d, "timeline.timecode"), "{format}");
         assert_ne!(shown(&d, "reference.timecode"), timecode, "{format}");
+    }
+}
+
+/// Closing the menu leaves the time untyped, so Space still plays; a field reached by the keyboard
+/// keeps the focus its menu took.
+#[test]
+fn the_display_format_menu_leaves_the_keyboard_as_it_was() {
+    let mut d = Driver::with_source();
+    d.set_frame(48);
+    for id in ["timeline.timecode", "program.timecode"] {
+        for pick in [true, false] {
+            d.ok("ui.click", json!({"id": id, "button": "right"}));
+            d.frames(2);
+            if pick {
+                d.ok("ui.click", json!({"id": format!("{id}.display.frames")}));
+            } else {
+                d.ok("ui.key", json!({"key": "Escape"}));
+            }
+            d.frames(4);
+            for playing in [true, false] {
+                d.ok("ui.key", json!({"key": "Space"}));
+                d.frames(2);
+                assert_eq!(d.harness.state().playback.playing, playing, "{id}, picked: {pick}");
+            }
+        }
+        d.ok("ui.focus", json!({"id": id}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "F10", "modifiers": {"shift": true}}));
+        d.frames(2);
+        assert!(d.has(&format!("{id}.display.frames")), "Shift+F10 opens the menu of {id}");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(4);
+        assert!(d.harness.ctx.egui_wants_keyboard_input(), "{id} keeps the focus");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
     }
 }

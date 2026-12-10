@@ -23,9 +23,36 @@ pub fn current(app: &FilmcraftApp) -> TimeDisplay {
 /// The context menu of the current-time field `field`, whose automation id is `key`: the display
 /// formats. Nothing without an active sequence, whose setting this is.
 pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, field: &egui::Response, key: &str) {
-    if app.session.active_sequence().is_some() {
-        Menu::context(tl!("Display Format"), field).show(ui, |ui, _| rows(app, ui, key));
+    if app.session.active_sequence().is_none() {
+        return;
     }
+    let open = Menu::context(tl!("Display Format"), field).show(ui, |ui, _| rows(app, ui, key)).inner.is_some();
+    leave_untyped(ui, field, open);
+}
+
+/// Passes after the menu closed in which the framework may still hand its focus on.
+const FOCUS_SETTLES: u8 = 3;
+
+/// The closing menu gives the focus to its field, which then takes typing, so Space would no longer
+/// play: a field that was not being typed in when its menu opened lets go of it again.
+fn leave_untyped(ui: &egui::Ui, field: &egui::Response, open: bool) {
+    let ctx = ui.ctx();
+    let typing = ctx.memory(|m| m.focused()).filter(|id| ctx.read_response(*id).is_some_and(|at| field.rect.contains_rect(at.rect)));
+    let id = field.id.with("display format menu");
+    // whether the field was being typed in before the menu opened, and the passes left to watch
+    let (before, left) = ctx.data(|d| d.get_temp(id)).unwrap_or((false, 0));
+    let state = match (open, left) {
+        (true, _) => (before, FOCUS_SETTLES),
+        (false, 0) => (typing.is_some(), 0),
+        (false, left) => {
+            if let Some(typing) = typing.filter(|_| !before) {
+                ctx.memory_mut(|m| m.surrender_focus(typing));
+            }
+            ctx.request_repaint();
+            (before, left - 1)
+        }
+    };
+    ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
 /// The rows of that menu: the video display formats, the sequence's own one marked.
