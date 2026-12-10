@@ -84,16 +84,24 @@ pub struct PendingJob {
     pub on_done: OnDone,
     /// (item, output path) for each finished output.
     pub outputs: Arc<Mutex<Vec<(ItemId, String)>>>,
-    /// Length of the source each finished output was transcoded from (the worker's own copy, filled
-    /// as it goes): a generated proxy is as long as that source, which a project's stored duration
-    /// can overstate.
-    pub source_durations: Arc<Mutex<Vec<(ItemId, Tick)>>>,
-    /// What each item was when the job started: (item, path, stored duration, the file as it
-    /// was). An output whose item has been relinked, refreshed or written over since was made from
-    /// a different file and is not applied.
-    pub started_from: Vec<(ItemId, String, Tick, ProxyOrigin)>,
+    /// What each finished output was encoded from (filled by the worker as it goes).
+    pub encoded_from: Arc<Mutex<Vec<(ItemId, EncodedFrom)>>>,
+    /// What each item was when the job started: (item, path, stored duration). An output whose item
+    /// has been relinked or refreshed since was made from a different file and is not applied.
+    pub started_from: Vec<(ItemId, String, Tick)>,
     /// `Session::document_epoch` when the job started: item ids mean something else in another project.
     pub epoch: u64,
+}
+
+/// The copy of a file a job's output was encoded from (`MediaPool::open_copy`).
+#[derive(Clone, Debug)]
+pub struct EncodedFrom {
+    /// Its length: a generated proxy is as long as that copy, which a project's stored duration
+    /// can overstate.
+    pub duration: Tick,
+    /// The file it read, as looked at just before it was opened: what a generated proxy is made
+    /// from, and what the file must still be when the job ends for its output to apply.
+    pub origin: ProxyOrigin,
 }
 
 /// Transcode `range` (whole media when None) of one media clip to `out` with `preset`, blocking.
@@ -378,16 +386,15 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         }
         let source_duration = src.info().duration;
         total += frame_count(&clip, Some(TimeRange { start: Tick::ZERO, duration: source_duration }));
-        let origin = s.media.proxy_origin(item, &path, &*s.services);
-        started_from.push((item, path, clip.info.duration, origin));
-        tasks.push((item, clip, name, src, output, pr));
+        started_from.push((item, path, clip.info.duration));
+        tasks.push((item, clip, name, output, pr));
     }
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, crate::JobKind::Other);
     job.progress.total.store(total, std::sync::atomic::Ordering::Relaxed);
     let outputs: Arc<Mutex<Vec<(ItemId, String)>>> = Arc::default();
-    let source_durations: Arc<Mutex<Vec<(ItemId, Tick)>>> = Arc::default();
-    let (prog, res, outs, durs) = (job.progress.clone(), job.result.clone(), outputs.clone(), source_durations.clone());
+    let encoded_from: Arc<Mutex<Vec<(ItemId, EncodedFrom)>>> = Arc::default();
+    let (prog, res, outs, encoded) = (job.progress.clone(), job.result.clone(), outputs.clone(), encoded_from.clone());
     // Media jobs run one after another, in the order they were started (#1831); the browser has no
     // threads to wait on, and runs each job where it is started.
     #[cfg(not(target_arch = "wasm32"))]
@@ -405,7 +412,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         let mut bytes = 0;
         let mut err = None;
         let n = tasks.len();
-        for (k, (item, clip, name, src, mut output, pr)) in tasks.into_iter().enumerate() {
+        for (k, (item, clip, name, mut output, pr)) in tasks.into_iter().enumerate() {
             if prog.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 err = Some("cancelled".to_string());
                 break;
@@ -413,15 +420,21 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("{name} ({} of {n})", k + 1);
             let out = output.path().to_string_lossy().into_owned();
             // its own copy of the file, opened here rather than on the main thread, so the
-            // monitors keep their decoder
-            let src = pool.own_source(&project, item, &*services).unwrap_or(src);
-            // the length of the file actually transcoded: the cached source may be an older read of it
-            let source_duration = src.info().duration;
+            // monitors keep their decoder; with the file it reads, which the output is made from
+            let (src, origin) = match pool.open_copy(&project, item, &*services) {
+                Ok(opened) => opened,
+                Err(e) => {
+                    err = Some(format!("{name}: {e}"));
+                    break;
+                }
+            };
+            // the length of the file actually transcoded: the stored one may be an older read of it
+            let duration = src.info().duration;
             match transcode_with_file(&clip, &name, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
                     bytes += r.bytes;
                     output.preserve();
-                    durs.lock().unwrap_or_else(|e| e.into_inner()).push((item, source_duration));
+                    encoded.lock().unwrap_or_else(|e| e.into_inner()).push((item, EncodedFrom { duration, origin }));
                     outs.lock().unwrap_or_else(|e| e.into_inner()).push((item, out));
                 }
                 Err(e) => {
@@ -460,7 +473,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.media_jobs.push(PendingJob { job: id, on_done, outputs, source_durations, started_from, epoch: s.document_epoch });
+    s.media_jobs.push(PendingJob { job: id, on_done, outputs, encoded_from, started_from, epoch: s.document_epoch });
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
@@ -483,7 +496,7 @@ pub fn poll(s: &mut Session) {
     for i in finished.into_iter().rev() {
         let pj = s.media_jobs.remove(i);
         let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
-        let source_durations = std::mem::take(&mut *pj.source_durations.lock().unwrap_or_else(|e| e.into_inner()));
+        let encoded_from = std::mem::take(&mut *pj.encoded_from.lock().unwrap_or_else(|e| e.into_inner()));
         if pj.epoch != s.document_epoch {
             // the project was replaced under the job: its ids may now name unrelated items
             if !outs.is_empty() {
@@ -491,7 +504,7 @@ pub fn poll(s: &mut Session) {
             }
             continue;
         }
-        let (outs, changed): (Vec<_>, Vec<_>) = outs.into_iter().partition(|(item, _)| unchanged_since_start(s, *item, &pj.started_from));
+        let (outs, changed): (Vec<_>, Vec<_>) = outs.into_iter().partition(|(item, _)| unchanged_since_start(s, *item, &pj.started_from, &encoded_from));
         for (item, _) in &changed {
             let name = s.project.item(*item).map_or_else(|| format!("item {}", item.0), |i| i.name.clone());
             s.error_toast("job", format!("{name} changed while its copy was made; the copy was not applied"));
@@ -500,7 +513,7 @@ pub fn poll(s: &mut Session) {
             continue;
         }
         let r = match pj.on_done {
-            OnDone::AttachProxies => attach_checked(s, &outs, false, &source_durations).map(|_| ()),
+            OnDone::AttachProxies => attach_checked(s, &outs, false, &encoded_from).map(|_| ()),
             OnDone::ReplaceMedia => replace_media(s, &outs),
             OnDone::Nothing => Ok(()),
         };
@@ -510,14 +523,15 @@ pub fn poll(s: &mut Session) {
     }
 }
 
-/// Whether `item` is still the file (path, stored length, and the file itself) it was when the job
-/// started. The file is looked at afresh: it may have been written over while the job ran, whether
-/// or not the media watcher saw it.
-pub(crate) fn unchanged_since_start(s: &Session, item: ItemId, started: &[(ItemId, String, Tick, ProxyOrigin)]) -> bool {
-    let Some((_, path, dur, origin)) = started.iter().find(|(i, ..)| *i == item) else { return true };
+/// Whether `item` is still the file (path and stored length) it was when the job started, and that
+/// file is still the one its output was encoded from (`encoded`). The file is looked at afresh: it
+/// may have been written over while the job ran, whether or not the media watcher saw it.
+pub(crate) fn unchanged_since_start(s: &Session, item: ItemId, started: &[(ItemId, String, Tick)], encoded: &[(ItemId, EncodedFrom)]) -> bool {
+    let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == item) else { return true };
     let Some((clip, now, _)) = media_path(&s.project, item) else { return false };
-    s.media.look_again(item);
-    now == *path && clip.info.duration == *dur && s.media.made_from(item, &clip, origin, &*s.services)
+    now == *path
+        && clip.info.duration == *dur
+        && encoded.iter().find(|(i, _)| *i == item).is_none_or(|(_, e)| s.media.made_from(item, &clip, &e.origin, &*s.services, true))
 }
 
 /// Check a proxy file against its clip: duration within one frame, same frame rate.
@@ -552,20 +566,23 @@ pub fn attach(s: &mut Session, pairs: &[(ItemId, String)], force: bool) -> Resul
     attach_checked(s, pairs, force, &[])
 }
 
-/// [`attach`] with the source lengths of generated proxies, which the check uses in place of the stored duration.
-fn attach_checked(s: &mut Session, pairs: &[(ItemId, String)], force: bool, source_durations: &[(ItemId, Tick)]) -> Result<Value> {
+/// [`attach`] of generated proxies: what each was `encoded_from`, whose length the check uses in
+/// place of the stored duration, and whose origin it records.
+fn attach_checked(s: &mut Session, pairs: &[(ItemId, String)], force: bool, encoded_from: &[(ItemId, EncodedFrom)]) -> Result<Value> {
+    let encoded = |i: &ItemId| encoded_from.iter().find(|(e, _)| e == i).map(|(_, e)| e);
     if !force {
         for (i, p) in pairs {
-            check_proxy(s, *i, p, source_durations.iter().find(|(d, _)| d == i).map(|&(_, t)| t))?;
+            check_proxy(s, *i, p, encoded(i).map(|e| e.duration))?;
         }
     }
-    // Each proxy records the file its item reads now, whatever the item recorded at import.
+    // Each proxy records the file it was made from: a generated one, the copy its job encoded;
+    // one attached by hand, the file its item reads now, whatever the item recorded at import.
     // A new attachment always records one, so `force` does not attach to an item that has no file
     // to record: the same refusal the check makes, rather than an attach that records nothing.
     let mut origins: Vec<ProxyOrigin> = Vec::with_capacity(pairs.len());
     for (i, _) in pairs {
         let (_, path, _) = media_path(&s.project, *i).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", i.0)))?;
-        origins.push(s.media.proxy_origin(*i, &path, &*s.services));
+        origins.push(encoded(i).map_or_else(|| s.media.proxy_origin(*i, &path, &*s.services), |e| e.origin.clone()));
     }
     let pairs = pairs.to_vec();
     s.edit("Attach Proxies", |proj, _| {

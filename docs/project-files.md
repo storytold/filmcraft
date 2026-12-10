@@ -428,10 +428,11 @@ have no identity, so relinking them skips the fingerprint check.
 
 Attaching a proxy also records beside it the original it was made from
 (`MediaClip::proxy_made_from`, a `ProxyOrigin`): the file the item read, as the pool opened it;
-its **stamp** (size and modification time in nanoseconds, the time hex-encoded like the
-fingerprint); and its identity. Stamp and identity are left out when the file can't be read (a
-missing original). The field is optional and needs no schema step: a project from an older build,
-or saved by one, has none, and its proxies are never stale, as before.
+its **stamp** (size and modification time in nanoseconds from 1970, the time hex-encoded like the
+fingerprint, with a `-` before a time before 1970); and its identity. Stamp and identity are left
+out when the file can't be read (a missing original). The field is optional and needs no schema
+step: a project from an older build, or saved by one, has none, and its proxies are never stale,
+as before.
 
 ### Offline media
 
@@ -549,7 +550,8 @@ A proxy is **stale** once the item's original is no longer the one recorded in `
 The media pool compares the record with its own look at the file, taken once per project opened
 and again whenever the watcher reads the file again (Settings ▸ Media ▸ Automatically refresh
 growing files, `media.refreshChanged`) or the item is linked to a file. The look is not part of the
-project, so an undo or a reopened project can't bring back a file written over since.
+project, so an undo or a reopened project can't bring back a file written over since. Each decision
+reads one look from start to end, so it never weighs one file's stamp against another's identity.
 
 - **The same stamp** is the same file as far as anything short of reading it all can tell,
   at the same path or another (a moved project, a copy that kept its time), so nothing is read.
@@ -559,8 +561,9 @@ project, so an undo or a reopened project can't bring back a file written over s
 - **Another file with another stamp** (Link Media, Replace Footage, a copy that didn't keep its
   time: `cp` without `-p` gives it a new one, and FAT and exFAT drives store times far more
   coarsely than nanoseconds) is compared by identity. Reading it costs 2 MiB of the file, once per
-  project opened. A record made while the original couldn't be read has no identity, so another
-  file makes it stale.
+  look. A record made while the original couldn't be read has no identity, so another file makes
+  it stale. Bytes the browser is still fetching aren't known yet: the proxy stands in for them, and
+  the next check reads them.
 - **A file that won't open** after a change (refused, or not media FilmCraft reads) is looked at
   again all the same, so its proxy is stale; the item reads the file as one without a proxy does.
 - **What can't be seen:** a file written over at the same size with its modification time set
@@ -571,9 +574,14 @@ A stale proxy is not read: the monitors show the original, as export does.
 `media.findMissing` lists the item as `proxyStale`,
 `media.status` gives its proxy `stale: true`, and its badge and the List view's Proxy column read
 **Out of date** (the column reads **Attached** for a current proxy). Create Proxies
-makes a new one, made from the file the item reads now. A proxy job whose item was relinked, read
-again or written over while it ran attaches nothing. Reconnect Full Resolution Media names the new file as the
-original of the proxy, so a current proxy stays current and a stale one stays stale.
+makes a new one, made from the file the item reads now. A proxy job reads a copy of the file of
+its own, looked at just before it is opened, and its proxy records that look, so a file gone or
+written over by the time the proxy is attached can't change what it was made from. A file that won't
+open as it is now makes no proxy: the job never reads the monitors' source instead, which may hold
+the file as it was. A proxy job whose item was relinked, read again or written over while it ran
+attaches nothing. Reconnect Full Resolution Media names the new file as the original of the proxy,
+so a current proxy stays current and a stale one stays stale; which it is, is decided on the file
+as it is then, not on the pool's last look.
 
 **Cost.** These numbers are from `proxy_playback_perf_4k`, an ignored test: `RAYON_NUM_THREADS=1
 cargo test --release -p filmcraft-engine proxy_playback_perf_4k -- --ignored --nocapture`. It plays a

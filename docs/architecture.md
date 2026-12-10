@@ -236,9 +236,11 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   project brings back a file written over since. A proxy whose original is no longer the one it
   recorded is stale (`MediaPool::proxy_is_stale`), and the item reads the original, as it does
   when the proxy is missing or won't open. Export always uses `MediaPool::full_res_provider`.
-  Background jobs (exports, Render Previews, proxies) open their own copy of each file they can
-  stream (`MediaPool::own_source`, `PoolProvider::own_sources`), so they never take turns with the
-  monitors on one decoder. See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+  Background jobs open their own copy of a file, so they never take turns with the monitors on one
+  decoder. Exports and Render Previews open one of each file they can stream
+  (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every
+  file, looked at just before it is opened, and a generated proxy records that look
+  (`MediaPool::open_copy`). See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
 - **Seeking.** `codecs::Mp4Source` seeks to the preceding sync sample and decodes forward, caching
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a

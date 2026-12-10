@@ -219,6 +219,29 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&q.to_json()).unwrap(), old, "saved again unchanged");
 }
 
+/// A file's stamp tells apart every two times a file system can hold, before 1970 and past the
+/// 64 bits of nanoseconds that end in 2554 included, and a saved one loads as the time it was.
+/// One saved as unsigned hex nanoseconds loads as that same time.
+#[test]
+fn a_file_stamp_keeps_every_time_apart_through_a_save() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let ns = Duration::from_nanos(1);
+    let far = UNIX_EPOCH + Duration::from_secs(19_000_000_000);
+    let before = UNIX_EPOCH - Duration::from_secs(1);
+    let times = [before - ns, before, UNIX_EPOCH - ns, UNIX_EPOCH, UNIX_EPOCH + ns, far, far + ns];
+    let stamps: Vec<FileStamp> = times.iter().map(|t| FileStamp::new(7, *t)).collect();
+    for (i, a) in stamps.iter().enumerate() {
+        for b in &stamps[i + 1..] {
+            assert_ne!(a, b, "two times read as one");
+        }
+        let saved = serde_json::to_string(a).unwrap();
+        assert_eq!(serde_json::from_str::<FileStamp>(&saved).unwrap(), *a, "{saved} loads as another time");
+    }
+    let nanos = 0x17f0_c0de_1234_5678_u64;
+    let unsigned = format!(r#"{{"size":7,"modified":"{nanos:016x}"}}"#);
+    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp::new(7, UNIX_EPOCH + Duration::from_nanos(nanos)));
+}
+
 #[test]
 fn caption_tracks_roundtrip() {
     let (mut p, _, seq) = demo_project();

@@ -371,11 +371,12 @@ fn apply(
         ));
     }
     // Reconnect Full Resolution Media names the new file as the one a current proxy was made from;
-    // a stale proxy stays stale.
+    // a stale proxy stays stale. Which it is, is decided on the file as it is now, not on the
+    // pool's last look, which may be from before it was written over.
     let reconnected = full_res_of_proxy.and_then(|item| {
         let plan = plans.iter().find(|p| p.item == item)?;
         let m = s.project.item(item)?.as_media()?;
-        let proxy = m.proxy.clone().filter(|_| !s.media.proxy_is_stale(item, m, &*s.services))?;
+        let proxy = m.proxy.clone().filter(|_| !s.media.proxy_is_stale_now(item, m, &*s.services))?;
         Some((item, proxy, s.media.proxy_origin(item, &plan.cand.path, &*s.services)))
     });
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();

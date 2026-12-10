@@ -39,8 +39,7 @@ pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stamp(path: &str) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(Stamp { size: meta.len(), modified: u64::try_from(modified.as_nanos()).ok()? })
+    Some(Stamp::new(meta.len(), meta.modified().ok()?))
 }
 
 #[cfg(target_arch = "wasm32")]

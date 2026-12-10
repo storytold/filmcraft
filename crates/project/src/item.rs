@@ -91,19 +91,34 @@ pub struct MediaClip {
 pub struct MediaIdentity {
     pub size: u64,
     /// Hex-encoded in JSON (`"9f3c…"`), so the value survives JavaScript readers.
-    #[serde(with = "hex_u64")]
+    #[serde(with = "hex")]
     pub fingerprint: u64,
 }
 
-/// A file's size and modification time (nanoseconds since 1970). Two looks at one file with the
-/// same stamp saw the same bytes, as far as anything short of reading all of them can tell: the
-/// media watcher reads a file again when its stamp moves.
+/// A file's size and modification time. Two looks at one file with the same stamp saw the same
+/// bytes, as far as anything short of reading all of them can tell: the media watcher reads a file
+/// again when its stamp moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileStamp {
     pub size: u64,
-    /// Hex-encoded in JSON, as [`MediaIdentity::fingerprint`] is.
-    #[serde(with = "hex_u64")]
-    pub modified: u64,
+    /// Nanoseconds from 1970, negative before it: every time a file system can hold, so no two
+    /// times read as one, and none as no time at all. Hex-encoded in JSON, as
+    /// [`MediaIdentity::fingerprint`] is.
+    #[serde(with = "hex")]
+    pub modified: i128,
+}
+
+impl FileStamp {
+    /// The stamp of a file of `size` bytes last modified at `modified`.
+    pub fn new(size: u64, modified: std::time::SystemTime) -> Self {
+        // u64 seconds times 10⁹ stays far inside i128, so neither side overflows or rounds
+        let nanos = |d: std::time::Duration| i128::from(d.as_secs()) * 1_000_000_000 + i128::from(d.subsec_nanos());
+        let modified = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => nanos(after),
+            Err(before) => -nanos(before.duration()),
+        };
+        Self { size, modified }
+    }
 }
 
 /// The original file a proxy was made from, as it was when the proxy was attached. The engine's
@@ -123,14 +138,41 @@ pub struct ProxyOrigin {
     pub identity: Option<MediaIdentity>,
 }
 
-mod hex_u64 {
+/// Integers as hex strings in JSON, at least 16 digits, with a `-` before a negative one's
+/// magnitude: a value that fits a `u64` reads the same whichever type wrote it.
+mod hex {
     use serde::{Deserialize, Deserializer, Serializer};
-    pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&format!("{v:016x}"))
+
+    pub trait Hex: Sized {
+        fn to_hex(&self) -> String;
+        fn from_hex(s: &str) -> Result<Self, std::num::ParseIntError>;
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+
+    impl Hex for u64 {
+        fn to_hex(&self) -> String {
+            format!("{self:016x}")
+        }
+        fn from_hex(s: &str) -> Result<Self, std::num::ParseIntError> {
+            Self::from_str_radix(s, 16)
+        }
+    }
+
+    impl Hex for i128 {
+        fn to_hex(&self) -> String {
+            let sign = if *self < 0 { "-" } else { "" };
+            format!("{sign}{:016x}", self.unsigned_abs())
+        }
+        fn from_hex(s: &str) -> Result<Self, std::num::ParseIntError> {
+            Self::from_str_radix(s, 16)
+        }
+    }
+
+    pub fn serialize<T: Hex, S: Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&v.to_hex())
+    }
+    pub fn deserialize<'de, T: Hex, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
         let s = String::deserialize(d)?;
-        u64::from_str_radix(&s, 16).map_err(serde::de::Error::custom)
+        T::from_hex(&s).map_err(serde::de::Error::custom)
     }
 }
 
