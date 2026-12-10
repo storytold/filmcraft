@@ -468,7 +468,10 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
-        let mut p: Preferences = serde_json::from_value(v).unwrap_or_default();
+        let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
+            log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
+            Preferences::default()
+        });
         p.clamp();
         p
     }
@@ -535,7 +538,20 @@ impl Preferences {
     }
 
     pub fn load(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(Self::from_value).unwrap_or_default()
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                log_io("read preferences", Err::<(), _>(e));
+                return Self::default();
+            }
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Self::from_value(v),
+            Err(e) => {
+                log::warn!("parse preferences failed: {:?}, using defaults", e.classify());
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -600,6 +616,31 @@ pub fn default_data_dir() -> Option<PathBuf> {
         return env("APPDATA").map(|h| h.join("FilmCraft"));
     }
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
+}
+
+fn log_io<T>(what: &str, r: io::Result<T>) {
+    if let Err(e) = r
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("{what} failed: {:?}", e.kind());
+    }
+}
+
+fn read_meta(path: &Path) -> Option<JournalMeta> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            log_io("read journal meta", Err::<(), _>(e));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("parse journal meta failed: {:?}", e.classify());
+            None
+        }
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -669,12 +710,12 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
         let snap = dir.join(SNAPSHOT);
         if !snap.is_file() {
             // Empty leftover dirs (clean exit, or a crash before the first snapshot).
-            let _ = fs::remove_dir_all(&dir);
+            log_io("remove empty recovery dir", fs::remove_dir_all(&dir));
             continue;
         }
         // Keep the snapshot even when session.json is missing or unreadable: the project
         // is still recoverable. Meta fields fall back to defaults.
-        let meta = fs::read(dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()).unwrap_or_default();
+        let meta = read_meta(&dir.join(META)).unwrap_or_default();
         out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, meta });
     }
     out.sort_by(|a, b| b.meta.saved_unix.cmp(&a.meta.saved_unix).then(b.id.cmp(&a.id)));
@@ -959,12 +1000,16 @@ impl Persistence {
         let snap = self.session_dir.join(SNAPSHOT);
         self.lock.take();
         if snap.is_file() {
-            if let Some(mut m) = fs::read(self.session_dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()) {
+            let meta_path = self.session_dir.join(META);
+            if let Some(mut m) = read_meta(&meta_path) {
                 m.clean_exit = true;
-                let _ = filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&m).unwrap_or_default());
+                match serde_json::to_vec_pretty(&m) {
+                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&meta_path, &b)),
+                    Err(e) => log::warn!("serialise journal meta failed: {:?}", e.classify()),
+                }
             }
         } else {
-            let _ = fs::remove_dir_all(&self.session_dir);
+            log_io("remove session dir", fs::remove_dir_all(&self.session_dir));
         }
     }
 
@@ -1153,8 +1198,10 @@ impl Worker {
     }
 
     fn clear_journal(&mut self) {
-        let _ = fs::remove_file(self.session_dir.join(META));
-        let _ = fs::remove_file(self.session_dir.join(SNAPSHOT));
+        for name in [META, SNAPSHOT] {
+            let path = self.session_dir.join(name);
+            log_io("remove journal file", fs::remove_file(&path));
+        }
         self.journaled = 0;
     }
 
