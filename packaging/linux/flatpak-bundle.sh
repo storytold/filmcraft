@@ -86,7 +86,7 @@ if [ "${1-}" = -- ]; then shift; fi
 # it is left as named, and the app still refuses that one.
 data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
 case "$data" in
-  /*) if mkdir -p -- "$data" 2>/dev/null && real="$(CDPATH='' cd -P -- "$data" 2>/dev/null && pwd -P)"; then data="$real"; fi ;;
+  /*) if [ -n "${XDG_DATA_HOME:-}${HOME:-}" ] && mkdir -p -- "$data" 2>/dev/null && real="$(CDPATH='' cd -P -- "$data" 2>/dev/null && pwd -P)"; then data="$real"; fi ;;
 esac
 profile="$data/filmcraft-nightly/profile"
 exec "$bin" --launch-profile nightly-v1 --profile-root "$profile" -- "$@"

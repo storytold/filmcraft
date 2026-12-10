@@ -826,7 +826,7 @@ class NightlyTrustAnchors(unittest.TestCase):
 
 
 class LinuxNightlyLaunchers(unittest.TestCase):
-    """Source contracts for the Linux Nightly launchers (argv behaviour: the bash suites)."""
+    """Contracts for the Linux Nightly launchers: their source, and the profile root each one passes."""
 
     DATA = 'data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"'
     PROFILE = 'profile="$data/filmcraft-nightly/profile"'
@@ -901,8 +901,8 @@ class LinuxNightlyLaunchers(unittest.TestCase):
                 for _ in range(2):
                     root = self.profile_root(name, source, box, {"HOME": linked})
                     self.assertEqual(root, str(home / ".local/share" / below))
-                # The Flatpak's shape: the data folder comes from XDG_DATA_HOME. A CDPATH must not
-                # add its own line to the path.
+                # The Flatpak's shape: the data folder comes from XDG_DATA_HOME. A CDPATH in the
+                # caller's environment changes nothing.
                 env = {"HOME": linked, "XDG_DATA_HOME": linked / ".var/app/nightly/data", "CDPATH": box}
                 self.assertEqual(self.profile_root(name, source, box, env), str(home / ".var/app/nightly/data" / below))
 
