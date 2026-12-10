@@ -23,6 +23,23 @@ fn set(s: &mut Session, key: &str, value: Value) {
 }
 
 #[test]
+fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
+    let old = Preferences::from_value(json!({"playback": {"prerollSeconds": 4.0}}));
+    assert_eq!(old.playback.start_wait(), 0.5);
+    assert_eq!(old.playback.preroll_seconds, 4.0);
+    let mut session = Session::default();
+    set(&mut session, "playback.startWaitSeconds", json!(0.1));
+    let restored = Preferences::from_value(session.prefs.to_value());
+    assert_eq!(restored.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(0.0));
+    assert_eq!(session.prefs.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(3.0));
+    assert_eq!(session.prefs.playback.start_wait(), 2.0);
+    session.prefs.playback.start_wait_seconds = f64::NAN;
+    assert_eq!(session.prefs.playback.start_wait(), 0.5);
+}
+
+#[test]
 fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");
@@ -81,6 +98,20 @@ fn interface_language_persists_and_rejects_hostile_values() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hindi is stored as `hi`. A region tag or a different case is not a preference value.
+#[test]
+fn hindi_interface_language_persists_as_the_bare_code() {
+    let dir = tmp_dir("interface-language-hi");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    for value in [json!("hi-IN"), json!("HI")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("hi"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "hi");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new installation follows the operating system's language (#218); a saved choice is kept.
 #[test]
 fn interface_language_defaults_to_the_system_language() {
@@ -126,7 +157,9 @@ fn categories_follow_premiere_order() {
             "playback",
             "plugins",
             "timeline",
-            "trim"
+            "trim",
+            // FilmCraft's own: the agent settings, after the reference categories
+            "integrations"
         ]
     );
 }
@@ -601,7 +634,7 @@ fn auto_transcribe_on_import_and_transcription_defaults() {
     let mut s = Session::default();
     let mut t = Transcript { language: "en".into(), ..Default::default() };
     t.words.push(Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4)));
-    s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     // off by default
     let r = s.execute("file.import", json!({"paths": [mov.to_string_lossy()]})).unwrap();
     let a = ItemId(r["items"][0].as_u64().unwrap());
@@ -632,7 +665,7 @@ fn auto_transcribe_sequence_clips_after_insertion() {
         let mut s = Session::default();
         let mut t = Transcript { language: "en".into(), ..Default::default() };
         t.words.push(Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4)));
-        s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: t, id: "fixed".into() }));
+        s.transcriber = Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
         set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
         assert_eq!(s.prefs.media_analysis.auto_transcribe_scope, "sequenceClips");
         let r = s.execute("file.import", json!({"paths": [mov.to_string_lossy()]})).unwrap();
@@ -663,26 +696,26 @@ struct SequenceRecognizer {
     outcome: &'static str,
 }
 
-impl filmcraft_speech::Transcriber for SequenceRecognizer {
+impl craft_asr::transcribe::Transcriber for SequenceRecognizer {
     fn id(&self) -> String {
         "sequence-test".into()
     }
     fn transcribe(
         &self,
         audio: &[f32],
-        _: &filmcraft_speech::Options,
-        _: filmcraft_speech::ProgressFn,
-    ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
+        _: &craft_asr::transcribe::Options,
+        _: craft_asr::transcribe::ProgressFn,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         assert!(!audio.is_empty(), "the synthetic audio must decode");
         match self.outcome {
-            "error" => Err(filmcraft_speech::SpeechError::Io("test recognizer failed".into())),
+            "error" => Err(craft_asr::transcribe::SpeechError::Io("test recognizer failed".into())),
             "panic" => panic!("test recognizer panicked"),
-            _ => Ok(filmcraft_project::Transcript {
+            _ => Ok(crate::transcript::to_asr(filmcraft_project::Transcript {
                 words: vec![filmcraft_project::Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4))],
                 source: self.id(),
                 ..Default::default()
-            }),
+            })),
         }
     }
 }
@@ -830,7 +863,7 @@ fn auto_transcribe_sequence_clips_do_not_change_opened_documents() {
     let saved = s.project.to_json();
     let path = dir.join("project.fcproj");
     std::fs::write(&path, &saved).unwrap();
-    s.execute("file.newProject", json!({})).unwrap();
+    s.execute("file.newProject", json!({"force": true})).unwrap();
     set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
     s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(s.project.to_json(), saved);
@@ -865,7 +898,8 @@ fn transcription_without_speech_to_text_says_so() {
     assert!(errors.iter().any(|e| e.as_str().is_some_and(|e| e.starts_with("transcription:") && e.contains("not available in this build"))), "{errors:?}");
     assert!(!s.project.transcripts.contains_key(&ItemId(r["items"][0].as_u64().unwrap())));
     // with a transcriber installed (a host's), the command is enabled again
-    s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: Default::default(), id: "fixed".into() }));
+    s.transcriber =
+        Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(Default::default()), id: "fixed".into() }));
     assert!(s.is_enabled("transcript.generate"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -951,6 +985,19 @@ fn appearance_defaults_and_legacy_theme_migrate() {
     std::fs::write(&path, r#"{"appearance":{"colorTheme":"darkest","appearanceMode":"auto","lightTheme":"light","darkTheme":"dark"}}"#).unwrap();
     let a = Preferences::load(&path).appearance;
     assert_eq!((a.appearance_mode.as_str(), a.shown_theme(Some(true)), a.shown_theme(Some(false)), a.shown_theme(None)), ("auto", "light", "dark", "dark"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Agents connect only when the person said so: a file saved before `connectAgents` existed loads
+/// with it off, even with a Control Port saved; one that turned it on keeps it on.
+#[test]
+fn agents_stay_off_unless_the_file_turns_them_on() {
+    let dir = tmp_dir("prefs-connect-agents");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886}}"#).unwrap();
+    assert!(!Preferences::load(&path).integrations.connect_agents, "a saved Control Port alone is no consent");
+    std::fs::write(&path, r#"{"integrations":{"controlPort":9886,"connectAgents":true}}"#).unwrap();
+    assert!(Preferences::load(&path).integrations.connect_agents);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1107,6 +1154,31 @@ fn label_presets_import_export_and_delete() {
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
 }
 
+/// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
+#[test]
+fn a_new_label_preset_refuses_taken_and_unsafe_names() {
+    use settings::LabelPresetNameError;
+    let dir = tmp_dir("label-preset-names");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let labels = s.prefs.labels.clone();
+    let saved = s.save_label_preset(" Team ", &labels).unwrap();
+    assert_eq!(saved.name, "Team");
+    assert!(dir.join("Label Presets").join("Team.json").is_file());
+    assert_eq!(s.label_preset_name_error("team"), Some(LabelPresetNameError::Taken), "a saved preset's name, any case");
+    assert!(s.save_label_preset("TEAM", &labels).is_err());
+    assert_eq!(s.label_preset_name_error("bright"), Some(LabelPresetNameError::Taken), "a built-in's name");
+    assert_eq!(s.label_preset_name_error("   "), Some(LabelPresetNameError::Empty));
+    assert_eq!(s.label_preset_name_error("../.."), Some(LabelPresetNameError::Invalid));
+    // a name with a path in it is written inside the folder, under its own name
+    let odd = s.save_label_preset("../Escape", &labels).unwrap();
+    assert_eq!(odd.name, "../Escape");
+    assert!(!dir.join("Escape.json").exists(), "nothing outside the folder");
+    assert!(s.label_presets().iter().any(|(p, file)| p.name == "../Escape" && file.as_ref().is_some_and(|f| f.parent() == Some(&*dir.join("Label Presets")))));
+    // another name for the same file replaces nothing
+    assert!(s.save_label_preset("_./Escape", &labels).is_err());
+    assert_eq!(settings::LabelPreset::read(&dir.join("Label Presets").join("___Escape.json")).unwrap().name, "../Escape");
+}
+
 /// The built-in presets: Default (the labels as shipped), Bright and Roles, each with 16 distinct
 /// names and valid colours (Bright's and Roles' clearly different); Roles puts the label defaults
 /// on matching roles.
@@ -1254,4 +1326,94 @@ fn selection_follows_playhead_is_in_the_settings_registry() {
     assert_eq!(cat, "timeline");
     assert!(matches!(f.kind, Kind::Bool));
     assert_eq!(settings::field("timeline.selectionFollowsPlayhead").map(|f| f.key), Some("timeline.selectionFollowsPlayhead"));
+}
+
+/// The saved suite theme selection rides the preferences file whole: a file from before it loads
+/// with none (and keeps the old appearance values that seed the store), a written selection comes
+/// back as written, and a later write the way the interface makes it (assign, then save) replaces it.
+#[test]
+fn a_saved_suite_selection_round_trips_and_older_files_load() {
+    let dir = tmp_dir("prefs-last-suite");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": "dark"}}).to_string()).unwrap();
+    let older = Preferences::load(&path);
+    assert_eq!(older.appearance.last_suite, Value::Null, "a file without the key has no saved selection");
+    assert_eq!(older.appearance.dark_theme, "dark", "and keeps the values that seed the store");
+
+    let mut prefs = Preferences::default();
+    let first = json!({"theme": "studio", "mode": "dark", "accent": [47, 107, 223, 255]});
+    prefs.appearance.last_suite = first.clone();
+    prefs.save(&path).unwrap();
+    let mut loaded = Preferences::load(&path);
+    assert_eq!(loaded.appearance.last_suite, first, "a written selection loads as written");
+
+    let second = json!({"theme": "pro", "mode": "light", "contrast": "high"});
+    loaded.appearance.last_suite = second.clone();
+    loaded.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).appearance.last_suite, second, "a later write replaces the first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only the interface writes the saved suite theme selection: `prefs.set` refuses the slot and every
+/// key under it, whether the slot holds a selection or is still `null`.
+#[test]
+fn prefs_set_refuses_the_saved_suite_selection() {
+    let mut s = Session::default();
+    let refused = |s: &mut Session| {
+        for params in [
+            json!({"key": "appearance.lastSuite", "value": {"mode": "light"}}),
+            json!({"key": "appearance.lastSuite.mode", "value": "light"}),
+            json!({"values": {"appearance.lastSuite.suite": {"mode": "light"}}}),
+        ] {
+            assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        }
+    };
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, Value::Null, "a null slot stays null");
+    let accepted = json!({"suite": {"mode": "dark"}});
+    s.prefs.appearance.last_suite = accepted.clone();
+    refused(&mut s);
+    assert_eq!(s.prefs.appearance.last_suite, accepted);
+    assert!(s.execute("prefs.set", json!({"key": "appearance.lastSuiteNote", "value": 1})).is_err(), "an unknown key is still unknown");
+}
+
+/// The agent settings (Settings ▸ AI Integrations) name the folders agents may use, so no command
+/// changes them: an agent could otherwise widen its own folders over `prefs.set` or put them back to
+/// the defaults with `prefs.reset`. The dialog saves them through `set_agent_settings`.
+#[test]
+fn commands_leave_the_agent_settings_alone() {
+    let dir = tmp_dir("agent-settings");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    let mut mine = s.prefs.integrations.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    s.set_agent_settings(mine.clone()).unwrap();
+    assert_eq!(Preferences::load(&path).integrations, mine, "the dialog's way in saves them");
+
+    let wider = json!(dir.parent().unwrap_or(&dir).to_string_lossy());
+    for params in [json!({"key": "integrations.readRoot", "value": wider}), json!({"values": {"integrations.writeRoot": wider}})] {
+        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+    }
+    assert!(s.execute("prefs.reset", json!({"category": "integrations"})).is_err());
+    s.execute("prefs.reset", json!({})).unwrap();
+    assert_eq!(s.prefs.integrations, mine, "a full reset keeps them");
+    assert_eq!(Preferences::load(&path).integrations, mine);
+    // Every other setting still goes through the commands.
+    set(&mut s, "autoSave.maxVersions", json!(7));
+}
+
+/// A save that fails leaves the agent settings as they were, so the dialog's next OK sees the change
+/// again and retries instead of closing with the old settings on disk.
+#[test]
+fn a_failed_agent_settings_save_changes_nothing() {
+    let dir = tmp_dir("agent-settings-fail");
+    // The preferences file's place is taken by a folder: every save fails.
+    let path = dir.join("preferences.json");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut s = Session { prefs_path: Some(path), ..Session::default() };
+    let before = s.prefs.integrations.clone();
+    let mut mine = before.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    assert!(s.set_agent_settings(mine).is_err());
+    assert_eq!(s.prefs.integrations, before);
 }
