@@ -613,6 +613,49 @@ fn source_split_points_make_l_and_j_cuts() {
     assert!(s.project.item(ItemId(bars)).unwrap().split.audio_in.is_none());
 }
 
+/// A split Out point takes in its whole frame: a subclip's is a frame of its movie, so its split
+/// ranges are the ones its movie gives for the same points, also through a subclip of a subclip.
+#[test]
+fn a_subclip_split_points_give_the_ranges_its_movie_gives() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    let full = TimeRange::from_bounds(rate.tick_of(10), rate.tick_of(90));
+    let ranges = |s: &mut Session, item: ItemId| {
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        for (side, frame) in [("VideoIn", 20), ("VideoOut", 60), ("AudioIn", 14), ("AudioOut", 70)] {
+            s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+        }
+        crate::sequence_tools::split_source_ranges(s, item, full)
+    };
+    let movie = ranges(&mut s, media);
+    for item in [direct, nested] {
+        assert_eq!(ranges(&mut s, item), movie, "{item:?}");
+    }
+}
+
+/// Split points that give picture and sound one range place that range, not the one the ordinary
+/// In and Out give, and the playhead lands at its end: here both split Ins on one frame and a
+/// split Video Out on the subclip's last frame, which ends picture where sound ends.
+#[test]
+fn split_points_that_give_both_channels_one_range_place_that_range() {
+    let (mut s, _, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(subclip);
+    s.execute("source.open", json!({"item": subclip.0})).unwrap();
+    for (side, frame) in [("VideoIn", 20), ("AudioIn", 20), ("VideoOut", 89)] {
+        s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+    assert_eq!(v.source_in, rate.tick_of(20), "picture starts at its split In");
+    assert_eq!((a.start, a.source_in, a.duration), (v.start, v.source_in, v.duration), "sound runs with picture");
+    let (_, _, range) = s.project.resolve_media(subclip).unwrap();
+    assert_eq!(Some(v.source_in + v.duration), range.map(|r| r.end()), "picture runs through the frame of its split Out");
+    assert_eq!(s.playhead(), v.start + v.duration, "the playhead lands at the end of the edit");
+}
+
 /// #920: Source Mark In/Out and Mark Split honour `frame` / `seconds` / `timecode`, not only `time`.
 #[test]
 fn source_mark_in_out_and_split_honour_frame_seconds_and_timecode() {

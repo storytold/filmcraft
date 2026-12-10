@@ -31,6 +31,19 @@ pub fn demo_session() -> Session {
     session
 }
 
+/// A session on a 25 fps sequence of `size`, holding 4 s of Bars and Tone made for it and a subclip of the bars that
+/// Make Subclip made over media frames `frames`, restricting trims to them or not: (session, bars, subclip). 25 fps is
+/// not the default rate a subclip item reports for itself, so a value read at the wrong rate shows.
+pub fn bars_and_subclip(size: (u32, u32), frames: (i64, i64), restrict_trims: bool) -> (Session, filmcraft_project::ItemId, filmcraft_project::ItemId) {
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"fps": 25, "width": size.0, "height": size.1})).expect("sequence");
+    let item = |r: Value| filmcraft_project::ItemId(r["item"].as_u64().expect("item"));
+    let bars = item(session.execute("file.newBarsAndTone", json!({"seconds": 4})).expect("bars"));
+    let params = json!({"item": bars.0, "startFrame": frames.0, "endFrame": frames.1, "restrictTrims": restrict_trims});
+    let subclip = item(session.execute("clip.makeSubclip", params).expect("subclip"));
+    (session, bars, subclip)
+}
+
 /// The usual harness: a 1600×980 window that may take up to 10 000 steps to settle.
 pub fn builder() -> HarnessBuilder<FilmcraftApp> {
     Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)

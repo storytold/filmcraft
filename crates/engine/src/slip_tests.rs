@@ -211,6 +211,34 @@ fn the_source_timecodes_follow_the_slip() {
     assert_eq!(p["out"]["sourceTimecode"], json!("00:00:03:19"));
 }
 
+/// A subclip has no frames or timecode of its own: slipping a clip of one shows the media frames
+/// and timecodes a clip of its movie shows at the same media times, also through a subclip of a
+/// subclip.
+#[test]
+fn a_subclip_clip_slips_with_the_frames_and_timecodes_of_its_movie() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    // a start timecode, so a side that leaves it out reads another time
+    s.execute("clip.modifyTimecode", json!({"item": media.0, "timecode": "01:00:00:00"})).unwrap();
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    // the same 20 media frames from frame 30 of each item, each on a track of its own with nothing beside it
+    let clips: Vec<u64> = [(media, "V1"), (direct, "V2"), (nested, "V3")]
+        .into_iter()
+        .map(|(item, track)| {
+            let p = json!({"item": item.0, "track": track, "audio": false, "time": 0, "sourceIn": rate.tick_of(30).0, "duration": rate.tick_of(20).0});
+            s.execute("timeline.place", p).unwrap()["clips"][0].as_u64().unwrap()
+        })
+        .collect();
+    let shown = |s: &mut Session, clip: u64| {
+        let p = preview(s, clip, 5);
+        ["in", "out"].map(|side| (p[side]["mediaFrame"].clone(), p[side]["sourceTimecode"].clone()))
+    };
+    let movie = shown(&mut s, clips[0]);
+    for clip in &clips[1..] {
+        assert_eq!(shown(&mut s, *clip), movie, "clip {clip}");
+    }
+}
+
 #[test]
 fn hostile_slip_preview_params_are_errors_or_clamped_never_panics() {
     let (mut s, v, a) = split_edit();
