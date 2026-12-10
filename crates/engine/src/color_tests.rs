@@ -270,16 +270,19 @@ fn mxf_colour_labels_are_read() {
         files.push((path, want));
     }
     if let Some(ff) = filmcraft_testkit::oracle::ffmpeg_or_skip("mxf colour labels") {
-        let path = dir.join("ffmpeg-hlg.mxf");
-        let ok = std::process::Command::new(&ff)
-            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=0.2"])
-            .args(["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"])
-            .args(["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"])
-            .arg(&path)
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
+        if filmcraft_testkit::oracle::ffmpeg_has_encoder(&ff, "dnxhd") {
+            let path = dir.join("ffmpeg-hlg.mxf");
+            let out = std::process::Command::new(&ff)
+                .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=0.2"])
+                .args(["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"])
+                .args(["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "ffmpeg HLG DNxHR MXF: {}", String::from_utf8_lossy(&out.stderr));
             files.push((path, "rec2100-hlg"));
+        } else {
+            filmcraft_testkit::oracle::skip("mxf colour labels", "this ffmpeg has no dnxhd encoder");
         }
     }
     for (path, want) in files {
