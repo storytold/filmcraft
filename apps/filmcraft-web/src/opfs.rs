@@ -97,7 +97,7 @@ pub fn write_then(rel: String, data: Vec<u8>, done: Option<Done>) {
             let Some((rel, (data, done))) = next else { break };
             let r = write_now(&rel, &data).await;
             if let Err(e) = &r {
-                log::warn!("OPFS write {rel}: {e:?}");
+                log::warn!("OPFS write failed: {}", crate::fs::js_error_label(e));
             }
             for d in done {
                 d(r.is_ok());
@@ -116,7 +116,7 @@ pub async fn read(rel: &str) -> Option<Vec<u8>> {
         Ok(fh) => fh,
         Err(e) => {
             if !is_not_found(&e) {
-                log::warn!("OPFS open {rel}: {e:?}");
+                log::warn!("OPFS open failed: {}", crate::fs::js_error_label(&e));
             }
             return None;
         }
@@ -161,7 +161,7 @@ pub async fn files_in(dir_rel: &str) -> Vec<(String, web_sys::File)> {
         let r = match JsFuture::from(next).await {
             Ok(r) => r,
             Err(e) => {
-                log::warn!("OPFS listing {dir_rel}: {e:?}");
+                log::warn!("OPFS listing failed: {}", crate::fs::js_error_label(&e));
                 break;
             }
         };
