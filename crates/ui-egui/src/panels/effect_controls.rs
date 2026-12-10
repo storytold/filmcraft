@@ -257,7 +257,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             });
         })
         .show_at(ui, rect, |ui, _| {
-            let view = TimeView::fit(range, (ui.available_width() - list).max(1.0), 0.0);
+            // room past the clip's end, so a keyframe on the last frame clears the list's scrollbar (#5706)
+            let view = TimeView::fit(range, (ui.available_width() - list).max(1.0), 2.0 * ui.spacing().scroll.bar_width);
             // the playhead's line crosses the ruler and the clip bar, as it runs on down the lanes
             let overlay = Overlay::default();
             let strip = TimelineView::new(tl!("Effect Controls"), Bind::given(view), format, end)

@@ -434,3 +434,24 @@ fn keyframe_menu_clear_deletes_only_the_clicked_keyframe_of_a_selection() {
     assert_eq!((scale.len(), position), (1, 1), "2 of 3 keyframes remain: {scale:?}");
     assert!(!scale.contains(&time), "the right-clicked Scale keyframe is the one deleted");
 }
+
+/// #5706: the lanes stop short of the list's scrollbar, so a keyframe on the clip's last frame can
+/// still be pressed and dragged.
+#[test]
+fn a_keyframe_on_the_last_frame_clears_the_scrollbar_and_drags() {
+    let (mut d, clip) = Driver::demo();
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let frame = seq.settings.frame_rate.frame_duration();
+    let item = seq.find_item(ClipId(clip.id)).unwrap().1.clone();
+    let last = (item.duration - frame).seconds() + item.start.seconds();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", last)]);
+    let id = key_id(&mut d, &keys[1]);
+    d.reveal(&id);
+    let panel = d.rect("panel.EffectControls");
+    let at = center(d.rect(&id));
+    let gap = panel[0] + panel[2] - f64::from(at.x);
+    d.press_drag(at, at - egui::vec2(30.0, 0.0), egui::Modifiers::NONE);
+    d.release(at - egui::vec2(30.0, 0.0), egui::Modifiers::NONE);
+    assert!(d.parameter(&clip, "motion", "scale").keyframes[1].time < keys[1].time, "the key moved");
+    assert!(gap > 12.0, "the key stands clear of the scrollbar: {gap}");
+}
