@@ -684,7 +684,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   Recordings with different gains, microphones (filtered), 0 dB SNR noise or a strong echo are
   aligned to the sample; two 10-minute recordings take ~2.4 s (release). Clips are placed on frame
   boundaries with the sub-frame remainder taken from their source In, so video stays on frames
-  while audio keeps sample accuracy.
+  while audio keeps sample accuracy. `clip.synchronize` leaves a clip whose audio match is not
+  reliable where it is and lists it in `skipped` (`moveUnreliable` moves it anyway); a sync that
+  would overwrite such a clip is refused as a whole.
 - **Render.** `render::item_layer` renders a multi-camera clip's angle track only
   (`render_seq_tracks`); `render::audio` mixes the nested source with only the audible tracks
   (`Sequence::with_angle_audio`). Nested audio now plays at all (it was skipped when the nest had

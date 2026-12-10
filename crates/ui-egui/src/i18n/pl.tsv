@@ -714,6 +714,7 @@
 	Camera Angle Metadata	Metadane kąta kamery
 	Move source clips to Processed Clips bin	Przenieś klipy źródłowe do kosza „Przetworzone klipy”
 	Synchronized {n} clip group(s)	Zsynchronizowano grupy klipów: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Zsynchronizowano grupy klipów: {n}. Klipy pozostawione na miejscu, bo ich audio nie pasowało: {skipped}.
 	Merged clip created	Utworzono scalony klip
 	Multi-camera source sequence with {n} camera(s)	Sekwencja źródłowa z wielu kamer, kamery: {n}
 	No multi-camera clip at the playhead	Brak klipu wielokamerowego w miejscu głowicy
