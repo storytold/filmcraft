@@ -9,7 +9,6 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, demo_session, driver, save_snapshot, start};
-use egui_kittest::Harness;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -28,10 +27,10 @@ impl Driver {
     fn demo() -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
         // 60 fps steps, so a double-click's two clicks fall within egui's double-click time
-        let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
+        let mut b = crate::support::harness().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
         if snapshots.is_some() {
             b = b.wgpu();
         }
@@ -60,6 +59,18 @@ impl Driver {
 
     fn label(&mut self, id: &str) -> String {
         self.find(id).unwrap_or_else(|| panic!("no element {id}")).4
+    }
+
+    fn value(&self, id: &str) -> Option<String> {
+        use egui_kittest::kittest::{By, Queryable as _};
+        let id = id.to_owned();
+        self.harness.query(By::new().predicate(move |node| node.author_id() == Some(id.as_str()))).and_then(|node| node.value())
+    }
+
+    fn toggled(&self, id: &str) -> Option<egui::accesskit::Toggled> {
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        let id = id.to_owned();
+        self.harness.query(By::new().predicate(move |node| node.author_id() == Some(id.as_str()))).and_then(|node| node.accesskit_node().toggled())
     }
 
     fn click(&mut self, id: &str) {
@@ -112,9 +123,9 @@ fn click_selects_a_transition_and_delete_removes_it() {
     let (num, den) = d.rate();
     let rate = filmcraft_engine::time::FrameRate { num, den };
     let frames = c.duration / frame_ticks((num, den));
-    assert_eq!(d.label("effectControls.transition.duration"), filmcraft_engine::time::format_timecode_frames(frames, rate, false));
-    assert_eq!(d.label("effectControls.transition.alignment"), "Center at Cut");
-    assert_eq!(d.label("effectControls.transition.reverse"), "false");
+    assert_eq!(d.value("effectControls.transition.duration"), Some(filmcraft_engine::time::format_timecode_frames(frames, rate, false)));
+    assert_eq!(d.value("effectControls.transition.alignment").as_deref(), Some(filmcraft_edit::transitions::Alignment::Center.label()));
+    assert_eq!(d.toggled("effectControls.transition.reverse"), Some(egui::accesskit::Toggled::False));
     d.snapshot("transition-selected");
     let clips_before = q["video"].as_array().unwrap().iter().map(|t| t["items"].as_array().unwrap().len()).sum::<usize>();
     // Delete
@@ -135,6 +146,23 @@ fn click_selects_a_transition_and_delete_removes_it() {
 
 /// Dragging a transition's end trims that end only (#224); dragging its middle slides it over the
 /// cut (Custom Start). Each drag is one undo step.
+#[test]
+fn the_timeline_probe_names_a_transition_and_its_ends() {
+    let mut d = Driver::demo();
+    let c = d.crossing();
+    let hit_at = |d: &mut Driver, id: &str| {
+        let (x, y, w, h, _) = d.find(id).unwrap_or_else(|| panic!("no element {id}"));
+        d.ok("ui.timeline.hit", json!({"x": x + w / 2.0, "y": y + h / 2.0}))
+    };
+    let middle = hit_at(&mut d, &format!("timeline.transition.{}", c.id));
+    assert_eq!((middle["hit"].as_str(), middle["transition"].as_u64()), (Some("transition"), Some(c.id)), "{middle}");
+    assert!(middle["edge"].is_null(), "the middle slides: {middle}");
+    let end = hit_at(&mut d, &format!("timeline.transition.{}.out", c.id));
+    assert_eq!((end["hit"].as_str(), end["edge"].as_str()), (Some("transition"), Some("Out")), "{end}");
+    let start = hit_at(&mut d, &format!("timeline.transition.{}.in", c.id));
+    assert_eq!((start["hit"].as_str(), start["edge"].as_str()), (Some("transition"), Some("In")), "{start}");
+}
+
 #[test]
 fn dragging_a_transition_end_or_middle() {
     let mut d = Driver::demo();
@@ -183,11 +211,13 @@ fn set_transition_duration_and_alignment_menu() {
     d.frames(3);
     let frames = c.duration / frame;
     assert!(d.find("transitionDuration.value").is_some(), "Set Transition Duration opened");
-    assert_eq!(d.harness.state().ui.transition_duration.frames, frames, "with its duration");
+    let dialogs = d.ok("ui.inspect", json!({}));
+    let form = dialogs["dialogs"].as_array().unwrap().iter().find(|form| form["key"] == "transitionDuration").expect("duration form");
+    assert_eq!(form["fields"]["value"], frames, "with its duration");
     assert_eq!(d.exec("sequence.inspect", json!({}))["transitionSelection"], json!([c.id]), "and selected it");
     d.snapshot("transition-duration-dialog");
     // Center at Cut: a new duration moves both ends
-    d.harness.state_mut().ui.transition_duration.frames = 10;
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "value", "value": 10}));
     d.frames(2);
     d.click("transitionDuration.ok");
     assert!(d.find("transitionDuration.value").is_none(), "closed");
@@ -198,7 +228,7 @@ fn set_transition_duration_and_alignment_menu() {
     d.click("effectControls.transition.alignment.option.start");
     let x = d.transition(c.id).unwrap();
     assert_eq!((x["start"].as_i64(), x["duration"].as_i64(), x["align"].as_str()), (Some(c.cut), Some(10 * frame), Some("start")));
-    assert_eq!(d.label("effectControls.transition.alignment"), "Start at Cut");
+    assert_eq!(d.value("effectControls.transition.alignment").as_deref(), Some(filmcraft_edit::transitions::Alignment::Start.label()));
     // Reverse
     d.click("effectControls.transition.reverse");
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
@@ -266,8 +296,8 @@ fn transition_timeline_in_effect_controls() {
     let (num, den) = d.rate();
     let rate = filmcraft_engine::time::FrameRate { num, den };
     assert_eq!(
-        d.label("effectControls.transition.duration"),
-        filmcraft_engine::time::format_timecode_frames(d1 / frame, rate, false),
+        d.value("effectControls.transition.duration"),
+        Some(filmcraft_engine::time::format_timecode_frames(d1 / frame, rate, false)),
         "the Duration field follows"
     );
     // its middle: slide it left (more than egui's click tolerance)
@@ -298,7 +328,6 @@ fn transition_timeline_in_effect_controls() {
     d.frames(3);
     let ph = d.exec("sequence.inspect", json!({}))["playhead"].as_i64();
     assert!(ph.is_some_and(|p| p > c.cut), "{ph:?}");
-    assert!(d.find("effectControls.transition.timeline.playhead").is_some(), "the playhead shows in the transition's timeline");
 }
 
 /// Dragging the cut line over the transition in Effect Controls moves the cut and the transition

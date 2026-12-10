@@ -1,5 +1,5 @@
-//! Video transition definitions: the Effects-panel folders (Premiere 26 layout: 84 transitions in
-//! 10 folders, plus the Legacy folder) and each transition's Effect Controls parameters.
+//! Video transition definitions: the Effects-panel folders (85 transitions in 10 folders, plus
+//! the Legacy folder) and each transition's Effect Controls parameters.
 //!
 //! Transition parameters are not animatable (as in Premiere). Pixel implementations live in
 //! `filmcraft-render` (`transitions`), looked up by id. Ids are stable: projects reference
@@ -318,6 +318,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         // ---- Wipe ----
         tr("clock_wipe", "Clock Wipe", WIPE, m, with(vec![centre(), angle("start", "Start Angle", 0.0), feather(0.0)], border())),
+        tr("halftone_wipe", "Halftone Wipe", WIPE, m, vec![range("dot_spacing", "Dot Spacing", 32.0, 4.0, 256.0, "px"), feather(2.0)]),
         tr("linear_wipe", "Linear Wipe", WIPE, m, with(vec![angle("angle", "Wipe Angle", 90.0), feather(0.0)], border())),
         tr(
             "neon_wipe",
@@ -422,8 +423,8 @@ mod tests {
     fn premiere_26_transition_tree() {
         let tree = video_transition_tree();
         let counts: Vec<usize> = tree.iter().map(|(_, v)| v.len()).collect();
-        assert_eq!(counts, vec![8, 11, 10, 8, 16, 8, 4, 2, 8, 9, 21], "{tree:?}");
-        assert_eq!(counts[..10].iter().sum::<usize>(), 84);
+        assert_eq!(counts, vec![8, 11, 10, 8, 16, 8, 4, 2, 8, 10, 21], "{tree:?}");
+        assert_eq!(counts[..10].iter().sum::<usize>(), 85);
         // every transition is in a known folder, ids and names are unique per kind
         let mut names = std::collections::HashSet::new();
         for d in crate::effect::effect_defs().iter().filter(|d| d.kind == EffectKind::VideoTransition) {
