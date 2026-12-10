@@ -49,6 +49,32 @@ fn raw_rows(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
 }
 
 #[test]
+fn supported_recovery_locales_cover_browser_messages() {
+    let recovery = [
+        "Could not open the browser recovery file “{name}”: {error}",
+        "The browser recovery file “{name}” was skipped by a launch option.",
+        "Recover Unsaved Changes",
+        "Could not inspect the browser recovery file: {error}",
+        "Recovery unavailable",
+        "Browser recovery exceeds {limit} media entries. Automatic snapshots and copies of imported media remain paused. Save current work manually and reduce retained media before reloading.",
+        "Could not read browser recovery storage: {error}. New recovery snapshots are paused. Save current work manually, then reload this page to retry.",
+        "The file is still in this browser. New recovery snapshots are paused until you preserve it.",
+        "Download recovery file",
+        "I saved the recovery file",
+        "Could not download recovery file: {error}",
+        "After the file has been saved, continue. Editing a new project may replace the browser recovery copy.",
+    ];
+    for code in ["de", "es", "fr", "ja", "pt-br", "zh-cn"] {
+        for en in recovery {
+            assert!(
+                raw_rows(catalog_text(code)).any(|(context, source, translation)| context.is_empty() && source == en && !translation.is_empty()),
+                "missing {code} browser recovery label: {en}"
+            );
+        }
+    }
+}
+
+#[test]
 fn catalogs_are_well_formed() {
     let problems = I18N.check_all();
     assert!(problems.is_empty(), "{problems:#?}");

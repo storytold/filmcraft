@@ -427,9 +427,18 @@ impl FilmcraftApp {
         self.poll_jobs(ctx);
     }
 
-    /// Draw one real UI pass. Establish the UI clock offset once, run first-pass input handling
-    /// and draw panels under a panic guard.
-    fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    /// Draw the shared UI and host overlays before the pass replies and captures.
+    /// The overlays run after the UI fonts are ready.
+    pub fn ui_with_host_overlays(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, overlays: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::framework::before_ui(&ui.ctx().clone(), frame);
+        self.ui_inner(ui, frame, overlays);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pump_file_panels(ui.ctx(), frame);
+    }
+
+    /// Draw a UI pass with first-pass input handling and a panic guard for the panels.
+    fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, overlays: impl FnOnce(&mut Self, &mut egui::Ui)) {
         if self.ui_clock_offset.is_none() {
             let egui_time = ui.ctx().input(|input| input.time);
             if egui_time.is_finite() {
@@ -489,6 +498,12 @@ impl FilmcraftApp {
             // a broken notice must not take the session down: drop it
             self.graphics_notice = None;
         }
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlays(self, ui))) {
+            let raised = payload.downcast_ref::<String>().cloned();
+            self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
+            self.playback.playing = false;
+            ctx.request_repaint();
+        }
         // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
         // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
         // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).
@@ -534,13 +549,8 @@ impl eframe::App for FilmcraftApp {
         crate::exit_hook::run_once();
     }
 
-    /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then show the file panels the
-    /// pass asked for.
+    /// Eframe's UI entry for the native shell.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::framework::before_ui(&ui.ctx().clone(), frame);
-        self.ui_inner(ui, frame);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.pump_file_panels(ui.ctx(), frame);
+        self.ui_with_host_overlays(ui, frame, |_, _| {});
     }
 }

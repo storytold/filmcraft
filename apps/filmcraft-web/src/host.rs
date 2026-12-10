@@ -122,6 +122,7 @@ impl Bridge {
 
     /// Hear the host's files.
     pub fn install(&self) {
+        crate::fs::enable_host_browser_root();
         self.listen();
     }
 

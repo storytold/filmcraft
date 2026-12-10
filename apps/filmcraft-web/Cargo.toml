@@ -12,8 +12,8 @@ workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# Everything is wasm32-only: on other targets this crate is empty (so `cargo test --workspace`
-# and clippy stay cheap). Build with `cargo xtask web` (see docs/web.md).
+# The library is wasm32-only; native builds also run the recovery-policy integration tests.
+# Build the browser app with `cargo xtask web` (see docs/web.md).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 filmcraft-engine = { workspace = true }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
@@ -59,7 +59,10 @@ web-sys = { version = "0.3", features = [
     "FileSystemFileHandle",
     "FileSystemGetDirectoryOptions",
     "FileSystemGetFileOptions",
+    "FileSystemHandle",
+    "FileSystemHandleKind",
     "FileSystemWritableFileStream",
+    "HtmlAnchorElement",
     "HtmlCanvasElement",
     "ImageData",
     "Location",
@@ -70,6 +73,7 @@ web-sys = { version = "0.3", features = [
     "OffscreenCanvasRenderingContext2d",
     "Response",
     "StorageManager",
+    "Url",
     "UrlSearchParams",
     "Window",
     "WritableStream",

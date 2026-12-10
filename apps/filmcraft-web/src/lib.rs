@@ -26,13 +26,14 @@ pub mod hostmode;
 pub mod import;
 pub mod opfs;
 pub mod recovery;
+mod recovery_policy;
 pub mod webcodecs;
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::{FilmcraftApp, i18n};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
@@ -60,10 +61,10 @@ pub fn repaint() {
     });
 }
 
-/// Give a host that builds its own [`WebApp`] the egui context that [`post`] and [`repaint`] wake.
-/// [`start`] calls it; an embedding app that runs `WebApp` in its own eframe runner calls it once
-/// from its app creator, or posted actions and JS API requests wait for the next input event.
+/// Set up the shared web UI on the context that [`post`] and [`repaint`] wake.
+/// Call once from the app creator. An embedder's already installed window runtime is retained.
 pub fn set_context(ctx: egui::Context) {
+    filmcraft_ui_egui::framework::install_headless(&ctx);
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
 }
 
@@ -82,11 +83,62 @@ pub fn info() -> serde_json::Value {
     INFO.with(|i| i.borrow().clone())
 }
 
+/// Why the browser holds a snapshot for download before a new recovery write can replace it.
+enum RecoveryHoldReason {
+    OpenFailed(String),
+    SkippedByLaunchOption,
+    StorageReadFailed(String),
+    StorageUnavailable,
+}
+
+fn recovery_storage_message(error: &str, media_entry_limit: bool) -> String {
+    if media_entry_limit {
+        let limit = opfs::MAX_MEDIA_DIRECTORY_ENTRIES.to_string();
+        i18n::fmt(
+            i18n::t(
+                "Browser recovery exceeds {limit} media entries. Automatic snapshots and copies of imported media remain paused. Save current work manually and reduce retained media before reloading.",
+            ),
+            &[("limit", limit.as_str())],
+        )
+    } else {
+        i18n::fmt(
+            i18n::t(
+                "Could not read browser recovery storage: {error}. New recovery snapshots are paused. Save current work manually, then reload this page to retry.",
+            ),
+            &[("error", error)],
+        )
+    }
+}
+
+enum RecoveryDownload {
+    Bytes(Arc<[u8]>),
+    Blob(web_sys::Blob),
+}
+
+struct RejectedRecovery {
+    name: String,
+    download: RecoveryDownload,
+    reason: RecoveryHoldReason,
+    download_requested: bool,
+    download_error: Option<String>,
+}
+
+enum StartupRecovery {
+    Open(String, Vec<u8>),
+    Skipped(String, web_sys::Blob),
+    Unreadable(String, web_sys::Blob),
+    Unavailable(String),
+}
+
 /// The eframe app: the shared FilmCraft UI plus the web host's per-frame duties.
 pub struct WebApp {
     pub app: FilmcraftApp,
     pub audio: Option<audio::Handle>,
     pub autosave: recovery::Autosave,
+    rejected_recovery: Option<RejectedRecovery>,
+    recovery_unavailable: Option<String>,
+    browser_recovery_initialized: bool,
+    media_entry_limit: bool,
     /// The host bridge in host mode (`?host=parent` / `data-host="page"`): written files go to
     /// the host instead of downloads, it hears about unsaved changes, and it opens the files it
     /// sends.
@@ -95,6 +147,69 @@ pub struct WebApp {
     pub saves: host::Saves,
     /// Browser picks and window drops waiting to be imported.
     pub intake: craft::platform::open::FileIntake,
+}
+
+impl WebApp {
+    /// Wrap the shared UI for a custom eframe runner, with no audio, host bridge or automatic browser recovery.
+    /// Call [`set_context`] from the runner's app creator so posted actions can wake it.
+    pub fn new(app: FilmcraftApp) -> Self {
+        let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(repaint));
+        Self {
+            app: app.with_intake(sender),
+            audio: None,
+            autosave: recovery::Autosave::default(),
+            rejected_recovery: None,
+            recovery_unavailable: None,
+            browser_recovery_initialized: false,
+            media_entry_limit: false,
+            host: None,
+            saves: host::Saves::default(),
+            intake,
+        }
+    }
+}
+
+/// Give a recovery control a stable key in the accessibility tree.
+fn key_recovery_response(response: &egui::Response, key: &str, label: &str) {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_author_id(key.to_owned());
+        if node.label().is_none_or(|name| name.trim().is_empty()) {
+            node.set_label(label.to_owned());
+        }
+        if node.bounds().is_none() {
+            node.set_bounds(egui::accesskit::Rect {
+                x0: response.rect.min.x.into(),
+                y0: response.rect.min.y.into(),
+                x1: response.rect.max.x.into(),
+                y1: response.rect.max.y.into(),
+            });
+        }
+    });
+}
+
+/// Recovery diagnostics are untrusted text; keep their actions reachable within the viewport.
+fn recovery_window(
+    key: &str,
+    title: &str,
+    ctx: &egui::Context,
+    configure: impl FnOnce(egui::Window<'static>) -> egui::Window<'static>,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let max_height = (ctx.content_rect().height() - 80.0).max(1.0);
+    let window = configure(
+        egui::Window::new(title.to_owned())
+            .collapsible(false)
+            .default_width(420.0)
+            .max_width((ctx.content_rect().width() - 32.0).max(1.0))
+            .max_height(max_height),
+    )
+    .show(ctx, |ui| {
+        egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, contents);
+    });
+    if let Some(window) = window {
+        window.response.ctx.accesskit_node_builder(window.response.id, |node| node.set_role(egui::accesskit::Role::Dialog));
+        key_recovery_response(&window.response, key, title);
+    }
 }
 
 impl eframe::App for WebApp {
@@ -130,12 +245,101 @@ impl eframe::App for WebApp {
         if let Some(a) = &self.audio {
             a.pump();
         }
-        self.autosave.tick(&self.app.session, ctx);
+        if self.browser_recovery_initialized && self.host.is_none() && self.rejected_recovery.is_none() && self.recovery_unavailable.is_none() {
+            self.autosave.tick(&self.app.session, ctx);
+        }
         filmcraft_ui_egui::framework::close_path(ctx, &mut self.app);
     }
 
+    /// Draw recovery holds and warnings only after the shared UI has installed its fonts.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.app.ui(ui, frame);
+        let Self { app, rejected_recovery, recovery_unavailable, media_entry_limit, .. } = self;
+        app.ui_with_host_overlays(ui, frame, |_, ui| {
+            if let Some(error) = recovery_unavailable.as_ref()
+                && rejected_recovery.is_none()
+            {
+                recovery_window(
+                    "browserRecovery.unavailableWindow",
+                    i18n::t("Recovery unavailable"),
+                    ui.ctx(),
+                    |window| window.resizable(false),
+                    |ui| {
+                        let message = recovery_storage_message(error, *media_entry_limit);
+                        let response = ui.label(&message);
+                        key_recovery_response(&response, "browserRecovery.unavailable", &message);
+                    },
+                );
+            }
+            if let Some(rejected) = rejected_recovery.as_mut() {
+                let mut continue_after_download = false;
+                recovery_window(
+                    "browserRecovery.holdWindow",
+                    i18n::t("Recover Unsaved Changes"),
+                    ui.ctx(),
+                    |window| window,
+                    |ui| {
+                        let message = match &rejected.reason {
+                            RecoveryHoldReason::OpenFailed(error) => {
+                                i18n::fmt(i18n::t("Could not open the browser recovery file “{name}”: {error}"), &[("name", &rejected.name), ("error", error)])
+                            }
+                            RecoveryHoldReason::SkippedByLaunchOption => {
+                                i18n::fmt(i18n::t("The browser recovery file “{name}” was skipped by a launch option."), &[("name", &rejected.name)])
+                            }
+                            RecoveryHoldReason::StorageReadFailed(error) => {
+                                i18n::fmt(i18n::t("Could not inspect the browser recovery file: {error}"), &[("error", error)])
+                            }
+                            RecoveryHoldReason::StorageUnavailable => {
+                                let error = recovery_unavailable.as_deref().unwrap_or(i18n::t("Recovery unavailable"));
+                                recovery_storage_message(error, *media_entry_limit)
+                            }
+                        };
+                        let response = ui.label(&message);
+                        key_recovery_response(&response, "recovery.reason", &message);
+                        if let Some(error) = recovery_unavailable.as_deref()
+                            && !matches!(&rejected.reason, RecoveryHoldReason::StorageUnavailable)
+                        {
+                            ui.label(recovery_storage_message(error, *media_entry_limit));
+                        }
+                        if recovery_unavailable.is_none() {
+                            ui.label(i18n::t("The file is still in this browser. New recovery snapshots are paused until you preserve it."));
+                        }
+                        let download_label = i18n::t("Download recovery file");
+                        let download = ui.button(download_label);
+                        key_recovery_response(&download, "recovery.download", download_label);
+                        if download.clicked() {
+                            let result = match &rejected.download {
+                                RecoveryDownload::Bytes(bytes) => fs::download_bytes_now(bytes, &rejected.name),
+                                RecoveryDownload::Blob(blob) => fs::download_blob_now(blob, &rejected.name),
+                            };
+                            match result {
+                                Ok(()) => {
+                                    rejected.download_requested = true;
+                                    rejected.download_error = None;
+                                }
+                                Err(error) => rejected.download_error = Some(format!("{error:?}")),
+                            }
+                        }
+                        if rejected.download_requested {
+                            if recovery_unavailable.is_none() {
+                                ui.label(i18n::t("After the file has been saved, continue. Editing a new project may replace the browser recovery copy."));
+                            }
+                            let continue_label = i18n::t("I saved the recovery file");
+                            let continue_button = ui.button(continue_label);
+                            key_recovery_response(&continue_button, "recovery.continue", continue_label);
+                            if continue_button.clicked() {
+                                continue_after_download = true;
+                            }
+                        }
+                        if let Some(error) = &rejected.download_error {
+                            ui.label(i18n::fmt(i18n::t("Could not download recovery file: {error}"), &[("error", error)]));
+                        }
+                    },
+                );
+                if continue_after_download {
+                    *rejected_recovery = None;
+                }
+            }
+        });
     }
 }
 
@@ -146,6 +350,7 @@ fn query_flag(name: &str) -> bool {
 /// Entry point (called by the page's bootstrap script once the wasm module is instantiated).
 #[wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
+    recovery::set_media_names_ready(false);
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     let t0 = web_time::Instant::now();
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
@@ -168,9 +373,53 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     set_info("frameWorkers", json!("cooperative"));
     set_info("opfs", json!(opfs::available()));
 
-    // Media kept in OPFS by earlier sessions come back under their paths (recovery).
-    let restored = if !in_host_mode && opfs::available() && !query_flag("fresh") { recovery::restore_media().await } else { 0 };
-    let recovered = if in_host_mode || query_flag("fresh") || query_flag("norecover") { None } else { recovery::load_snapshot().await };
+    let skip_media = query_flag("fresh");
+    let skip_recovery = skip_media || query_flag("norecover");
+    let prepared = if in_host_mode {
+        Ok(0)
+    } else if !opfs::available() {
+        Err("OPFS not available".into())
+    } else if skip_media {
+        opfs::read_for_fresh_startup(recovery::prepare_media(false)).await.unwrap_or_else(|error| Err(error.into()))
+    } else {
+        recovery::prepare_media(true).await
+    };
+    let (restored, media_protection_error) = match prepared {
+        Ok(count) => (count, None),
+        Err(error) => (0, Some(error)),
+    };
+    let media_names_ready = !in_host_mode && media_protection_error.is_none();
+    let media_protection_failed = media_protection_error.is_some();
+    let media_entry_limit = media_protection_error.as_deref() == Some(opfs::MEDIA_ENTRY_LIMIT_ERROR);
+    // A skipped dirty snapshot stays in OPFS as a Blob; do not decode it or load its bytes.
+    let read_recovery = async {
+        let recovered_result = match recovery_policy::startup_recovery_mode(skip_recovery || media_protection_failed) {
+            recovery_policy::StartupRecoveryMode::Open => {
+                recovery::load_snapshot().await.map(|snapshot| snapshot.map(|(name, bytes)| StartupRecovery::Open(name, bytes)))
+            }
+            recovery_policy::StartupRecoveryMode::HoldForDownload => {
+                recovery::load_snapshot_blob().await.map(|snapshot| snapshot.map(|(name, blob)| StartupRecovery::Skipped(name, blob)))
+            }
+        };
+        match recovered_result {
+            Ok(recovered) => recovered,
+            Err(error) => match recovery_policy::recovery_read_fallback(recovery::load_raw_snapshot_blob().await) {
+                recovery_policy::RecoveryReadFallback::Hold(blob) => Some(StartupRecovery::Unreadable(error, blob)),
+                recovery_policy::RecoveryReadFallback::Proceed => {
+                    log::warn!("browser recovery metadata ignored because no snapshot exists");
+                    None
+                }
+                recovery_policy::RecoveryReadFallback::Unavailable(fallback_error) => Some(StartupRecovery::Unavailable(format!("{error}; {fallback_error}"))),
+            },
+        }
+    };
+    let recovered = if in_host_mode {
+        None
+    } else if skip_media {
+        opfs::read_for_fresh_startup(read_recovery).await.unwrap_or_else(|error| Some(StartupRecovery::Unavailable(error.into())))
+    } else {
+        read_recovery.await
+    };
     webcodecs::probe().await;
 
     api::install()?;
@@ -228,26 +477,76 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 webcodecs::install();
                 let mut session = Session::new(Arc::new(fs::WebServices));
                 let mut toast = None;
-                if let Some((name, bytes)) = recovered {
-                    let path = format!("/recovered/{name}");
-                    fs::put(&path, bytes);
-                    match session.execute("file.open", json!({"path": path})) {
-                        Ok(_) => {
-                            // the recovered changes are unsaved
-                            session.saved_revision = 0;
-                            toast = Some(format!("Recovered unsaved changes to {name}"));
+                let mut rejected_recovery = None;
+                let mut recovery_unavailable = media_protection_error;
+                let mut media_entry_limit = media_entry_limit;
+                match recovered {
+                    Some(StartupRecovery::Skipped(name, blob)) => {
+                        rejected_recovery = Some(RejectedRecovery {
+                            name,
+                            download: RecoveryDownload::Blob(blob),
+                            reason: if media_protection_failed { RecoveryHoldReason::StorageUnavailable } else { RecoveryHoldReason::SkippedByLaunchOption },
+                            download_requested: false,
+                            download_error: None,
+                        });
+                        if demo {
+                            let _ = session.execute("file.openDemoProject", json!({}));
                         }
-                        Err(e) => log::warn!("recovery failed: {e}"),
                     }
-                } else if demo {
-                    let _ = session.execute("file.openDemoProject", json!({}));
+                    Some(StartupRecovery::Open(name, bytes)) => {
+                        let path = format!("/recovered/{name}");
+                        let bytes: Arc<[u8]> = bytes.into();
+                        fs::put_shared(&path, bytes.clone());
+                        match session.execute("file.open", json!({"path": path})) {
+                            Ok(_) => {
+                                // the recovered changes are unsaved
+                                session.saved_revision = 0;
+                                toast = Some(format!("Recovered unsaved changes to {name}"));
+                            }
+                            Err(e) => {
+                                log::warn!("browser recovery project could not be opened");
+                                rejected_recovery = Some(RejectedRecovery {
+                                    name,
+                                    download: RecoveryDownload::Bytes(bytes),
+                                    reason: RecoveryHoldReason::OpenFailed(e.to_string()),
+                                    download_requested: false,
+                                    download_error: None,
+                                });
+                            }
+                        }
+                    }
+                    Some(StartupRecovery::Unreadable(error, blob)) => {
+                        rejected_recovery = Some(RejectedRecovery {
+                            name: "Recovered.fcproj".into(),
+                            download: RecoveryDownload::Blob(blob),
+                            reason: RecoveryHoldReason::StorageReadFailed(error),
+                            download_requested: false,
+                            download_error: None,
+                        });
+                        if demo {
+                            let _ = session.execute("file.openDemoProject", json!({}));
+                        }
+                    }
+                    Some(StartupRecovery::Unavailable(error)) => {
+                        // Keep both diagnostics visible when snapshot storage also failed.
+                        media_entry_limit = false;
+                        log::warn!("browser recovery storage is unavailable");
+                        recovery_unavailable = Some(match recovery_unavailable.take() {
+                            Some(media_error) => format!("{media_error}; {error}"),
+                            None => error,
+                        });
+                        if demo {
+                            let _ = session.execute("file.openDemoProject", json!({}));
+                        }
+                    }
+                    None if demo => {
+                        let _ = session.execute("file.openDemoProject", json!({}));
+                    }
+                    None => {}
                 }
-                let mut app = FilmcraftApp::new(session, &ctx);
-                let wake = ctx.clone();
-                let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(move || wake.request_repaint()));
                 let (tx, rx) = std::sync::mpsc::channel();
                 api::set_sender(tx);
-                app = app.with_intake(sender).with_control(rx);
+                let mut app = FilmcraftApp::new(session, &ctx).with_control(rx);
                 if let Some(t) = toast {
                     app.status(t);
                 }
@@ -270,7 +569,16 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 }
                 set_info("audio", json!(audio.is_some()));
                 set_info("restoredMedia", json!(restored));
-                Ok(Box::new(WebApp { app, audio, autosave: recovery::Autosave::default(), host: host_for_app, saves, intake }))
+                let mut web_app = WebApp::new(app);
+                web_app.audio = audio;
+                web_app.rejected_recovery = rejected_recovery;
+                web_app.recovery_unavailable = recovery_unavailable;
+                web_app.host = host_for_app;
+                web_app.browser_recovery_initialized = !in_host_mode;
+                web_app.saves = saves;
+                web_app.media_entry_limit = media_entry_limit;
+                recovery::set_media_names_ready(media_names_ready);
+                Ok(Box::new(web_app))
             }),
         )
         .await;

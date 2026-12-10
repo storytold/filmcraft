@@ -245,9 +245,13 @@ pub trait Services: Send + Sync {
     fn volumes(&self) -> Vec<media_browser::Volume> {
         Vec::new()
     }
-    /// The user's home directory (where the Media Browser starts).
+    /// The user's home directory.
     fn home_dir(&self) -> Option<String> {
         None
+    }
+    /// Where the Media Browser starts. Virtual hosts can provide a separate root.
+    fn media_browser_home(&self) -> Option<String> {
+        self.home_dir()
     }
 }
 

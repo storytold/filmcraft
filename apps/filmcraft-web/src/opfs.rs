@@ -5,6 +5,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
 
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -25,6 +28,33 @@ pub fn available() -> bool {
         let storage = js_sys::Reflect::get(&w.navigator(), &"storage".into()).unwrap_or(JsValue::UNDEFINED);
         !storage.is_undefined() && js_sys::Reflect::has(&storage, &"getDirectory".into()).unwrap_or(false)
     })
+}
+
+// The fresh launch must reach manual save even when a browser storage request stays pending.
+const FRESH_STORAGE_WAIT_MS: i32 = 5_000;
+
+pub(crate) async fn read_for_fresh_startup<T>(operation: impl Future<Output = T>) -> Result<T, &'static str> {
+    let window = web_sys::window().ok_or("no window")?;
+    let mut timer = None;
+    let alarm = js_sys::Promise::new(&mut |resolve, _| {
+        if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, FRESH_STORAGE_WAIT_MS) {
+            timer = Some((handle, resolve));
+        }
+    });
+    let (handle, resolve) = timer.ok_or("could not schedule a browser recovery timer")?;
+    let mut alarm = pin!(JsFuture::from(alarm));
+    let mut operation = pin!(operation);
+    let result = poll_fn(|cx| {
+        if alarm.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err("browser recovery storage did not respond in time"));
+        }
+        operation.as_mut().poll(cx).map(Ok)
+    })
+    .await;
+    window.clear_timeout_with_handle(handle);
+    // Settle the cancelled timer so its JS future can release its callbacks.
+    let _ = resolve.call0(&JsValue::UNDEFINED);
+    result
 }
 
 async fn root() -> Result<FileSystemDirectoryHandle, JsValue> {
@@ -106,12 +136,39 @@ pub fn write_then(rel: String, data: Vec<u8>, done: Option<Done>) {
     });
 }
 
-/// Read a file (None when missing).
+/// Recognize a missing OPFS entry without hiding other storage or permission errors.
+fn not_found(error: &JsValue) -> bool {
+    js_sys::Reflect::get(error, &"name".into()).ok().and_then(|name| name.as_string()).as_deref() == Some("NotFoundError")
+}
+
+/// Obtain a file without loading its contents into wasm memory; distinguish absence from I/O failure.
+pub async fn file_result(rel: &str) -> Result<Option<web_sys::File>, JsValue> {
+    let fh = match file_handle(rel, false).await {
+        Ok(fh) => fh,
+        Err(error) if not_found(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let file = match JsFuture::from(fh.get_file()).await {
+        Ok(file) => file,
+        Err(error) if not_found(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    file.dyn_into().map(Some)
+}
+
+/// Read a file with a caller-supplied byte cap, preserving I/O errors for recovery startup.
+pub async fn read_capped_result(rel: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, JsValue> {
+    let Some(file) = file_result(rel).await? else { return Ok(None) };
+    if file.size() > max_bytes as f64 {
+        return Err(JsValue::from_str("OPFS file exceeds the read size limit"));
+    }
+    let buf = JsFuture::from(file.array_buffer()).await?;
+    Ok(Some(js_sys::Uint8Array::new(&buf).to_vec()))
+}
+
+/// Read a file (None when missing or inaccessible).
 pub async fn read(rel: &str) -> Option<Vec<u8>> {
-    let fh = file_handle(rel, false).await.ok()?;
-    let file: web_sys::File = JsFuture::from(fh.get_file()).await.ok()?.dyn_into().ok()?;
-    let buf = JsFuture::from(file.array_buffer()).await.ok()?;
-    Some(js_sys::Uint8Array::new(&buf).to_vec())
+    read_capped_result(rel, u64::MAX).await.ok().flatten()
 }
 
 /// Remove a file (ignored when missing).
@@ -130,32 +187,57 @@ pub async fn store_blob(rel: &str, blob: &web_sys::Blob) -> Result<(), JsValue> 
     Ok(())
 }
 
-/// The files in an OPFS directory: (name, File).
+pub(crate) const MAX_MEDIA_DIRECTORY_ENTRIES: usize = 100_000;
+pub(crate) const MEDIA_ENTRY_LIMIT_ERROR: &str = "browser recovery media directory entry limit exceeded";
+
+pub(crate) async fn file_handles_in_result(dir_rel: &str) -> Result<Vec<FileSystemFileHandle>, JsValue> {
+    let mut dir = root().await?;
+    for part in dir_rel.split('/').filter(|part| !part.is_empty()) {
+        dir = match JsFuture::from(dir.get_directory_handle(part)).await {
+            Ok(handle) => handle.dyn_into()?,
+            Err(error) if not_found(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+    }
+    let mut files = Vec::new();
+    let values: js_sys::Function = js_sys::Reflect::get(&dir, &"values".into())?.dyn_into()?;
+    let entries = values.call0(&dir)?;
+    let next_entry: js_sys::Function = js_sys::Reflect::get(&entries, &"next".into())?.dyn_into()?;
+    for count in 0..=MAX_MEDIA_DIRECTORY_ENTRIES {
+        let next = next_entry.call0(&entries)?;
+        let next = JsFuture::from(js_sys::Promise::resolve(&next)).await?;
+        let done = js_sys::Reflect::get(&next, &"done".into())?;
+        if !done.is_undefined() && done.as_bool().is_none() {
+            return Err("invalid OPFS iterator completion flag".into());
+        }
+        if done.as_bool().unwrap_or(false) {
+            return Ok(files);
+        }
+        if count == MAX_MEDIA_DIRECTORY_ENTRIES {
+            return Err(MEDIA_ENTRY_LIMIT_ERROR.into());
+        }
+        let handle: web_sys::FileSystemHandle = js_sys::Reflect::get(&next, &"value".into())?.dyn_into()?;
+        if handle.kind() == web_sys::FileSystemHandleKind::File {
+            files.push(handle.dyn_into()?);
+        }
+    }
+    Err("browser recovery media enumeration did not finish".into())
+}
+
+/// Open an enumerated file without looking up its directory again.
+pub(crate) async fn file_from_handle(handle: &FileSystemFileHandle) -> Result<web_sys::File, JsValue> {
+    let get_file: js_sys::Function = js_sys::Reflect::get(handle, &"getFile".into())?.dyn_into()?;
+    let read = get_file.call0(handle)?;
+    JsFuture::from(js_sys::Promise::resolve(&read)).await?.dyn_into()
+}
+
+/// The readable files in an OPFS directory: (name, File). Enumeration errors return an empty list.
 pub async fn files_in(dir_rel: &str) -> Vec<(String, web_sys::File)> {
     let mut out = Vec::new();
-    let Ok(dir) = (async {
-        let mut d = root().await?;
-        for p in dir_rel.split('/').filter(|p| !p.is_empty()) {
-            d = JsFuture::from(d.get_directory_handle(p)).await?.dyn_into()?;
-        }
-        Ok::<_, JsValue>(d)
-    })
-    .await
-    else {
-        return out;
-    };
-    let it = dir.values();
-    while let Ok(next) = it.next() {
-        let Ok(r) = JsFuture::from(next).await else { break };
-        let r: js_sys::IteratorNext = r.unchecked_into();
-        if r.done() {
-            break;
-        }
-        let Ok(h) = r.value().dyn_into::<FileSystemFileHandle>() else { continue };
-        if let Ok(f) = JsFuture::from(h.get_file()).await
-            && let Ok(f) = f.dyn_into::<web_sys::File>()
-        {
-            out.push((f.name(), f));
+    let Ok(files) = file_handles_in_result(dir_rel).await else { return out };
+    for handle in files {
+        if let Ok(file) = file_from_handle(&handle).await {
+            out.push((file.name(), file));
         }
     }
     out

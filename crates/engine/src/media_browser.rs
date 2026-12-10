@@ -1,6 +1,6 @@
 //! Media Browser (M12.7): directory listing, navigation history, Favorites, recent directories,
 //! file-type filter, import and Open in Source Monitor. All file access goes through the host's
-//! [`Services`] (`list_entries`, `volumes`, `home_dir`), so tests run against a fake filesystem
+//! [`Services`] (`list_entries`, `volumes`, `media_browser_home`), so tests run against a fake filesystem
 //! and the web build lists the files the user picked or dropped.
 //!
 //! | Id | What |
@@ -286,7 +286,7 @@ pub fn current_dir(s: &Session) -> String {
     if !last.is_empty() {
         return last.clone();
     }
-    s.services.home_dir().or_else(|| s.services.volumes().first().map(|v| v.path.clone())).unwrap_or_else(|| "/".into())
+    s.services.media_browser_home().or_else(|| s.services.volumes().first().map(|v| v.path.clone())).unwrap_or_else(|| "/".into())
 }
 
 fn save_prefs(s: &mut Session, prefs: crate::autosave::Preferences) -> Result<()> {
@@ -317,7 +317,7 @@ fn roots(s: &mut Session, _: &Value) -> Result<Value> {
         "localDrives": local,
         "network": network,
         "recent": named(&mb.recent),
-        "home": s.services.home_dir(),
+        "home": s.services.media_browser_home(),
     }))
 }
 
