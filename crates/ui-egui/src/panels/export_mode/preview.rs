@@ -1,4 +1,4 @@
-use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json, output_path};
+use super::{ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, format_bytes, is_export_busy, json, output_path};
 use egui::{Rect, vec2};
 use filmcraft_project::marked_end;
 
@@ -202,21 +202,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                 progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         } else {
-            match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-                Err(e) => app.ui.status = e.to_string(),
-            }
+            super::request_export(app, ui.ctx(), super::PendingExport::Export);
         }
     }
     if send.get() {
-        let mut p = export_params(app);
-        if app.ui.export.preset != CUSTOM {
-            p["preset"] = json!(app.ui.export.preset);
-        }
-        match app.session.execute("export.queue.add", p) {
-            Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
-            Err(e) => app.ui.status = e.to_string(),
-        }
+        super::request_export(app, ui.ctx(), super::PendingExport::Queue);
     }
 }
 

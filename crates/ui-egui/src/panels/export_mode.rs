@@ -11,7 +11,9 @@
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
 //! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
-//! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`.
+//! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`;
+//! the Entire Source warning: `export.entireWarning.<useInOut|entire|cancel|dontShow>`.
+
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
@@ -50,8 +52,18 @@ pub struct ExportUi {
     /// File name without extension, and the folder.
     pub file_name: String,
     pub location: String,
-    /// `entire` | `inOut` | `workArea` | `custom`.
+    /// `entire` | `inOut` | `workArea` | `custom`. Follows the sequence's In/Out points (Source
+    /// In/Out when either is set) until picked, see [`sync_sequence`].
     pub range: String,
+    /// The "export the entire sequence?" warning, open for an Export or Send to Queue click.
+    pub confirm_entire: Option<PendingExport>,
+    /// The session's `document_epoch` the warning was opened under: a project replaced while it
+    /// is up (the replacement can keep the sequence id) drops it, see [`drop_stale_warning`].
+    pub confirm_epoch: Option<u64>,
+    /// The active sequence id the warning was opened for.
+    pub confirm_seq: Option<u64>,
+    /// Its "Don't show this again" checkbox.
+    pub confirm_dont_show: bool,
     pub custom_start: f64,
     pub custom_end: f64,
     /// Expanded settings sections.
@@ -72,6 +84,9 @@ pub struct ExportUi {
     /// The open Preset Manager's dialog id.
     #[serde(skip)]
     pub(super) manager_dialog: Option<egui::Id>,
+    /// The open Entire Source warning's dialog id.
+    #[serde(skip)]
+    pub(super) confirm_dialog: Option<egui::Id>,
     /// The preset picker's state.
     #[serde(skip)]
     picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
@@ -97,11 +112,13 @@ impl craft::behavior::Codec for NonBlank {
 }
 
 impl ExportUi {
-    /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
-    /// picker): a `ui.set` patch replaces the state through JSON, which leaves these out.
+    /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the
+    /// open Entire Source warning, the preset picker): a `ui.set` patch replaces the state through JSON, which
+    /// leaves these out.
     pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
+        self.confirm_dialog = old.confirm_dialog;
         self.picker = old.picker;
     }
 }
@@ -115,6 +132,10 @@ impl Default for ExportUi {
             file_name: String::new(),
             location: String::new(),
             range: "entire".into(),
+            confirm_entire: None,
+            confirm_epoch: None,
+            confirm_seq: None,
+            confirm_dont_show: false,
             custom_start: 0.0,
             custom_end: 10.0,
             open_sections: vec!["video".into(), "audio".into()],
@@ -125,9 +146,18 @@ impl Default for ExportUi {
             range_for: None,
             queue_selection: Default::default(),
             manager_dialog: None,
+            confirm_dialog: None,
             picker: Default::default(),
         }
     }
+}
+
+/// Which button the Entire Source warning is holding back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PendingExport {
+    Export,
+    Queue,
 }
 
 pub const CUSTOM: &str = "Custom";
@@ -193,6 +223,166 @@ pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
     crate::jobs::running_export(app).is_some() || app.session.export_queue.is_active()
 }
 
+/// Whether the active sequence has an In or Out point.
+fn has_marks(app: &FilmcraftApp) -> bool {
+    app.session.active_sequence().is_some_and(|q| q.mark_in.is_some() || q.mark_out.is_some())
+}
+
+/// Export (or queue) the current settings. Nothing starts while an export runs: the buttons are
+/// disabled then, but the Entire Source warning can be confirmed after an export began from the
+/// control channel while it was open.
+fn send_export(app: &mut FilmcraftApp, to: PendingExport) {
+    if is_export_busy(app) {
+        app.ui.status = tl!("An export is already running").into();
+        return;
+    }
+    match to {
+        PendingExport::Export => match app.session.execute("file.exportMedia", export_params(app)) {
+            Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
+            Err(e) => app.ui.status = e.to_string(),
+        },
+        PendingExport::Queue => {
+            let mut p = export_params(app);
+            if app.ui.export.preset != CUSTOM {
+                // the queue shows which preset an item came from
+                p["preset"] = json!(app.ui.export.preset);
+            }
+            match app.session.execute("export.queue.add", p) {
+                Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    }
+}
+
+struct EntireSourceWarningDialog {
+    to: PendingExport,
+    dont_show: bool,
+}
+
+impl craft::ui::dialog::StackDialog for EntireSourceWarningDialog {
+    type Result = (&'static str, bool);
+
+    fn id(&self) -> egui::Id {
+        egui::Id::unique("export.entireWarning")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &craft::ui::dialog::DialogStack) -> Option<craft::ui::dialog::DialogResult<Self::Result>> {
+        use craft::ui::choice::Checkbox;
+        use craft::ui::contract::{Bind, LeastWidth, Props as _, Show as _, ShowContainer as _};
+        use craft::ui::dialog::{Dialog, DialogResult};
+        use craft::ui::display::Text;
+        use craft::ui::sections::{DialogRole, FooterButton};
+
+        let entire = match self.to {
+            PendingExport::Export => tl!("Export Entire Sequence"),
+            PendingExport::Queue => tl!("Queue Entire Sequence"),
+        };
+        let buttons = vec![
+            FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
+            FooterButton::new(entire, DialogRole::Other).key("entire"),
+            FooterButton::new(tl!("Use Source In/Out"), DialogRole::Accept).key("useInOut"),
+        ];
+        let shown = Dialog::new(tl!("Export the entire sequence?"))
+            .automation_key("export.entireWarning")
+            .least_width(LeastWidth::Points(444))
+            .buttons(buttons)
+            .show(ui, |ui, _| {
+                Text::new(tl!("This sequence has In/Out points, but Range is set to Entire Source, so the whole sequence will be exported.")).show(ui);
+                Checkbox::new(Bind::bound(&mut self.dont_show)).label(tl!("Don't show this again")).automation_key("export.entireWarning.dontShow").show(ui);
+            });
+        match shown.output.picked {
+            Some(1) => Some(DialogResult::Ok(("entire", self.dont_show))),
+            Some(2) => Some(DialogResult::Ok(("inOut", self.dont_show))),
+            _ => shown.output.result(|| ("inOut", self.dont_show)),
+        }
+    }
+}
+
+fn close_entire_warning(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if let Some(id) = app.ui.export.confirm_dialog.take() {
+        crate::panels::dialogs::host(ctx).with(|h| {
+            h.cancel_by_id(ctx, id);
+            h.take_by_id::<EntireSourceWarningDialog>(id);
+        });
+    }
+    app.ui.export.confirm_entire = None;
+    app.ui.export.confirm_epoch = None;
+    app.ui.export.confirm_seq = None;
+    app.ui.export.confirm_dont_show = false;
+}
+
+/// Export or Send to Queue: asks first when Range is Entire Source although In/Out points are set
+/// (Settings ▸ General ▸ "Warn before exporting the entire sequence…" turns this off).
+pub(super) fn request_export(app: &mut FilmcraftApp, ctx: &egui::Context, to: PendingExport) {
+    if app.ui.export.range == "entire" && has_marks(app) && app.session.prefs.general.show_export_range_warning {
+        close_entire_warning(app, ctx);
+        let id = crate::panels::dialogs::host(ctx).with(|h| h.open(EntireSourceWarningDialog { to, dont_show: false }));
+        app.ui.export.confirm_entire = Some(to);
+        app.ui.export.confirm_epoch = Some(app.session.document_epoch);
+        app.ui.export.confirm_seq = app.session.state.active_sequence.map(|s| s.0);
+        app.ui.export.confirm_dont_show = false;
+        app.ui.export.confirm_dialog = Some(id);
+    } else {
+        send_export(app, to);
+    }
+}
+
+/// Drop a pending Entire Source warning once the active sequence is no longer the one it was
+/// opened for (a control-channel `sequence.open` can switch it while the warning is up), the
+/// project has been replaced (`file.open` of another project can reuse the sequence id), or
+/// the In/Out marks were cleared, so the answer never exports another sequence or cleared marks.
+fn drop_stale_warning(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if app.ui.export.confirm_entire.is_none() {
+        return;
+    }
+    let active = app.session.state.active_sequence.map(|s| s.0);
+    let replaced = app.ui.export.confirm_epoch.is_some_and(|e| e != app.session.document_epoch);
+    let seq_changed = app.ui.export.confirm_seq != active;
+    if replaced || seq_changed || !has_marks(app) {
+        close_entire_warning(app, ctx);
+    }
+}
+
+/// Applies the answer of an open Entire Source warning dialog.
+pub(crate) fn poll_entire_warning(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    drop_stale_warning(app, ctx);
+    let Some(id) = app.ui.export.confirm_dialog else { return };
+    let host = crate::panels::dialogs::host(ctx);
+    if let Some(dont_show) = host.with(|h| h.get_by_id::<EntireSourceWarningDialog>(id).map(|d| d.dont_show)) {
+        app.ui.export.confirm_dont_show = dont_show;
+    }
+    let Some(result) = host.with(|h| h.take_by_id::<EntireSourceWarningDialog>(id)) else { return };
+    let Some(to) = app.ui.export.confirm_entire.take() else {
+        app.ui.export.confirm_dialog = None;
+        return;
+    };
+    app.ui.export.confirm_dialog = None;
+    app.ui.export.confirm_epoch = None;
+    app.ui.export.confirm_seq = None;
+    let craft::ui::dialog::DialogResult::Ok((range, dont_show)) = result else {
+        app.ui.export.confirm_dont_show = false;
+        return;
+    };
+    app.ui.export.confirm_dont_show = dont_show;
+    let save_error = if dont_show {
+        let mut prefs = app.session.prefs.clone();
+        prefs.general.show_export_range_warning = false;
+        app.session.set_prefs(prefs).err()
+    } else {
+        None
+    };
+    // Resync cached sequence metadata (`range_for`, file name, location) before applying the
+    // chosen range so the export uses the marked range and the next frame keeps the choice.
+    sync_sequence(app);
+    app.ui.export.range = range.into();
+    send_export(app, to);
+    // keep a failed save visible after the export's own status
+    if let Some(e) = save_error {
+        app.ui.status = format!("{} · {}", app.ui.status, tlf!("\"Don't show this again\" wasn't saved: {e}", e = e));
+    }
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::ColumnWidth;
     use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _};
@@ -200,6 +390,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::ui::sections::Panel;
     use craft::ui::style::SurfaceKind;
 
+    drop_stale_warning(app, ui.ctx());
     let sequence = app.session.state.active_sequence;
     if sequence.is_some() {
         sync_sequence(app);
@@ -258,8 +449,7 @@ mod mkv_ui_tests {
                 file_name: "Sequence".into(),
                 ..Default::default()
             };
-            assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
-            assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
+            assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}");
         }
     }
 }

@@ -644,3 +644,163 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+#[test]
+fn range_defaults_to_in_out_and_entire_source_asks_first() {
+    let mut d = Driver::new("entire");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "entire", "no marks: the whole sequence");
+    // setting marks switches Range to Source In/Out; clearing them switches it back
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "inOut");
+    d.exec("markers.clearInOut", json!({}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "entire");
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(2);
+    // a hand-picked Entire Source stays, but Send to Queue asks first
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "entire", "range": "entire"}}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "entire");
+    d.click("export.sendToQueue");
+    assert!(d.app().ui.export.confirm_entire.is_some());
+    assert!(d.queue().is_empty(), "nothing queued before answering");
+    for id in ["export.entireWarning.useInOut", "export.entireWarning.entire", "export.entireWarning.cancel", "export.entireWarning.dontShow"] {
+        assert!(d.has(id), "{id}");
+    }
+    d.snapshot("export-entire-warning");
+    d.click("export.entireWarning.cancel");
+    assert!(d.app().ui.export.confirm_entire.is_none());
+    assert!(d.queue().is_empty());
+    // Use Source In/Out queues the marked range (not the stale Entire Source range)
+    let seq_id = d.app().session.state.active_sequence.unwrap();
+    let expected_in_out = filmcraft_export::export_range(&d.app().session.project, seq_id, &filmcraft_engine::export::ExportSettings::default()).unwrap();
+    let whole_dur = d.app().session.active_sequence().unwrap().duration();
+    assert!(expected_in_out.duration < whole_dur, "marks cover a subrange of the sequence");
+    d.click("export.sendToQueue");
+    d.click("export.entireWarning.useInOut");
+    assert_eq!(d.app().ui.export.range, "inOut");
+    let q = d.queue();
+    assert_eq!(q.len(), 1);
+    assert_eq!(
+        d.app().session.export_queue.items[0].settings.range,
+        Some(expected_in_out),
+        "Use Source In/Out must queue the marked In/Out range, not Entire Source"
+    );
+    // Export button warning path: no job before confirmation, Use Source In/Out starts an export with inOut
+    d.ok("ui.set", json!({"export": {"range": "entire"}}));
+    d.frames(2);
+    let jobs_before = d.app().session.jobs.len();
+    d.click("export.button");
+    assert!(d.app().ui.export.confirm_entire.is_some());
+    assert_eq!(d.app().session.jobs.len(), jobs_before, "no export job before confirmation");
+    d.click("export.entireWarning.useInOut");
+    assert_eq!(d.app().ui.export.range, "inOut");
+    assert_eq!(d.app().session.jobs.len(), jobs_before + 1);
+    // Wait for that quick audio export job to finish before queueing again
+    for _ in 0..200 {
+        if d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    d.frames(2);
+    // Don't show again + Queue Entire Sequence: queues the entire sequence and stops asking
+    d.ok("ui.set", json!({"export": {"range": "entire"}}));
+    d.frames(2);
+    d.click("export.sendToQueue");
+    d.click("export.entireWarning.dontShow");
+    d.click("export.entireWarning.entire");
+    assert!(!d.app().session.prefs.general.show_export_range_warning);
+    assert_eq!(d.queue().len(), 2);
+    assert!(
+        d.app().session.export_queue.items[1].settings.range.is_some_and(|r| r.duration >= whole_dur),
+        "Queue Entire Sequence must queue the entire sequence"
+    );
+    d.click("export.sendToQueue");
+    assert!(d.app().ui.export.confirm_entire.is_none());
+    assert_eq!(d.queue().len(), 3);
+}
+
+#[test]
+fn range_follows_each_mark_and_a_sequence_switch_drops_the_warning() {
+    let mut d = Driver::new("marks");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "inOut", "an In point alone is enough");
+    d.ok("ui.set", json!({"export": {"range": "entire"}}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "entire", "picked by hand");
+    // adding the Out point is a mark change too, though the sequence already had a mark
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.range, "inOut");
+    // the warning is up when another sequence is opened over the control channel: it is dropped,
+    // so answering it can't export the other sequence
+    d.ok("ui.set", json!({"export": {"range": "entire"}}));
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert!(d.app().ui.export.confirm_entire.is_some());
+    let before = d.app().session.state.active_sequence;
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    d.frames(2);
+    assert_ne!(d.app().session.state.active_sequence, before);
+    assert!(d.app().ui.export.confirm_entire.is_none());
+    assert!(d.queue().is_empty());
+    // a project replaced while the warning is up drops it too, even when the active sequence id
+    // is the same in the replacement
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(2);
+    d.ok("ui.set", json!({"export": {"range": "entire"}}));
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert!(d.app().ui.export.confirm_entire.is_some());
+    let active = d.app().session.state.active_sequence;
+    let epoch = d.app().session.document_epoch;
+    d.app().session.document_epoch = epoch.wrapping_add(1);
+    d.frames(2);
+    assert_eq!(d.app().session.state.active_sequence, active);
+    assert!(d.app().ui.export.confirm_entire.is_none());
+    assert!(d.queue().is_empty());
+}
+
+/// An export that starts (from the control channel) while the Entire Source warning is up: answering
+/// the warning starts nothing, and the status line says why.
+#[test]
+fn confirming_the_entire_source_warning_during_an_export_starts_nothing() {
+    let mut d = Driver::new("entire-busy");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(2);
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "busy", "range": "entire"}}));
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert!(d.app().ui.export.confirm_entire.is_some());
+    let prog = std::sync::Arc::new(filmcraft_export::Progress::default());
+    let res = std::sync::Arc::new(std::sync::Mutex::new(None));
+    d.app().session.jobs.push(filmcraft_engine::Job {
+        id: 998,
+        kind: filmcraft_engine::JobKind::Export,
+        label: "Export other.wav".into(),
+        progress: prog,
+        result: res,
+    });
+    d.frames(2);
+    let jobs = d.app().session.jobs.len();
+    d.click("export.entireWarning.entire");
+    assert!(d.app().ui.export.confirm_entire.is_none(), "the warning closes");
+    assert!(d.queue().is_empty(), "nothing queued");
+    assert_eq!(d.app().session.jobs.len(), jobs, "no second export");
+    assert_eq!(d.app().ui.status, "An export is already running");
+}
