@@ -397,29 +397,33 @@ impl GpuPlan {
     }
 
     /// [`Self::bytes`] of the same frame rendered at `area` times this plan's output area. What
-    /// was rendered at the output size scales with it: the CPU's finished image (a fallback, e.g.
-    /// a wide-gamut sequence) and its prepared texels, and layers the size of the output (the
-    /// CPU's renders of graphics and effects). The pictures of sources stay at their decoded size.
+    /// the CPU rendered at the output size scales with it: its finished image (a fallback, e.g. a
+    /// wide-gamut sequence) with its prepared texels, and its layers (graphics, effects, caption
+    /// overlays), which are linear float RGBA ([`PixelData::RgbaF32`], the compositor's working
+    /// format). The pictures of sources (Y'CbCr planes, 8-bit RGBA stills) stay at their decoded
+    /// size, whatever their dimensions. A float source picture (EXR) counts as scaling: an
+    /// estimate too large asks for fewer frames, never for one the cache cannot keep.
     fn bytes_at(&self, area: f64) -> usize {
+        use filmcraft_frame::PixelData;
         use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
         let scaled = |b: usize| (b as f64 * area).ceil() as usize;
-        let layers = |w: usize, h: usize, ls: &[PlanLayer]| -> usize {
+        let layers = |ls: &[PlanLayer]| -> usize {
             ls.iter()
                 .map(|l| {
                     let b = l.frame.byte_size();
-                    if (l.frame.width as usize, l.frame.height as usize) == (w, h) { scaled(b) } else { b }
+                    if matches!(l.frame.data, PixelData::RgbaF32(_)) { scaled(b) } else { b }
                 })
                 .sum()
         };
         match &self.plan {
             FramePlan::Image(img) => scaled(img.px.len() * size_of::<f32>() + self.prepared.bytes()),
-            FramePlan::Layers { width, height, layers: ls } => layers(*width, *height, ls) + self.prepared.bytes(),
-            FramePlan::Composite { width, height, steps } => {
+            FramePlan::Layers { layers: ls, .. } => layers(ls) + self.prepared.bytes(),
+            FramePlan::Composite { steps, .. } => {
                 let frames: usize = steps
                     .iter()
                     .map(|s| match s {
-                        PlanStep::Layers(ls) => layers(*width, *height, ls),
-                        PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| layers(*width, *height, ls)).sum(),
+                        PlanStep::Layers(ls) => layers(ls),
+                        PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| layers(ls)).sum(),
                         PlanStep::Adjust { .. } => 0,
                     })
                     .sum();
@@ -2619,6 +2623,30 @@ mod tests {
         server.shared.plans.lock().unwrap().insert(shown, GpuPlan { plan: FramePlan::Image(image), prepared: Default::default() });
         server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
         assert_eq!(server.shared.queue.lock().unwrap().len(), 0, "a plan that does not fit is not prefetched (it would evict itself)");
+    }
+
+    #[test]
+    fn a_decoded_picture_the_size_of_the_output_does_not_scale_with_it() {
+        use super::{FrameKey, FrameServer, GpuPlan, PlanCache, start_buffer_frames};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // an 8192x8192 sequence paused at Quarter (2048x2048) showing a decoded 2048x2048
+        // picture: the same picture at Full playback, so its plan keeps its size
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let bytes = 2048 * 2048 * 4;
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba8(2048, 2048, vec![0; bytes]));
+        let layer = PlanLayer::new(frame, filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal);
+        let plan = GpuPlan { plan: FramePlan::Layers { width: 2048, height: 2048, layers: vec![layer] }, prepared: Default::default() };
+        server.shared.plans.lock().unwrap().insert(shown, plan);
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
+        let n = server.shared.queue.lock().unwrap().len() as i64;
+        assert_eq!(n, start_buffer_frames(960.0).min((PlanCache::BUDGET / 2 / bytes) as i64), "sized as the plan is");
     }
 
     #[test]
