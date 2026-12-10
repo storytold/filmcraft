@@ -2,8 +2,12 @@
 //! channel: dragging scrubs the playhead (1 frame per point, never before the start), a click
 //! turns the timecode into a field where Enter goes to the typed time and Escape cancels.
 
-use crate::support::{Drive, builder, demo_session, driver, launch, start};
-use filmcraft_time::{FrameRate, parse_timecode};
+use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, launch, start};
+use filmcraft_project::ItemId;
+use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time, parse_timecode};
+use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::panels::panel_state::{TcMode, TcSource, TimecodeRow};
+use filmcraft_ui_egui::panels::timecode::row_text;
 use serde_json::json;
 
 driver!(Driver);
@@ -137,4 +141,64 @@ fn compact_floating_monitor_timecodes_keep_drag_typing_escape_and_caret_routing(
     assert_eq!(d.frame(), parse_timecode("200", s.sequence_rate(), s.active_sequence().unwrap().settings.drop_frame, 0).unwrap());
     assert_eq!(d.source_frame(), source);
     assert!(std::sync::Arc::ptr_eq(&project, &s.project));
+}
+
+/// What the Timecode panel's row of `source` in `mode` reads, as timecode.
+fn reads(app: &FilmcraftApp, source: TcSource, mode: TcMode) -> String {
+    row_text(app, &TimecodeRow { source, mode, display: Some(TimeDisplay::Timecode) }).value
+}
+
+/// The bars of [`bars_and_subclip`] with a start timecode, so a row that leaves it out reads another time, in an app.
+fn bars_with_timecode(restrict_trims: bool) -> (FilmcraftApp, ItemId, ItemId, FrameRate) {
+    let (mut session, bars, subclip) = bars_and_subclip((1920, 1080), (10, 90), restrict_trims);
+    session.execute("clip.modifyTimecode", json!({"item": bars.0, "timecode": "01:00:00:00"})).unwrap();
+    let rate = session.project.item_rate(bars);
+    assert_ne!(rate, FrameRate::default(), "the movie carries a rate of its own");
+    (FilmcraftApp::new(session, &egui::Context::default()), bars, subclip, rate)
+}
+
+/// A subclip has no rate, timecode or marks of its own. Its Source rows read what the movie's read at the same media
+/// time, with the movie marked where the subclip's In and Out stand on the Source monitor's ruler: the ends of its
+/// range, which are the whole ruler when it restricts trims and the In and Out of the movie's ruler when it does not.
+/// Its Duration is its range at the movie's rate.
+#[test]
+fn a_subclip_source_rows_read_as_its_movie_marked_at_its_range() {
+    for restrict_trims in [true, false] {
+        let (mut app, bars, subclip, rate) = bars_with_timecode(restrict_trims);
+        let rows = |app: &FilmcraftApp| [TcMode::Current, TcMode::Media, TcMode::InOut, TcMode::Remaining].map(|mode| reads(app, TcSource::Source, mode));
+        let open_at = |app: &mut FilmcraftApp, item: ItemId| {
+            app.session.execute("source.open", json!({"item": item.0})).unwrap();
+            // inside the range, off its ends
+            app.session.execute("source.setPlayhead", json!({"time": rate.tick_of(37).0})).unwrap();
+        };
+        open_at(&mut app, subclip);
+        let shown = rows(&app);
+        let range = app.session.project.item(subclip).unwrap().duration();
+        assert_eq!(reads(&app, TcSource::Source, TcMode::Duration), format_time(range, rate, false, TimeDisplay::Timecode, 48000));
+        let view = filmcraft_engine::clip_ops::source_view(&app.session, subclip).unwrap();
+        let (a, b) = (view.mark_in.unwrap_or(view.start), view.mark_out.unwrap_or(view.end));
+        app.session.execute("project.setMarks", json!({"item": bars.0, "in": a.0, "out": b.0})).unwrap();
+        open_at(&mut app, bars);
+        assert_eq!(shown, rows(&app), "restrict trims: {restrict_trims}");
+    }
+}
+
+/// The Program row of Media reads the media under the playhead: on a clip of a subclip, the timecode its movie's clip
+/// reads at the same media time.
+#[test]
+fn the_program_media_row_reads_a_subclip_clip_as_its_movie() {
+    let (mut app, bars, subclip, rate) = bars_with_timecode(true);
+    // the same 20 media frames from frame 30, the movie's at sequence frame 0 and the subclip's at frame 50
+    for (item, at) in [(bars, 0), (subclip, 50)] {
+        let p =
+            json!({"item": item.0, "track": "V1", "audio": false, "time": rate.tick_of(at).0, "sourceIn": rate.tick_of(30).0, "duration": rate.tick_of(20).0});
+        app.session.execute("timeline.place", p).unwrap();
+    }
+    let at = |app: &mut FilmcraftApp, t: Tick| {
+        app.session.execute("playhead.set", json!({"time": t.0})).unwrap();
+        reads(app, TcSource::Program, TcMode::Media)
+    };
+    let movie = at(&mut app, rate.tick_of(7));
+    assert_ne!(movie, "--:--:--:--", "the movie's clip is under the playhead");
+    assert_eq!(at(&mut app, rate.tick_of(57)), movie);
 }

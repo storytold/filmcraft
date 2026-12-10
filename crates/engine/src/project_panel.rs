@@ -365,7 +365,7 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         Some(t) => (tc(t), SortKey::Num(t.0 as f64)),
         None => (String::new(), SortKey::Num(f64::MIN)),
     };
-    let start = media.and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO);
+    let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
     let (offset, dur) = match &it.kind {
         ItemKind::Subclip { range, .. } => (range.start, range.duration),
         _ => (Tick::ZERO, it.duration()),

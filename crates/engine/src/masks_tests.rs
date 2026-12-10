@@ -525,3 +525,25 @@ fn every_project_replacing_path_drops_pending_tracking_jobs() {
     }
     let _ = std::fs::remove_file(&tpl);
 }
+
+/// A new mask is drawn in the clip's picture: a clip of a subclip of a subclip draws it in its
+/// media's picture, as a clip of the movie does, not in the sequence's frame.
+#[test]
+fn a_subclip_of_a_subclip_draws_a_new_mask_in_its_media_picture() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    // a sequence of another size than the media, so a mask drawn in the sequence's frame shows
+    s.execute("file.newSequence", json!({"fps": 25, "width": 640, "height": 360})).unwrap();
+    assert_ne!(s.project.source_size(media), Some((640, 360)));
+    let rate = s.project.item_rate(media);
+    let mask = |s: &mut Session, item: filmcraft_project::ItemId, track: &str| {
+        let p = json!({"item": item.0, "track": track, "audio": false, "time": 0, "sourceIn": rate.tick_of(30).0, "duration": rate.tick_of(20).0});
+        let clip = ClipId(s.execute("timeline.place", p).unwrap()["clips"][0].as_u64().unwrap());
+        let r = s.execute("masks.add", json!({"clip": clip.0})).unwrap();
+        let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+        it.effects[r["effect"].as_u64().unwrap() as usize].masks[r["mask"].as_u64().unwrap() as usize].path.clone()
+    };
+    let movie = mask(&mut s, media, "V1");
+    for (item, track) in [(direct, "V2"), (nested, "V3")] {
+        assert_eq!(mask(&mut s, item, track), movie, "{item:?}");
+    }
+}

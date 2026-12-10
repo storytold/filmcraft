@@ -382,14 +382,14 @@ impl ThumbSource<ProjectKey> for FilmThumbs<'_> {
     }
 }
 
-/// Hover scrub: the media time at `fraction` across an item's picture, on a frame and before its
-/// last frame's end.
-pub fn hover_time(it: &filmcraft_project::ProjectItem, fraction: f32) -> Option<Tick> {
-    let duration = it.duration();
+/// Hover scrub: the media time at `fraction` across `item`'s picture, on a frame and before its
+/// last frame's end. A subclip's frames are those of the media its chain of subclips ends in.
+pub fn hover_time(project: &filmcraft_project::Project, item: ItemId, fraction: f32) -> Option<Tick> {
+    let duration = project.item(item)?.duration();
     if duration.0 <= 0 {
         return None;
     }
-    let rate = it.frame_rate();
+    let rate = project.item_rate(item);
     let at = Tick((duration.0 as f64 * f64::from(fraction.clamp(0.0, 1.0))) as i64);
     Some(rate.snap(at).min(Tick((duration.0 - rate.frame_duration().0).max(0))))
 }

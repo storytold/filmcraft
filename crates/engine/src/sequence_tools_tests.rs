@@ -613,6 +613,27 @@ fn source_split_points_make_l_and_j_cuts() {
     assert!(s.project.item(ItemId(bars)).unwrap().split.audio_in.is_none());
 }
 
+/// A split Out point takes in its whole frame: a subclip's is a frame of its movie, so its split
+/// ranges are the ones its movie gives for the same points, also through a subclip of a subclip.
+#[test]
+fn a_subclip_split_points_give_the_ranges_its_movie_gives() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    let full = TimeRange::from_bounds(rate.tick_of(10), rate.tick_of(90));
+    let ranges = |s: &mut Session, item: ItemId| {
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        for (side, frame) in [("VideoIn", 20), ("VideoOut", 60), ("AudioIn", 14), ("AudioOut", 70)] {
+            s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+        }
+        crate::sequence_tools::split_source_ranges(s, item, full)
+    };
+    let movie = ranges(&mut s, media);
+    for item in [direct, nested] {
+        assert_eq!(ranges(&mut s, item), movie, "{item:?}");
+    }
+}
+
 /// #920: Source Mark In/Out and Mark Split honour `frame` / `seconds` / `timecode`, not only `time`.
 #[test]
 fn source_mark_in_out_and_split_honour_frame_seconds_and_timecode() {

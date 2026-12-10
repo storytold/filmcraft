@@ -1717,7 +1717,8 @@ fn build() -> Vec<CommandSpec> {
                     from_ids.insert(0, one);
                 }
                 let mut st = SequenceSettings::default();
-                if let Some(from) = from_ids.first().and_then(|i| s.project.item(*i)).and_then(|i| i.as_media()) {
+                // a subclip's picture and rate are those of the media its chain of subclips ends in
+                if let Some((_, from, _)) = from_ids.first().and_then(|i| s.project.resolve_media(*i)) {
                     st = default_seq_settings_for(from);
                 }
                 if let Some(w) = checked_u32_p(p, "width", "file.newSequence")? {

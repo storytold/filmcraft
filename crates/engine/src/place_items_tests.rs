@@ -85,6 +85,23 @@ fn new_sequence_from_items_is_one_undo_step() {
     assert!(s.execute("file.newSequence", json!({"fromItems": 3})).is_err());
 }
 
+/// New Sequence From Clip on a subclip makes the sequence its movie makes: a subclip has no picture
+/// or rate of its own, also through a subclip of a subclip.
+#[test]
+fn a_new_sequence_from_a_subclip_takes_the_settings_of_its_movie() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let settings = |s: &mut Session, item: ItemId| {
+        let r = s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
+        let st = s.project.sequence(ItemId(r["sequence"].as_u64().unwrap())).unwrap().settings.clone();
+        (st.width, st.height, st.frame_rate, st.par, st.sample_rate)
+    };
+    let movie = settings(&mut s, media);
+    assert_ne!(movie.2, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    for item in [direct, nested] {
+        assert_eq!(settings(&mut s, item), movie, "{item:?}");
+    }
+}
+
 /// Times at the edge of the number range are refused or placed, never a panic, and a refusal
 /// leaves the sequence and the history as they were.
 #[test]

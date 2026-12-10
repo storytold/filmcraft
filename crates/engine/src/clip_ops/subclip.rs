@@ -109,7 +109,8 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let restrict = bool_p(p, "restrictTrims").unwrap_or(restrict_trims);
     let convert = bool_p(p, "convertToMaster").unwrap_or(false);
-    let parent_media = s.project.item(parent).and_then(|i| i.as_media()).cloned();
+    // Convert to Master clones the media the chain of subclips ends in, not only the parent
+    let parent_media = s.project.resolve_media(parent).map(|(_, m, _)| m.clone());
     s.edit("Edit Subclip", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.editSubclip", "no such item"))?;
         if convert {
