@@ -4156,8 +4156,24 @@ fn build() -> Vec<CommandSpec> {
                 clip_ids.extend(used);
             }
             clip_ids.sort_unstable();
-            // `clipIds` names each clip, so a caller can tell a changed plan from one with the same counts
-            Ok(json!({"items": items, "bins": bins, "clips": clip_ids.len(), "clipIds": clip_ids, "sequences": sequences}))
+            // every bin that goes, empty sub-bins included (`bins` names only the outermost ones)
+            fn nested(bin: &filmcraft_project::Bin, out: &mut Vec<u64>) {
+                for child in &bin.children {
+                    if let filmcraft_project::BinEntry::Bin(b) = child {
+                        out.push(b.id.0);
+                        nested(b, out);
+                    }
+                }
+            }
+            let mut bin_ids: Vec<u64> = bins.iter().map(|b| b.0).collect();
+            for b in &bins {
+                if let Some(bin) = s.project.root.find_bin(*b) {
+                    nested(bin, &mut bin_ids);
+                }
+            }
+            bin_ids.sort_unstable();
+            // `clipIds` and `binIds` name what goes, so a caller can tell a changed plan from one with the same counts
+            Ok(json!({"items": items, "bins": bins, "binIds": bin_ids, "clips": clip_ids.len(), "clipIds": clip_ids, "sequences": sequences}))
         }),
         cmd!("project.delete", "Clear", [], Some("Delete"), r#"{"items":[id]?,"clips":"keep|delete"=keep}"#, has_project_selection, |s, p| {
             // "keep" (the default): media a sequence still uses stays, offline, and its clips stay.

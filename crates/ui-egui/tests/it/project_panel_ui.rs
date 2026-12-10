@@ -183,6 +183,34 @@ fn clear_confirmation_asks_again_when_its_targets_change_with_the_same_numbers()
     assert!(d.app().session.project.item(ItemId(used)).is_none());
 }
 
+/// The same for an empty folder moved into the bin being cleared: Clear would delete it too.
+#[test]
+fn clear_confirmation_asks_again_when_an_empty_folder_moves_into_the_bin() {
+    let mut d = project_driver();
+    let (used, bin, empty) = {
+        let item = d.app().session.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items[0].item.0;
+        let bin = d.app().session.execute("file.newBin", json!({"name": "Used media"})).unwrap()["bin"].as_u64().unwrap();
+        let empty = d.app().session.execute("file.newBin", json!({"name": "Empty"})).unwrap()["bin"].as_u64().unwrap();
+        d.app().session.execute("project.moveToBin", json!({"items": [item], "bin": bin})).unwrap();
+        (item, bin, empty)
+    };
+    d.app().ui.project_panel.selected_bin = Some(bin);
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    d.app().session.execute("project.moveToBin", json!({"items": [empty], "bin": bin})).unwrap();
+    d.frames(1);
+    d.click("projectDelete.confirm");
+    let root = &d.app().session.project.root;
+    assert!(root.find_bin(filmcraft_project::BinId(empty)).is_some(), "Delete does not take a folder it was not shown");
+    assert!(d.has("projectDelete.confirm"), "the dialog asks again");
+    d.click("projectDelete.confirm");
+    let root = &d.app().session.project.root;
+    assert!(root.find_bin(filmcraft_project::BinId(empty)).is_none());
+    assert!(d.app().session.project.item(ItemId(used)).is_none());
+}
+
 fn clips_in(s: &filmcraft_engine::Session, item: u64) -> usize {
     s.project.sequences().map(|seq| seq.as_sequence().unwrap().all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).count()).sum()
 }
