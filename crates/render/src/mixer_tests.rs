@@ -865,6 +865,74 @@ fn effect_tails_in_series_add_up() {
 }
 
 #[test]
+fn effect_tail_ignores_unreachable_and_unfed_strips() {
+    let mut r = Rig::new(&[noise, noise]);
+    let tail = |r: &Rig| mixer::effect_tail(r.p.sequence(r.seq).unwrap());
+    // Mix reverb alone when all tracks are muted must not ring out silence.
+    r.p.sequence_mut(r.seq).unwrap().master_effects.push(studio_reverb(false));
+    assert!(tail(&r) > Tick::ZERO);
+    r.track(0).muted = true;
+    r.track(1).muted = true;
+    assert_eq!(tail(&r), Tick::ZERO, "Mix reverb with no audible source track has zero tail");
+
+    // Audible track A1 with reverb feeding a muted submix must not contribute its own or submix tail.
+    r.p.sequence_mut(r.seq).unwrap().master_effects.clear();
+    r.track(0).muted = false;
+    r.track(1).muted = false;
+    let sub = r.add_submix("S1");
+    r.track(0).effects.push(studio_reverb(true));
+    r.track(0).mixer.output = Some(sub);
+    r.submix(sub).effects.push(studio_reverb(true));
+    assert!(tail(&r) > Tick::ZERO, "audible path A1 -> S1 -> Mix rings on");
+    r.submix(sub).muted = true;
+    assert_eq!(tail(&r), Tick::ZERO, "muted submix blocks A1 and S1 tails from reaching Mix");
+
+    // When Mix also has a reverb fed by audible dry track A2, only Mix's tail counts (not blocked A1/S1).
+    r.p.sequence_mut(r.seq).unwrap().master_effects.push(studio_reverb(false));
+    let mix_only = tail(&r);
+    assert!(mix_only > Tick::ZERO);
+    r.submix(sub).muted = false;
+    assert!(tail(&r) > mix_only + Tick::from_seconds_f64(0.5), "unmuting S1 restores A1 + S1 + Mix tail");
+}
+
+#[test]
+fn fresh_graph_preroll_uses_peak_tail_before_seek_time() {
+    let mut r = short_clip(noise, 24_000);
+    let mut rev = studio_reverb(true);
+    // Keep a long decay while the burst plays and rings into the gap, then drop decay to 0 right
+    // at the seek point (0.95 s = 45_600 samples, 0.45 s after the clip ended).
+    rev.param_mut("decay").unwrap().keyframes = vec![
+        Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)),
+        Keyframe::new(Tick::from_units(43_200, SR), ParamValue::Float(100.0)),
+        Keyframe::new(Tick::from_units(45_600, SR), ParamValue::Float(0.0)),
+    ];
+    r.track(0).effects.push(rev);
+    let continuous = r.mix_cut(0, 50_400, &[4_096], None);
+    let ref_tail = energy(&continuous[0][45_600..50_400]) + energy(&continuous[1][45_600..50_400]);
+    assert!(ref_tail > 1e-4, "continuous render still has reverb tail at seek point: {ref_tail}");
+    // Fresh cold-start graph at 0.95 s must pre-roll using peak_tail_s(0.95 s), reaching back into
+    // the burst before 0.5 s instead of only using tail_s(0.95 s) where decay is 0.
+    let cold = r.mix(45_600, 4_800);
+    let cold_tail = energy(&cold[0]) + energy(&cold[1]);
+    assert!((cold_tail - ref_tail).abs() <= ref_tail * 0.1, "fresh graph at 0.95 s pre-rolls peak tail: {cold_tail} vs {ref_tail}");
+}
+
+#[test]
+fn peak_tail_is_bounded_with_many_keyframes() {
+    let mut r = short_clip(noise, 48_000);
+    let mut rev = studio_reverb(true);
+    let end = r.p.sequence(r.seq).unwrap().duration();
+    // 20_000 keyframes (> MAX_TAIL_TIMES = 4096): peak_tail_s must stay fast and catch the late peak.
+    let mut kfs: Vec<Keyframe> = (0..19_998).map(|i| Keyframe::new(Tick(i as i64), ParamValue::Float(0.0))).collect();
+    kfs.push(Keyframe::new(Tick(end.0 / 2), ParamValue::Float(100.0)));
+    kfs.push(Keyframe::new(Tick(end.0 - 1), ParamValue::Float(0.0)));
+    rev.param_mut("decay").unwrap().keyframes = kfs;
+    r.track(0).effects.push(rev);
+    let tail = mixer::effect_tail(r.p.sequence(r.seq).unwrap());
+    assert!(tail > Tick::from_seconds_f64(2.0), "late peak among many keyframes is still captured: {tail:?}");
+}
+
+#[test]
 fn a_graph_with_absurd_latency_is_refused_not_allocated() {
     let mut r = Rig::new(&[impulse]);
     let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();

@@ -424,7 +424,7 @@ fn the_ring_out_follows_the_active_sequence() {
     let wet = session.state.active_sequence.unwrap();
     assert_ne!(dry, wet);
     session.execute("mixer.addInsert", json!({"strip":"A1","effect":"studio_reverb"})).unwrap();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     assert!(app.refresh_ring_out() > Tick::ZERO, "the active sequence has a reverb");
     let revision = app.session.revision;
     app.session.execute("sequence.open", json!({"item":dry.0})).unwrap();
@@ -458,12 +458,13 @@ fn track_effect_tails_ring_out_past_the_sequence_end() {
     let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, 48_000).into();
     let item = filmcraft_engine::commands::import_bytes(&mut session, "/tail-tone.wav", bytes, None).unwrap();
     session.execute("timeline.place", json!({"item":item.0,"audioTrack":"A1","seconds":0.0})).unwrap();
-    let mut app = FilmcraftApp::new(session);
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &ctx);
     let played = Arc::new(AtomicU64::new(0));
     app.audio = Some(Box::new(Clocked(played.clone())));
-    let ctx = egui::Context::default();
+    let rate = app.session.sequence_rate();
     let end = app.session.active_sequence().unwrap().duration();
-    let last = end - app.session.sequence_rate().frame_duration();
+    let last = end - rate.frame_duration();
     let from = Tick::from_seconds_f64(0.5);
     let run = |app: &mut FilmcraftApp, seconds_played: f64| {
         played.store((seconds_played * 48_000.0) as u64, Ordering::Relaxed);
@@ -516,6 +517,30 @@ fn track_effect_tails_ring_out_past_the_sequence_end() {
     // replaying from the end starts over from the beginning, as before
     app.play(1.0);
     assert_eq!(app.session.playhead(), Tick::ZERO);
+
+    // Play In to Out stops at the Out boundary without ringing out past it.
+    let mark_in = Tick::from_seconds_f64(0.1);
+    let mark_out = Tick::from_seconds_f64(0.5);
+    app.session.execute("markers.markIn", json!({"time": mark_in.0})).unwrap();
+    app.session.execute("markers.markOut", json!({"time": mark_out.0})).unwrap();
+    played.store(0, Ordering::Relaxed);
+    crate::menus::invoke(&mut app, &ctx, "playback.inToOut", json!({})).unwrap();
+    app.end_preroll(0.0);
+    assert!(app.playback.audio_clock);
+    let out_span = (mark_out + rate.frame_duration() - mark_in).seconds();
+    run(&mut app, out_span + 0.05);
+    assert!(!app.playback.playing, "Play In to Out must stop at the Out point instead of ringing out");
+
+    // Export mode preview stops at the export range boundary without ringing out past it.
+    app.ui.mode = crate::state::Mode::Export;
+    app.ui.export.range = "inOut".into();
+    played.store(0, Ordering::Relaxed);
+    app.session.set_playhead(mark_in);
+    app.play(1.0);
+    app.end_preroll(0.0);
+    assert!(app.playback.audio_clock);
+    run(&mut app, out_span + 0.05);
+    assert!(!app.playback.playing, "Export preview must stop at its range end instead of ringing out");
 }
 
 /// What a recording scrub output was asked to do, next to the playback output's starts.

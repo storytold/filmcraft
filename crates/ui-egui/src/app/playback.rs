@@ -380,9 +380,9 @@ impl FilmcraftApp {
             if looping {
                 self.session.set_playhead(lo);
                 self.play(self.playback.speed);
-            } else if self.playback.audio_clock && t < hi + self.refresh_ring_out() {
-                // effect tails ring out past the end (#2731): the sound plays on, the playhead
-                // rests on the last frame (the drawn one too, not the smoothed clock before it)
+            } else if !exporting && self.playback.stop_at.is_none() && hi == dur && self.playback.audio_clock && t < hi + self.refresh_ring_out() {
+                // effect tails ring out past the sequence end (#2731): the sound plays on, the
+                // playhead rests on the last frame (the drawn one too, not the smoothed clock)
                 self.session.set_playhead(hi - rate.frame_duration());
                 self.playback.smooth_playhead = None;
             } else {
