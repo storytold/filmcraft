@@ -1040,7 +1040,7 @@ fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
 }
 
 #[test]
-fn linked_speed_change_retimes_each_captions_with_its_own_clip() {
+fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
     // a split edit: picture [0,10), its sound [0,14), later clips after both, and a caption at
     // [12,14) over the sound only. At 2x the sound plays in [0,7), so the caption is retimed to
     // [6,7) with it, whichever member of the group comes first.
@@ -1060,6 +1060,27 @@ fn linked_speed_change_retimes_each_captions_with_its_own_clip() {
         set_speed_group(&mut fx.seq, &group, 2.0, false, true, &mut Fx::ctx(&mut n)).unwrap();
         let c = fx.seq.find_caption(ClipId(1)).unwrap().1;
         assert_eq!((c.start, c.duration), (f(6), f(1)), "sound first: {order}");
+    }
+    // the sound starts 10 frames before the picture: sound [0,50), picture [10,60), captions at
+    // [0,8), [8,12) and [12,20). At 0.5x the sound plays in [0,100), and the captions stay in
+    // order with it, none lost
+    for order in [false, true] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 10, 50, 0);
+        fx.put(v1, 60, 10, 0);
+        let sound = fx.put(a1, 0, 50, 0);
+        fx.put(a1, 50, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, (start, len)) in [(0, 8), (8, 4), (12, 8)].into_iter().enumerate() {
+            tr.captions.push(Caption { id: ClipId(1 + i as u64), start: f(start), duration: f(len), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, 0.5, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, vec![(f(0), f(16)), (f(16), f(8)), (f(24), f(16))], "sound first: {order}");
     }
 }
 

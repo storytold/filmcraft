@@ -817,31 +817,30 @@ fn captions_follow_ripple(seq: &mut Sequence, edge: Edge, cut: Tick, shift: Tick
 /// Sync-locked captions after a ripple speed change of the clips that spanned `start..old_end` and
 /// are now `delta` longer (`spans`, one per member of a linked group): a speed change plays all of
 /// a clip's material, faster or slower, so the captions over it are retimed with it (none is cut),
-/// and the captions after the clips move by `shift` with the later clips. A time over several of
-/// the clips goes with the one that ends last. A caption across a clip's end keeps its end with
-/// the later clips.
+/// and the captions after the clips move by `shift` with the later clips. A caption across a
+/// clip's end keeps its end with the later clips.
 fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift: Tick) {
-    let Some(first) = spans.iter().map(|s| s.0).min() else {
-        return;
-    };
     if spans.iter().all(|s| s.2 == Tick::ZERO) && shift == Tick::ZERO {
         return;
     }
-    // `end`: `t` ends a caption, so a caption that ends with a clip ends with its new end
-    let map = |t: Tick, end: bool| {
-        let over = spans
-            .iter()
-            .filter(|&&(s, e, _)| s < e && if end { s < t && t <= e } else { s <= t && t < e })
-            .max_by_key(|&&(s, e, d)| (e, std::cmp::Reverse(s), d));
-        match over {
-            // monotonic, so the captions keep their order and do not overlap
-            Some(&(s, e, d)) => {
-                let old_len = (e - s).0 as i128;
-                s + Tick(((t - s).0 as i128 * (old_len + d.0 as i128) / old_len) as i64)
-            }
-            None if t < first || (end && t == first) => t,
-            None => t + shift,
+    // one clip's retiming: the times before it stay, the times after it move with the later
+    // clips. `end`: `t` ends a caption, so a caption that ends with the clip ends with its new end.
+    let own = |&(s, e, d): &(Tick, Tick, Tick), t: Tick, end: bool| {
+        if t < s || (end && t == s) {
+            t
+        } else if t < e || (end && t == e) {
+            let old_len = (e - s).0 as i128;
+            s + Tick(((t - s).0 as i128 * (old_len + d.0 as i128) / old_len) as i64)
+        } else {
+            t + shift
         }
+    };
+    // each retiming is monotonic, and so is the one that moves a time furthest (the clips got
+    // longer or shorter together): the captions keep their order, do not overlap, and do not
+    // depend on the order of the group
+    let map = |t: Tick, end: bool| {
+        let all = spans.iter().map(|sp| own(sp, t, end));
+        if shift > Tick::ZERO { all.max() } else { all.min() }.unwrap_or(t)
     };
     for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
         for c in &mut ct.captions {
