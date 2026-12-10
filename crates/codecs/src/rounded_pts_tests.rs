@@ -389,3 +389,82 @@ fn variable_rate_track_with_a_coarse_unit_keeps_its_off_grid_frame() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// An iPhone-style track (timescale 600, every standard integer rate a whole number of units a
+/// frame) whose clock slips: frames 40–59 start one unit after the grid. With no rounding to blame,
+/// the unit is drift, and each of those frames still shows on its own grid point.
+#[test]
+fn mp4_with_frames_one_unit_after_a_whole_unit_grid_shows_every_frame_once() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        let per_frame = (600 * rate.den / rate.num) as u32;
+        let durations: Vec<u32> = (0..frame_count(rate))
+            .map(|k| match k {
+                39 => per_frame + 1,
+                59 => per_frame - 1,
+                _ => per_frame,
+            })
+            .collect();
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        failures.extend(problems(src.as_ref(), rate).into_iter().map(|p| format!("{rate}: {p}")));
+    }
+    assert!(failures.is_empty(), "mov:\n{}", failures.join("\n"));
+}
+
+/// The same timescale with frames placed a unit after the grid every third frame on purpose: the
+/// offset is never held over a run, so every frame keeps its time and shows from its
+/// own start, not from the grid point.
+#[test]
+fn mp4_with_frames_a_unit_off_a_whole_unit_grid_on_purpose_keeps_their_times() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        let per_frame = (600 * rate.den / rate.num) as u32;
+        let durations: Vec<u32> = (0..frame_count(rate))
+            .map(|k| match k % 3 {
+                0 => per_frame + 1,
+                1 => per_frame - 1,
+                _ => per_frame,
+            })
+            .collect();
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        let starts: Vec<i64> = durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect();
+        for t in starts.iter().flat_map(|&s| [s, s - 1]).filter(|&s| s >= 0) {
+            let want = starts.iter().rposition(|&s| s <= t).unwrap();
+            let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 600))).unwrap());
+            if got != want {
+                failures.push(format!("{rate}: at {t}/600 s wanted frame {want}, got {got}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
+
+/// A run of frames one unit late at 30 fps over 600, on each side of [`crate::mp4::MIN_SLIP_RUN`]:
+/// one late frame (a 21-unit sample then a 19), and a run one short of the limit, keep their times,
+/// so the frame before shows at the late frame's grid point and the late frame from its own start;
+/// a run of the limit or longer is a slipped clock and every frame shows on its grid point.
+#[test]
+fn mp4_one_unit_offset_snaps_only_when_held_over_a_run() {
+    let min = crate::mp4::MIN_SLIP_RUN;
+    let mut failures = Vec::new();
+    for (run, snapped) in [(1, false), (min - 1, false), (min, true), (100, true)] {
+        let mut durations = vec![20u32; 200];
+        durations[49] = 21;
+        durations[49 + run] = 19;
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        let starts: Vec<i64> = if snapped {
+            (0..200).map(|k| k * 20).collect()
+        } else {
+            durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect()
+        };
+        let asked = (0..200i64).flat_map(|k| [k * 20, k * 20 + 1]).chain(starts.iter().map(|&s| s - 1)).filter(|&t| t >= 0);
+        for t in asked {
+            let want = starts.iter().rposition(|&s| s <= t).unwrap();
+            let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 600))).unwrap());
+            if got != want {
+                failures.push(format!("run {run}: at {t}/600 s wanted frame {want}, got {got}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}

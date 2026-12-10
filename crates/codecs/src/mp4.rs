@@ -813,6 +813,10 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
     Some(Mp4Source::open(name, bytes).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
 }
 
+/// How many whole-unit grid points in a row must sit one unit off before that offset is read as a
+/// slipped clock and snapped by [`snap_to_frame_grid`]; a shorter run keeps its times.
+pub(crate) const MIN_SLIP_RUN: usize = 10;
+
 /// Put the video samples of a constant-rate file whose pictures sit just off its frame grid back
 /// on the grid (#1282). Phone footage stamps frames up to a millisecond after where they belong (a
 /// first frame 34.1 ms long at 30 fps), and the frame shown at a time is the last one that starts at
@@ -821,8 +825,16 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
 /// The grid starts at the first picture and steps by the nominal frame duration. A file is snapped
 /// only when every picture is less than a quarter of a frame from its own grid point and no two land
 /// on the same one: a frame that far off was placed there (variable frame rate), so a file with one
-/// such picture keeps all its times. A picture at most one unit off is left where it is: that can't
-/// be told from the timescale's rounding. Snapping keeps the samples' presentation order. Only the video samples move: the first picture, which the audio and
+/// such picture keeps all its times. A picture one unit off a grid point that falls between two
+/// units is left where it is: that can't be told from the timescale's rounding. On a grid point that
+/// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off there may be
+/// drift: it is snapped when the same offset is held over at least [`MIN_SLIP_RUN`] whole-unit grid
+/// points in a row. A camera clock that slips a unit holds the new offset for thousands of frames;
+/// a picture or a few set a unit off on purpose keep their times. Ambiguous, and treated as drift: a
+/// deliberate one-unit shift of a long stretch reads the same as a slipped clock (as a two-unit
+/// shift already does). Ambiguous, and kept: a slip shorter than the run, such as a short clip
+/// whose clock slips and slips back within a few frames. Snapping keeps the samples' presentation
+/// order. Only the video samples move: the first picture, which the audio and
 /// `rebase_unedited_video` go by, is the grid's origin, and the clip's duration comes from the
 /// track header.
 fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
@@ -837,19 +849,34 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     if step_num <= 0 || step_den <= 0 {
         return;
     }
-    // a sample's grid index and its new time
-    let snap = |pts: i64| -> Option<(i128, i64)> {
+    // a sample's grid index, its grid point, and whether that point falls between two units
+    let place = |pts: i64| -> Option<(i128, i128, bool)> {
         let off = i128::from(pts) - i128::from(first);
         // the nearest grid index, then its grid point (both rounded half up)
         let n = (2 * off * step_den + step_num).div_euclid(2 * step_num);
         let at = i128::from(first) + (2 * n * step_num + step_den).div_euclid(2 * step_den);
-        let off_grid = (i128::from(pts) - at).abs();
-        if off_grid * 4 * step_den >= step_num {
+        if (i128::from(pts) - at).abs() * 4 * step_den >= step_num {
             return None;
         }
-        Some((n, if off_grid <= 1 { pts } else { i64::try_from(at).ok()? }))
+        Some((n, at, (n * step_num).rem_euclid(step_den) != 0))
     };
-    let Some(snapped) = t.samples.iter().map(|s| snap(s.pts)).collect::<Option<Vec<_>>>() else { return };
+    let Some(placed) = t.samples.iter().map(|s| place(s.pts)).collect::<Option<Vec<_>>>() else { return };
+    // the offsets at whole-unit grid points, in grid order, each with how many points in a row hold it
+    let mut whole: Vec<(i128, i128)> = t.samples.iter().zip(&placed).filter(|(_, p)| !p.2).map(|(s, &(n, at, _))| (n, i128::from(s.pts) - at)).collect();
+    whole.sort_unstable();
+    let runs: Vec<(i128, usize)> = whole.chunk_by(|a, b| a.1 == b.1).flat_map(|c| c.iter().map(move |w| (w.0, c.len()))).collect();
+    let held = |n: i128| runs.binary_search_by_key(&n, |r| r.0).ok().and_then(|i| runs.get(i)).is_some_and(|r| r.1 >= MIN_SLIP_RUN);
+    let snapped: Option<Vec<(i128, i64)>> = t
+        .samples
+        .iter()
+        .zip(&placed)
+        .map(|(s, &(n, at, rounded))| {
+            let off_grid = (i128::from(s.pts) - at).abs();
+            let keep = off_grid == 0 || (off_grid == 1 && (rounded || !held(n)));
+            Some((n, if keep { s.pts } else { i64::try_from(at).ok()? }))
+        })
+        .collect();
+    let Some(snapped) = snapped else { return };
     // Two pictures by one grid point: not a constant rate. Checked on the index, not the new time:
     // one picture kept a unit after the point and another moved onto it would be distinct times in
     // the wrong order.
