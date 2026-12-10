@@ -790,10 +790,11 @@ impl PoolProvider {
         self
     }
 
-    /// Whether `id`'s media was made offline on purpose in this provider's own snapshot. The
-    /// pool's record of the item can be gone before the provider asks for it (a history swap's
-    /// `let_go`, which the retained snapshot never saw), and the item whose slate rendered from
-    /// this snapshot must still be reported as rendered offline.
+    /// Whether `id`'s media was made offline on purpose in this provider's own snapshot. This
+    /// answers before the pool's record: the provider renders from its snapshot, and a slate it
+    /// renders is intentional offline there even while the live item has moved on (an undo brought
+    /// it back and its live file now misses, say). A fresh pool record must not relabel the slate
+    /// this snapshot rendered; and media flagged online here keeps its pool-record answer.
     fn made_offline_in(&self, id: ItemId) -> Option<OfflineStatus> {
         let m = self.project.item(id)?.as_media()?;
         let MediaRef::File { path } = &m.media else { return None };
@@ -809,7 +810,7 @@ impl PoolProvider {
         media
             .into_iter()
             .filter_map(|id| {
-                let st = self.pool.offline_status(id).or_else(|| self.made_offline_in(id))?;
+                let st = self.made_offline_in(id).or_else(|| self.pool.offline_status(id))?;
                 let status = match st.reason {
                     OfflineReason::Missing => "missing",
                     OfflineReason::MadeOffline => "offline",
