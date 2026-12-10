@@ -253,8 +253,9 @@ refuse them. These always stay, and don't count:
 `recovery-retention.json` in the folder holds the limits and which versions are retired. It is
 written before any record is deleted, so a cleanup that was interrupted can be finished by the
 next. One runs beside an editor: it takes the writer lock for moments at a time, and a save waits
-up to a second for that. If a version that should stay has records missing, nothing is deleted,
-as an older version may be the only whole one. Manifests of retired versions stay in the folder.
+up to a second for that. If the live version is damaged, or a version that should stay has records
+missing, nothing is deleted, as an older version may be the only whole one. Manifests of retired
+versions stay in the folder.
 
 ## Saving is atomic
 

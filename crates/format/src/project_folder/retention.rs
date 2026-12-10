@@ -9,6 +9,7 @@
 //! is held for moments, and whatever was saved since then keeps its records.
 use super::revisions::{self, Revision};
 use super::{MANIFEST_LIMIT, Manifest, ROOT, check_manifest, digest, invalid, read_member, recovery};
+use crate::MAX_PROJECT_BYTES;
 use filmcraft_project::{Bin, BinEntry, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -135,8 +136,11 @@ pub fn keep_version(folder: &Path, revision: &str, keep: bool) -> io::Result<()>
 /// If the folder at `folder` has more backups than its [`RetentionPolicy`] allows, retire the
 /// oldest and delete the records that only they use. Returns how many files it deleted.
 ///
-/// Run this in the background after opening or saving: it reads the whole history. An editor can
-/// save meanwhile.
+/// Run this in the background after opening or saving: it reads the live revision and the whole
+/// history. An editor can save meanwhile.
+///
+/// If the live revision is damaged, or a version that stays is missing records, nothing goes: an
+/// older version may have the only good copy.
 ///
 /// The live revision always stays. So do the versions in [`keep_version`], the cuts that sequence
 /// moves left to recover, and what a pending move relies on
@@ -145,7 +149,13 @@ pub fn clean_up(folder: &Path) -> io::Result<usize> {
     let (mut deleted, mut failed) = (0, None);
     'plan: loop {
         let catalog = Catalog::read(folder)?;
-        let Some(mut plan) = Plan::new(folder, &catalog)? else { return Ok(deleted) };
+        let mut plan = match Plan::new(folder, &catalog) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return Ok(deleted),
+            // Another cleanup may have deleted what this one read.
+            Err(_) if Catalog::read(folder)? != catalog => continue,
+            Err(e) => return Err(e),
+        };
         let mut published = Catalog { through: Some(plan.number), retained: plan.retained.clone(), discounted: plan.discounted.clone(), ..catalog.clone() };
         {
             let _guard = revisions::writer_within(folder, PATIENCE)?;
@@ -241,11 +251,18 @@ impl Plan {
         for hash in snapshots.difference(&visited) {
             collect(&mut used, &recovery::move_backup(folder, hash)?);
         }
-        let present = digests_in(folder)?;
-        // An older version may be the only whole one.
-        if used.iter().chain(&visited).chain(&snapshots).any(|hash| !present.contains(hash) && *hash != digest(&bytes)) {
+        // An older version may be the only whole one, unless the live one is. Its records are
+        // read; those of the others, which can be gigabytes, only have to be there.
+        for hash in manifest(&bytes)?.hashes() {
+            if digest(&read_member(&folder.join(hash), MAX_PROJECT_BYTES)?) != *hash {
+                return Err(invalid(format!("the project has a damaged record: {hash}")));
+            }
+        }
+        let is_there = |hash: &String| fs::symlink_metadata(folder.join(hash)).is_ok_and(|m| m.is_file() && m.len() > 0);
+        if used.iter().chain(&visited).chain(&snapshots).any(|hash| !is_there(hash) && *hash != digest(&bytes)) {
             return Err(invalid("a version to keep is missing records"));
         }
+        let present = digests_in(folder)?;
         let garbage = unused.into_iter().filter(|hash| present.contains(hash) && !used.contains(hash) && !visited.contains(hash)).collect();
         let discounted = chosen.discount(&head.bin_backups);
         let hash = digest(&bytes);

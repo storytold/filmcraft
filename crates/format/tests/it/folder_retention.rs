@@ -30,6 +30,13 @@ fn rescued(f: &Feature, revision: &str, sequence: ItemId) -> io::Result<i64> {
     Ok(project.sequence(sequence).unwrap().start_timecode)
 }
 
+/// The name of the record the live revision has of the cut.
+fn cut_record(f: &Feature) -> String {
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(f.folder.join(ROOT)).unwrap()).unwrap();
+    let items = manifest["items"].as_array().unwrap();
+    items.iter().find(|item| item[0] == f.cut.0).unwrap()[1].as_str().unwrap().to_owned()
+}
+
 impl Feature {
     /// Save a trim of `sequence`, and return the revision.
     fn save_trim(&mut self, sequence: ItemId, frame: i64) -> String {
@@ -168,11 +175,7 @@ fn what_a_sequence_move_relies_on_stays() {
 fn a_folder_missing_records_is_left_alone() {
     let mut f = Feature::new();
     let packed = f.session.revision().to_owned();
-    let record = {
-        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(f.folder.join(ROOT)).unwrap()).unwrap();
-        let items = manifest["items"].as_array().unwrap();
-        items.iter().find(|item| item[0] == f.cut.0).unwrap()[1].as_str().unwrap().to_owned()
-    };
+    let record = cut_record(&f);
     for frame in 1..=4 {
         f.save_trim(f.cut, frame);
     }
@@ -180,13 +183,40 @@ fn a_folder_missing_records_is_left_alone() {
     limit(&f.folder, 1, 1);
     let path = f.folder.join(record);
     let bytes = fs::read(&path).unwrap();
-    fs::remove_file(&path).unwrap();
-    let names = || fs::read_dir(&f.folder).unwrap().count();
+    let folder = f.folder.clone();
+    let names = || fs::read_dir(&folder).unwrap().count();
     let before = names();
-    assert!(clean_up(&f.folder).unwrap_err().to_string().contains("missing records"));
+    let refused = |f: &Feature| clean_up(&f.folder).unwrap_err().to_string();
+    fs::write(&path, b"").unwrap();
+    assert!(refused(&f).contains("missing records"));
+    fs::remove_file(&path).unwrap();
+    assert!(refused(&f).contains("missing records"));
+    fs::create_dir(&path).unwrap();
+    assert!(refused(&f).contains("missing records"));
     assert_eq!((names(), versions(&f.folder).len()), (before, 5));
+    fs::remove_dir(&path).unwrap();
     fs::write(path, bytes).unwrap();
-    assert_eq!(clean_up(&f.folder).unwrap(), 2);
+
+    // So is one whose live version is damaged. Here its latest backup is too, so that only an older
+    // version opens.
+    let mut noted = f.saved.clone();
+    noted.notes = "Locked".into();
+    f.save(&noted, &TransferSave::default());
+    let path = f.folder.join(cut_record(&f));
+    let bytes = fs::read(&path).unwrap();
+    let before = names();
+    let mut other = bytes.clone();
+    other[0] ^= 1;
+    for damaged in [&bytes[..0], &bytes[..bytes.len() - 1], &other] {
+        fs::write(&path, damaged).unwrap();
+        assert!(refused(&f).contains("damaged record"));
+        let versions = versions(&f.folder);
+        assert_eq!((names(), versions.len()), (before, 6));
+        assert!(rescued(&f, &versions[1], f.cut).is_err());
+        assert_eq!(rescued(&f, &versions[2], f.cut).unwrap(), 3);
+    }
+    fs::write(path, bytes).unwrap();
+    assert_eq!(clean_up(&f.folder).unwrap(), 3);
 
     // Whatever can be read can still be recovered when the catalog can't.
     fs::write(f.folder.join("recovery-retention.json"), b"damaged").unwrap();
@@ -199,9 +229,7 @@ fn a_folder_missing_records_is_left_alone() {
 fn a_record_that_could_not_be_deleted_goes_the_next_time() {
     let mut f = Feature::new();
     f.save_trim(f.cut, 1);
-    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(f.folder.join(ROOT)).unwrap()).unwrap();
-    let record = manifest["items"].as_array().unwrap().iter().find(|item| item[0] == f.cut.0).unwrap()[1].as_str().unwrap();
-    let path = f.folder.join(record);
+    let path = f.folder.join(cut_record(&f));
     for frame in 2..=5 {
         f.save_trim(f.cut, frame);
     }
