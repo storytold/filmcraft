@@ -716,6 +716,7 @@
 	Camera Angle Metadata	Metadata úhlu kamery
 	Move source clips to Processed Clips bin	Přesunout zdrojové klipy do přihrádky zpracovaných klipů
 	Synchronized {n} clip group(s)	Počet synchronizovaných skupin klipů: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Počet synchronizovaných skupin klipů: {n}. Počet klipů ponechaných na místě, protože se jejich zvuk neshodoval: {skipped}.
 	Merged clip created	Sloučený klip byl vytvořen
 	Multi-camera source sequence with {n} camera(s)	Zdrojová sekvence více kamer, počet kamer: {n}
 	No multi-camera clip at the playhead	Na pozici přehrávací hlavy není klip z více kamer

@@ -281,6 +281,57 @@ fn synchronize_and_merge_dialogs() {
     assert!(d.ids("merge.ok").is_empty());
 }
 
+/// White noise from a fixed seed, `n` samples.
+fn noise(n: usize, seed: u64) -> Vec<f32> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.6
+        })
+        .collect()
+}
+
+/// Synchronize by audio with a clip whose sound matches nothing: the status says how many clips
+/// it left in place, not only how many groups it synchronized.
+#[test]
+fn synchronize_says_how_many_clips_it_left_in_place() {
+    let dir = tmp_dir("multicam-sync-skipped");
+    let files: Vec<PathBuf> = [("rec.wav", noise(480_000, 7)), ("music.wav", noise(240_000, 99))]
+        .into_iter()
+        .map(|(name, samples)| {
+            let path = dir.join(name);
+            std::fs::write(&path, filmcraft_media::wav::write_wav16(&samples, 1, 48_000)).unwrap();
+            path
+        })
+        .collect();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut p = (*s.project).clone();
+    let seq = p.new_sequence("Cut", SequenceSettings { frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 2, None);
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    let mut d = Driver::new(s);
+    for (i, item) in items.into_iter().enumerate() {
+        d.exec("timeline.setTargeting", json!({"track": format!("A{}", i + 1), "sourcePatch": true}));
+        d.exec("source.open", json!({"item": item}));
+        d.exec("playhead.set", json!({"frame": 24 * i}));
+        d.exec("source.overwrite", json!({}));
+    }
+    let all: Vec<u64> = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+    assert_eq!(all.len(), 2, "one clip on A1, one on A2");
+    d.exec("timeline.select", json!({"clips": all}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    d.frames(3);
+    d.click("sync.ok");
+    assert!(d.ids("sync.ok").is_empty(), "{}", d.app().ui.status);
+    assert!(d.app().ui.status.contains("1 clip(s) left in place"), "{}", d.app().ui.status);
+}
+
 /// 20 colour-matte cameras in a multi-camera source sequence, edited into "Cut".
 fn many_angle_session() -> (Session, u64) {
     let (mut s, _) = session_empty();

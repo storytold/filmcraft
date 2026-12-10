@@ -152,6 +152,7 @@ impl FilmcraftApp {
             })
             .show(ui, self);
         self.ui.fullscreen_program = shown.screen_mode == ScreenMode::FullScreen;
+        panels::keyboard::apply_pending_monitor_fullscreen(self, &ctx);
 
         let notices = NoticeCenter::new().show(ui);
         crate::graphics_notice::ends(self, &ctx, &notices.ends);

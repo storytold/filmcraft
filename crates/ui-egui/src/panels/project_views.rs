@@ -101,9 +101,27 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                 }
                 if badge.proxy {
                     // Production's proxy chip: a small-cornered grey tag with light ink (a control tile's fill), the
-                    // accent's solid fill while proxies are on.
-                    let (tone, emphasis) = if badge.proxy_on { (Tone::Accent, Emphasis::Solid) } else { (Tone::Neutral, Emphasis::Filled) };
-                    let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), tone, Some(tl!("Proxy").into()));
+                    // accent's solid fill while proxies are on. A stale proxy is not read: its chip reads the List
+                    // view's words for it on the warning fill, whether proxies are on or off, since colour alone must
+                    // not carry the state. The tip, which is the badge's accessible name, leads with the same translated
+                    // words, so it starts with the visible label.
+                    let (tone, emphasis) = match (badge.proxy_stale, badge.proxy_on) {
+                        (true, _) => (Tone::Warn, Emphasis::Solid),
+                        (false, true) => (Tone::Accent, Emphasis::Solid),
+                        (false, false) => (Tone::Neutral, Emphasis::Filled),
+                    };
+                    let (kind, tip) = if badge.proxy_stale {
+                        let [.., out_of_date] = pp::PROXY_WORDS;
+                        let label = I18N.t(lang(), out_of_date);
+                        let why = tlf!(
+                            "{label}: the proxy was made from another file than the clip uses now, so the original plays. Create Proxies makes a new one.",
+                            label
+                        );
+                        (BadgeKind::Text(label.into()), why)
+                    } else {
+                        (BadgeKind::Text("P".into()), tl!("Proxy").to_owned())
+                    };
+                    let proxy = TileBadge::new(BadgeSlot::EndTop, kind, tone, Some(tip.into()));
                     item.badges.push(proxy.shape(BadgeShape::Tag).emphasis(emphasis).keyed("proxy"));
                 }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
@@ -144,7 +162,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
             return super::labels::name(&self.app.session.prefs.labels, item.label, item.custom_label_color).as_str().to_owned();
         }
         let value = pp::cell(&self.app.session.project, item, name).0;
-        if name == "Media Type" { I18N.t(lang(), &value).to_owned() } else { value }
+        if matches!(name, "Media Type" | "Proxy") { I18N.t(lang(), &value).to_owned() } else { value }
     }
 
     /// The engine's numeric sort key (File Size in bytes, durations and times in ticks, the frame rate, usage counts),
@@ -234,14 +252,16 @@ pub struct Badge {
     pub proxy: bool,
     /// Proxies are enabled (the badge is lit).
     pub proxy_on: bool,
+    /// The proxy was made from another file than the item reads now, so it is not read.
+    pub proxy_stale: bool,
 }
 
 /// An item's badges in the Project panel, read from its media (a subclip reads the media its chain
 /// of subclips ends in, and the offline state recorded for that media item): offline, with the
 /// word the badge shows and, for an Unreadable file, the error the media pool recorded; then
-/// whether a proxy is attached and whether proxies are on.
+/// whether a proxy is attached, whether it is stale and whether proxies are on.
 pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Badge {
-    let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false };
+    let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false, proxy_stale: false };
     let Some((id, m, _)) = app.session.project.resolve_media(it.id) else { return b };
     if m.offline {
         b.offline = true;
@@ -258,6 +278,7 @@ pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> B
         }
     }
     b.proxy = m.proxy.is_some();
+    b.proxy_stale = m.proxy_is_stale();
     b.proxy_on = app.session.media.use_proxies();
     b
 }

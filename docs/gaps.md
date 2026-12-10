@@ -117,9 +117,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   looked up at run time (#673, #661). Pull-request CI: `cargo xtask ci` on Linux for every pull
   request (`ci.yml`), clippy and the tests of the crates with Windows-only code on Windows for pull
   requests that touch them (`ci-windows.yml`, #4649), and with the `full-ci` label the unsigned
-  Nightly built and checked on all three platforms (`nightly-build.yml`).
-- **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
-  the crates with Windows-only code.
+  Nightly built and checked on all three platforms (`nightly-build.yml`) and the tests of the crates
+  with macOS-only code on macOS (`ci-macos.yml`, #5543), which `main` also runs after merges.
+- **Missing:** a launch that never fails; tests on macOS for pull requests without the label, and on
+  Windows beyond the crates with Windows-only code.
 - **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582), Intel HD
   graphics (#2205), crash on new project + import (#439), "it just keeps crashing" (#687); the
   Windows start-up reports date from before the fallbacks above, and several are waiting on their
