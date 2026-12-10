@@ -987,7 +987,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "preset").or_else(|| str_p(p, "name")).ok_or_else(|| bad("presets.applyEffect", "need `preset`"))?;
     let clip = clip_p(p, "clip").ok_or_else(|| bad("presets.applyEffect", "need `clip`"))?;
-    let index = u64_p(p, "index").ok_or_else(|| bad("presets.applyEffect", "need `index`"))? as usize;
+    let index = p
+        .get("index")
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64)))
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| bad("presets.applyEffect", "index must be a nonnegative integer"))?;
     let preset = s.presets.find(name).ok_or_else(|| bad("presets.applyEffect", format!("no preset `{name}`")))?;
     let (target, is_audio_track) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -1025,10 +1029,15 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         if slot.effect != effect {
             return Err(bad("presets.applyEffect", "the effect changed while applying the preset"));
         }
-        // keep where it is and whether it is on: the preset brings the settings, not the row
+        // keep where it is, whether it is on, and its layer identity: the preset brings the
+        // settings, not the row or the UID other layers and pins point at
         let enabled = slot.enabled;
+        let uid = slot.layer.as_ref().map(|layer| layer.uid);
         *slot = replacement;
         slot.enabled = enabled;
+        if let (Some(uid), Some(layer)) = (uid, slot.layer.as_mut()) {
+            layer.uid = uid;
+        }
         if !effects.is_empty() {
             put_effects(it, effects);
         }
