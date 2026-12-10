@@ -17,6 +17,10 @@
 //! view is refreshed without an undo step or modifying a clean project ([`Session::bump_view`]):
 //! the file changed, not the edit. A file seen for the first time is only remembered; one that
 //! can't be opened (still being written) is tried again once it changes again, not on every look.
+//! The file of media made offline is not looked at, but it keeps the stamp it was last seen with
+//! for as long as an item uses it, and a change found while only made-offline media uses the file
+//! is not taken as seen: nothing could read it, so it is still owed when the media comes back (an
+//! undo of Make Offline), also when the media went offline or came back while a look ran.
 //!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
 
@@ -101,23 +105,49 @@ impl Session {
 
     /// Compare the media files' stamps with the ones last seen and read the changed files
     /// again. Returns `{refreshed: [item ids]}`.
+    ///
+    /// The stamps are of the files the project used when the look began, and the project may have
+    /// changed since: media made offline, or brought back by an undo. A changed file's stamp moves
+    /// to the new one only when media not made offline is there to read the change, and every file
+    /// an item still uses keeps a stamp: a change no item read is never recorded as seen, or the
+    /// media that comes back would keep the old file's details (its length, its picture size).
     fn apply_media_stamps(&mut self, now: Vec<(String, Option<Stamp>)>) -> Result<Value> {
-        // Only the files the project uses now are remembered.
-        let before: HashMap<String, Stamp> = std::mem::take(&mut self.media_stamps);
+        let mut before: HashMap<String, Stamp> = std::mem::take(&mut self.media_stamps);
+        // Each file the project's media uses now, and whether any media on it is not made offline.
+        let mut used: HashMap<&str, bool> = HashMap::new();
+        for m in self.project.items.values().filter_map(|it| it.as_media()) {
+            if let MediaRef::File { path } = &m.media {
+                *used.entry(path.as_str()).or_default() |= !m.offline;
+            }
+        }
         let mut changed = BTreeSet::new();
         for (path, stamp) in now {
-            match (before.get(&path), stamp) {
+            let last = before.remove(&path);
+            let seen = match (last, stamp) {
                 // Not there right now (an app saving by delete and rename): keep the last stamp.
-                (Some(old), None) => {
-                    self.media_stamps.insert(path, *old);
-                }
-                (old, Some(new)) => {
-                    if old.is_some_and(|o| *o != new) {
+                (last, None) => last,
+                // Changed, but all the media on it was made offline since the look began: nothing
+                // reads the change now, so the last stamp stays and the change is owed to the media
+                // that comes back. Media still online on the file reads it below and the stamp
+                // moves, or that media would read the file again on every look.
+                (Some(last), Some(new)) if last != new && used.get(path.as_str()) == Some(&false) => Some(last),
+                (last, Some(new)) => {
+                    if last.is_some_and(|l| l != new) {
                         changed.insert(path.clone());
                     }
-                    self.media_stamps.insert(path, new);
+                    Some(new)
                 }
-                (None, None) => {}
+            };
+            if let Some(seen) = seen {
+                self.media_stamps.insert(path, seen);
+            }
+        }
+        // A file the look did not take keeps its last stamp while an item uses it: its media was
+        // offline when the look began, and may still be, or be back by an undo. Seen for the first
+        // time by the next look, a change made meanwhile would only be remembered, and never read.
+        for (path, stamp) in before {
+            if used.contains_key(path.as_str()) {
+                self.media_stamps.insert(path, stamp);
             }
         }
         if changed.is_empty() {

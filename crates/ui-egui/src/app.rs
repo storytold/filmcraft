@@ -66,6 +66,8 @@ impl FilmcraftApp {
             menu_bar: Default::default(),
             native_menu: None,
             intake: None,
+            os_requests: None,
+            os_files: Default::default(),
             color_panel: Default::default(),
             color_panel_slot: None,
             hosted_color_panel: Default::default(),
@@ -216,6 +218,12 @@ impl FilmcraftApp {
     /// Forward browser picks and drops to the window's file intake.
     pub fn with_intake(mut self, sender: craft::platform::open::IntakeSender) -> Self {
         self.intake = Some(sender);
+        self
+    }
+
+    /// Act on what the OS asks of the app from outside: files to open and Quit.
+    pub fn with_os_requests(mut self, intake: std::rc::Rc<craft::platform::open::FileIntake>) -> Self {
+        self.os_requests = Some(intake);
         self
     }
 
@@ -419,6 +427,7 @@ impl FilmcraftApp {
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
+        self.logic_os_requests(ctx);
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {

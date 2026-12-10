@@ -346,7 +346,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Some(RecentAction::Open(path)) if open_path.as_deref() == Some(path.as_str()) => app.ui.mode = crate::state::Mode::Edit,
         Some(RecentAction::Close) => close(app, &ctx),
         Some(RecentAction::Open(path)) => {
-            if super::save_prompts::ask_before_open(app, &ctx, &path, true).is_none() {
+            if super::save_prompts::ask_before_open(app, &ctx, &path, true, Vec::new()).is_none() {
                 match crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})) {
                     Ok(_) => app.ui.mode = crate::state::Mode::Edit,
                     Err(e) => app.status(e),
