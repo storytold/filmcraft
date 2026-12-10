@@ -79,7 +79,8 @@ pub enum ProjectDialog {
     SaveArrangement { name: String, bin: Option<u64>, width: Option<f64> },
     /// Confirm deleting project items that are currently used by sequence clips.
     /// `epoch` is the project the plan was made for; Delete re-plans and stops if either changed.
-    DeleteInUse { params: serde_json::Value, clips: usize, sequences: usize, epoch: u64 },
+    /// `plan` is the `project.deletePlan` the numbers come from: Delete runs only while it still holds.
+    DeleteInUse { params: serde_json::Value, clips: usize, sequences: usize, epoch: u64, plan: serde_json::Value },
 }
 
 /// Frontend state of the Project panel (`UiState::project_panel`).

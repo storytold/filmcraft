@@ -147,6 +147,46 @@ fn clear_confirmation_shows_clips_added_while_it_was_open() {
     assert_eq!(clips_using(&mut d, item), 0);
 }
 
+/// Review on #5616: an unused item moved into the bin being cleared changes what Delete would take
+/// without changing the numbers shown, so Delete asks again before it goes.
+#[test]
+fn clear_confirmation_asks_again_when_its_targets_change_with_the_same_numbers() {
+    let mut d = project_driver();
+    let (used, bin) = {
+        let item = d.app().session.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items[0].item.0;
+        let bin = d.app().session.execute("file.newBin", json!({"name": "Used media"})).unwrap()["bin"].as_u64().unwrap();
+        d.app().session.execute("project.moveToBin", json!({"items": [item], "bin": bin})).unwrap();
+        (item, bin)
+    };
+    let unused = {
+        let s = &d.app().session;
+        let mut all = Vec::new();
+        s.project.root.all_items(&mut all);
+        all.into_iter().map(|i| i.0).find(|i| *i != used && s.project.item(ItemId(*i)).is_some_and(|it| it.as_media().is_some()) && clips_in(s, *i) == 0)
+    }
+    .expect("the demo has an unused media item");
+    d.app().ui.project_panel.selected_bin = Some(bin);
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    let shown = clips_using(&mut d, used);
+    d.app().session.execute("project.moveToBin", json!({"items": [unused], "bin": bin})).unwrap();
+    d.frames(1);
+    assert_eq!(clips_using(&mut d, used), shown, "the numbers the dialog shows still hold");
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(unused)).is_some(), "Delete does not take an item it was not shown");
+    assert!(d.app().session.project.item(ItemId(used)).is_some());
+    assert!(d.has("projectDelete.confirm"), "the dialog asks again");
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(unused)).is_none());
+    assert!(d.app().session.project.item(ItemId(used)).is_none());
+}
+
+fn clips_in(s: &filmcraft_engine::Session, item: u64) -> usize {
+    s.project.sequences().map(|seq| seq.as_sequence().unwrap().all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).count()).sum()
+}
+
 /// A project opened while the Clear confirmation is open is not touched by its Delete.
 #[test]
 fn clear_confirmation_leaves_a_project_opened_since_alone() {

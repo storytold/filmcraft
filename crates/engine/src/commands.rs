@@ -4147,13 +4147,17 @@ fn build() -> Vec<CommandSpec> {
             let asked = project_delete_asked(s, p);
             let (items, bins) = project_delete_targets(&s.project, &asked, true);
             let targets: std::collections::HashSet<ItemId> = items.iter().copied().collect();
-            let (mut clips, mut sequences) = (0usize, 0usize);
+            let (mut clip_ids, mut sequences) = (Vec::new(), 0usize);
             for seq in s.project.sequences().filter(|seq| !targets.contains(&seq.id)) {
-                let used = seq.as_sequence().map_or(0, |q| q.all_tracks().flat_map(|t| &t.items).filter(|clip| targets.contains(&clip.item)).count());
-                clips += used;
-                sequences += usize::from(used > 0);
+                let used: Vec<u64> = seq.as_sequence().map_or_else(Vec::new, |q| {
+                    q.all_tracks().flat_map(|t| &t.items).filter(|clip| targets.contains(&clip.item)).map(|clip| clip.id.0).collect()
+                });
+                sequences += usize::from(!used.is_empty());
+                clip_ids.extend(used);
             }
-            Ok(json!({"items": items, "bins": bins, "clips": clips, "sequences": sequences}))
+            clip_ids.sort_unstable();
+            // `clipIds` names each clip, so a caller can tell a changed plan from one with the same counts
+            Ok(json!({"items": items, "bins": bins, "clips": clip_ids.len(), "clipIds": clip_ids, "sequences": sequences}))
         }),
         cmd!("project.delete", "Clear", [], Some("Delete"), r#"{"items":[id]?,"clips":"keep|delete"=keep}"#, has_project_selection, |s, p| {
             // "keep" (the default): media a sequence still uses stays, offline, and its clips stay.

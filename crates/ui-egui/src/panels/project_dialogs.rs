@@ -90,7 +90,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             }
-            ProjectDialog::DeleteInUse { params, clips, sequences, epoch } => {
+            ProjectDialog::DeleteInUse { params, clips, sequences, epoch, plan: shown } => {
                 ui.label(tlf!("Deleting these items will also delete {clips} clip(s) in {sequences} sequence(s).", clips = *clips, sequences = *sequences));
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -101,15 +101,19 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     push(app, "projectDelete.confirm", &r, "Delete");
                     if r.clicked() {
                         // the dialog must delete what it showed: not items of a project opened since,
-                        // nor clips added since that it did not count
-                        let plan = app.session.execute("project.deletePlan", json!({"items": params["items"]}));
-                        let count = |k: &str| plan.as_ref().ok().and_then(|p| p[k].as_u64()).unwrap_or(0) as usize;
+                        // nor items or clips that came under it since (even when the numbers match)
+                        let plan = app.session.execute("project.deletePlan", json!({"items": params["items"]})).unwrap_or(Value::Null);
+                        let count = |k: &str| plan[k].as_u64().unwrap_or(0) as usize;
                         if *epoch != app.session.document_epoch {
                             app.ui.status = tl!("The project changed; Clear was cancelled.").into();
                             close = true;
                         } else if (count("clips"), count("sequences")) != (*clips, *sequences) {
                             (*clips, *sequences) = (count("clips"), count("sequences"));
+                            *shown = plan;
                             app.ui.status = tl!("The clips that use these items changed; check the numbers again.").into();
+                        } else if plan != *shown {
+                            *shown = plan;
+                            app.ui.status = tl!("The items or clips Clear would delete changed; press Delete again to delete them.").into();
                         } else {
                             run = Some(("project.delete".into(), params.clone()));
                         }

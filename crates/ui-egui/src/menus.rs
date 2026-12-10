@@ -212,6 +212,7 @@ fn ask_delete_confirmation(app: &mut FilmcraftApp, params: &Value) -> Result<boo
         clips,
         sequences: plan["sequences"].as_u64().unwrap_or(0) as usize,
         epoch: app.session.document_epoch,
+        plan,
     });
     Ok(true)
 }
