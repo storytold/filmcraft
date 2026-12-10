@@ -509,7 +509,16 @@ impl MediaPool {
     }
 
     pub fn remove(&self, item: ItemId) {
-        self.replace(item, None, OfflineChange::Clear);
+        self.drop_sources(item, OfflineChange::Clear);
+    }
+
+    /// Let go of every source held for `item`, its proxy's included (which may read the original's
+    /// audio), and change its offline record as `offline` says. A change of the project's record
+    /// of the item's file passes [`OfflineChange::Keep`]: it moves no offline flag, so the offline
+    /// record the flag's last change wrote ([`Self::let_go`]) still holds against a request that
+    /// kept the older snapshot, and the item's next open writes its own.
+    pub(crate) fn drop_sources(&self, item: ItemId, offline: OfflineChange) {
+        self.replace(item, None, offline);
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
     }
 

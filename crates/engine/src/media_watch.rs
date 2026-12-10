@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
 use serde_json::{Value, json};
 
-use crate::media_pool::Identify;
+use crate::media_pool::{Identify, OfflineChange};
 use crate::{MediaPool, Result, Services, Session};
 
 /// A file's size and modification time.
@@ -63,8 +63,8 @@ pub type Stamp = filmcraft_project::FileStamp;
 /// What FilmCraft last saw of a media file, by the path its items name ([`Session::media_stamps`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
-    /// Its stamp when the watcher last looked, kept while an item names the path: a change is
-    /// told from it.
+    /// The stamp the watcher last took as seen (a change only made-offline media could read is
+    /// not), kept while an item names the path: a change is told from it.
     pub stamp: Option<Stamp>,
     /// The latest read of the file at the path, whole: every read of an item's file puts its
     /// record here as well as in the item. Kept while the project is open, whether or not an item
@@ -528,8 +528,11 @@ impl Session {
     }
 
     /// Each of `newer`'s items records its read, and lets go of the source the pool opened under
-    /// its record before, and of its proxy's ([`MediaPool::remove`], which moves its generation),
-    /// so it reads the file anew and no picture cached before stands for one read after.
+    /// its record before, and of its proxy's ([`MediaPool::drop_sources`], which moves its
+    /// generation), so it reads the file anew and no picture cached before stands for one read
+    /// after. A read moves no offline flag, so the item keeps its offline record: media made
+    /// offline still says so to a request that kept it online, and media brought back keeps a
+    /// stale slate off it.
     fn take_records(&mut self, newer: Vec<(ItemId, FileRecord)>) {
         if newer.is_empty() {
             return;
@@ -538,7 +541,7 @@ impl Session {
         for (id, read) in newer {
             if let Some(m) = p.item_mut(id).and_then(|it| it.as_media_mut()) {
                 m.last_read = Some(read);
-                self.media.remove(id);
+                self.media.drop_sources(id, OfflineChange::Keep);
             }
         }
     }

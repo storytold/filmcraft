@@ -657,7 +657,11 @@ a file changed since an item read it is read again for it, at the first look too
 read made for another item came after the change. A path with no read yet is only remembered. A
 path the project stopped naming keeps its read and drops its stamp; an item that names it again
 records that read (a history change gives every item the latest read at its path), so one written
-over while no item named the path is read when the item comes back to it.
+over while no item named the path is read when the item comes back to it. The file of media made
+offline isn't looked at, but keeps the stamp it was last seen with, so a change made meanwhile is
+read at the first look after the media comes back (an undo of Make Offline), and a proxy made from
+the file before is then stale; meanwhile such media still takes the reads made for every item on
+its file, as when the watcher reads it for other media there.
 **With automatic refresh off, a file replaced on disk is seen only on those occasions**: until then
 the item's record, the monitors' decoder and the proxy all still describe the file as it was read. A
 changed file that won't open (refused, or not media FilmCraft reads) is recorded by the stamp the
