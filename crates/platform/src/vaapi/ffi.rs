@@ -1,4 +1,4 @@
-// The declarations in this file are transcribed from libva's `va/va.h`, `va/va_dec_hevc.h` and `va/va_drm.h`
+// The declarations in this file are transcribed from libva's `va/va.h`, `va/va_dec_hevc.h`, `va/va_dec_vp8.h` and `va/va_drm.h`
 // (VA-API 1.23, libva 2.23), which carry this notice:
 //
 // Copyright (c) 2007-2009 Intel Corporation. All Rights Reserved.
