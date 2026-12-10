@@ -884,6 +884,8 @@ mod format_tests {
     #[test]
     fn export_format_from_extension() {
         assert_eq!(super::format_for("out/clip.MXF"), Some("mxf-op1a"));
+        assert_eq!(super::format_for("out/clip.webm"), Some("vp9"));
+        assert_eq!(super::format_for("out/clip.WEBM"), Some("vp9"));
         assert_eq!(super::format_for("a.mov"), Some("prores"));
         assert_eq!(super::format_for("noext"), None);
     }
