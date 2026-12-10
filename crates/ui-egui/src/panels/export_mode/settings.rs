@@ -387,15 +387,21 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 );
             }
             if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+                // Matroska writes only the segment title (the rest need Tags, which the muxer
+                // does not write), so hide the fields it would silently drop.
+                let mkv = s.effective_multiplexer() == Multiplexer::Mkv;
                 section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
                     let m = &mut s.metadata;
-                    for (key, label, v) in [
-                        ("title", tl!("Title"), &mut m.title),
-                        ("creator", tl!("Creator"), &mut m.creator),
-                        ("copyright", tl!("Copyright"), &mut m.copyright),
-                        ("description", tl!("Description"), &mut m.description),
-                        ("comment", tl!("Comment"), &mut m.comment),
-                    ] {
+                    let mut rows = vec![("title", tl!("Title"), &mut m.title)];
+                    if !mkv {
+                        rows.extend([
+                            ("creator", tl!("Creator"), &mut m.creator),
+                            ("copyright", tl!("Copyright"), &mut m.copyright),
+                            ("description", tl!("Description"), &mut m.description),
+                            ("comment", tl!("Comment"), &mut m.comment),
+                        ]);
+                    }
+                    for (key, label, v) in rows {
                         Field::new(label).show(ui, |ui, _| {
                             TextField::new(label.to_string(), Bind::bound(&mut *v)).automation_key(format!("export.metadata.{key}")).show(ui);
                         });

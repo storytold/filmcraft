@@ -10,7 +10,7 @@
 
 use std::io::{Seek, Write};
 
-use craft_media::matroska::{LacingMode, MkvWriter, MuxOptions, TrackKind, TrackSpec};
+use craft_media::matroska::{Color, LacingMode, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use filmcraft_time::FrameRate;
 
@@ -187,6 +187,14 @@ impl MkvMux {
         video.codec_private = private;
         video.default_duration_ns = Some(frame_duration_ns);
         video.video_size = Some((width, height));
+        // The encoder's sample entry carries the export signal, but Matroska readers take the
+        // colour from the track's Colour element: without it a Rec. 2100 PQ file imports as BT.709.
+        video.color = Some(Color {
+            primaries: Some(u64::from(settings.signal.primaries)),
+            transfer_characteristics: Some(u64::from(settings.signal.transfer)),
+            matrix_coefficients: Some(u64::from(settings.signal.matrix)),
+            ..Color::default()
+        });
         if !name.is_empty() {
             video.name = Some(name.to_string());
         }
@@ -198,12 +206,12 @@ impl MkvMux {
             audio_track = Some(track);
         }
         let at = audio_track.as_ref().map(|_| 1);
-        let mut opts = MuxOptions {
-            doc_type: "matroska".into(),
-            writing_app: "FilmCraft".into(),
-            title: (!name.is_empty()).then(|| name.to_string()),
-            ..MuxOptions::default()
+        let title = if !settings.metadata.title.trim().is_empty() {
+            Some(settings.metadata.title.trim().to_string())
+        } else {
+            (!name.is_empty()).then(|| name.to_string())
         };
+        let mut opts = MuxOptions { doc_type: "matroska".into(), writing_app: "FilmCraft".into(), title, ..MuxOptions::default() };
         opts.lacing = LacingMode::None;
         // every refusal is above: a refused export must not truncate the file already at the path
         let out = Out::create(settings)?;
