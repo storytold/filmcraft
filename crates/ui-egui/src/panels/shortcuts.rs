@@ -5,11 +5,15 @@
 //! back.
 
 use craft::host::{PickRequest, Picked};
+use craft::keymap::{Platform, Trigger};
 use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
 use craft::ui::dialog::DialogResult;
+use craft::ui::notices::{NoticeCenter, PostedNotice};
+use filmcraft_engine::shortcuts::DroppedKey;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
+use crate::i18n::{I18N, lang};
 
 /// How the dialog looks: nearly the whole window, the drawn keyboard over the table, a taken shortcut moving at once, Show listing Application and each panel as production's
 /// Commands list did, and the shortcut files FilmCraft reads.
@@ -47,6 +51,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
 
 /// Every pass: puts the dialog's edits in force, runs its file steps, and keeps or drops its keymap when it closed.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    tell_dropped(app, ctx);
     let host = super::dialogs::host(ctx);
     match host.with(|host| host.take::<HostedShortcuts>()) {
         Some(DialogResult::Ok(answer)) => return app.session.shortcuts.accept(answer.keymap, answer.profiles),
@@ -96,6 +101,37 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
+/// Most keys a message names.
+const NAMED_KEYS: usize = 5;
+
+/// What to say about the keys taken out of shortcut sets: a line for each, the first [`NAMED_KEYS`] of them.
+fn dropped_lines(app: &FilmcraftApp, dropped: &[DroppedKey]) -> Vec<String> {
+    let label = |id: &str| app.session.shortcuts.command(id).map_or_else(|| id.to_owned(), |c| I18N.t(lang(), &c.label).to_owned());
+    let line = |key: &DroppedKey| {
+        let keys = Trigger::parse(&key.keys).map_or_else(|_| key.keys.clone(), |t| t.display(Platform::current()));
+        tlf!("{set}: {keys} now runs {runs}, not {command}.", set = key.set, keys, runs = label(&key.runs), command = label(&key.command))
+    };
+    let mut lines: Vec<String> = dropped.iter().take(NAMED_KEYS).map(line).collect();
+    let more = dropped.len().saturating_sub(NAMED_KEYS);
+    if more > 0 {
+        lines.push(tlf!("And {count} more.", count = more));
+    }
+    lines
+}
+
+/// Says in a notice which keys the saved or imported sets lost, once the window has room for its card. A measuring run
+/// posts nothing, so the next real pass posts it.
+fn tell_dropped(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if app.session.shortcuts.dropped().is_empty() || !crate::notices::has_room(ctx) {
+        return;
+    }
+    let lines = dropped_lines(app, app.session.shortcuts.dropped());
+    let card = PostedNotice::new(tl!("Keyboard shortcuts changed").to_owned()).sticky().message(lines.join("\n")).automation_key("shortcuts.notice");
+    if NoticeCenter::new().post(ctx, &card, &[]).is_some() {
+        app.session.shortcuts.take_dropped();
+    }
+}
+
 /// Shows `text` in the open dialog.
 fn show_error(ctx: &egui::Context, text: String) {
     super::dialogs::host(ctx).with(|host| {
@@ -121,11 +157,17 @@ fn import(app: &mut FilmcraftApp, ctx: &egui::Context, picked: Picked) {
     };
     match text.and_then(|text| app.session.shortcuts.set_text(&text)) {
         // a text the dialog refuses shows its message there itself
-        Ok(text) => super::dialogs::host(ctx).with(|host| {
-            if let Some(dialog) = host.get_mut::<HostedShortcuts>() {
-                let _ = dialog.import_text(ctx, &text);
-            }
-        }),
+        Ok((text, dropped)) => {
+            let lines = dropped_lines(app, &dropped);
+            super::dialogs::host(ctx).with(|host| {
+                if let Some(dialog) = host.get_mut::<HostedShortcuts>()
+                    && dialog.import_text(ctx, &text).is_ok()
+                    && !lines.is_empty()
+                {
+                    dialog.show_error(lines.join("\n"));
+                }
+            })
+        }
         Err(e) => show_error(ctx, e),
     }
 }
