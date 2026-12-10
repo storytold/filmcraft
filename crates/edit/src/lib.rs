@@ -759,6 +759,25 @@ fn frame_after(rate: FrameRate, t: Tick) -> Tick {
     rate.tick_of(rate.frame_at(t).saturating_add(1))
 }
 
+/// Largest extension from `end` in the positive direction that lands on a frame boundary reached
+/// by the media (#4704, #4812). Used for Out trims and for Ripple In trims, where `start` stays
+/// fixed and the clip's end moves forward.
+fn frame_media_limit_from_end(rate: FrameRate, end: Tick, ext: Tick, fits_ext: impl Fn(Tick) -> bool) -> Tick {
+    let fits = |t: Tick| fits_ext(Tick(t.0.saturating_sub(end.0)));
+    let mut last = rate.snap(Tick(end.0.saturating_add(ext.0)));
+    if last >= end && !fits(last) {
+        last = frame_before(rate, last);
+    } else {
+        // the division can land a tick short of a whole frame, so a boundary the media
+        // still reaches is kept instead of being rounded away (#4812)
+        let after = frame_after(rate, last);
+        if fits(after) {
+            last = after;
+        }
+    }
+    Tick(last.0.saturating_sub(end.0)).max(Tick::ZERO)
+}
+
 /// Neighbours on the same track: (previous end, next start).
 fn neighbours(track: &Track, id: ClipId) -> (Tick, Tick) {
     let idx = track.items.iter().position(|i| i.id == id).unwrap_or(0);
@@ -799,6 +818,8 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
                     ext
                 } else if !frame_grid {
                     exact_media_limit(ext, handle, speed, fits_ext)
+                } else if mode == TrimMode::Ripple {
+                    frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
                 } else {
                     // stop at the first frame boundary the media reaches, so the In edge stays on a frame
                     // when the clip's speed is not 100% (#4704)
@@ -851,22 +872,7 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
                 } else if !frame_grid {
                     exact_media_limit(ext, remain, speed, fits_ext)
                 } else {
-                    // stop at the last frame boundary the media reaches, so the Out edge stays on a frame
-                    // when the clip's speed is not 100% (#4704)
-                    let end = it.end();
-                    let rate = seq.settings.frame_rate;
-                    let fits = |t: Tick| fits_ext(Tick(t.0.saturating_sub(end.0)));
-                    let mut last = rate.snap(Tick(end.0.saturating_add(ext.0)));
-                    if !fits(last) {
-                        last = frame_before(rate, last);
-                    }
-                    // the division can land a tick short of a whole frame, so a boundary the media
-                    // still reaches is kept instead of being rounded away (#4812)
-                    let after = frame_after(rate, last);
-                    if fits(after) {
-                        last = after;
-                    }
-                    Tick(last.0.saturating_sub(end.0)).max(Tick::ZERO)
+                    frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
                 };
                 hi = hi.min(limit);
             }

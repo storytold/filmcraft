@@ -884,6 +884,41 @@ fn linked_group_trim_aligns_exact_audio_media_boundary_to_video_frame() {
 }
 
 #[test]
+fn ripple_in_media_limit_bounds_from_moving_end_on_fractional_duration() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let c = fx.put(v1, 200, 43, 5);
+    let mut n = fx.next;
+    set_speed(&mut fx.seq, c, 2.0 / 3.0, false, false, &mut Fx::ctx(&mut n)).unwrap();
+    let half_frame = Tick(f(1).0 / 2);
+    assert_eq!(fx.seq.find_item(c).unwrap().1.duration, f(64) + half_frame);
+
+    assert_eq!(clamp_trim(&fx.seq, c, Edge::In, TrimMode::Regular, -f(100), &Fx::ctx(&mut n)).unwrap(), -f(7));
+
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -(f(7) + half_frame));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration, it.end(), it.source_in), (f(200), f(72), f(272), Tick::ZERO));
+    assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO);
+    fx.seq.check().unwrap();
+
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let v = fx.put(v1, 200, 43, 5);
+    let a = fx.put(a1, 200, 43, 5);
+    for id in [v, a] {
+        fx.seq.find_item_mut(id).unwrap().1.link = Some(1);
+    }
+    let mut n = fx.next;
+    set_speed_group(&mut fx.seq, &[v, a], 2.0 / 3.0, false, false, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(clamp_trim_group(&fx.seq, &[v, a], Edge::In, TrimMode::Ripple, -f(100), &Fx::ctx(&mut n)).unwrap(), -(f(7) + half_frame));
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v, a], Edge::In, -f(100), &mut Fx::ctx(&mut n)).unwrap(), -(f(7) + half_frame));
+    let vit = fx.seq.find_item(v).unwrap().1;
+    assert_eq!((vit.end(), vit.source_in), (f(272), Tick::ZERO));
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn ripple_trim_group_takes_a_split_edit_along() {
     // V1: a [0,10) then b [10,20). b's linked sound leads it by 4 on sync-locked A1: [6,20).
     let mut fx = Fx::new();
