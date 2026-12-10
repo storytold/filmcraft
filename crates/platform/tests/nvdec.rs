@@ -16,6 +16,7 @@ use std::time::Duration;
 use common::*;
 use filmcraft_codecs::VideoDecoder;
 use filmcraft_codecs::hw::{FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
+use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
 use filmcraft_platform::HybridDecoder;
 use filmcraft_platform::nvdec::NvDecoder;
 
@@ -42,41 +43,74 @@ fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
     }
 }
 
-/// A VP8 MP4 made by ffmpeg (`vp08` samples, no hidden alt-reference frames), or `None` (skip)
-/// when this ffmpeg cannot make one: the same availability skip as the other generated fixtures.
-fn vp8_fixture(ff: &std::path::Path, name: &str, src: &str) -> Option<std::path::PathBuf> {
-    fixture(
-        ff,
-        name,
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            src,
-            "-c:v",
-            "libvpx",
-            "-tag:v",
-            "vp08",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            "24",
-            "-auto-alt-ref",
-            "0",
-            "-b:v",
-            "800k",
-            "-deadline",
-            "realtime",
-        ],
-    )
+/// VP8 packets from an IVF file made by ffmpeg's libvpx encoder, in the `vp08` sample entry an
+/// MP4 carries: the MP4 muxer has no VP8 entry, so it cannot mux this fixture itself. A fixture
+/// error fails the test: with ffmpeg present only the GPU check may skip.
+fn vp8_fixture(ff: &std::path::Path, name: &str, src: &str) -> Stream {
+    let args = [
+        "-f",
+        "lavfi",
+        "-i",
+        src,
+        "-c:v",
+        "libvpx",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "24",
+        "-auto-alt-ref",
+        "0",
+        "-lag-in-frames",
+        "0",
+        "-b:v",
+        "800k",
+        "-deadline",
+        "realtime",
+        "-f",
+        "ivf",
+    ];
+    let path = fixture(ff, name, &args).unwrap_or_else(|| panic!("{name}: ffmpeg could not encode VP8 (libvpx) from {src}"));
+    let ivf = std::fs::read(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+    vp8_stream(name, &ivf)
+}
+
+/// The VP8 frames of an IVF file as the `vp08` stream an MP4 would carry: the IVF header's size
+/// for the sample entry, each frame's IVF timestamp as its pts, and key frames from the VP8 frame
+/// tag (RFC 6386 9.1). Hidden (altref) frames are not samples of their own, so the fixture
+/// encoder must not make any.
+fn vp8_stream(name: &str, ivf: &[u8]) -> Stream {
+    assert!(ivf.len() >= 32 && &ivf[..4] == b"DKIF", "{name}: not an IVF file");
+    assert_eq!(&ivf[8..12], b"VP80", "{name}: the IVF codec is not VP8");
+    let width = u16::from_le_bytes([ivf[12], ivf[13]]);
+    let height = u16::from_le_bytes([ivf[14], ivf[15]]);
+    let entry = SampleEntry::video(FourCc(*b"vp08"), CodecConfig::Unknown { fourcc: FourCc(*b"vp08"), raw: Vec::new() }, width, height);
+    let info = FrameStreamInfo::from_entry(&entry).expect("a vp08 entry is a VP8 stream").expect("VP8 has no configuration record to reject");
+    let mut samples = Vec::new();
+    let mut sync = Vec::new();
+    let mut at = 32;
+    while at < ivf.len() {
+        assert!(at + 12 <= ivf.len(), "{name}: truncated IVF frame header");
+        let size = u32::from_le_bytes(ivf[at..at + 4].try_into().unwrap()) as usize;
+        let pts = i64::from_le_bytes(ivf[at + 4..at + 12].try_into().unwrap());
+        let end = at + 12 + size;
+        assert!(end <= ivf.len(), "{name}: truncated IVF frame");
+        let frame = &ivf[at + 12..end];
+        assert!(!frame.is_empty(), "{name}: empty IVF frame");
+        assert!(frame[0] & 0x10 != 0, "{name}: hidden VP8 frame (altref); the fixture must have none");
+        assert!(pts >= 0, "{name}: IVF timestamp {pts} of frame {}", samples.len());
+        assert!(samples.last().is_none_or(|(_, last)| pts > *last), "{name}: IVF timestamps do not increase");
+        sync.push(info.is_random_access(frame));
+        samples.push((frame.to_vec(), pts));
+        at = end;
+    }
+    assert!(!samples.is_empty(), "{name}: no IVF frames");
+    Stream { entry, samples, sync }
 }
 
 fn streams(ff: &std::path::Path) -> Vec<(String, Stream)> {
     let mut out: Vec<_> =
         ["h264_high.mp4", "hevc_main.mp4", "hevc_main10.mp4"].iter().filter_map(|n| Some((n.to_string(), read_stream(&named(ff, n)?)))).collect();
-    if let Some(path) = vp8_fixture(ff, "nv_vp8.mp4", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t") {
-        out.push(("nv_vp8.mp4".to_string(), read_stream(&path)));
-    }
+    out.push(("nv_vp8.ivf".to_string(), vp8_fixture(ff, "nv_vp8.ivf", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t")));
     let src = "testsrc2=s=1920x1080:r=24:d=2,noise=alls=12:allf=t";
     let gop = "bframes=3:b-pyramid=normal:keyint=24:min-keyint=24:scenecut=0:ref=4";
     let x265 = format!("log-level=error:{}", gop.replace("normal", "1"));
@@ -160,10 +194,8 @@ fn mid_stream_failure_continues_in_software() {
 #[test]
 fn vp8_later_keyframe_size_change_continues_in_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    let Some(big_path) = vp8_fixture(&ff, "nv_vp8.mp4", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t") else { return };
-    let Some(small_path) = vp8_fixture(&ff, "nv_vp8_small.mp4", "testsrc2=s=320x240:r=24:d=1,noise=alls=12:allf=t") else { return };
-    let big = read_stream(&big_path);
-    let small = read_stream(&small_path);
+    let big = vp8_fixture(&ff, "nv_vp8.ivf", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t");
+    let small = vp8_fixture(&ff, "nv_vp8_small.ivf", "testsrc2=s=320x240:r=24:d=1,noise=alls=12:allf=t");
     let info = stream_info(&big.entry).unwrap();
     let small_info = stream_info(&small.entry).unwrap();
     let (big_size, small_size) = match (&info, &small_info) {
@@ -172,11 +204,11 @@ fn vp8_later_keyframe_size_change_continues_in_software() {
     };
     assert_ne!(big_size, small_size, "the second VP8 segment is another size");
     if NvDecoder::new(info.clone()).is_err() {
-        eprintln!("SKIPPED: no NVDEC hardware decoder for nv_vp8.mp4");
+        eprintln!("SKIPPED: no NVDEC hardware decoder for nv_vp8.ivf");
         return;
     }
     assert!(!big.samples.is_empty() && !small.samples.is_empty(), "the VP8 fixtures have samples");
-    let StreamInfo::Frame(small_frame) = &small_info else { panic!("nv_vp8_small.mp4 is not a VP8 frame stream") };
+    let StreamInfo::Frame(small_frame) = &small_info else { panic!("nv_vp8_small.ivf is not a VP8 frame stream") };
     assert!(small_frame.is_random_access(&small.samples[0].0), "the second segment starts at a keyframe");
     let head = 24.min(big.samples.len());
     let tail = 12.min(small.samples.len());
@@ -203,7 +235,7 @@ fn vp8_later_keyframe_size_change_continues_in_software() {
     let mut d = HybridDecoder::new(Box::new(nv), big.entry.clone(), info);
     let out = decode_all(&mut d, &combined);
     assert!(!d.is_hardware(), "the hybrid handed the resized segment to software");
-    assert_same("nv_vp8.mp4 with a resized later keyframe", &out, &reference);
+    assert_same("nv_vp8.ivf with a resized later keyframe", &out, &reference);
 }
 
 #[test]
@@ -279,4 +311,37 @@ fn damaged_samples_never_crash_or_hang() {
             }
         }
     }
+}
+
+/// The IVF parsing of the VP8 fixture on made-up frames (no ffmpeg, no GPU): a key frame's tag,
+/// start code and size make it a sync sample of the `vp08` entry, an inter frame does not.
+#[test]
+fn vp8_ivf_frames_become_the_vp08_stream() {
+    let key = {
+        let mut f = vec![0x10, 0, 0, 0x9d, 0x01, 0x2a];
+        f.extend_from_slice(&640u16.to_le_bytes());
+        f.extend_from_slice(&360u16.to_le_bytes());
+        f
+    };
+    let inter = vec![0x11, 0, 0];
+    let mut ivf = b"DKIF".to_vec();
+    ivf.extend_from_slice(&[0, 0, 32, 0]);
+    ivf.extend_from_slice(b"VP80");
+    ivf.extend_from_slice(&640u16.to_le_bytes());
+    ivf.extend_from_slice(&360u16.to_le_bytes());
+    ivf.extend_from_slice(&1u32.to_le_bytes()); // frame-rate denominator
+    ivf.extend_from_slice(&24u32.to_le_bytes()); // frame-rate numerator
+    ivf.extend_from_slice(&2u32.to_le_bytes()); // frame count
+    ivf.extend_from_slice(&[0; 4]);
+    for (i, f) in [&key, &inter].iter().enumerate() {
+        ivf.extend_from_slice(&(f.len() as u32).to_le_bytes());
+        ivf.extend_from_slice(&(i as u64).to_le_bytes());
+        ivf.extend_from_slice(f);
+    }
+    let s = vp8_stream("synthetic.ivf", &ivf);
+    let v = s.entry.video.as_ref().unwrap();
+    assert_eq!((v.width, v.height), (640, 360));
+    assert_eq!(s.samples.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(), [key, inter]);
+    assert_eq!(s.samples.iter().map(|(_, p)| *p).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(s.sync, [true, false]);
 }
