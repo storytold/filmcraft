@@ -7,6 +7,9 @@
 use std::path::PathBuf;
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use filmcraft_engine::Session;
+use filmcraft_engine::autosave::Preferences;
 use filmcraft_ui_egui::state::Mode;
 use serde_json::{Value, json};
 
@@ -364,6 +367,98 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
     assert!(!d.has("home.cardMenu.close"));
 }
 
+const DEMO_CARD: &str = "home.file.openDemoProject";
+const HIDE_DEMO: &str = "home.hideDemoProject";
+
+/// The app started over the preferences file `prefs` with no project open, on Home.
+fn launch_on(prefs: &std::path::Path) -> Driver {
+    let mut session = Session::default();
+    session.prefs = Preferences::load(prefs);
+    session.prefs_path = Some(prefs.to_path_buf());
+    let mut d = Driver::open(session, with_snapshots(builder()));
+    d.app().show_home_without_project();
+    d.frames(3);
+    d
+}
+
+#[test]
+fn the_demo_card_s_trash_can_hides_it_for_good() {
+    let dir = std::env::temp_dir().join(format!("fc-home-hide-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefs = dir.join("preferences.json");
+    // Preferences saved before the trash can: the card shows, and the trash can on that card only.
+    std::fs::write(&prefs, r#"{"version": 2, "general": {"showEventIndicator": false}}"#).unwrap();
+    let mut d = launch_on(&prefs);
+    assert!(d.app().session.prefs.general.recent_projects.is_empty() && !d.app().session.prefs.general.show_event_indicator);
+    assert!(d.has(DEMO_CARD));
+    d.hover("home.file.newProject");
+    assert!(!d.has(HIDE_DEMO), "New Project has no trash can");
+    d.hover(DEMO_CARD);
+    assert!(d.has(HIDE_DEMO), "the demo's card has one on hover");
+    d.snapshot("hide-demo-hover");
+    // A click hides the card and opens nothing.
+    let epoch = d.app().session.document_epoch;
+    d.click(HIDE_DEMO);
+    d.frames(3);
+    assert!(!d.has(DEMO_CARD) && !d.has(HIDE_DEMO), "the card is gone");
+    d.assert_no_project();
+    assert_eq!(d.app().session.document_epoch, epoch, "the demo didn't open");
+    assert!(d.has("home.file.newProject") && d.has("home.file.open") && d.has("home.recent.empty"), "the rest of the page stays");
+    d.snapshot("hide-demo-hidden");
+    // And in the next launch.
+    drop(d);
+    let mut d = launch_on(&prefs);
+    assert!(!d.app().session.prefs.general.show_event_indicator, "the premise: the saved preferences");
+    assert!(d.has("home.file.newProject") && !d.has(DEMO_CARD), "still hidden after a restart");
+    // Only the card is hidden: File ▸ New ▸ Demo Project still opens the demo.
+    assert_eq!(d.menu_enabled("file.openDemoProject"), Some(true));
+    d.menu("file.openDemoProject");
+    d.frames(3);
+    assert!(d.app().session.demo_open());
+    d.home();
+    assert!(!d.has(DEMO_CARD), "hidden with the demo open too");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_open_demo_s_card_is_hidden_from_the_keyboard_beside_its_close_box() {
+    let mut d = Driver::demo();
+    d.home();
+    // Off the card, so only focus shows its boxes.
+    d.hover("home.file.newProject");
+    d.focus_node("ListBox", "Start a project");
+    for _ in 0..4 {
+        if d.has(HIDE_DEMO) {
+            break;
+        }
+        d.ok("ui.key", json!({"key": "ArrowRight"}));
+        d.frames(2);
+    }
+    assert!(d.has(HIDE_DEMO) && d.has("home.close"), "the focused card shows both boxes");
+    let (hide, close) = (d.expect_rect(HIDE_DEMO), d.expect_rect("home.close"));
+    assert!(hide[0] + hide[2] <= close[0], "the trash can {hide:?} is clear of the Close box {close:?}");
+    let focused = |d: &Driver, name: &str| d.harness.query_all_by_label(name).any(|node| node.accesskit_node().is_focused());
+    let press = |d: &mut Driver, key: &str| {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+    };
+    press(&mut d, "Tab");
+    assert!(focused(&d, "Hide Demo Project"), "Tab goes from the card to its trash can");
+    press(&mut d, "Tab");
+    assert!(focused(&d, "Close Demo project"), "then to its Close box");
+    press(&mut d, "Shift+Tab");
+    assert!(focused(&d, "Hide Demo Project"), "and back");
+    d.snapshot("hide-demo-open");
+    let epoch = d.app().session.document_epoch;
+    press(&mut d, "Enter");
+    d.frames(2);
+    assert!(!d.has(DEMO_CARD), "Enter hides the card");
+    assert!(d.app().project_open() && d.app().session.demo_open(), "the demo stays open");
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
+    assert!(focused(&d, "Open Project…"), "the keyboard's place moves to the card before it");
+}
+
 #[test]
 fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
     let mut d = Driver::demo();
@@ -384,6 +479,11 @@ fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
     assert!(!d.has("home.recentMenu.close"));
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);
+    // From the keyboard, the pointer still off it: up from the other row, which the menu was opened on.
+    d.focus_node("Table", "Recent Projects");
+    d.ok("ui.key", json!({"key": "ArrowUp"}));
+    d.frames(2);
+    assert!(d.has("home.recent.close"), "the open project's row has Close at the keyboard's place");
     d.hover(&open_row);
     assert!(d.has("home.recent.close"), "the open project's row has Close on hover");
     // Saved, it closes with no prompt, and stays on the list to open again.

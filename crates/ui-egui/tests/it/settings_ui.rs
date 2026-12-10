@@ -99,7 +99,8 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     assert_eq!(d.pref("timeline.autoScroll"), "pageScroll");
     assert_eq!(d.pref("playback.stepManyFrames"), 9, "other pages untouched");
 
-    // the recent-projects list outlives a reset of General
+    // the recent-projects list and Home's hidden Demo project card outlive a reset of General
+    d.app().session.prefs.general.hide_demo_project = true;
     d.app().session.prefs.general.recent_projects = vec!["/projects/Interview.fcproj".into()];
     d.menu("app.settings.general");
     let recent = d.draft()["values"]["general"]["recentProjects"].clone();
@@ -108,6 +109,7 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     d.edit(json!({"general.showToolTips": false}));
     d.click("settings.reset");
     assert_eq!(d.draft()["values"]["general"]["recentProjects"], recent);
+    assert_eq!(d.draft()["values"]["general"]["hideDemoProject"], true);
     assert_eq!(d.draft()["values"]["general"]["showToolTips"], true, "the page's other values are back to the defaults");
     d.click("settings.cancel");
 

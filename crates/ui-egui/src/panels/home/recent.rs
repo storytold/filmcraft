@@ -219,8 +219,11 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
     let mut action = None;
     // The open project's row: the red Close box at its end, as on the open demo's card.
     if let Some(row) = open.and_then(|open| out.shown.iter().find(|row| row.key == open)) {
-        let name = rows.iter().find(|r| r.path == row.key).map_or("", |r| r.name.as_str());
-        if super::close_box(ui, (row.rect, row.rect), row.id, (row.rect.height(), 0.0), name, "home.recent.close") {
+        const CLOSE: &str = "home.recent.close";
+        let at = rows.iter().position(|r| r.path == row.key).unwrap_or_default();
+        let name = rows.get(at).map_or("", |r| r.name.as_str());
+        if super::corner_shows(ui, (row.rect, row.id), (out.response.id, at), &[CLOSE]) && super::close_box(ui, row.rect, (row.rect.height(), 0.0), name, CLOSE)
+        {
             action = Some(RecentAction::Close);
         }
     }

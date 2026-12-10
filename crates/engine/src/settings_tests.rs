@@ -301,6 +301,7 @@ fn prefs_set_validates_and_reset_works_per_category() {
     set(&mut s, "timeline.autoScroll", json!("smoothScroll"));
     set(&mut s, "general.showToolTips", json!(false));
     s.prefs.general.recent_projects = vec!["/a.fcproj".into()];
+    s.execute("home.hideDemoProject", json!({})).unwrap();
     // reset one category
     s.execute("prefs.reset", json!({"category": "timeline"})).unwrap();
     assert_eq!(s.prefs.timeline.auto_scroll, "pageScroll");
@@ -308,6 +309,7 @@ fn prefs_set_validates_and_reset_works_per_category() {
     s.execute("prefs.reset", json!({"category": "general"})).unwrap();
     assert!(s.prefs.general.show_tool_tips);
     assert_eq!(s.prefs.general.recent_projects, ["/a.fcproj"], "recent projects survive a reset");
+    assert!(s.prefs.general.hide_demo_project, "so does Home's hidden demo card");
     assert!(s.execute("prefs.reset", json!({"category": "nope"})).is_err());
     s.execute("prefs.reset", json!({})).unwrap();
     assert_eq!(s.prefs, Preferences::default());

@@ -32,6 +32,9 @@ pub struct GeneralPrefs {
     pub show_mask_tracker_preview: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
+    /// Home's Demo project card is hidden (`home.hideDemoProject`). Kept for good: nothing in the app shows the card
+    /// again, and it survives a General reset.
+    pub hide_demo_project: bool,
 }
 
 impl Default for GeneralPrefs {
@@ -54,6 +57,7 @@ impl Default for GeneralPrefs {
             show_project_bin_in_tab: true,
             show_mask_tracker_preview: true,
             recent_projects: Vec::new(),
+            hide_demo_project: false,
         }
     }
 }

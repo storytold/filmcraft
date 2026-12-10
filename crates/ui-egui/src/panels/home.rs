@@ -2,7 +2,8 @@
 //! Project… does), the demo or a recent project, and the community links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
 //! project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes back
 //! into it, and the red Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
-//! it as File ▸ Close Project does.
+//! it as File ▸ Close Project does. The Demo project card's trash can, beside it in that corner, hides the card for
+//! good; the demo stays in File ▸ New.
 
 mod demo_poster;
 mod recent;
@@ -13,17 +14,19 @@ use craft::theme::{ControlSize, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
     ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, PadEdges, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _,
+    lead_position,
 };
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
-use craft::ui::primitives::{CheckerArea, IconSpec, paint_surround};
+use craft::ui::primitives::{CheckerArea, IconSpec, paint_icon, paint_surround};
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::{RecentRows, RecentSort, RecentView, StartLayout, StartPlace, StartScreen};
-use craft::ui::style::{Ink, SurroundLook, TypeRole, UiTokens};
+use craft::ui::style::{DataColor, Ink, SurroundLook, TypeRole, UiTokens};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, CardText, GridZoom, Tile, TileBadge, TileGrid};
 use serde_json::json;
 
@@ -129,41 +132,90 @@ fn close(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The red Close box in the top end corner of `anchor` (the open project's thumbnail, or its row), `side` across,
-/// flush with its edges and rounded as its corner is (`corner`). It shows while the pointer is over `area` (the card or
-/// row), or the card (`item`) or the box itself has keyboard focus, so Tab reaches it from the card. At rest it is a
-/// see-through dark tab with a grey cross, quiet on any picture; under the pointer (or with focus) the bad tone's solid
-/// red with a dark cross. Its start bottom corner is rounded, so it reads as a tab tucked into the corner. Returns
-/// whether it was pressed.
-pub(super) fn close_box(
-    ui: &mut egui::Ui,
-    (area, anchor): (egui::Rect, egui::Rect),
-    item: egui::Id,
-    (side, corner): (f32, f32),
-    name: &str,
-    key: &str,
-) -> bool {
-    let id = egui::Id::unique(("filmcraft.home.close", key));
-    let ctx = ui.ctx().clone();
-    let had_focus = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    if !(ui.rect_contains_pointer(area) || ctx.memory(|m| m.has_focus(item)) || had_focus) {
-        return false;
+/// The demo card's boxes: Close while the demo is open, and the trash can that hides the card.
+const CLOSE_DEMO: &str = "home.close";
+const HIDE_DEMO: &str = "home.hideDemoProject";
+
+/// The egui id a corner box stands under, by its automation key.
+fn corner_id(key: &str) -> egui::Id {
+    egui::Id::unique(("filmcraft.home.corner", key))
+}
+
+/// Whether the corner boxes `keys` of the card or row `item` show: while the pointer is over it, or it or one of the
+/// boxes has keyboard focus, so Tab reaches them from the card and goes between them. `list` is the grid or table
+/// `item` is in (its id, and which place of its order `item` has): the keyboard's focus is on the list, whose lead is
+/// the card the keys are at.
+fn corner_shows(ui: &egui::Ui, item: (egui::Rect, egui::Id), list: (egui::Id, usize), keys: &[&str]) -> bool {
+    let ctx = ui.ctx();
+    if ui.rect_contains_pointer(item.0) || focus::has(ctx, item.1) {
+        return true;
     }
+    if focus::has(ctx, list.0) && lead_position(ctx, list.0) == Some(list.1) {
+        return true;
+    }
+    let boxes: Vec<egui::Id> = ctx.data(|d| keys.iter().filter_map(|key| d.get_temp(corner_id(key))).collect());
+    boxes.into_iter().any(|id| focus::has(ctx, id))
+}
+
+/// The red Close box in the top end corner of `anchor` (the open project's thumbnail, or its row), `side` across,
+/// flush with its edges and rounded as its corner is (`corner`), drawn while [`corner_shows`]. Returns whether it was
+/// pressed.
+pub(super) fn close_box(ui: &mut egui::Ui, anchor: egui::Rect, (side, corner): (f32, f32), name: &str, key: &str) -> bool {
     let at = egui::Rect::from_min_size(egui::pos2(anchor.right() - side, anchor.top()), egui::Vec2::splat(side));
+    let sw = UiTokens::corner(Env::of(ui).tokens.shape.radius.control).sw;
+    let rounding = egui::CornerRadius { ne: corner.round() as u8, sw, ..egui::CornerRadius::ZERO };
+    corner_box(ui, at, rounding, "close", (tlf!("Close {name}", name), tl!("Close")), key, |ui, ink| {
+        let arm = at.shrink(side * 0.32);
+        let stroke = egui::Stroke::new(Env::of(ui).tokens.stroke.thick, ink);
+        ui.painter().line_segment([arm.left_top(), arm.right_bottom()], stroke);
+        ui.painter().line_segment([arm.right_top(), arm.left_bottom()], stroke);
+    })
+}
+
+/// The trash can that hides the Demo project card, in the top end corner of `anchor` (its thumbnail), before the Close
+/// box while the demo is open (`beside_close`). Returns whether it was pressed.
+fn hide_demo_box(ui: &mut egui::Ui, anchor: egui::Rect, side: f32, beside_close: bool) -> bool {
+    let end = anchor.right() - if beside_close { side } else { 0.0 };
+    let at = egui::Rect::from_min_size(egui::pos2(end - side, anchor.top()), egui::Vec2::splat(side));
+    let sw = UiTokens::corner(Env::of(ui).tokens.shape.radius.control).sw;
+    let rounding = egui::CornerRadius { sw, ..egui::CornerRadius::ZERO };
+    let label = tl!("Hide Demo Project");
+    corner_box(ui, at, rounding, "trash", (label.to_string(), label), HIDE_DEMO, |ui, ink| {
+        let env = Env::of(ui);
+        let glyph = IconSpec::svg(IconId::new("trash")).data_color(DataColor::new(ink));
+        paint_icon(ui.painter(), &env.tokens, env.direction, at.shrink(side * 0.18), &glyph);
+    })
+}
+
+/// A box over the corner of a thumbnail or row, its mark drawn by `mark` in the ink given. At rest it is a see-through
+/// dark tab with a grey mark, quiet on any picture; under the pointer (or with focus) the bad tone's solid red with a
+/// dark mark. Its start bottom corner is rounded, so it reads as a tab tucked into the corner. Returns whether it was
+/// pressed.
+fn corner_box(
+    ui: &mut egui::Ui,
+    at: egui::Rect,
+    rounding: egui::CornerRadius,
+    icon: &'static str,
+    (label, tooltip): (String, &str),
+    key: &str,
+    mark: impl FnOnce(&egui::Ui, egui::Color32),
+) -> bool {
+    let id = corner_id(key);
+    let ctx = ui.ctx().clone();
     // The button gives the box its role, name, focus, key and automation id, drawn fully transparent: the face is
     // painted below, and the see-through tab must not show the button's own glyph or hover fill.
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(id));
     child.set_opacity(0.0);
-    let button = IconButton::new(IconId::new("close"))
-        .label(tlf!("Close {name}", name))
-        .tooltip(tl!("Close").to_string())
+    let button = IconButton::new(IconId::new(icon))
+        .label(label)
+        .tooltip(tooltip.to_string())
         .variant(Variant::look(Emphasis::Ghost, Tone::Bad))
         .size(ControlSize::Sm)
         .automation_key(key)
         .show(&mut child);
     // Read before taking the context's data lock: `has_focus` reads the context too.
-    let focused = button.response.has_focus();
-    ctx.data_mut(|d| d.insert_temp(id, focused));
+    let (focused, button_id) = (button.response.has_focus(), button.response.id);
+    ctx.data_mut(|d| d.insert_temp(id, button_id));
     let env = Env::of(ui);
     let sx = craft::ui::style::StyleCx::of_env(&ctx, &env);
     let tokens = sx.tokens;
@@ -179,15 +231,11 @@ pub(super) fn close_box(
         // A dark wash a little over half strength, and the light ink greyed a third of the way to the dark.
         (dark.gamma_multiply(0.55), light.lerp_to_gamma(dark, 0.3))
     };
-    let rounding = egui::CornerRadius { ne: corner.round() as u8, sw: UiTokens::corner(tokens.shape.radius.control).sw, ..egui::CornerRadius::ZERO };
-    let painter = ui.painter();
-    painter.rect_filled(at, rounding, fill);
-    let arm = at.shrink(side * 0.32);
-    let stroke = egui::Stroke::new(tokens.stroke.thick, ink);
-    painter.line_segment([arm.left_top(), arm.right_bottom()], stroke);
-    painter.line_segment([arm.right_top(), arm.left_bottom()], stroke);
+    ui.painter().rect_filled(at, rounding, fill);
+    mark(ui, ink);
     if focused {
-        painter.rect_stroke(at, rounding, egui::Stroke::new(tokens.stroke.focus, color(tokens.color.line.focus)), egui::StrokeKind::Inside);
+        let ring = egui::Stroke::new(tokens.stroke.focus, color(tokens.color.line.focus));
+        ui.painter().rect_stroke(at, rounding, ring, egui::StrokeKind::Inside);
     }
     craft::ui::contract::clicked(&button)
 }
@@ -201,11 +249,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let open = app.project_open();
     let demo_open = open && app.session.demo_open();
     let open_path = if open { app.session.path.clone() } else { None };
-    let mut close_action = false;
+    let (mut close_action, mut hide_action) = (false, false);
     let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &app.session.services);
     // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
     // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
-    let cards = [("file.newProject", tl!("New Project"), "new_file"), (OPEN, tl!("Open Project…"), "folder"), (DEMO, tl!("Demo project"), "sequence")];
+    let mut cards = vec![("file.newProject", tl!("New Project"), "new_file"), (OPEN, tl!("Open Project…"), "folder")];
+    if !app.session.prefs.general.hide_demo_project {
+        cards.push((DEMO, tl!("Demo project"), "sequence"));
+    }
     let thumbnails = Thumbnails::<demo_poster::DemoPoster>::in_context(&ctx, "filmcraft.home.demoPoster", ThumbnailOptions::new());
     let poster = demo_poster::PosterSource;
     let mark = super::about::wordmark();
@@ -284,14 +335,23 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     })
                                 }
                             });
-                            // The open demo's card: the red Close box in its thumbnail's top end corner, which stands the
-                            // card's roomy padding in from the card's.
-                            if demo_open && let Some(row) = result.response.shown.iter().find(|row| row.key == DEMO) {
+                            // The demo card's boxes, in its thumbnail's top end corner, which stands the card's roomy padding
+                            // in from the card's: the trash can, and the red Close box while the demo is open.
+                            let list = result.response.response.id;
+                            if let Some(row) = result.response.shown.iter().find(|row| row.key == DEMO) {
+                                let at = cards.iter().position(|card| card.0 == DEMO).unwrap_or_default();
                                 let tokens = &Env::of(ui).tokens;
-                                let pad = tokens.space.pad.roomy;
+                                let (pad, side) = (tokens.space.pad.roomy, tokens.size.control.md);
                                 let thumb = egui::Rect::from_min_max(row.rect.min + egui::vec2(pad, pad), row.rect.max - egui::vec2(pad, pad));
-                                if close_box(ui, (row.rect, thumb), row.id, (tokens.size.control.md, 0.0), tl!("Demo project"), "home.close") {
-                                    close_action = true;
+                                if corner_shows(ui, (row.rect, row.id), (list, at), &[HIDE_DEMO, CLOSE_DEMO]) {
+                                    if hide_demo_box(ui, thumb, side, demo_open) {
+                                        hide_action = true;
+                                        // The trash can goes with the card: the keyboard's place stays with the cards.
+                                        focus::request(&ctx, FocusTarget::Id(list));
+                                    }
+                                    if demo_open && close_box(ui, thumb, (side, 0.0), tl!("Demo project"), CLOSE_DEMO) {
+                                        close_action = true;
+                                    }
                                 }
                             }
                             // Only the open project's card has a menu: Close.
@@ -302,9 +362,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 }
                             }
                             for event in result.response.events {
-                                // A press on the Close box is not the card's.
+                                // A press on a corner box is not the card's.
                                 if let CollectionEvent::Activate(key) = event
                                     && !close_action
+                                    && !hide_action
                                 {
                                     card_action = Some(key);
                                 }
@@ -319,6 +380,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         });
     if close_action {
         close(app, &ctx);
+    }
+    if hide_action && let Err(e) = crate::menus::invoke(app, &ctx, HIDE_DEMO, json!({})) {
+        app.status(e);
     }
     if card_action == Some(OPEN) {
         open_project(app, &ctx);

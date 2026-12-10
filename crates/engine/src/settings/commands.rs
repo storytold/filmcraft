@@ -93,9 +93,18 @@ fn delete_label_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(presets_json(s))
 }
 
+/// Home's trash can on the Demo project's card: hides the card for good. The demo itself stays (File ▸ New).
+fn hide_demo_project(s: &mut Session, _: &Value) -> Result<Value> {
+    let mut next = s.prefs.clone();
+    next.general.hide_demo_project = true;
+    s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+    Ok(Value::Null)
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         spec("prefs.schema", "Settings Schema", r#"{"category":str?}"#, schema, false),
+        spec("home.hideDemoProject", "Hide Demo Project", "{}", hide_demo_project, true),
         spec("mediaCache.info", "Media Cache Info", "{}", cache_info, false),
         spec("mediaCache.clean", "Delete Media Cache Files", r#"{"all":bool?}"#, cache_clean, true),
         spec("labels.presets", "Label Color Presets", "{}", label_presets, false),

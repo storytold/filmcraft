@@ -659,7 +659,9 @@ pub(crate) fn runs_without_project(id: &str) -> bool {
         "view.resetInterfaceZoom",
         "labels.",
     ];
-    FILE.contains(&id) || matches!(id, "mode.home" | "command.list" | "state.inspect" | "fonts.list") || PREFIXES.iter().any(|p| id.starts_with(p))
+    FILE.contains(&id)
+        || matches!(id, "mode.home" | "home.hideDemoProject" | "command.list" | "state.inspect" | "fonts.list")
+        || PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
 fn route(

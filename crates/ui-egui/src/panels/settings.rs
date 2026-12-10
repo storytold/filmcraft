@@ -856,15 +856,17 @@ impl PreferencesModel for SettingsModel<'_> {
         false
     }
 
-    /// The page back to its defaults, keeping the recent-projects list and the saved copy of the suite's theme
-    /// selection (`appearance.lastSuite`, which no edit of a page writes). Appearance also puts the pending suite
-    /// selection back to the default appearance, which OK then hands to the suite.
+    /// The page back to its defaults, keeping the recent-projects list, Home's hidden Demo project card and the saved
+    /// copy of the suite's theme selection (`appearance.lastSuite`, which no edit of a page writes). Appearance also
+    /// puts the pending suite selection back to the default appearance, which OK then hands to the suite.
     fn reset_page(&mut self, page: &str) {
         let defaults = filmcraft_engine::autosave::Preferences::default().to_value();
-        let keep = get(&self.draft.values, "general.recentProjects").clone();
+        let keep = ["general.recentProjects", "general.hideDemoProject"].map(|key| (key, get(&self.draft.values, key).clone()));
         let suite = get(&self.draft.values, "appearance.lastSuite").clone();
         self.draft.values[page] = defaults[page].clone();
-        put(&mut self.draft.values, "general.recentProjects", keep);
+        for (key, value) in keep {
+            put(&mut self.draft.values, key, value);
+        }
         put(&mut self.draft.values, "appearance.lastSuite", suite);
         if page == "appearance" {
             self.draft.selection = appearance::default_selection();
