@@ -36,6 +36,25 @@ fn open(path: &str) -> Session {
     s
 }
 
+/// A project received from someone else, its media in a folder beside it rather than where it was
+/// made: opening it finds and links them there, renders them, and asks about nothing.
+#[test]
+fn received_project_links_media_found_in_its_own_folder() {
+    let root = tmp_dir("relink-received");
+    let (path, _) = saved_project(&root);
+    let online = frame_rgba(&mut open(&path), 3, 1.0).2;
+    // the media now sits under the project's folder, at a path the project does not name
+    let beside = root.join("Project").join("footage");
+    std::fs::rename(root.join("Media"), &beside).unwrap();
+
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    assert!(!s.offline.prompt, "nothing left to ask about");
+    assert!(s.offline.missing.is_empty(), "{:?}", s.offline.missing);
+    assert_eq!(frame_rgba(&mut s, 3, 1.0).2, online, "the found media renders as before");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn identity_and_remap_helpers() {
     let a = crate::relink::identity_of_bytes(&vec![7u8; 3 << 20]);
