@@ -311,43 +311,31 @@ impl FilmcraftApp {
             _ => (now - clock.anchor_time).max(0.0),
         };
         let next = Tick(clock.anchor_tick.0.saturating_add(Tick::from_seconds_f64(elapsed * clock.speed).0));
-        if clock.speed < 0.0 {
-            // backward: stops on the first frame (as the Program monitor stops at the start)
-            let ended = next <= view.start;
-            match self.session.execute("source.setPlayhead", json!({"time": next.max(view.start).0})) {
-                Ok(_) => self.source_playback.shown = self.session.state.source_playhead,
-                Err(e) => {
+        let (next, ended) = if clock.speed < 0.0 {
+            (next.max(view.start), next <= view.start)
+        } else {
+            let range = view.selected_range();
+            let end = clock.stop_at.unwrap_or_else(|| if clock.looping { range.end() } else { view.end }).min(view.end);
+            let ended = next >= end;
+            if ended && clock.looping {
+                let start = self.source_playback.range_start.unwrap_or(range.start).max(view.start);
+                if let Err(e) = self.session.execute("source.setPlayhead", json!({"time":start.0})) {
                     self.stop_source();
                     self.ui.status = e.to_string();
                     return;
                 }
-            }
-            if ended {
-                self.stop_source();
-            }
-            ctx.request_repaint();
-            return;
-        }
-        let range = view.selected_range();
-        let end = clock.stop_at.unwrap_or_else(|| if clock.looping { range.end() } else { view.end }).min(view.end);
-        let ended = next >= end;
-        if ended && clock.looping {
-            let start = self.source_playback.range_start.unwrap_or(range.start).max(view.start);
-            if let Err(e) = self.session.execute("source.setPlayhead", json!({"time":start.0})) {
-                self.stop_source();
-                self.ui.status = e.to_string();
+                let time = self.session.state.source_playhead;
+                self.source_playback.shown = time;
+                self.source_playback.clock.anchor_tick = time;
+                self.source_playback.clock.anchor_time = now;
+                self.source_playback.clock.audio_seen = (0, now);
+                self.start_source_audio(now);
+                ctx.request_repaint();
                 return;
             }
-            let time = self.session.state.source_playhead;
-            self.source_playback.shown = time;
-            self.source_playback.clock.anchor_tick = time;
-            self.source_playback.clock.anchor_time = now;
-            self.source_playback.clock.audio_seen = (0, now);
-            self.start_source_audio(now);
-            ctx.request_repaint();
-            return;
-        }
-        let next = if ended { Tick(end.0.saturating_sub(view.rate.frame_duration().0)).max(view.start) } else { next.max(view.start) };
+            let time = if ended { Tick(end.0.saturating_sub(view.rate.frame_duration().0)) } else { next };
+            (time.max(view.start), ended)
+        };
         match self.session.execute("source.setPlayhead", json!({"time": next.0})) {
             Ok(_) => self.source_playback.shown = self.session.state.source_playhead,
             Err(e) => {

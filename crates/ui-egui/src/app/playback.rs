@@ -30,17 +30,12 @@ impl FilmcraftApp {
         // a live switching pass held open at the last stop ends before the next play records
         panels::multicam::end_held_pass(self);
         self.stop_source();
-        if self.session.active_sequence().is_none() {
-            return;
-        }
-        // restart from the end → from the start (Settings ▸ Timeline ▸ "At playback end, return to
-        // beginning when restarting playback")
-        let dur = self.session.active_sequence().map(|q| q.duration()).unwrap_or_default();
-        // (not while a voice-over take starts: it was put exactly where the take must begin, e.g. on empty timeline past the end)
+        let Some(seq) = self.session.active_sequence() else { return };
+        // A voice-over take can start past the sequence end and keeps its insertion point.
         if speed > 0.0
             && self.session.prefs.timeline.return_to_beginning
             && !self.session.voiceover.recording()
-            && self.session.playhead() >= dur - self.session.sequence_rate().frame_duration()
+            && self.session.playhead() >= seq.duration() - self.session.sequence_rate().frame_duration()
         {
             self.session.set_playhead(Tick::ZERO);
         }
