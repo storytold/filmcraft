@@ -457,8 +457,6 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
     if let Some((anchors, before, startup_front)) = startup_program_tab(&template)
         && let Some(anchor) = anchors.into_iter().find(|p| app.ui.dock.contains(p))
     {
-        // A saved front tab that has been closed cannot be activated: fall back to the anchor.
-        let front = if app.ui.dock.contains(&startup_front) { startup_front } else { anchor };
         let placement = DockPlacement::tab(before.filter(|b| app.ui.dock.contains(b)));
         let moved = app.ui.dock.contains(&panel) && app.apply_dock(Action::move_beside(panel, anchor, placement.clone())).is_ok();
         if !moved {
@@ -467,6 +465,9 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
             }
             app.apply_dock(Action::open_at(panel, anchor, placement))?;
         }
+        // Compute the front tab after Program is reopened: a saved Program front is now present.
+        // A saved front tab that is still closed cannot be activated: fall back to the anchor.
+        let front = if app.ui.dock.contains(&startup_front) { startup_front } else { anchor };
         app.apply_dock(Action::activate(front))?;
         // The startup layout shows the group's front tab, so the focus may not stay on the preview's
         // tab behind it, where a dock pass would bring it forward and change the layout.
