@@ -2178,6 +2178,9 @@ fn opus_audio_is_refused_outside_the_webm_export() {
     };
     let e = export(&p, seq, &s, &m, &Progress::default()).unwrap_err().to_string();
     assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+    // A silent export writes no audio, so the Opus setting is harmless there.
+    let silent = ExportSettings { include_audio: false, ..s.clone() };
+    assert!(silent.validate().is_ok(), "no audio is written, so Opus cannot be lost");
     // The WebM export is the one that writes Opus, whatever the codec setting says.
     let webm = ExportSettings { format: Format::Vp9, ..Default::default() };
     assert_eq!(webm.audio_codec(), AudioCodec::Opus);

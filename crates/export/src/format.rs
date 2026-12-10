@@ -527,7 +527,7 @@ impl ExportSettings {
         if self.has_audio() && self.format == Format::Vp9 && self.audio.channels > 2 {
             return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
         }
-        if self.audio.codec == AudioCodec::Opus && self.format != Format::Vp9 {
+        if self.has_audio() && self.audio.codec == AudioCodec::Opus && self.format != Format::Vp9 {
             return Err(ExportError::Unsupported(format!(
                 "Opus audio is written only by the WebM (VP9) export: {} export cannot carry it",
                 self.format.label()
