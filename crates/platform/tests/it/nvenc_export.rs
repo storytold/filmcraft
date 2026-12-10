@@ -163,6 +163,11 @@ fn cqp_multipass_lookahead_and_spatial_aq_encode_for_h264_and_hevc() {
         eprintln!("no NVENC here: skipping rate-control hardware matrix");
         return;
     }
+    // the platform registers NVENC's CQP probes on Windows only; elsewhere export refuses CQP
+    if !filmcraft_export::cqp_available(Format::H264) {
+        eprintln!("no CQP probe registered here: skipping rate-control hardware matrix");
+        return;
+    }
     let (p, seq, m) = project(640, 360, 24);
     let dir = tmp_dir();
     let check_ffmpeg = |path: &str| {
