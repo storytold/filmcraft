@@ -287,6 +287,10 @@ fn times() {
     assert_eq!(words("9:00 a.m.", Lang::EnUs), "nine A m");
     assert_eq!(words("9:00 PM", Lang::EnUs), "nine p m");
     assert_eq!(words("12:00", Lang::EnUs), "twelve");
+    // a word that only starts with "am" / "pm" keeps its letters
+    assert_eq!(words("3:30amazing", Lang::EnUs), "three thirty amazing");
+    assert_eq!(words("10:00pmish", Lang::EnUs), "ten pmish");
+    assert_eq!(words("3:30pm.", Lang::EnUs), words("3:30 pm.", Lang::EnUs));
 }
 
 #[test]
