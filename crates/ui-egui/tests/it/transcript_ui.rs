@@ -38,12 +38,19 @@ fn transcript_tab_selects_and_extracts_words() {
         .collect();
     d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
     d.frames(3);
+    let edit_copy_enabled = |d: &mut Driver| {
+        d.ok("ui.menu.list", json!({})).as_array().unwrap().iter().find(|item| item["id"] == "edit.copy").expect("Edit > Copy menu item")["enabled"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!edit_copy_enabled(&mut d), "Copy is disabled without a transcript selection");
     let ids = d.ids("text.transcript.word.");
     assert_eq!(ids.len(), 4, "{ids:?}");
     d.snapshot("words");
 
     d.ok("ui.click", json!({"id": "text.transcript.word.1"}));
     d.frames(3);
+    assert!(edit_copy_enabled(&mut d), "Copy is enabled for the selected transcript word");
     d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
     assert!(
         d.harness.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "um")),

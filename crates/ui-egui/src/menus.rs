@@ -513,9 +513,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.copy" if app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" => {
-            let selection_is_current = app.ui.transcript_sel_of == Some((app.session.document_epoch, app.session.state.active_sequence));
-            let word_count = app.transcript_cache.word_count();
-            selection_is_current && app.ui.transcript_sel.is_some_and(|(a, b)| a < word_count && b < word_count)
+            crate::panels::text::transcript::has_selection(app, app.transcript_cache.word_count())
         }
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
@@ -705,19 +703,7 @@ fn route_command(
             }
         }
         if id == "edit.copy" {
-            let sequence = (app.session.document_epoch, app.session.state.active_sequence);
-            let selected = (app.ui.transcript_sel_of == Some(sequence)).then_some(app.ui.transcript_sel).flatten();
-            let content = app.transcript_cache.content(&app.session);
-            if let Some((a, b)) = selected.filter(|(a, b)| *a < content.words.len() && *b < content.words.len()) {
-                let start = a.min(b);
-                let end = a.max(b);
-                let mut text = String::new();
-                for i in start..=end {
-                    if i > start {
-                        text.push(if content.paragraphs.iter().any(|p| p.start == i) { '\n' } else { ' ' });
-                    }
-                    text.push_str(&content.words[i].text);
-                }
+            if let Some(text) = crate::panels::text::transcript::selected_text(app) {
                 ctx.copy_text(text);
                 return Ok(Value::Null);
             }

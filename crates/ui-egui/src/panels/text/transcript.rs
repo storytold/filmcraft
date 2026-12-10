@@ -34,18 +34,18 @@ pub(crate) fn selection(app: &mut FilmcraftApp) -> Option<(usize, usize)> {
     app.ui.transcript_sel
 }
 
-fn has_selection(app: &FilmcraftApp, word_count: usize) -> bool {
+pub(crate) fn has_selection(app: &FilmcraftApp, word_count: usize) -> bool {
     let current = (app.session.document_epoch, app.session.state.active_sequence);
     app.ui.transcript_sel_of == Some(current) && app.ui.transcript_sel.is_some_and(|(a, b)| a < word_count && b < word_count)
 }
 
-fn selected_text(app: &mut FilmcraftApp) -> Option<String> {
-    let selection = selection(app)?;
+pub(crate) fn selected_text(app: &mut FilmcraftApp) -> Option<String> {
     let content = app.transcript_cache.content(&app.session);
-    let (a, b) = selection;
-    if a >= content.words.len() || b >= content.words.len() {
+    if !has_selection(app, content.words.len()) {
         return None;
     }
+    let selection = app.ui.transcript_sel?;
+    let (a, b) = selection;
     let mut text = String::new();
     for i in a.min(b)..=a.max(b) {
         if i > a.min(b) {
@@ -61,10 +61,7 @@ fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, wor
     if ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
         app.ui.focused = PanelKind::Text;
     }
-    let mut popup = egui::Popup::context_menu(&response);
-    if ui.input(|input| input.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect) {
-        popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
-    }
+    let popup = egui::Popup::context_menu(&response);
     let can_copy = has_selection(app, word_count);
     popup.show(|ui| {
         let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
