@@ -41,7 +41,7 @@
 //! size and rate match the sequence. Green (a valid preview exists) is decided by the preview
 //! store, which knows which hashes have files.
 
-use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, TrackItem, TrackKind, Transition};
+use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, Track, TrackItem, TrackKind, Transition};
 use filmcraft_time::{FrameRate, Tick};
 use serde::Serialize;
 
@@ -130,29 +130,29 @@ fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
     out
 }
 
-/// Compute the render-bar segments of sequence `seq_id`.
-pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
-    let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
-    let rate = seq.settings.frame_rate;
-    let mut cuts: Vec<i64> = Vec::new();
-    for tr in seq.video_tracks.iter().filter(|t| t.enabled) {
-        for it in &tr.items {
-            cuts.push(frame_ceil(rate, it.start));
-            cuts.push(frame_ceil(rate, it.end()));
+fn cut_points<'a>(tracks: impl Iterator<Item = &'a Track>, ceil: impl Fn(Tick) -> i64) -> Vec<i64> {
+    let mut cuts = Vec::new();
+    for track in tracks {
+        for item in &track.items {
+            cuts.extend([ceil(item.start), ceil(item.end())]);
         }
-        for x in &tr.transitions {
-            cuts.push(frame_ceil(rate, x.start));
-            cuts.push(frame_ceil(rate, x.end()));
+        for transition in &track.transitions {
+            cuts.extend([ceil(transition.start), ceil(transition.end())]);
         }
     }
     cuts.sort_unstable();
     cuts.dedup();
+    cuts
+}
+
+/// Compute the render-bar segments of sequence `seq_id`.
+pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
+    let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let rate = seq.settings.frame_rate;
+    let cuts = cut_points(seq.video_tracks.iter().filter(|tr| tr.enabled), |t| frame_ceil(rate, t));
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (fa, fb) = (w[0], w[1]);
-        if fb <= fa {
-            continue;
-        }
         let t = rate.tick_of(fa);
         let layers = layers_at(seq, t);
         if layers.is_empty() {
@@ -234,19 +234,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         let s = t.to_units_floor(sr);
         if Tick::from_units(s, sr) < t { s + 1 } else { s }
     };
-    let mut cuts: Vec<i64> = Vec::new();
-    for tr in &seq.audio_tracks {
-        for it in &tr.items {
-            cuts.push(ceil(it.start));
-            cuts.push(ceil(it.end()));
-        }
-        for x in &tr.transitions {
-            cuts.push(ceil(x.start));
-            cuts.push(ceil(x.end()));
-        }
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
+    let cuts = cut_points(seq.audio_tracks.iter(), ceil);
     let any_solo = seq.audio_tracks.iter().any(|t| t.solo);
     let mut global = Fnv128::new();
     global.json(&(HASH_VERSION, "audio", sr, seq.master_volume_db, &seq.master_effects, &seq.master_mixer, any_solo));
@@ -258,9 +246,6 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        if b <= a {
-            continue;
-        }
         let t = Tick::from_units(a, sr);
         let mut h = Fnv128(global.0);
         h.json(&(b - a));
