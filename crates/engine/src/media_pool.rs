@@ -3,9 +3,11 @@
 //!
 //! - Sources are cached per item **and per reference** (the file path, the offline flag), so a
 //!   relink, Make Offline or their undo picks up the right file on the next frame.
-//! - Each item has a generation that every change of its source from outside an open advances.
-//!   The frames the views cache of an item are keyed on it ([`MediaPool::picture_key`]), so none
-//!   decoded from a source the pool let go of stands in for the frames of the one it reads now.
+//! - Each item has a generation that every change of its source from outside an open advances,
+//!   its clip being made offline or coming back included ([`MediaPool::let_go`]: the watcher stops
+//!   looking at the file of media made offline, so it may change unseen meanwhile). The frames the
+//!   views cache of an item are keyed on it ([`MediaPool::picture_key`]), so none decoded from a
+//!   source the pool let go of stands in for the frames of the one it reads now.
 //! - A file is opened outside the pool's lock and cached only if the item's generation is still
 //!   the one read before the open, so an open that began before the watcher read a replaced file
 //!   ([`crate::media_watch`]) never caches the old file, or why it failed, over the new one.
@@ -365,6 +367,19 @@ impl MediaPool {
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
     }
 
+    /// Let go of the source held for `item` whose clip changed state in a way no open can see:
+    /// media made offline, or brought back. A view may not have asked for the slate between, and
+    /// the watcher stops looking at a made-offline file, so it may change unseen; an open learns
+    /// of the flag only when a view asks. Dropping the source and advancing the generation moves
+    /// the item's pictures off their old keys, so what the item opens after the change is never
+    /// stood in for by a frame decoded before it; the offline record goes with the source, which
+    /// `resolve` writes again with the flag it now sees. The proxy stays: it follows the media
+    /// file, not the offline flag. Every change of a clip's offline flag comes through here, the
+    /// commands and the undo history alike.
+    pub fn let_go(&self, item: ItemId) {
+        self.replace(item, None, OfflineChange::Clear);
+    }
+
     /// Record the media and proxy paths of `p`, loaded from the document at `document` (None: one
     /// without a file), as stored paths: they are opened only as [`crate::doc_path::resolve`]
     /// allows. A path already recorded keeps the document it came from first.
@@ -591,11 +606,17 @@ impl MediaPool {
                 MediaRef::File { path } if m.offline => {
                     let slate: SharedSource = Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline));
                     let made_offline = OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() };
-                    // The watcher stops looking at the file of media made offline, so its file may
-                    // change unseen. The slate advances the item's generation: what is opened for it
-                    // once it is back online is keyed apart from the pictures of before. It reads no
-                    // file, so no change of the item since can make it stale.
-                    self.replace(item, Some(CachedSource { key, source: slate.clone(), reopened_for: None }), OfflineChange::Set(made_offline));
+                    // The clip going offline is a change no open can see, and making it offline
+                    // already let go of the source and moved the generation ([`Self::let_go`]).
+                    // The slate reads no file, so no change of the item since can make it stale:
+                    // it is cached keeping the generation, and the views' first slate render
+                    // keeps the key it was asked under.
+                    self.store(
+                        &mut self.sources.write().unwrap_or_else(PoisonError::into_inner),
+                        item,
+                        Some(CachedSource { key, source: slate.clone(), reopened_for: None }),
+                        OfflineChange::Set(made_offline),
+                    );
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still

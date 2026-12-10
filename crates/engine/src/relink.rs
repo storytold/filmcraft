@@ -646,6 +646,13 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    // The watcher stops looking at the file of media made offline, so the file may change unseen
+    // meanwhile, and no view need have shown the slate before an undo: let go of what the pool
+    // holds for each item and move its pictures off their old keys, so the file opened once the
+    // media is back online is never stood in for by the pictures from before the offline state.
+    for (i, _) in &files {
+        s.media.let_go(*i);
+    }
     let mut deleted = Vec::new();
     if delete {
         for (id, path) in &files {
@@ -847,6 +854,12 @@ fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
             }
             Ok(())
         })?;
+        // Made offline as Make Offline makes media offline, with the same letting go (see
+        // `make_offline`): a file that changes while the watcher is blind to it must be reopened,
+        // under keys that no picture from before the offline state matches, when the media returns.
+        for i in &ids {
+            s.media.let_go(*i);
+        }
     }
     s.offline.prompt = false;
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))

@@ -251,3 +251,28 @@ fn only_file_media_is_watched() {
     s.execute("media.makeOffline", json!({"items": [item]})).unwrap();
     assert!(!crate::media_watch::has_media_files(&s.project));
 }
+
+/// The watcher stops looking at the file of media made offline, and a look that runs meanwhile
+/// must not forget what the file was when it was last seen: if the file is replaced while the
+/// media is offline, that change is still owed, and the first look after an undo brings the media
+/// back opens the file again (seen for the first time, it would only be remembered, and the
+/// change never read).
+#[test]
+fn a_file_replaced_while_made_offline_is_read_again_when_the_media_comes_back() {
+    let root = tmp_dir("watch-offline-return");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let length = s.project.item(item).unwrap().duration();
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the premise: the file's stamp is remembered");
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the watcher does not read the file of made-offline media");
+    assert!(s.undo().is_some(), "Make Offline is taken back");
+    assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the media back online gets its changed file opened again");
+    let m = s.project.item(item).unwrap().as_media().unwrap().clone();
+    assert_eq!(m.info.duration.0, length.0 * 2, "the new length");
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(psnr(&after, &reference("watch-offline-return-ref", DemoScene::CityNight, 24)) > 40.0, "the reopened file's picture");
+}

@@ -17,6 +17,8 @@
 //! view is refreshed without an undo step or modifying a clean project ([`Session::bump_view`]):
 //! the file changed, not the edit. A file seen for the first time is only remembered; one that
 //! can't be opened (still being written) is tried again once it changes again, not on every look.
+//! The file of media made offline is not watched, and it keeps the stamp of its last sighting
+//! meanwhile, so the change is still owed when the media comes back (an undo of Make Offline).
 //!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
 
@@ -118,6 +120,28 @@ impl Session {
                     self.media_stamps.insert(path, new);
                 }
                 (None, None) => {}
+            }
+        }
+        // Media made offline is not in the list the look took — its file is not watched — but the
+        // file may still change unseen meanwhile. Keep remembering what such a file was when it
+        // was last seen: the media that comes back (Make Offline undone) must find that change
+        // still owed, or the next look would record the new file as seen for the first time and
+        // never read it.
+        let offline_files: BTreeSet<&str> = self
+            .project
+            .items
+            .values()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Media(m) if m.offline => match &m.media {
+                    MediaRef::File { path } => Some(path.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if !offline_files.is_empty() {
+            for (path, stamp) in before.iter().filter(|(path, _)| offline_files.contains(path.as_str())) {
+                self.media_stamps.entry(path.clone()).or_insert(*stamp);
             }
         }
         if changed.is_empty() {
