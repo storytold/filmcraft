@@ -1,12 +1,10 @@
 //! Tests of the panel commands (`panels`): Events log, Metadata edits with undo.
 
-use std::sync::Arc;
-
 use filmcraft_project::{ItemId, Label};
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::panels::Level;
+use crate::panels::{Level, metadata_fields};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -120,6 +118,18 @@ fn metadata_targets_follow_the_selection() {
     assert!(s.execute("metadata.get", json!({})).is_err());
 }
 
+/// A loaded project can hold a subclip of a subclip (Make Subclip itself always subclips the
+/// media). It shows what a subclip of that media over the same range shows: the media's streams,
+/// and its timecodes at the media's rate.
+#[test]
+fn a_subclip_of_a_subclip_shows_the_media_fields_of_a_subclip_of_its_media() {
+    // a subclip that starts after the media does, so its Media Start shows the rate it is read at
+    let (s, _, direct, nested) = crate::media_test_util::subclip_chain(10, 40);
+    let fields = |id| metadata_fields(&s.project, id).into_iter().filter(|f| f.name != "Name").collect::<Vec<_>>();
+    assert!(fields(direct).iter().any(|f| f.name == "Video Info"), "a subclip of the media shows its streams");
+    assert_eq!(fields(nested), fields(direct));
+}
+
 #[test]
 fn events_log_failed_commands_jobs_and_messages() {
     let mut s = demo();
@@ -155,7 +165,7 @@ fn events_log_failed_commands_jobs_and_messages() {
 fn events_report_background_jobs() {
     let mut s = demo();
     s.execute("events.clear", json!({})).unwrap();
-    let job = |id, label: &str| crate::Job { id, label: label.into(), progress: Arc::new(Default::default()), result: Arc::new(std::sync::Mutex::new(None)) };
+    let job = |id, label: &str| crate::Job::new(id, label.into(), crate::JobKind::Other);
     let (a, b, c) = (job(901, "Export a.mp4"), job(902, "Create Proxies"), job(903, "Scene Edit Detection"));
     s.jobs.extend([a.clone(), b.clone(), c.clone()]);
     s.poll_persistence();
@@ -185,7 +195,7 @@ fn events_show_a_finished_exports_warnings() {
     for (name, warnings) in [("none", vec![]), ("fallback", vec![fell_back]), ("two", vec![fell_back, other])] {
         let mut s = demo();
         s.execute("events.clear", json!({})).unwrap();
-        let job = crate::Job { id: 911, label: "Export a.mp4".into(), progress: Arc::new(Default::default()), result: Arc::new(std::sync::Mutex::new(None)) };
+        let job = crate::Job::new(911, "Export a.mp4".into(), crate::JobKind::Export);
         s.jobs.push(job.clone());
         let warnings: Vec<String> = warnings.into_iter().map(String::from).collect();
         let report = filmcraft_export::Report { path: "a.mp4".into(), encoder: Some("software".into()), warnings: warnings.clone(), ..Default::default() };

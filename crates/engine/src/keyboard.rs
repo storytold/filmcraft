@@ -41,7 +41,7 @@ use filmcraft_project::{ClipId, ItemKind, ParamValue, Sequence, TrackId, TrackKi
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, has_selection, has_seq, item_p, slip_together, target_clips_p, time_p, with_links};
+use crate::commands::{CommandSpec, always, bad, bool_p, has_selection, has_seq, item_p, merge_key_p, slip_together, target_clips_p, time_p, with_links};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -553,7 +553,7 @@ fn adjust_audio_command(s: &mut Session, p: &Value) -> Result<Value> {
         [(AudioParam::Pan, _)] => ("Change Clip Pan", "pan"),
         _ => ("Change Clip Volume and Pan", "volume+pan"),
     };
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("adjustAudio:{key}:{ids:?}"));
+    let merge = merge_key_p(p, || format!("adjustAudio:{key}:{ids:?}"));
     // typing the value a clip already shows changes nothing: no undo step, and redo stays
     if audio_shift_changes(s, &audio, &changes) {
         shift_audio_params(s, &audio, &changes, label, merge.as_deref())?;
@@ -824,7 +824,8 @@ fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
     if matches!(it.kind, ItemKind::AdjustmentLayer { .. }) {
         return Err(EngineError::Other("adjustment layers have no poster frame".into()));
     }
-    let snapped = it.frame_rate().snap(t);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let snapped = s.project.item_rate(item).snap(t);
     s.edit(if clear { "Clear Poster Frame" } else { "Set Poster Frame" }, |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
         if clear {
@@ -914,7 +915,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "clip.adjustAudio",
             "Adjust Clip Volume and Pan",
             None,
-            r#"{"clips":[id]? (default: the selection; linked audio follows when linked selection is on; video clips and locked tracks are skipped),"volumeDb":f64? (added to each clip's Volume level, keyframes too),"pan":f64? (added to each clip's Panner balance),"merge":bool?,"begin":bool?}"#,
+            r#"{"clips":[id]? (default: the selection; linked audio follows when linked selection is on; video clips and locked tracks are skipped),"volumeDb":f64? (added to each clip's Volume level, keyframes too),"pan":f64? (added to each clip's Panner balance),"merge":bool|"gesture key"?,"begin":bool?}"#,
             has_selection,
             adjust_audio_command,
         ),

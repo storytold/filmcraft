@@ -156,21 +156,12 @@ fn effect_index(effects: &[EffectInstance], v: Option<&Value>, sel: Option<MaskS
     }
 }
 
-/// Clip pixel size of a track item's source.
+/// Clip pixel size of a track item's source ([`filmcraft_project::Project::source_size`], a subclip
+/// its media's through any chain of subclips); the sequence's frame when it shows no picture.
 fn source_size(s: &Session, clip: ClipId) -> (f64, f64) {
     let seq = s.active_sequence();
     let it = seq.and_then(|q| q.find_item(clip)).map(|(_, i)| i);
-    let dims = it.and_then(|i| s.project.item(i.item)).and_then(|pi| match &pi.kind {
-        filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
-        filmcraft_project::ItemKind::Sequence(q) => Some((q.settings.width, q.settings.height)),
-        filmcraft_project::ItemKind::AdjustmentLayer { width, height, .. } | filmcraft_project::ItemKind::Graphic { width, height, .. } => {
-            Some((*width, *height))
-        }
-        filmcraft_project::ItemKind::Subclip { parent, .. } => {
-            s.project.item(*parent).and_then(|pp| pp.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height))
-        }
-        filmcraft_project::ItemKind::Script(_) => None,
-    });
+    let dims = it.and_then(|i| s.project.source_size(i.item));
     let (w, h) = dims.or_else(|| seq.map(|q| (q.settings.width, q.settings.height))).unwrap_or((1920, 1080));
     (w as f64, h as f64)
 }
@@ -194,6 +185,9 @@ fn edit_mask<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut Mas
         let m = e.masks.get_mut(mi).ok_or_else(|| bad(label, format!("no mask {mi}")))?;
         f(m, mt)
     };
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
     match str_p(p, "merge") {
         Some(k) => {
             let key = format!("mask:{k}");
@@ -638,7 +632,8 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         "backward" => true,
         d => return Err(bad("masks.track", format!("direction `{d}`: forward or backward"))),
     };
-    let rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(seq.settings.frame_rate);
+    // tracking steps through the media's frames: a subclip's are those of the media its chain ends in
+    let rate = s.project.item_rate(it.item);
     let fd = rate.frame_duration();
     let ph = time_p(s, p, "").unwrap_or(s.playhead());
     let mt0 = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
@@ -656,9 +651,9 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let src = s.source(it.item).ok_or_else(|| EngineError::Other("the clip has no media to track".into()))?;
     let size = filmcraft_render::source_size(&s.project, it.item).ok_or_else(|| bad("masks.track", "the clip has no picture"))?;
     let scale = (TRACK_MAX_WIDTH / size.0.max(1) as f64).min(1.0) as f32;
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let id = s.next_job_id();
     let label = format!("Track {} ({})", mask.name, if backward { "backward" } else { "forward" });
-    let job = crate::Job { id, label: label.clone(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, label.clone(), crate::JobKind::Other);
     job.progress.total.store(steps as u64, std::sync::atomic::Ordering::Relaxed);
     let keys: Arc<Mutex<Vec<(Tick, MaskPath)>>> = Arc::default();
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), keys.clone());

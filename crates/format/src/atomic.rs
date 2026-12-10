@@ -111,7 +111,9 @@ pub fn atomic_write_no_follow(_path: &Path, _data: &[u8]) -> io::Result<()> {
 
 /// Publish a complete new file without replacing an occupied final path, including a symlink.
 /// Bytes are staged and synced in the destination directory before no-clobber publication.
-/// A write failure leaves no partial final file; temporary-file cleanup is best effort.
+/// A write failure leaves no partial final file; temporary-file cleanup is best effort. Where the
+/// file system can't rename without replacing (exFAT on macOS), a crash while publishing can leave
+/// an empty final file.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     atomic_write_new_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
@@ -122,8 +124,22 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
+/// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
+/// syncs it once.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
+    create_new_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    create_new_with(path, write)?;
+    sync_dir(&parent_dir(path));
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let dir = parent_dir(path);
     #[cfg(unix)]
     let mut staged = {
@@ -135,9 +151,45 @@ fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Resul
     #[cfg(not(unix))]
     let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
     write(staged.as_file_mut())?;
-    let _published = staged.persist_noclobber(path).map_err(|e| e.error)?;
-    sync_dir(&dir);
-    Ok(())
+    publish_new(staged, path, |staged, path| staged.persist_noclobber(path))
+}
+
+/// Move a complete staged file to the unoccupied name `path`, through `exclusive` where the file
+/// system has that operation.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_new(
+    staged: tempfile::NamedTempFile,
+    path: &Path,
+    exclusive: impl FnOnce(tempfile::NamedTempFile, &Path) -> Result<File, tempfile::PersistError>,
+) -> io::Result<()> {
+    match exclusive(staged, path) {
+        Ok(_) => Ok(()),
+        Err(e) if is_unsupported(&e.error) => publish_claimed(e.file, path),
+        Err(e) => Err(e.error),
+    }
+}
+
+/// Whether the file system lacks the operation, rather than refusing this use of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_unsupported(error: &io::Error) -> bool {
+    // Rust before 1.100 doesn't count macOS's ENOTSUP (45) as `Unsupported`.
+    error.kind() == io::ErrorKind::Unsupported || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45))
+}
+
+/// [`publish_new`] without an exclusive rename or hard links (exFAT on macOS): create an empty file
+/// at `path`, which fails if the name is taken, then rename the staged file over it. A crash
+/// between the two leaves the empty file.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_claimed(staged: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    // Never follows a link: `create_new` counts one as taken.
+    OpenOptions::new().write(true).create_new(true).open(path)?;
+    staged.persist(path).map(|_| ()).map_err(|e| {
+        // Give the name back, unless another program has put something there since.
+        if fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = fs::remove_file(path);
+        }
+        e.error
+    })
 }
 
 /// Best-effort directory sync; directory handles are not uniformly readable or syncable.
@@ -268,6 +320,53 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.to_string(), "simulated full disk");
         assert!(!p.exists());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Publish `bytes` at `path` as on a file system with no exclusive rename or hard links.
+    /// `meanwhile` runs after the bytes are staged.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn publish_on_exfat(path: &Path, bytes: &[u8], meanwhile: impl FnOnce(&Path)) -> io::Result<()> {
+        let mut staged = tempfile::NamedTempFile::new_in(parent_dir(path)).unwrap();
+        staged.write_all(bytes).unwrap();
+        publish_new(staged, path, |file, _| {
+            meanwhile(file.path());
+            // macOS's ENOTSUP
+            let error = if cfg!(target_os = "macos") { io::Error::from_raw_os_error(45) } else { io::ErrorKind::Unsupported.into() };
+            Err(tempfile::PersistError { error, file })
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_file_is_published_without_an_exclusive_rename_and_still_replaces_nothing() {
+        let d = tmpdir("claimed");
+        let p = d.join("auto-save.fcproj");
+        publish_on_exfat(&p, b"complete", |_| {}).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"complete");
+        assert_eq!(publish_on_exfat(&p, b"replacement", |_| {}).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&p).unwrap(), b"complete");
+        #[cfg(unix)]
+        for target in [p.clone(), d.join("missing")] {
+            let link = d.join("link.fcproj");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(publish_on_exfat(&link, b"replacement", |_| {}).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_link(&link).unwrap(), target);
+            fs::remove_file(link).unwrap();
+        }
+        assert_eq!(fs::read(&p).unwrap(), b"complete");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_publication_gives_the_claimed_name_back() {
+        let d = tmpdir("claim-failed");
+        let p = d.join("auto-save.fcproj");
+        // Without its staged file, the rename over the claim fails.
+        let error = publish_on_exfat(&p, b"complete", |staged| fs::remove_file(staged).unwrap()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
         fs::remove_dir_all(&d).unwrap();
     }

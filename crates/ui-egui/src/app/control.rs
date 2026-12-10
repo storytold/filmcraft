@@ -1,115 +1,238 @@
-use super::{ControlRequest, FilmcraftApp, capture, json};
+use craft::automation::ControlRequest;
+use craft::automation::control::ControlResponse;
+use craft::automation::screenshot::DocumentId;
+use craft::ui::runtime::motion;
+use craft::ui::runtime::windows::WindowHost;
+use serde_json::{Value, json};
+
+use super::FilmcraftApp;
 use crate::control;
+
+/// The reason every waiting reply gets when the app quits.
+const QUITTING: &str = "the app is quitting";
+/// The reason the waiting replies of the agent link's channel get when its server stops or restarts.
+#[cfg(not(target_arch = "wasm32"))]
+const AGENTS_STOPPED: &str = "the agent connection closed: the ArtCraft Launcher's switch or Settings › AI Integrations changed";
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- control channel
 
-    /// Make the UI pass run for a control request without stealing the user's keyboard focus.
+    /// Make the UI pass run for a control request without stealing the user's keyboard focus: an
+    /// occluded or minimized window runs no UI pass of its own.
     pub(crate) fn raise_for_control(&mut self, ctx: &egui::Context) {
-        if let Some(raise) = self.hooks.raise_without_focus.as_mut() {
-            raise();
-        }
+        WindowHost::of(ctx).paint_while_hidden();
         ctx.request_repaint();
     }
 
-    /// Drain queued control requests without blocking: UI requests wait for a layout pass with a 3 s deadline (except screenshots), non-UI requests run now,
-    /// and hidden windows are raised and repainted.
-    pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
-        // The `--control` channel and the agent link's server (the ArtCraft Launcher's switch) feed the
-        // same method table.
-        let rx = self.control_rx.take();
-        let mut incoming: Vec<ControlRequest> = rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
-        #[cfg(not(target_arch = "wasm32"))]
-        incoming.extend(self.agents.sync(&self.session.prefs.integrations, ctx));
-        if incoming.is_empty() && self.deferred.is_empty() && self.ui_requests.is_empty() {
-            self.control_rx = rx;
-            return;
-        }
-        let now = self.now();
-        let mut reqs: Vec<(ControlRequest, f64)> = std::mem::take(&mut self.deferred);
-        for req in incoming {
-            // UI requests need rendered frames: raise the window if `ui` hasn't run recently
-            // (occluded macOS windows stop running `ui`).
-            if req.method.starts_with("ui.") && now - self.last_ui_time > 0.25 {
-                self.raise_for_control(ctx);
-                // A hidden native window still needs a real UI pass for widget state/geometry.
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-            }
-            reqs.push((req, now + 3.0));
-        }
-        for (req, deadline) in reqs {
-            if req.method.starts_with("ui.") && req.method != "ui.screenshot" {
-                self.ui_requests.push((req, deadline));
-                ctx.request_repaint();
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-                continue;
-            }
-            let reply = req.reply.clone();
-            match control::handle(self, ctx, &req) {
-                control::Outcome::Done(v) => {
-                    let _ = reply.send(v);
-                }
-                control::Outcome::Retry(msg) => {
-                    if now < deadline {
-                        self.deferred.push((req, deadline));
-                        ctx.request_repaint();
-                    } else {
-                        let _ = reply.send(json!({"ok": false, "error": msg}));
-                    }
-                }
-                control::Outcome::AfterInput => self.input_waiters.push(reply),
-                control::Outcome::Screenshot { path, crop } => {
-                    capture::admit(self, ctx, path, crop, reply);
-                }
-            }
-        }
-        self.control_rx = rx;
-        self.ui_requests.retain(|(req, deadline)| {
-            if now > *deadline {
-                let _ = req.reply.send(json!({"ok": false, "error": "no UI pass ran before the control request deadline"}));
-                false
-            } else {
-                true
-            }
-        });
+    /// The document a screenshot belongs to. The framework compares only the generation, so the
+    /// generation names the project (the engine's generation of it, which changes whenever another
+    /// project replaces it, also on a switch away and back), the active sequence and the revision: a
+    /// sequence switch or an edit between admission and capture fails the screenshot rather than
+    /// return pixels of another sequence or of a later edit. Passes on the same sequence keep it.
+    pub(crate) fn control_document(&self) -> DocumentId {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (self.session.document_epoch, self.session.state.active_sequence.map(|id| id.0), self.session.revision).hash(&mut hasher);
+        DocumentId::new(hasher.finish(), self.session.revision)
     }
 
-    /// Process control requests that need the current layout/response. Called at the end of a
-    /// final, non-discarded UI pass; `ui.click`/`ui.drag` queue synthetic input for the next pass.
-    pub(super) fn drain_ui_requests(&mut self, ctx: &egui::Context) {
-        let reqs = std::mem::take(&mut self.ui_requests);
-        let now = self.now();
-        let mut pending = reqs.into_iter();
-        while let Some((req, deadline)) = pending.next() {
-            // A panel/dock/resize request changes the next layout. Anything after it in this
-            // batch (ui.click, ui.elements, ui.screenshot, …) must see the new geometry, so it
-            // waits for the next accepted pass rather than reading the layout drawn before it.
-            let changes_layout = matches!(req.method.as_str(), "ui.set" | "ui.panel.show" | "ui.panel.close" | "ui.resize");
-            let reply = req.reply.clone();
-            match control::handle(self, ctx, &req) {
-                control::Outcome::Done(v) => {
-                    let _ = reply.send(v);
-                }
-                control::Outcome::Retry(msg) => {
-                    if now < deadline {
-                        self.ui_requests.push((req, deadline));
-                        ctx.request_repaint();
-                    } else {
-                        let _ = reply.send(json!({"ok": false, "error": msg}));
-                    }
-                }
-                control::Outcome::AfterInput => self.input_waiters.push(reply),
-                control::Outcome::Screenshot { path, crop } => capture::admit(self, ctx, path, crop, reply),
+    /// The logic pass's control step: run every queued request through the method table and
+    /// settle its reply, answer held access-tree requests, then collect finished screenshots.
+    /// The integration runs it at the start of every pass, before the UI, so a frame egui runs
+    /// again runs it again. A request reads the layout of the pass that ran last; the input it
+    /// injects is handed to the next frame's first pass, since this pass already took its input.
+    pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
+        // While the ArtCraft Launcher's switch lets agents in, the agent link's server is the control channel
+        // (`LinkUpdate::requests`); when it stops or restarts, the old channel's waiting replies get an error. Under
+        // `--control` the link never starts (`Agents::managed_by_launch`) and the launch's channel stays.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let update = self.agents.sync(&self.session.prefs.integrations, ctx);
+            if update.stopped || update.requests.is_some() {
+                self.cancel_control_with(AGENTS_STOPPED);
+                self.control = None;
             }
+            if let Some(requests) = update.requests {
+                self.control = Some(craft::automation::ControlChannel::new(requests));
+            }
+        }
+        let Some(mut channel) = self.control.take() else { return };
+        let host = WindowHost::of(ctx);
+        // The access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read.
+        host.keep_access_trees();
+        self.answer_resizes(ctx);
+        while self.resizes.is_empty()
+            && let Some(req) = channel.next_request()
+        {
+            if req.method.starts_with("ui.") {
+                self.raise_for_control(ctx);
+            }
+            if req.method == "ui.resize" {
+                self.start_resize(ctx, req);
+                // the requests after it wait for a pass at the new size (`answer_resizes`)
+                host.paint_while_hidden();
+                ctx.request_repaint();
+                break;
+            }
+            // A panel or dock change lays the window out anew: the requests after it wait for
+            // a pass that drew the new layout, rather than read the access tree drawn before it.
+            let changes_layout = matches!(req.method.as_str(), "ui.set" | "ui.panel.show" | "ui.panel.close");
+            let reply = control::handle(self, ctx, &req);
+            channel.settle(req, reply, Some(self.control_document()), craft::automation::screenshot::settle_ms(ctx.global_style().animation_time));
             if changes_layout {
-                let rest: Vec<_> = pending.collect();
-                if !rest.is_empty() {
-                    self.ui_requests.extend(rest);
-                    ctx.request_repaint();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-                }
+                host.paint_while_hidden();
+                ctx.request_repaint();
                 break;
             }
         }
+        channel.poll_access_trees(ctx);
+        let document = Some(self.control_document());
+        channel.captures.note_windows(&host, document);
+        let finished = channel.captures.drain(motion::now(), document);
+        channel.finish_captures(finished, &mut write_png);
+        if channel.captures.any_pending() {
+            // A capture needs real passes, hidden window or not: to settle and issue in, and once issued for the
+            // frame whose submit reads its pixels back (`Captures::any_pending`).
+            host.paint_while_hidden();
+            ctx.request_repaint();
+        }
+        self.control = Some(channel);
+    }
+
+    /// The end of every UI pass: answer the input waiters once the pass consumed the last
+    /// injected step, and count and issue screenshots. A pass egui will discard and run again in
+    /// the same frame neither counts toward a screenshot's settling nor issues one: its layout is
+    /// not the one presented. The input waiters are the framework's to judge there
+    /// (`injected_idle_at_pass_end` keeps a step a discarded pass carried in flight).
+    pub(super) fn control_after_pass(&mut self, ctx: &egui::Context) {
+        let document = Some(self.control_document());
+        let Some(channel) = self.control.as_mut() else { return };
+        let host = WindowHost::of(ctx);
+        channel.poll_input(&host);
+        if ctx.will_discard() {
+            return;
+        }
+        let size = ctx.content_rect().size();
+        for wait in &mut self.resizes {
+            wait.drawn |= (size - wait.size).abs().max_elem() < RESIZE_SLACK;
+        }
+        channel.captures.note_pass();
+        let finished = channel.captures.issue(&host, motion::now(), document);
+        channel.finish_captures(finished, &mut write_png);
+    }
+
+    /// The app is exiting: every waiting screenshot and input reply gets an error now, rather
+    /// than a timeout once the transport gives up.
+    pub(super) fn cancel_control(&mut self) {
+        self.cancel_control_with(QUITTING);
+    }
+
+    /// Every waiting screenshot and input reply of the control channel gets `reason` now.
+    fn cancel_control_with(&mut self, reason: &str) {
+        for wait in self.resizes.drain(..) {
+            let _ = wait.reply.send(json!({"ok": false, "error": reason}));
+        }
+        let Some(channel) = self.control.as_mut() else { return };
+        let finished = channel.captures.cancel_all(reason);
+        channel.finish_captures(finished, &mut write_png);
+        channel.input_cancelled(reason);
+    }
+
+    /// `ui.resize {width, height}`: asks the window for that inner size (points). The reply waits for
+    /// the window to present a frame at that size, so the next request reads the new layout:
+    /// `ui.click {id}`, `ui.elements` and screenshot regions read the access tree of the frame last
+    /// presented, and a click sent right after the resize would otherwise aim at where the target was
+    /// in the old window, which may lie outside the new one.
+    fn start_resize(&mut self, ctx: &egui::Context, req: ControlRequest) {
+        let dim = |key: &str, default: f32| req.params.get(key).and_then(Value::as_f64).map_or(default, |v| v as f32);
+        let size = egui::vec2(dim("width", 1600.0), dim("height", 1000.0));
+        if !(size.x.is_finite() && size.y.is_finite() && size.x >= 1.0 && size.y >= 1.0) {
+            let _ = req.reply.send(json!({"ok": false, "error": "ui.resize: `width` and `height` must be positive"}));
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.request_repaint();
+        self.resizes.push(ResizeWait { size, reply: req.reply, deadline: motion::now() + RESIZE_WAIT, drawn: false });
+    }
+
+    /// Answers the `ui.resize` requests whose size a presented frame has (the pass before this one, which
+    /// [`Self::control_after_pass`] judged), and with an error those the window has not reached within
+    /// [`RESIZE_WAIT`] (a window manager may refuse or clamp a size, and the web build cannot resize).
+    fn answer_resizes(&mut self, ctx: &egui::Context) {
+        if self.resizes.is_empty() {
+            return;
+        }
+        let now = motion::now();
+        let have = ctx.content_rect().size();
+        self.resizes.retain(|wait| {
+            let answer = if wait.drawn {
+                json!({"ok": true, "result": {"width": wait.size.x, "height": wait.size.y}})
+            } else if now >= wait.deadline {
+                let error = format!("ui.resize: the window is {}×{} points, not the {}×{} asked for", have.x.round(), have.y.round(), wait.size.x, wait.size.y);
+                json!({"ok": false, "error": error})
+            } else {
+                return true;
+            };
+            let _ = wait.reply.send(answer);
+            false
+        });
+        if !self.resizes.is_empty() {
+            // A window already at the size gets no resize event: the passes that judge and answer must still run.
+            WindowHost::of(ctx).paint_while_hidden();
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// How far, in points, a window's size may lie from a `ui.resize` request's and still count as it:
+/// a fractional display scale rounds the inner size to whole pixels.
+const RESIZE_SLACK: f32 = 1.0;
+/// How long a `ui.resize` waits for the window to reach its size.
+const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A `ui.resize` request waiting for a presented frame at its size.
+pub(crate) struct ResizeWait {
+    /// The inner size asked for, in points.
+    size: egui::Vec2,
+    reply: std::sync::mpsc::Sender<ControlResponse>,
+    deadline: motion::Instant,
+    /// A pass that egui presented ran at `size`; the next pass answers.
+    drawn: bool,
+}
+
+/// Writes a `ui.screenshot {path}` PNG: the desktop writes the file the request names.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_png(path: &str, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("writing {path}: {e}"))
+}
+
+/// The web build has no file system: a screenshot comes back in the reply.
+#[cfg(target_arch = "wasm32")]
+fn write_png(_path: &str, _bytes: &[u8]) -> Result<(), String> {
+    Err("the web build has no file system: leave out `path` to get the PNG in the reply".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::FilmcraftApp;
+
+    /// A screenshot's document changes with the active sequence and with an edit, so the framework fails a capture
+    /// admitted before either; passes that change neither keep it.
+    #[test]
+    fn the_screenshot_document_follows_the_sequence_and_the_revision() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let first = app.control_document();
+        assert!(first.same_document(app.control_document()), "nothing changed");
+        let a = app.session.state.active_sequence.unwrap();
+        app.session.execute("file.newSequence", json!({"name": "B"})).unwrap();
+        assert_ne!(app.session.state.active_sequence, Some(a));
+        let b = app.control_document();
+        assert!(!first.same_document(b), "another sequence is another document");
+        app.session.execute("markers.add", json!({})).unwrap();
+        assert!(!b.same_document(app.control_document()), "an edit changes what the capture shows");
     }
 }
