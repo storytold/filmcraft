@@ -97,6 +97,7 @@ impl FilmcraftApp {
         self.thumbnail_in(ctx, self.session.project.clone(), item, t, width, self.item_revision(item))
     }
 
+    /// The thumbnail of `item` of `project` (Help's private examples as well as the session's), at revision `rev`.
     pub(crate) fn thumbnail_in(
         &mut self,
         ctx: &egui::Context,

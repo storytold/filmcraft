@@ -187,7 +187,7 @@ pub fn apply_char_style(runs: &[StyleRun], n: usize, start: usize, end: usize, s
 
 /// The overrides of each character `start..end` of a text of `n` characters (clamped to the text).
 /// Only the range is built (the Style row reads it on every redraw), with the runs merged in
-/// their order as in [`expand`].
+/// their order as in `expand`.
 pub fn range_styles(runs: &[StyleRun], n: usize, start: usize, end: usize) -> Vec<CharStyle> {
     let (start, end) = (start.min(n), end.min(n));
     let mut v = vec![CharStyle::default(); end.saturating_sub(start)];

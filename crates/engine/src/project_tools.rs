@@ -1,4 +1,4 @@
-//! File / Edit / Clip menu long tail (M3.11), and [`apply_layout`], which puts these commands (and
+//! File / Edit / Clip menu long tail (M3.11), and `apply_layout`, which puts these commands (and
 //! those of `sequence_extras` and `scene_detect`) in Premiere's menu order.
 //!
 //! | Id | Menu |
@@ -114,11 +114,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             },
         ),
         // File ▸ Import with "Image Sequence" checked (the UI asks for the first frame).
-        spec("file.importImageSequence", "Import Image Sequence…", &["File"], None, r#"{"path":str,"bin":binId?}"#, always, |s, p| {
+        spec("file.importImageSequence", "Import Image Sequence…", &["File"], None, r#"{"path":str,"bin":binId?,"fps":f64?}"#, always, |s, p| {
             let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.importImageSequence", "need `path` (the first numbered still)"))?;
             let mut q = json!({"paths": [path], "imageSequence": true});
             if let Some(b) = p.get("bin") {
                 q["bin"] = b.clone();
+            }
+            if let Some(fps) = p.get("fps") {
+                q["fps"] = fps.clone();
             }
             s.execute("file.import", q)
         }),
@@ -671,7 +674,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let bytes = s.services.read_file_bounded(&path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut proj = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(e.to_string()))?.project;
-    crate::doc_path::absolutize(&mut proj, Some(&path));
+    crate::doc_path::absolutize(&mut proj, Some(&path), crate::doc_path::FindMedia::of(s));
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }

@@ -85,7 +85,7 @@ pub(crate) fn discard_hw_encode_declines() {
 /// [`Stage::Wait`] is the time left waiting for the render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// [`Exporter::new`]: settings, pipeline, encoder and audio set-up.
+    /// [`crate::Exporter::new`]: settings, pipeline, encoder and audio set-up.
     Setup,
     /// The loudness pass before the first frame (normalised audio only).
     Loudness,
