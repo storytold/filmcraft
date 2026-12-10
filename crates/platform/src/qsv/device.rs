@@ -19,7 +19,6 @@ pub struct IntelAdapterInfo {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use windows::Win32::Foundation::HMODULE;
@@ -35,21 +34,24 @@ mod imp {
     use crate::media_foundation::gpu::ensure_com;
     use crate::media_foundation::mft::{MfApi, api};
 
-    /// Discovered Intel GPU adapter.
+    /// Discovered Intel GPU adapter. The adapter and the device context are held only to
+    /// keep them alive (the encoded sample conversion works through the device and the
+    /// device manager): nothing accesses them after creation.
     pub struct IntelGpu {
         pub info: IntelAdapterInfo,
         _adapter: IDXGIAdapter1,
         pub device: ID3D11Device,
         _context: ID3D11DeviceContext,
         pub manager: IMFDXGIDeviceManager,
-        lost: AtomicBool,
-        _gate: Mutex<()>,
     }
 
-    // SAFETY: ID3D11Device is multithread-protected via ID3D11Multithread,
-    // IMFDXGIDeviceManager is free-threaded, and context access is gated.
+    // SAFETY: the device is multithread-protected (checked in `create`), the device manager
+    // is free-threaded, and the adapter/context are never accessed after creation, so moving
+    // them to another thread cannot race anything.
     unsafe impl Send for IntelGpu {}
-    // SAFETY: Access to D3D11 device and context is synchronized via ID3D11Multithread and _gate mutex.
+    // SAFETY: the device is multithread-protected (checked in `create`), the device manager
+    // is free-threaded, and the adapter/context are never accessed after creation, so
+    // concurrent use of the shared device is the only sharing there is.
     unsafe impl Sync for IntelGpu {}
 
     static INTEL_GPU: Mutex<Option<Arc<IntelGpu>>> = Mutex::new(None);
@@ -155,16 +157,22 @@ mod imp {
 
             let (device, context) = device.zip(context).ok_or("D3D11CreateDevice returned no device")?;
             let mt: ID3D11Multithread = device.cast().map_err(|e| format!("device lacks ID3D11Multithread: {e}"))?;
-            // SAFETY: set multithread protection on COM interface.
-            let _ = unsafe { mt.SetMultithreadProtected(true) };
+            // SAFETY: set multithread protection on COM interface. The Send/Sync impls
+            // above rest on it, so verify the state afterwards (the call returns BOOL,
+            // not an HRESULT) and fail creation if protection is not on.
+            let _previous = unsafe { mt.SetMultithreadProtected(true) };
+            // SAFETY: querying the multithread-protection state on the live device.
+            if !unsafe { mt.GetMultithreadProtected() }.as_bool() {
+                return Err("Intel D3D11 device refused multithread protection".to_string());
+            }
             let manager = api.create_device_manager(&device)?;
 
-            Ok(IntelGpu { info, _adapter: adapter, device, _context: context, manager, lost: AtomicBool::new(false), _gate: Mutex::new(()) })
+            Ok(IntelGpu { info, _adapter: adapter, device, _context: context, manager })
         }
 
         pub fn usable(&self) -> bool {
             // SAFETY: GetDeviceRemovedReason is a safe COM query on live device.
-            !self.lost.load(Ordering::Relaxed) && unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
+            unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
         }
 
         pub fn manager_param(&self) -> usize {

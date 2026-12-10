@@ -230,8 +230,8 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   the NVENC session, which every NVENC export pays too). `register()` also asks it on a thread of its
   own (`nvenc::warm_hevc_probe`), so the first draw of the format list does not wait for it; a
   caller that asks while it runs waits for the same answer. The
-  Hardware encoding toggle governs H.264 only: with H.265 selected NVENC is used whether it is Auto
-  or Off, because nothing else can encode it.
+  Hardware encoding toggle governs H.264 only: with H.265 selected a hardware HEVC encoder is
+  used whether it is Auto or Off, because there is no software HEVC encoder.
 - **What it writes:** HEVC Main, 8-bit 4:2:0, SDR BT.709 limited range (Main 10 HDR: see below) (the VUI says so, with the
   frame rate as `time_scale / num_units_in_tick`), progressive, preset P5 with high-quality tuning,
   constant or one-pass variable bitrate, an IDR at every keyframe distance, one B-frame when the GPU
@@ -253,8 +253,9 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   sample entry.
 - **Timestamps are the H.264 path's:** dts is the decode index minus the B-frame delay, composition
   offsets are `pts - dts` in frame durations, and the media starts `delay` frames early (edit list).
-- **There is no fallback encoder.** A request NVENC cannot take is counted in
-  `export.hardware.declined` and ends the export with "H.265 export with NVENC: …" and the reason:
+- **There is no fallback encoder.** A request this factory cannot take is counted in
+  `export.hardware.declined` and returned as "H.265 export with NVENC: …" with the reason (the
+  export walk tries the other Windows HEVC encoders behind it, then reports the first failure):
   10-bit on a GPU without it (HDR), interlaced output, two-pass (`ExportSettings::validate` refuses it first), non-square pixels,
   MXF, sizes above 65535, odd sizes, sizes outside the GPU's limits (129×33 to 8192×8192 on the RTX
   5060). On a machine without an HEVC encoder the format is not available and an export fails with

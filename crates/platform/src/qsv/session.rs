@@ -160,6 +160,28 @@ fn sample_frame(time: i64, rate: FrameRate) -> Option<i64> {
     rescale_time(time, i128::from(rate.num), MF_TICKS_PER_SECOND * i128::from(rate.den))
 }
 
+/// Whether HEVC Main 10 encoding on this Intel device id has been seen to fault the driver
+/// (`STATUS_ACCESS_VIOLATION` on the first P010 picture, UHD 620 0x5917): the Skylake and
+/// Kaby Lake ranges, plus the other Gen9.5 families on the same media engine and driver branch
+/// (Coffee Lake and Whiskey Lake `0x3e..`, Amber Lake `0x87..`, Comet Lake `0x9b..`).
+/// Ice Lake and later (Gen11+) are not guarded.
+#[cfg(any(target_os = "windows", test))]
+fn hevc_main10_crash_guard(device_id: u32) -> bool {
+    matches!(device_id, 0x1900..=0x193F | 0x5900..=0x593F) || matches!(device_id >> 8, 0x3E | 0x87 | 0x9B)
+}
+
+/// Pair an output sample with the input it came from: the oldest queued input, whose decode
+/// position is the output's own. An output with nothing queued (the encoder produced more
+/// samples than it was given pictures) falls back to the count of samples already pulled
+/// instead of a silent `(0, 0)` that repeats the first packet's timestamps.
+#[cfg(any(target_os = "windows", test))]
+fn pair_output(pending: &mut std::collections::VecDeque<(i64, i64)>, pulled: i64) -> ((i64, i64), bool) {
+    match pending.pop_front() {
+        Some(pair) => (pair, false),
+        None => ((pulled, pulled), true),
+    }
+}
+
 #[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AsyncEvent {
@@ -219,6 +241,7 @@ struct AsyncInputCredits {
 impl AsyncInputCredits {
     fn submit_with(
         &mut self,
+        deadline: std::time::Instant,
         mut next_event: impl FnMut(bool) -> Result<Option<AsyncEvent>, String>,
         mut process_input: impl FnMut() -> Result<(), String>,
         mut pull_output: impl FnMut() -> Result<(), String>,
@@ -228,21 +251,28 @@ impl AsyncInputCredits {
             self.credits = remaining;
             process_input()?;
         } else {
-            let mut fed = false;
-            for _ in 0..MAX_EVENTS_PER_INPUT {
-                let Some(ev) = next_event(true)? else { break };
-                match ev {
-                    AsyncEvent::HaveOutput => pull_output()?,
-                    AsyncEvent::NeedInput => {
+            // Poll without blocking as in `flush_with`: a GetEvent that waits would hang the
+            // export on an encoder that neither needs input nor reports an error.
+            let mut events = 0usize;
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    return Err("Intel async encoder did not signal METransformNeedInput before the submit deadline".into());
+                }
+                match next_event(false)? {
+                    Some(AsyncEvent::HaveOutput) => {
+                        events += 1;
+                        pull_output()?;
+                    }
+                    Some(AsyncEvent::NeedInput) => {
                         process_input()?;
-                        fed = true;
                         break;
                     }
-                    AsyncEvent::DrainComplete | AsyncEvent::Other => {}
+                    Some(AsyncEvent::DrainComplete | AsyncEvent::Other) => events += 1,
+                    None => std::thread::sleep(std::time::Duration::from_millis(1)),
                 }
-            }
-            if !fed {
-                return Err("Intel async encoder did not signal METransformNeedInput within event bound".into());
+                if events > MAX_EVENTS_PER_INPUT {
+                    return Err("Intel async encoder did not signal METransformNeedInput within event bound".into());
+                }
             }
         }
         self.drain_no_wait_with(next_event, pull_output)
@@ -304,6 +334,9 @@ pub struct QsvSession {
     /// it unchanged: its buffer is the large allocation (up to 64 MiB per frame size).
     out_sample: Option<IMFSample>,
     emitted: i64,
+    /// Output samples pulled so far, empty ones included: an output with no queued input
+    /// takes its timestamps from this count (see `pair_output`).
+    pulled: i64,
     pending: VecDeque<(i64, i64)>, // (pts, dts)
 }
 
@@ -332,20 +365,33 @@ fn read_sequence_header(media_type: &IMFMediaType) -> Vec<u8> {
     const MAX_SEQ_HEADER_BYTES: usize = 64 * 1024;
     // SAFETY: plain COM calls reading bounded blob from live IMFMediaType.
     unsafe {
-        let Ok(len) = media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) else {
-            return Vec::new();
+        let len = match media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+            Ok(len) => len as usize,
+            Err(e) => {
+                // Most output types carry no sequence header blob; say so at debug so a
+                // missing header is diagnosable, while the first packet remains the fallback.
+                log::debug!("Intel encoder output type has no sequence header ({e})");
+                return Vec::new();
+            }
         };
-        let len = len as usize;
-        if len == 0 || len > MAX_SEQ_HEADER_BYTES {
+        if len == 0 {
+            return Vec::new();
+        }
+        if len > MAX_SEQ_HEADER_BYTES {
+            log::debug!("Intel encoder sequence header is {len} bytes, over the {MAX_SEQ_HEADER_BYTES}-byte limit; ignoring it");
             return Vec::new();
         }
         let mut buf = vec![0u8; len];
         let mut written = 0u32;
-        if media_type.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, Some(&mut written)).is_ok() {
-            buf.truncate((written as usize).min(len));
-            buf
-        } else {
-            Vec::new()
+        match media_type.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, Some(&mut written)) {
+            Ok(()) => {
+                buf.truncate((written as usize).min(len));
+                buf
+            }
+            Err(e) => {
+                log::debug!("Intel encoder sequence header could not be read ({e}); ignoring it");
+                Vec::new()
+            }
         }
     }
 }
@@ -357,11 +403,8 @@ impl QsvSession {
         ensure_com()?;
         let gpu = IntelGpu::shared()?;
         // Guard against driver access violations during P010 (HEVC Main 10) encode on the
-        // pre-Ice Lake GPUs whose HEVC 10-bit encode drivers are known to fault: Skylake
-        // (0x1900..=0x193F, e.g. HD 530 0x1912) and Kaby Lake / Kaby Lake-R (0x5900..=0x593F,
-        // e.g. UHD 620 0x5917, where the fault was observed). Ice Lake and later are not guarded.
-        let is_skylake_or_kaby_lake = matches!(gpu.info.device_id, 0x1900..=0x193F | 0x5900..=0x593F);
-        if is_skylake_or_kaby_lake && config.codec == Codec::Hevc && config.ten_bit {
+        // pre-Ice Lake GPUs whose HEVC 10-bit encode drivers are known to fault.
+        if hevc_main10_crash_guard(gpu.info.device_id) && config.codec == Codec::Hevc && config.ten_bit {
             return Err(format!("Intel GPU (0x{:04x}) HEVC Main 10 is disabled because older drivers can crash during encoding", gpu.info.device_id));
         }
         let mf_api = api()?;
@@ -397,6 +440,7 @@ impl QsvSession {
             out_buf_size: 2 * 1024 * 1024,
             out_sample: None,
             emitted: 0,
+            pulled: 0,
             pending: VecDeque::new(),
         };
 
@@ -458,17 +502,12 @@ impl QsvSession {
     fn configure_media_types(&mut self, mf_api: &MfApi) -> Result<(), String> {
         let (w, h) = self.config.size;
         let rate = self.config.rate;
-        let bps = self.config.bitrate_kbps.saturating_mul(1000);
 
         // 1. Output Media Type
         let out_type = make_video_type(mf_api, self.config.codec.subtype(), w, h, rate, self.config.signal)?;
-        // SAFETY: setting bitrate and profile attributes on output media type.
+        set_output_encoder_attrs(&out_type, &self.config)?;
+        // SAFETY: setting the output media type on the live transform.
         unsafe {
-            out_type.SetUINT32(&MF_MT_AVG_BITRATE, bps).map_err(|e| format!("failed to set output bitrate: {e}"))?;
-            out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, self.config.profile.mf_profile()).map_err(|e| format!("failed to set output profile: {e}"))?;
-            if let Some(level) = self.config.level {
-                out_type.SetUINT32(&MF_MT_MPEG2_LEVEL, u32::from(level)).map_err(|e| format!("failed to set output level: {e}"))?;
-            }
             self.transform.SetOutputType(0, &out_type, 0).map_err(|e| format!("failed to set encoder output type: {e}"))?;
         }
 
@@ -594,7 +633,10 @@ impl QsvSession {
         let mut packets = Vec::new();
         let mut async_state = self.async_state;
         let transform = self.transform.clone();
+        // A minute to accept one picture: the same bound the flush gives a stuck encoder.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let res = async_state.submit_with(
+            deadline,
             |wait| Self::poll_async_event(events, wait),
             || {
                 // SAFETY: encoder signaled METransformNeedInput for this sample (directly or via preserved credit).
@@ -688,7 +730,11 @@ impl QsvSession {
             if let Some(sample) = out_sample.as_ref() {
                 // Every output sample consumes one queued input, even when it carries no
                 // bytes: a later packet's pts/dts fallback must not pair with an older input.
-                let (pending_pts, dts) = self.pending.pop_front().unwrap_or((0, 0));
+                let ((pending_pts, dts), unpaired) = pair_output(&mut self.pending, self.pulled);
+                self.pulled = self.pulled.saturating_add(1);
+                if unpaired {
+                    log::warn!("Intel encoder produced an output sample with no input picture queued; pairing it with output position {}", self.pulled - 1);
+                }
                 // SAFETY: read back sample bytes.
                 let data = unsafe { read_sample_bytes(sample)? };
                 if !data.is_empty() {
@@ -712,6 +758,9 @@ impl QsvSession {
                     continue;
                 }
                 apply_color_description(&media_type, self.config.signal)?;
+                // The remembered type carries (at most) the format the MFT offers now, not
+                // the bitrate/profile/level this session was configured with.
+                set_output_encoder_attrs(&media_type, &self.config)?;
                 if self.transform.SetOutputType(0, &media_type, 0).is_err() {
                     continue;
                 }
@@ -800,6 +849,23 @@ impl QsvSession {
     pub fn sequence_header(&self) -> &[u8] {
         &[]
     }
+}
+
+/// The encoder's own output settings on an output media type: average bitrate, profile and
+/// (for H.264) level. Set both when the output type is first configured and when it is
+/// renegotiated after a stream change, whose remembered type may carry neither.
+#[cfg(target_os = "windows")]
+fn set_output_encoder_attrs(t: &IMFMediaType, config: &Config) -> Result<(), String> {
+    let bps = config.bitrate_kbps.saturating_mul(1000);
+    // SAFETY: setting bitrate and profile attributes on a live media type.
+    unsafe {
+        t.SetUINT32(&MF_MT_AVG_BITRATE, bps).map_err(|e| format!("failed to set output bitrate: {e}"))?;
+        t.SetUINT32(&MF_MT_MPEG2_PROFILE, config.profile.mf_profile()).map_err(|e| format!("failed to set output profile: {e}"))?;
+        if let Some(level) = config.level {
+            t.SetUINT32(&MF_MT_MPEG2_LEVEL, u32::from(level)).map_err(|e| format!("failed to set output level: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -1100,7 +1166,21 @@ fn find_encoder_activate(api: &MfApi, subtype: GUID) -> Result<Option<IMFActivat
     let (mut list, mut count) = (std::ptr::null_mut::<*mut c_void>(), 0u32);
     // SAFETY: MFTEnumEx call.
     let hr = unsafe { (api.enum_transforms)(MFT_CATEGORY_VIDEO_ENCODER, flags.0 as u32, std::ptr::null(), &output, &mut list, &mut count) };
-    if hr.is_err() || list.is_null() || count == 0 {
+    if hr.is_err() {
+        // A failed enumeration is not "no encoder": free any list it still handed back and
+        // say the call failed, as the decoder enumeration in `media_foundation::mft` does.
+        if !list.is_null() {
+            // SAFETY: the array was allocated by MFTEnumEx with CoTaskMemAlloc.
+            unsafe { CoTaskMemFree(Some(list as *const c_void)) };
+        }
+        return Err(format!("MFTEnumEx failed ({hr:?})"));
+    }
+    if list.is_null() {
+        return Ok(None);
+    }
+    if count == 0 {
+        // SAFETY: the array was allocated by MFTEnumEx with CoTaskMemAlloc.
+        unsafe { CoTaskMemFree(Some(list as *const c_void)) };
         return Ok(None);
     }
     // Filter for Intel hardware encoder, properly taking ownership of COM activate objects
@@ -1246,8 +1326,8 @@ mod tests {
         // 3. Frame 1 submit must consume preserved credit without blocking on a fresh NeedInput
         // 4. Flush sees HaveOutput then DrainComplete
         let mut queue = VecDeque::from([
-            (true, Some(AsyncEvent::Other)),
-            (true, Some(AsyncEvent::NeedInput)),
+            (false, Some(AsyncEvent::Other)),
+            (false, Some(AsyncEvent::NeedInput)),
             (false, Some(AsyncEvent::Other)),
             (false, Some(AsyncEvent::HaveOutput)),
             (false, Some(AsyncEvent::NeedInput)),
@@ -1268,8 +1348,10 @@ mod tests {
         let mut inputs = 0usize;
         let mut outputs = 0usize;
 
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         state
             .submit_with(
+                deadline,
                 &mut next_event,
                 || {
                     inputs += 1;
@@ -1286,6 +1368,7 @@ mod tests {
         // Second frame must succeed without any blocking NeedInput wait.
         state
             .submit_with(
+                deadline,
                 &mut next_event,
                 || {
                     inputs += 1;
@@ -1308,6 +1391,109 @@ mod tests {
             .unwrap();
         assert_eq!((inputs, outputs, state.credits), (2, 3, 0));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn async_submit_reports_a_need_input_that_never_arrives() {
+        // The encoder posts nothing: submitting must give up at the deadline instead of
+        // blocking in GetEvent forever, and the picture must not be fed.
+        let mut state = AsyncInputCredits::default();
+        let mut inputs = 0usize;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5);
+        let err = state
+            .submit_with(
+                deadline,
+                |_wait| Ok(None),
+                || {
+                    inputs += 1;
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap_err();
+        assert!(err.contains("submit deadline"), "{err}");
+        assert_eq!(inputs, 0);
+    }
+
+    #[test]
+    fn the_main10_crash_guard_covers_the_gen95_families() {
+        // Skylake / Kaby Lake (the observed fault), Coffee Lake, Whiskey Lake, Amber Lake
+        // and Comet Lake share the media engine whose HEVC Main 10 encode faults the driver.
+        for id in [0x1912, 0x5917, 0x3E91, 0x3EA5, 0x87C0, 0x9B41, 0x9BC5] {
+            assert!(hevc_main10_crash_guard(id), "{id:#06x}");
+        }
+        // Ice Lake and later are a different media engine and driver.
+        for id in [0x8A5A, 0x9A49, 0x46A6, 0x4905] {
+            assert!(!hevc_main10_crash_guard(id), "{id:#06x}");
+        }
+    }
+
+    #[test]
+    fn an_output_pairs_with_the_oldest_queued_input() {
+        let mut pending = VecDeque::from([(10, 0), (11, 1), (12, 2)]);
+        assert_eq!(pair_output(&mut pending, 3), ((10, 0), false));
+        assert_eq!(pair_output(&mut pending, 3), ((11, 1), false));
+        assert_eq!(pair_output(&mut pending, 3), ((12, 2), false));
+        // Nothing queued: the output takes its position, not a repeated (0, 0).
+        assert_eq!(pair_output(&mut pending, 3), ((3, 3), true));
+        assert_eq!(pair_output(&mut pending, 4), ((4, 4), true));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_failed_mft_enumeration_is_an_error_not_no_encoder() {
+        use windows::Win32::System::Com::CoTaskMemAlloc;
+
+        unsafe extern "system" fn create_fails(_out: *mut *mut c_void) -> HRESULT {
+            HRESULT(0x8000_4005u32 as i32)
+        }
+        unsafe extern "system" fn create_buffer_fails(_len: u32, _out: *mut *mut c_void) -> HRESULT {
+            HRESULT(0x8000_4005u32 as i32)
+        }
+        unsafe extern "system" fn create_manager_fails(_token: *mut u32, _out: *mut *mut c_void) -> HRESULT {
+            HRESULT(0x8000_4005u32 as i32)
+        }
+        unsafe extern "system" fn enum_fails(
+            _category: GUID,
+            _flags: u32,
+            _input: *const MFT_REGISTER_TYPE_INFO,
+            _output: *const MFT_REGISTER_TYPE_INFO,
+            _list: *mut *mut *mut c_void,
+            _count: *mut u32,
+        ) -> HRESULT {
+            HRESULT(0x8000_4005u32 as i32)
+        }
+        unsafe extern "system" fn enum_empty(
+            _category: GUID,
+            _flags: u32,
+            _input: *const MFT_REGISTER_TYPE_INFO,
+            _output: *const MFT_REGISTER_TYPE_INFO,
+            list: *mut *mut *mut c_void,
+            count: *mut u32,
+        ) -> HRESULT {
+            // As MFTEnumEx does on a successful empty enumeration: a CoTaskMem array of
+            // zero elements, which the caller must free.
+            // SAFETY: `list` and `count` are the out-pointers the caller passed, and the
+            // allocation is CoTaskMemAlloc memory of one pointer.
+            unsafe {
+                *list = CoTaskMemAlloc(std::mem::size_of::<*mut c_void>()) as *mut *mut c_void;
+                *count = 0;
+            }
+            HRESULT(0)
+        }
+
+        let base = MfApi {
+            create_media_type: create_fails,
+            create_sample: create_fails,
+            create_memory_buffer: create_buffer_fails,
+            create_manager: create_manager_fails,
+            enum_transforms: enum_fails,
+        };
+        let err = find_encoder_activate(&base, MFVideoFormat_H264).unwrap_err();
+        assert!(err.contains("MFTEnumEx failed"), "{err}");
+
+        let empty = MfApi { enum_transforms: enum_empty, ..base };
+        assert!(find_encoder_activate(&empty, MFVideoFormat_H264).unwrap().is_none());
     }
 
     #[test]

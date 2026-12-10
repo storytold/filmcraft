@@ -8,8 +8,8 @@
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
 //! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
-//! macOS and on Windows (NVENC, [`nvenc`]) it also makes the H.265 export format available, and on Windows
-//! (Main 10) lets HDR sequences export as HDR H.265.
+//! macOS and on Windows (NVENC, AMD AMF and Intel QSV, [`nvenc`], [`amf`], [`qsv`]) it also makes
+//! the H.265 export format available, and on Windows (Main 10) lets HDR sequences export as HDR H.265.
 //!
 //! Hardware decoding never makes a file undecodable:
 //!

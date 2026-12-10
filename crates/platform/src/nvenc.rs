@@ -174,7 +174,7 @@ pub fn available() -> bool {
 }
 
 /// Whether this system's NVENC can encode HEVC: a session opened and an HEVC encoder created for a
-/// small picture, once (the answer is kept). What makes the H.265 export format available.
+/// small picture, once (the answer is kept). One of the probes that make the H.265 export format available.
 pub fn hevc_available() -> bool {
     *HEVC_AVAILABLE.get_or_init(|| {
         let probe = Config {

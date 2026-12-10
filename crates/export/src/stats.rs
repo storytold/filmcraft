@@ -33,12 +33,13 @@ pub fn note_hw_encode_session() {
 }
 
 /// A hardware encoder declined a request (the software encoder takes it). A factory called
-/// outside an encoder walk counts it at once; inside one ([`HwEncodeWalk`]) it is counted when
-/// the walk ends without a hardware encoder: a later hardware encoder that takes the export
-/// discards it, so the counter never goes down.
+/// outside an encoder walk counts it at once; inside one ([`HwEncodeWalk`]) it is counted once
+/// when the walk ends without a hardware encoder, however many factories declined that one
+/// request: a later hardware encoder that takes the export discards it, so the counter never
+/// goes down.
 pub fn note_hw_encode_declined() {
     if HW_WALKS.with(|w| w.get()) > 0 {
-        HW_DECLINE_PENDING.with(|c| c.set(c.get().saturating_add(1)));
+        HW_DECLINE_PENDING.with(|c| c.set(1));
     } else {
         HW_DECLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -47,8 +48,9 @@ pub fn note_hw_encode_declined() {
 thread_local! {
     /// Why a hardware encoder last declined a request on this thread ([`note_hw_encode_declined_by`]).
     static HW_DECLINE: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
-    /// Declines noted on this thread inside an encoder walk, not counted yet: added to the
-    /// counter only if the walk ends without a hardware encoder.
+    /// Whether a decline was noted on this thread inside an encoder walk (1), not counted yet:
+    /// added to the counter only if the walk ends without a hardware encoder. One walk is one
+    /// request, so several declining factories still count once.
     static HW_DECLINE_PENDING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Encoder walks running on this thread ([`HwEncodeWalk`]).
     static HW_WALKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };

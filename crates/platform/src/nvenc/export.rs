@@ -289,8 +289,9 @@ fn factory_with(
     }
 }
 
-/// The H.265 side of [`factory`]: FilmCraft's only HEVC encoder on Windows, so the Hardware encoding toggle
-/// does not apply and a request NVENC cannot take is an error, not a fall-through.
+/// The H.265 side of [`factory`]: NVENC is one of the Windows HEVC encoders (beside AMD AMF
+/// and Intel QSV), so the Hardware encoding toggle does not apply and a request NVENC cannot
+/// take is an error, not a fall-through.
 fn hevc_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     let declined = |why: &str| {
         log::info!("hardware H.265 encoding declined: {why}");

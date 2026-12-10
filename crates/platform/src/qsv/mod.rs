@@ -27,7 +27,13 @@ pub fn probe_adapter() -> Result<Option<IntelAdapterInfo>, String> {
 
 /// Whether an Intel GPU is physically present on this system.
 pub fn has_device() -> bool {
-    probe_adapter().ok().flatten().is_some()
+    match probe_adapter() {
+        Ok(info) => info.is_some(),
+        Err(e) => {
+            log::debug!("Intel GPU probe failed: {e}");
+            false
+        }
+    }
 }
 
 /// Whether Intel Quick Sync Video hardware encoding is available on this system. The HEVC and
@@ -107,9 +113,15 @@ fn probe_codec_av1(ten_bit: bool) -> bool {
 
 #[cfg(target_os = "windows")]
 fn probe_codec_session(codec: Codec, profile: Profile, ten_bit: bool) -> bool {
-    let Ok(Some(_gpu)) = IntelGpu::probe() else {
-        return false;
-    };
+    match IntelGpu::probe() {
+        Ok(Some(_gpu)) => {}
+        // No Intel adapter is the ordinary case on other vendors' machines.
+        Ok(None) => return false,
+        Err(e) => {
+            log::warn!("Intel Quick Sync adapter probe failed: {e}");
+            return false;
+        }
+    }
     let cfg = Config {
         codec,
         profile,

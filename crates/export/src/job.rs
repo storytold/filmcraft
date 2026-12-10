@@ -774,6 +774,23 @@ mod tests {
         None
     }
 
+    /// A decline with a reason different from `declines`' own, so a nested-walk test using it
+    /// can tell the inner walk's reason from the outer one's.
+    fn declines_inner(_: Format, _: u32, _: u32, _: FrameRate, _: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+        crate::note_hw_encode_declined_by("Intel Quick Sync", "inner reason");
+        None
+    }
+
+    /// A factory that declines in the enclosing walk, then runs a walk of its own (as a factory
+    /// making another export request would), and still does not take the export. The inner
+    /// walk declines for its own distinct reason, so the test below fails if the enclosing
+    /// walk's reason is not restored when the inner walk ends.
+    fn nested_walk(_: Format, _: u32, _: u32, _: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+        crate::note_hw_encode_declined_by("NVENC", "two-pass VBR");
+        let _ = pick_encoder(&[factory(declines_inner), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, s);
+        None
+    }
+
     /// `hw_encode_stats` counts in process-wide atomics: the tests that read it take turns.
     static DECLINE_COUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -894,6 +911,30 @@ mod tests {
         let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
         assert_eq!((venc.hardware(), declined.as_deref()), (None, Some("NVENC: two-pass VBR")));
         assert_eq!(crate::hw_encode_stats().declined, before + 1, "a decline the software encoder takes is counted once");
+    }
+
+    /// Two hardware encoders declining the same request (NVENC, then QSV behind it) is one
+    /// request the software encoder took, not two: the counter counts it once per walk.
+    #[test]
+    fn two_hardware_declines_in_one_walk_count_once_for_the_export() {
+        let _guard = count_declines_alone();
+        let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        let before = crate::hw_encode_stats().declined;
+        let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(declines), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!((venc.hardware(), declined.as_deref()), (None, Some("NVENC: two-pass VBR")));
+        assert_eq!(crate::hw_encode_stats().declined, before + 1, "one software-taken request counts once, however many factories declined it");
+    }
+
+    /// A walk inside a walk is a second request of its own: it counts its decline, and the
+    /// enclosing walk keeps its own pending decline and reason afterwards.
+    #[test]
+    fn a_nested_walk_counts_its_own_decline_and_keeps_the_outers_reason() {
+        let _guard = count_declines_alone();
+        let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        let before = crate::hw_encode_stats().declined;
+        let (venc, declined) = taken(pick_encoder(&[factory(nested_walk), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!((venc.hardware(), declined.as_deref()), (None, Some("NVENC: two-pass VBR")));
+        assert_eq!(crate::hw_encode_stats().declined, before + 2, "the nested request and the outer request each count once");
     }
 
     /// A factory called directly (outside a walk), as tests and other callers do, counts its
