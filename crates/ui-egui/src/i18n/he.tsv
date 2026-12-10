@@ -1090,7 +1090,7 @@
 	Enable track for recording	הפעלת ערוץ להקלטה
 	Encapsulate	כימוס (Encapsulate)
 	Encoder	מקודד
-	Encoding {n}%	מקודד {n}%
+	Encoding {n}%	קידוד {n}%
 	End at Cut	סיום בחיתוך
 	End Color	צבע סיום
 	End Credits	קרדיטים בסיום
@@ -2567,7 +2567,7 @@
 	Record	הקלטה
 	Record (voice-over on the record-enabled track)	הקלטה (קריינות בערוץ המופעל להקלטה)
 	Recorded {n} multi-camera cut(s)	הוקלטו {n} חיתוכים מרובי-מצלמות
-	Recording voice-over…	מקליט קריינות…
+	Recording voice-over…	הקלטת קריינות…
 	Recover	שחזור
 	Recover Unsaved Changes	שחזור שינויים שלא נשמרו
 	Recover unsaved changes from {when}?	האם לשחזר שינויים שלא נשמרו מתוך {when}?
@@ -2810,7 +2810,7 @@
 	Scan Presets Folder	סריקת תיקיית הערכות
 	Scene	סצנה
 	Scene Edit Detection	זיהוי מעברי סצנה
-	Scene Edit Detection: analysing in the background (see Progress)	זיהוי מעברי סצנה: מתבצע ניתוח ברקע (ראו התקדמות)
+	Scene Edit Detection: analysing in the background (see Progress)	זיהוי מעברי סצנה: מתבצע ניתוח ברקע (פרטים בלשונית התקדמות)
 	Scene Edit Detection…	זיהוי מעברי סצנה…
 	Scene:	סצנה:
 	Scientific Filter	מסנן מדעי
@@ -3291,7 +3291,7 @@
 	Text Styling	עיצוב טקסט
 	Text to Speech	טקסט לדיבור
 	TextPanel	חלונית טקסט
-	The control server is disabled: FILMCRAFT_CONTROL_TOKEN must contain 64 random hex characters (see docs/control-protocol.md)	שרת הבקרה מושבת: על FILMCRAFT_CONTROL_TOKEN להכיל 64 תווים הקסדצימליים אקראיים (ראו docs/control-protocol.md)
+	The control server is disabled: FILMCRAFT_CONTROL_TOKEN must contain 64 random hex characters (see docs/control-protocol.md)	שרת הבקרה מושבת: על FILMCRAFT_CONTROL_TOKEN להכיל 64 תווים הקסדצימליים אקראיים (ניתן לעיין ב-docs/control-protocol.md)
 	The default graphics are used from the next start.	הגרפיקה שבברירת המחדל תשמש החל מההפעלה הבאה.
 	The language changed but could not be saved: {e}	השפה שונתה אך לא ניתן היה לשמור אותה: {e}
 	The media cache holds render previews of unsaved projects and other files FilmCraft can recreate. Deleting them is always safe; FilmCraft rebuilds them as needed.	מטמון המדיה מחזיק תצוגות מקדימות מרונדרות של פרויקטים שלא נשמרו וקבצים אחרים ש-FilmCraft יכולה ליצור מחדש. מחיקתם תמיד בטוחה; FilmCraft בונה אותם מחדש לפי הצורך.
@@ -3756,7 +3756,7 @@
 	{tc}  Chapter	{tc}  פרק
 	{total} items	{total} פריטים
 	“{file}” already exists in “{folder}”. Do you want to replace it?	"{file}" כבר קיים בתיקייה "{folder}". להחליף אותו?
-	● Recording	● מקליט
+	● Recording	● הקלטה
 	✓ Enable	✓ הפעלה
 	✔ matches	✔ תואם
 	✔ same file	✔ אותו קובץ
