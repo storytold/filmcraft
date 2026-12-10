@@ -987,7 +987,7 @@ impl Session {
             source_monitor::track_history(self);
         }
         // source graphics: an edited instance updates the shared layers and the other instances
-        if r.is_ok() && journal && id.starts_with("graphics.") && !self.project.source_graphics.is_empty() {
+        if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
             graphic_templates::sync_source_graphics(self);
         }
         if r.is_ok()

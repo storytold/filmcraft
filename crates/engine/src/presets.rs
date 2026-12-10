@@ -984,6 +984,22 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 /// the preset carries are added to the clip like [`apply`]. One undo step.
 ///
 /// A preset without an effect of that type is refused instead of applying half of it.
+/// The first free layer UID at or after `next`, added to `used`.
+fn free_layer_uid(used: &mut std::collections::BTreeSet<u64>, next: &mut u64) -> Result<u64> {
+    loop {
+        if !used.contains(next) {
+            let uid = *next;
+            used.insert(uid);
+            *next = uid.saturating_add(1);
+            return Ok(uid);
+        }
+        match next.checked_add(1) {
+            Some(value) => *next = value,
+            None => return Err(bad("presets.applyEffect", "no free layer UID")),
+        }
+    }
+}
+
 fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "preset").or_else(|| str_p(p, "name")).ok_or_else(|| bad("presets.applyEffect", "need `preset`"))?;
     let clip = clip_p(p, "clip").ok_or_else(|| bad("presets.applyEffect", "need `clip`"))?;
@@ -1081,6 +1097,16 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
                 used.insert(*uid);
             }
         }
+        // Repeated source UIDs make a pin's target ambiguous: reject them before remapping.
+        let mut seen_layer_uids = std::collections::BTreeSet::new();
+        for e in &batch {
+            if let Some(layer) = e.layer.as_ref()
+                && layer.uid != 0
+                && !seen_layer_uids.insert(layer.uid)
+            {
+                return Err(bad("presets.applyEffect", "the preset repeats a layer UID, so its pins are ambiguous"));
+            }
+        }
         let mut remap = BTreeMap::new();
         if let Some(replacement) = batch.first_mut() {
             // A preset that omits `layer` must still keep the clicked layer's UID: default layer
@@ -1100,28 +1126,26 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
             } else if let Some(layer) = replacement.layer.as_mut()
                 && layer.uid != 0
             {
-                used.insert(layer.uid);
+                // No clicked UID to retain: the preset's own UID may already belong to another
+                // layer of this clip, so give the replacement a free one instead.
+                let old = layer.uid;
+                if used.contains(&old) {
+                    let uid = free_layer_uid(&mut used, &mut next)?;
+                    layer.uid = uid;
+                    remap.insert(old, uid);
+                } else {
+                    used.insert(old);
+                }
             }
         }
         for e in batch.iter_mut().skip(1) {
             let Some(layer) = e.layer.as_mut() else { continue };
             let old = layer.uid;
-            let uid = loop {
-                if !used.contains(&next) {
-                    break next;
-                }
-                match next.checked_add(1) {
-                    Some(value) => next = value,
-                    None => return Err(bad("presets.applyEffect", "no free layer UID")),
-                }
-            };
+            let uid = free_layer_uid(&mut used, &mut next)?;
             layer.uid = uid;
-            used.insert(uid);
             if old != 0 {
                 remap.insert(old, uid);
             }
-            // Only one step past the assigned UID: a second increment would skip a free one.
-            next = uid.saturating_add(1);
         }
         for e in &mut batch {
             if let Some(pin) = e.layer.as_mut().and_then(|layer| layer.pin.as_mut())

@@ -617,3 +617,54 @@ fn applying_a_preset_without_layer_keeps_the_clicked_uid() {
     let tint = it.effects.iter().find(|e| e.effect == "tint").unwrap();
     assert_eq!(tint.layer.as_ref().map(|layer| layer.uid), Some(2), "the clicked layer's UID is lost");
 }
+
+fn set_test_layer(s: &mut Session, clip: ClipId, effect: &str, uid: u64) {
+    let sid = s.state.active_sequence.unwrap();
+    let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
+    let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
+    e.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra { uid, ..Default::default() }));
+}
+
+/// With no clicked UID to retain, an incoming UID that already belongs to another layer of the
+/// clip must be replaced, not reused.
+#[test]
+fn applying_a_preset_reassigns_a_colliding_incoming_uid() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "tint").unwrap();
+    set_test_layer(&mut s, a, "tint", 1);
+    s.execute("presets.save", json!({"clip": a.0, "name": "uid one", "keyframes": "none", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    set_test_layer(&mut s, b, "gaussian_blur", 1);
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "uid one"})).unwrap();
+
+    let it = item(&s, b);
+    assert_eq!(it.effects.iter().find(|e| e.effect == "gaussian_blur").unwrap().layer.as_ref().map(|l| l.uid), Some(1));
+    assert_eq!(it.effects.iter().find(|e| e.effect == "tint").unwrap().layer.as_ref().map(|l| l.uid), Some(2), "the replacement reused the other layer's UID");
+}
+
+/// Two source layers with the same UID make a pin ambiguous: refuse the preset before editing.
+#[test]
+fn applying_a_preset_with_repeated_layer_uids_is_refused() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "tint").unwrap();
+    set_test_layer(&mut s, a, "tint", 5);
+    s.execute("presets.save", json!({"clip": a.0, "name": "duplicate", "keyframes": "none", "effects": [ai, ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
+    set_test_layer(&mut s, b, "tint", 3);
+    let err = s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "duplicate"})).unwrap_err().to_string();
+    assert!(err.contains("repeats a layer UID"), "{err}");
+    assert_eq!(item(&s, b).effects.iter().find(|e| e.effect == "tint").unwrap().layer.as_ref().map(|l| l.uid), Some(3), "a refused preset changed the clip");
+}
