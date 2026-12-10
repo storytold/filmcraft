@@ -233,14 +233,16 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   it through `ProxySource`, which reports the original's size. The project holds two records of
   a file (`FileRecord`: the file, its stamp and its identity, all from one read of it): each
   item's record of its original (`MediaClip::last_read`), taken by the open that reads the file
-  (import, the media watcher, a relink, a project opened where a proxy's record needs it), and
+  (import, the media watcher, a relink, and the job an opened project starts for the files its
+  proxies' records need, `Session::read_anew`), and
   what its proxy was made from (`MediaClip::proxy_made_from`). A proxy is current only where the
   two prove it was made from the item's file, by identity and by stamp wherever the files are,
   and stale otherwise (`MediaClip::proxy_is_stale`, decided from the project alone): the item then
   reads the original, as it does when the proxy is missing or won't open. Every read is also kept
   as the latest at the path its item names, beside the watcher's stamp of that path
-  (`Session::media_stamps`); every item on the path takes a read of the watcher's at once, and
-  any read at a history change (`Session::take_latest_reads`): what was read of a file is a fact
+  (`Session::media_stamps`); every item on the path takes a read of the watcher's at once, a
+  read anew once its job finishes (`Session::poll_reads`), and any read at a history change
+  (`Session::take_latest_reads`): what was read of a file is a fact
   about the file, not an edit. An item whose record changes so lets go of the source opened under
   the old one. Export
   always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so

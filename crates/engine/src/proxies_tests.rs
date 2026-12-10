@@ -723,11 +723,25 @@ fn assert_stale(s: &mut Session, item: ItemId, proxy: &str) {
     assert!(!s.offline.missing.contains(&item), "the original is not missing");
 }
 
+/// Wait for the jobs reading anew the files a project opened (or an import found again) to finish,
+/// and land their reads, as the app does between frames.
+fn reads_landed(s: &mut Session) {
+    let busy = |s: &Session| s.jobs.iter().any(|j| !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    for _ in 0..6000 {
+        if !busy(s) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.poll_persistence();
+    assert!(s.pending_reads.is_empty(), "the reads landed");
+}
+
 /// Copy `from` to `to` as Finder or `cp -p` copies a file: the copy keeps the time `from` has.
 fn copy_keeping_its_time(from: &Path, to: &Path) {
     std::fs::copy(from, to).unwrap();
-    crate::project_manager::keep_modified(&from.to_string_lossy(), &to.to_string_lossy());
     let modified = |f: &Path| std::fs::metadata(f).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(to).unwrap().set_modified(modified(from)).unwrap();
     assert_eq!(modified(to), modified(from), "the copy keeps its time");
 }
 
@@ -810,7 +824,8 @@ fn reconnecting_full_resolution_media_keeps_a_proxy_as_current_as_it_was() {
 
 /// An original edited in place where its identity can't see, and read again, has a stale proxy. A
 /// copy of the edited file that kept its time, or a hard link to it, carries the edit under another
-/// name: reconnected to either, the proxy stays stale.
+/// name: reconnected to either, the proxy stays stale. The hard link is made only where the file
+/// system has hard links.
 #[test]
 fn a_copy_or_a_hard_link_of_an_original_edited_in_place_keeps_its_proxy_stale() {
     for hard_link in [false, true] {
@@ -819,10 +834,12 @@ fn a_copy_or_a_hard_link_of_an_original_edited_in_place_keeps_its_proxy_stale() 
         assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
         assert!(reported_stale(&mut s, item), "the premise: the edit is seen at the original's path");
         let other = root.join("other.mov");
-        if hard_link {
-            std::fs::hard_link(&a, &other).unwrap();
-        } else {
+        if !hard_link {
             copy_keeping_its_time(&a, &other);
+        } else if let Err(e) = std::fs::hard_link(&a, &other) {
+            assert!(filmcraft_format::atomic::is_unsupported(&e), "a hard link where the file system has them: {e}");
+            eprintln!("SKIPPED (the hard link case): this file system has no hard links ({e})");
+            continue;
         }
         s.execute("media.reconnectFullRes", json!({"item": item.0, "path": other.to_string_lossy(), "force": true})).unwrap();
         assert_eq!(media_file(&s, item), other.to_string_lossy(), "linked");
@@ -908,6 +925,7 @@ fn a_proxy_of_a_file_replaced_since_the_project_was_saved_is_stale_when_it_is_op
         s.execute("file.saveAs", json!({"path": saved})).unwrap();
         replace_on_disk(s, item, a, b);
         s.execute("file.open", json!({"path": saved})).unwrap();
+        reads_landed(s);
         assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_some(), "the project as saved, with its proxy");
     });
 }
@@ -929,6 +947,7 @@ fn a_proxy_of_a_missing_file_that_comes_back_as_another_is_stale() {
         let other = a.with_file_name("other.mov");
         make_movie(&other, DemoScene::Plasma, W, H, 12);
         s.execute("file.import", json!({"paths": [other.to_string_lossy()]})).unwrap();
+        reads_landed(s);
     });
 }
 
@@ -1022,6 +1041,7 @@ fn a_proxy_of_a_file_edited_in_place_at_its_size_is_stale_also_in_the_project_op
         assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
         assert_stale(&mut s, item, &proxy);
         s.execute("file.open", json!({"path": saved})).unwrap();
+        reads_landed(&mut s);
         assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_some(), "the project as saved, with its proxy");
         if imported_as.contains("..") {
             assert_ne!(media_file(&s, item), imported_as, "opened again, the item names its file another way");
@@ -1149,33 +1169,91 @@ fn rename_over(at: &Path, bytes: &[u8]) {
     std::fs::rename(&incoming, at).unwrap();
 }
 
-/// The file system, and `then` run once just after the first reader it opens: another app saving
-/// over a file the moment FilmCraft has it open.
-struct AroundOpen {
-    then: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Run `then` just before the reader opens instead of just after.
-    before: bool,
+/// Code a [`TestFiles`] runs once, at the next reader it opens.
+type Hook = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+/// Run what `hook` holds, once, outside its lock, so the code may set another hook.
+fn run_hook(hook: &Hook) {
+    let then = hook.lock().unwrap().take();
+    if let Some(then) = then {
+        then();
+    }
 }
 
-impl crate::Services for AroundOpen {
+/// The file system, as other apps and the host change it around FilmCraft's reads: it runs
+/// `before` and `after` just before and just after the next reader it opens (another app saving
+/// over a file the moment FilmCraft opens it), counts the reads of each file's content by the
+/// file's name, and opens readers of the file `untimed` names, while it names one, without the
+/// time their file was last written (a host that can't tell).
+#[derive(Default)]
+struct TestFiles {
+    before: Hook,
+    after: Hook,
+    read: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    untimed: std::sync::Mutex<Option<String>>,
+}
+
+impl TestFiles {
+    /// How many times content was read from files of `file`'s name.
+    fn reads(&self, file: &Path) -> usize {
+        self.read.lock().unwrap().get(&*file.file_name().unwrap().to_string_lossy()).copied().unwrap_or(0)
+    }
+
+    fn count(&self, path: &str) {
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        *self.read.lock().unwrap().entry(name).or_default() += 1;
+    }
+
+    /// Hold the next reader opened, just before it opens or, `opened`, just after, until the
+    /// returned sender sends or goes: a job reading the file is under way, but its read hasn't
+    /// landed. The returned receiver hears when the reader is reached.
+    fn hold_next_reader(&self, opened: bool) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let ((release, held), (reached, at)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        let hold: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let _ = reached.send(());
+            let _ = held.recv_timeout(std::time::Duration::from_secs(60));
+        });
+        *if opened { &self.after } else { &self.before }.lock().unwrap() = Some(hold);
+        (release, at)
+    }
+}
+
+/// A reader that can't tell when its file was last written.
+struct Untimed(filmcraft_media::SharedReader);
+
+impl filmcraft_media::ByteReader for Untimed {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+}
+
+impl crate::Services for TestFiles {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.count(path);
         crate::FsServices.read_file(path)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         crate::FsServices.write_file(path, data)
     }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        crate::FsServices.file_size(path)
+    }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        self.count(path);
+        crate::FsServices.read_range(path, offset, len)
+    }
     fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-        let run = || {
-            if let Some(then) = self.then.lock().unwrap().take() {
-                then();
-            }
-        };
-        if self.before {
-            run();
-        }
+        run_hook(&self.before);
+        self.count(path);
         let opened = crate::FsServices.reader(path);
-        run();
-        opened
+        run_hook(&self.after);
+        if self.untimed.lock().unwrap().as_deref() != Some(path) {
+            return opened;
+        }
+        Some(opened?.map(|r| -> filmcraft_media::SharedReader { std::sync::Arc::new(Untimed(r)) }))
     }
 }
 
@@ -1199,9 +1277,9 @@ fn a_copy_records_the_file_it_opened_whatever_its_path_names_before_or_after() {
             std::fs::rename(&at, &first).unwrap();
             rename_over(&at, &other);
         });
-        let services = AroundOpen { then: std::sync::Mutex::new(None), before: false };
+        let services = TestFiles::default();
         if swapped_after_the_open {
-            *services.then.lock().unwrap() = Some(swap);
+            *services.after.lock().unwrap() = Some(swap);
         } else {
             crate::media_pool::set_seam(&crate::media_pool::BEFORE_COPY_OPENS, swap);
         }
@@ -1498,11 +1576,14 @@ fn a_project_opened_takes_back_no_read_made_for_the_project_before() {
 }
 
 /// A project saved with its proxy, its folder copied elsewhere and opened there without the first:
-/// opening reads whole each file whose record a proxy needs at a new path. A copy of the original
-/// that kept its time is the file the proxy was made from, and an edit of it in place later, which
+/// a job reads whole each file whose record a proxy needs at a new path, and until its read lands
+/// the proxy proves nothing, so the original plays. A copy of the original that kept its time is
+/// the file the proxy was made from, current once read, and an edit of it in place later, which
 /// its identity can't see, makes the proxy stale; a copy of another date proves nothing, and one
 /// written over by another file is another file, also at the original's size and time: the proxy
-/// is stale on each from the open.
+/// is stale on each, also once read. A copy written over while the job reads it is read again by
+/// the watcher, and the job's read, older, takes the place of neither that read nor the item's
+/// record, also through an undo.
 #[test]
 fn a_proxy_of_a_moved_original_is_current_only_on_a_copy_that_kept_its_time() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1511,8 +1592,9 @@ fn a_proxy_of_a_moved_original_is_current_only_on_a_copy_that_kept_its_time() {
         OfAnotherDate,
         WrittenOver,
         WrittenOverAtItsSizeAndTime,
+        WrittenOverWhileRead,
     }
-    for copied in [Copied::KeptItsTime, Copied::OfAnotherDate, Copied::WrittenOver, Copied::WrittenOverAtItsSizeAndTime] {
+    for copied in [Copied::KeptItsTime, Copied::OfAnotherDate, Copied::WrittenOver, Copied::WrittenOverAtItsSizeAndTime, Copied::WrittenOverWhileRead] {
         let Proxied { mut s, item, root, a, b, proxy, .. } = proxied_at("proxy-moved-project", 2, 48, Path::to_path_buf);
         let saved = root.join("p.fcproj");
         s.execute("file.saveAs", json!({"path": saved.to_string_lossy()})).unwrap();
@@ -1523,7 +1605,7 @@ fn a_proxy_of_a_moved_original_is_current_only_on_a_copy_that_kept_its_time() {
         std::fs::rename(&a, a.with_extension("away")).unwrap();
         let copy = moved.join("a.mov");
         match copied {
-            Copied::KeptItsTime => {}
+            Copied::KeptItsTime | Copied::WrittenOverWhileRead => {}
             Copied::OfAnotherDate => {
                 let day = std::time::Duration::from_secs(86_400);
                 std::fs::File::options().write(true).open(&copy).unwrap().set_modified(std::time::UNIX_EPOCH + day).unwrap();
@@ -1539,11 +1621,34 @@ fn a_proxy_of_a_moved_original_is_current_only_on_a_copy_that_kept_its_time() {
                 std::fs::File::options().write(true).open(&copy).unwrap().set_modified(modified).unwrap();
             }
         }
-        let mut t = Session::default();
+        let files = std::sync::Arc::new(TestFiles::default());
+        let (release, reached) = files.hold_next_reader(copied == Copied::WrittenOverWhileRead);
+        let mut t = Session::new(files.clone());
+        t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
         t.execute("file.open", json!({"path": moved.join("p.fcproj").to_string_lossy()})).unwrap();
+        reached.recv_timeout(std::time::Duration::from_secs(60)).expect("a job reads the copy");
         assert_eq!(crate::doc_path::spelled_out(&media_file(&t, item)), crate::doc_path::spelled_out(&copy.to_string_lossy()), "the item names the copy");
+        // until the job's read lands, the proxy proves nothing
+        assert_stale(&mut t, item, &proxy);
+        if copied == Copied::WrittenOverWhileRead {
+            rename_over(&copy, &std::fs::read(&b).unwrap());
+            assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "the watcher reads the other movie");
+        }
+        release.send(()).unwrap();
+        reads_landed(&mut t);
+        if copied == Copied::WrittenOverWhileRead {
+            assert_stale(&mut t, item, &proxy);
+            let seq = t.state.active_sequence.unwrap();
+            t.edit("Rename", |p, _| {
+                p.item_mut(seq).unwrap().name = "renamed".into();
+                Ok(())
+            })
+            .unwrap();
+            t.undo().unwrap();
+        }
         if copied == Copied::KeptItsTime {
             assert_eq!((listed_status(&mut t, item), reported_stale(&mut t, item)), (None, false), "the copy that kept its time");
+            assert_eq!(monitor_width(&t, item), file_width(&t, &proxy), "the proxy is read once its original is");
             t.execute("media.refreshChanged", json!({})).unwrap();
             edit_in_place(&copy, None);
             assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
@@ -1555,11 +1660,22 @@ fn a_proxy_of_a_moved_original_is_current_only_on_a_copy_that_kept_its_time() {
 /// A proxy job's copy opens the file a symbolic link on its item's path names when the path is
 /// resolved, and its record names that file, whatever the link names by the open or by the time
 /// the record is taken: so the proxy is made from that file, and an edit of it in place that its
-/// identity can't see makes it stale.
+/// identity can't see makes it stale. A link that names no file when the path is resolved is
+/// opened as given, and the record keeps that name, never the file the link names after the open.
 #[cfg(unix)]
 #[test]
 fn a_copy_through_a_link_retargeted_at_its_open_records_the_file_it_opened() {
-    for before in [false, true] {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Retargeted {
+        /// to the other movie just after the open
+        After,
+        /// to the other movie just before the open, once the path is resolved
+        Before,
+        /// to no file before the path is resolved, to the first movie just before the open and
+        /// to the other just after it
+        FromNoFile,
+    }
+    for retargeted in [Retargeted::After, Retargeted::Before, Retargeted::FromNoFile] {
         let root = temp_root("proxy-copy-link");
         let (a, b, link, out) = (root.join("a.mov"), root.join("b.mov"), root.join("link.mov"), root.join("a_Proxy.mov"));
         make_movie(&a, DemoScene::Aurora, 2 * W, 2 * H, 48);
@@ -1573,17 +1689,27 @@ fn a_copy_through_a_link_retargeted_at_its_open_records_the_file_it_opened() {
             std::fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink(to, &link).unwrap();
         };
-        let (to, again) = (b.clone(), link.clone());
-        let services = AroundOpen {
-            then: std::sync::Mutex::new(Some(Box::new(move || {
-                std::fs::remove_file(&again).unwrap();
-                std::os::unix::fs::symlink(&to, &again).unwrap();
-            }))),
-            before,
+        let to = |target: &Path| -> Box<dyn FnOnce() + Send> {
+            let (target, link) = (target.to_path_buf(), link.clone());
+            Box::new(move || {
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+            })
         };
+        let services = TestFiles::default();
+        match retargeted {
+            Retargeted::After => *services.after.lock().unwrap() = Some(to(&b)),
+            Retargeted::Before => *services.before.lock().unwrap() = Some(to(&b)),
+            Retargeted::FromNoFile => {
+                retarget(&root.join("no file"));
+                *services.before.lock().unwrap() = Some(to(&a));
+                *services.after.lock().unwrap() = Some(to(&b));
+            }
+        }
         let copy = s.media.open_copy(&s.project, item, &services).unwrap();
-        assert!(services.then.lock().unwrap().is_none(), "the link was retargeted at the open");
-        assert_eq!(copy.1.file, crate::doc_path::spelled_out(&a.to_string_lossy()), "the record names the file the copy opened");
+        assert!(services.before.lock().unwrap().is_none() && services.after.lock().unwrap().is_none(), "the link was retargeted at the open");
+        let opened = if retargeted == Retargeted::FromNoFile { media_file(&s, item) } else { crate::doc_path::spelled_out(&a.to_string_lossy()) };
+        assert_eq!(copy.1.file, opened, "the record names the file the copy opened, as it named it ({retargeted:?})");
         assert_eq!(copy.1.identity, crate::relink::identity_of(&crate::FsServices, &a.to_string_lossy()).ok(), "the copy read that file");
         retarget(&a);
         queue_finished(&mut s, item, crate::proxies::OnDone::AttachProxies, &out, copy);
@@ -1636,38 +1762,90 @@ fn a_proxy_is_stale_on_another_file_of_the_same_size_and_time() {
     assert!(reported_stale(&mut s, item));
 }
 
-/// Collect Files takes a proxy along with its original only while the records prove the proxy was
-/// made from the file it copies and that the copy is that file: a current proxy is current in the
-/// collected project, made from the original's copy, while one stale since its original was edited
-/// in place at its size, which its identity can't see, is left behind, and so is one whose original
-/// is edited so between Collect's read of it and the copy, even where the proxy's record keeps no
-/// stamp to compare the copy with (made from a record an older build saved).
+/// Collect Files takes a proxy along with its original as the original is on disk, and only while
+/// its copy is provably that file. Calculate lists and counts a proxy by a read of the original
+/// now, whatever the project last read of it (automatic refresh off): not after another file was
+/// put there unseen, and again once the original is back after the project read another. The job
+/// takes a listed proxy along only where the original stayed that read across the copy, both its
+/// stamps known, and the copy is that file. An edit of the original during the copy, which its
+/// identity can't see (also where the proxy's record keeps no stamp), a read before or after the
+/// copy that can't tell the file's time, or another file copied in its place with the original put
+/// back after, leaves the proxy behind, and the job says so, and why. A proxy taken along is a
+/// file in the collected folder, online and current on the original's copy, also of an original
+/// no one may write to (unix), as archived footage often is.
 #[test]
 fn collect_files_takes_a_proxy_along_only_while_it_is_current() {
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Edited {
-        Not,
-        AndReadAgain,
-        WhileCollected,
-        WhileCollectedWithNoStampMadeFrom,
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Case {
+        Unchanged,
+        EditedAndReadAgain,
+        ReplacedUnseen,
+        BackAfterAReplacementWasRead,
+        EditedWhileCopied,
+        EditedWhileCopiedWithNoStampMadeFrom,
+        UntimedBeforeTheCopy,
+        UntimedAfterTheCopy,
+        AnotherCopiedInItsPlace,
     }
-    for edited in [Edited::Not, Edited::AndReadAgain, Edited::WhileCollected, Edited::WhileCollectedWithNoStampMadeFrom] {
-        let Proxied { mut s, item, root, a, .. } = proxied_at("proxy-collect", 2, 48, Path::to_path_buf);
-        match edited {
-            Edited::Not => {}
-            Edited::AndReadAgain => {
+    use Case::*;
+    let mut said = std::collections::HashMap::new();
+    for case in [
+        Unchanged,
+        EditedAndReadAgain,
+        ReplacedUnseen,
+        BackAfterAReplacementWasRead,
+        EditedWhileCopied,
+        EditedWhileCopiedWithNoStampMadeFrom,
+        UntimedBeforeTheCopy,
+        UntimedAfterTheCopy,
+        AnotherCopiedInItsPlace,
+    ] {
+        let Proxied { mut s, item, root, a, b, .. } = proxied_at("proxy-collect", 2, 48, Path::to_path_buf);
+        let files = std::sync::Arc::new(TestFiles::default());
+        s.services = files.clone();
+        let original = crate::doc_path::spelled_out(&a.to_string_lossy());
+        let (away, other) = (a.with_extension("away"), std::fs::read(&b).unwrap());
+        let (at, back) = (a.clone(), away.clone());
+        let in_job = |run: Box<dyn FnOnce()>| crate::media_pool::set_seam(&crate::project_manager::BEFORE_COLLECT_COPIES, run);
+        match case {
+            Unchanged => {
+                #[cfg(unix)]
+                std::fs::set_permissions(&a, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+            }
+            UntimedBeforeTheCopy => {}
+            EditedAndReadAgain => {
                 edit_in_place(&a, None);
                 assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
-                assert!(reported_stale(&mut s, item));
+                assert!(reported_stale(&mut s, item), "the premise: the edit is read");
             }
-            Edited::WhileCollected | Edited::WhileCollectedWithNoStampMadeFrom => {
-                if edited == Edited::WhileCollectedWithNoStampMadeFrom {
+            ReplacedUnseen => rename_over(&a, &other),
+            BackAfterAReplacementWasRead => {
+                std::fs::rename(&a, &away).unwrap();
+                rename_over(&a, &other);
+                assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+                assert!(reported_stale(&mut s, item), "the premise: the project read the other file");
+                std::fs::rename(&away, &a).unwrap();
+            }
+            EditedWhileCopied | EditedWhileCopiedWithNoStampMadeFrom => {
+                if case == EditedWhileCopiedWithNoStampMadeFrom {
                     let m = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
                     m.proxy_made_from.as_mut().unwrap().stamp = None;
                     assert!(!reported_stale(&mut s, item), "the premise: current by its identity");
                 }
-                let original = a.clone();
-                crate::media_pool::set_seam(&crate::project_manager::BEFORE_COLLECT_COPIES, move || edit_in_place(&original, None));
+                in_job(Box::new(move || edit_in_place(&at, None)));
+            }
+            UntimedAfterTheCopy => {
+                let (files, original) = (files.clone(), original.clone());
+                in_job(Box::new(move || *files.untimed.lock().unwrap() = Some(original)));
+            }
+            AnotherCopiedInItsPlace => {
+                let files = files.clone();
+                in_job(Box::new(move || {
+                    std::fs::rename(&at, &back).unwrap();
+                    rename_over(&at, &other);
+                    // the original back once the copy is made, at its time: the job reads the copy first
+                    *files.after.lock().unwrap() = Some(Box::new(move || std::fs::rename(&back, &at).unwrap()));
+                }));
             }
         }
         let dest = root.join("Collected");
@@ -1676,28 +1854,48 @@ fn collect_files_takes_a_proxy_along_only_while_it_is_current() {
             dry["resultBytes"].as_u64().unwrap()
         };
         let counted = estimate(true) > estimate(false);
-        assert_eq!(counted, !reported_stale(&mut s, item), "Calculate counts the proxy only while it is current ({edited:?})");
+        let listed = !matches!(case, EditedAndReadAgain | ReplacedUnseen);
+        assert_eq!(counted, listed, "Calculate counts the proxy by the original on disk ({case:?})");
+        if case == UntimedBeforeTheCopy {
+            *files.untimed.lock().unwrap() = Some(original.clone());
+            let files = files.clone();
+            in_job(Box::new(move || *files.untimed.lock().unwrap() = None));
+        }
         let r = s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "includeProxies": true, "wait": true})).unwrap();
         assert!(crate::project_manager::BEFORE_COLLECT_COPIES.with(|seam| seam.borrow().is_none()), "the seam ran, if set");
+        assert!(files.after.lock().unwrap().is_none(), "the original was put back, if moved");
+        let job = s.jobs.iter().find(|j| json!(j.id) == r["job"]).unwrap();
+        let warnings = job.result.lock().unwrap().clone().unwrap().unwrap().warnings;
+        let collected = matches!(case, Unchanged | BackAfterAReplacementWasRead);
+        assert_eq!(warnings.len(), usize::from(listed && !collected), "the job says when a proxy it listed stays behind ({case:?}): {warnings:?}");
+        said.insert(case, warnings);
         let mut t = Session::default();
         t.execute("file.open", json!({"path": r["project"]})).unwrap();
-        let m = t.project.item(item).unwrap().as_media().unwrap();
         assert!(Path::new(&media_file(&t, item)).starts_with(&dest), "the original's copy");
-        match &m.proxy {
-            None => assert_ne!(edited, Edited::Not, "a current proxy is collected"),
+        match t.project.item(item).unwrap().as_media().unwrap().proxy.clone() {
+            None => assert!(!collected, "a proxy of the file copied is collected ({case:?})"),
             Some(MediaRef::File { path }) => {
-                assert_eq!(edited, Edited::Not, "a stale proxy is not collected");
-                assert!(Path::new(path).starts_with(&dest), "the proxy's copy: {path}");
-                assert!(!reported_stale(&mut t, item), "current on the original's copy");
+                assert!(collected, "a proxy the copy can't be proved to be made from is not collected ({case:?})");
+                assert!(Path::new(&path).starts_with(&dest), "the proxy's copy: {path}");
+                assert!(Path::new(&path).is_file(), "the proxy's file is collected");
+                let proxy = &t.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"];
+                assert_eq!((&proxy["online"], &proxy["stale"]), (&json!(true), &json!(false)), "online and current on the original's copy: {proxy}");
             }
             Some(other) => panic!("{other:?}"),
         }
     }
+    // the job says why: a time it can't read is not a change
+    assert_eq!(said[&UntimedBeforeTheCopy], said[&UntimedAfterTheCopy]);
+    for changed in [EditedWhileCopiedWithNoStampMadeFrom, AnotherCopiedInItsPlace] {
+        assert_eq!(said[&changed], said[&EditedWhileCopied], "{changed:?}");
+    }
+    assert_ne!(said[&UntimedBeforeTheCopy], said[&EditedWhileCopied]);
 }
 
 /// What a project saved of each file is the last read of it: a file replaced after the project
 /// opens, there at the open or missing then, is read again at the watcher's first look, so the
-/// proxy made from the file before is stale.
+/// proxy made from the file before is stale. With proxies off, the item then reads the new file,
+/// not the old one through the decoder the pool opened before the replacement.
 #[test]
 fn a_file_replaced_after_its_project_opens_is_read_at_the_watchers_first_look() {
     for missing_at_open in [false, true] {
@@ -1709,8 +1907,11 @@ fn a_file_replaced_after_its_project_opens_is_read_at_the_watchers_first_look() 
         }
         let mut t = Session::default();
         t.execute("file.open", json!({"path": saved})).unwrap();
+        assert!(!t.media.use_proxies(), "the premise: proxies off");
         if missing_at_open {
             assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]), "a look while the file is missing");
+        } else {
+            assert_eq!(monitor_width(&t, item), file_width(&t, &a.to_string_lossy()), "the pool holds a decoder of the file before");
         }
         rename_over(&a, &std::fs::read(&b).unwrap());
         assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "missing at the open: {missing_at_open}");
@@ -1760,39 +1961,15 @@ fn an_unfinished_read_is_read_again_when_the_project_opens() {
     s.execute("file.saveAs", json!({"path": saved})).unwrap();
     let mut t = Session::default();
     t.execute("file.open", json!({"path": saved})).unwrap();
+    reads_landed(&mut t);
     t.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
     assert!(!reported_stale(&mut t, item), "made from the file as the project opened it");
 }
 
-/// The file system, counting the readers it opens on each file name.
-#[derive(Default)]
-struct CountingOpens {
-    opened: std::sync::Mutex<std::collections::HashMap<String, usize>>,
-}
-
-impl crate::Services for CountingOpens {
-    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        crate::FsServices.read_file(path)
-    }
-    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
-        crate::FsServices.write_file(path, data)
-    }
-    fn file_size(&self, path: &str) -> std::io::Result<u64> {
-        crate::FsServices.file_size(path)
-    }
-    fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
-        crate::FsServices.read_range(path, offset, len)
-    }
-    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        *self.opened.lock().unwrap().entry(name).or_default() += 1;
-        crate::FsServices.reader(path)
-    }
-}
-
-/// Opening a project reads whole only the files whose records a proxy needs read again, each once:
-/// a file named by two items with proxies, dated anew since the save, is opened once, and a file
-/// dated anew that no proxy was made from is not opened at all.
+/// Opening a project reads no file's content before it returns, and the job it starts reads whole
+/// only the files whose records a proxy needs read again, each once: a file named by two items with
+/// proxies, dated anew since the save, is opened once, and a file dated anew that no proxy was made
+/// from is not read at all.
 #[test]
 fn opening_a_project_reads_only_the_files_its_proxies_need_once_each() {
     let Proxied { mut s, item, root, a, b, proxy, .. } = proxied("proxy-open-reads");
@@ -1806,10 +1983,12 @@ fn opening_a_project_reads_only_the_files_its_proxies_need_once_each() {
     for file in [&a, &b] {
         std::fs::File::options().write(true).open(file).unwrap().set_modified(later).unwrap();
     }
-    let services = std::sync::Arc::new(CountingOpens::default());
-    let mut t = Session::new(services.clone());
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, _) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
     t.execute("file.open", json!({"path": saved})).unwrap();
-    let opened = services.opened.lock().unwrap().clone();
-    let count = |file: &Path| opened.get(&*file.file_name().unwrap().to_string_lossy()).copied().unwrap_or(0);
-    assert_eq!((count(&a), count(&b)), (1, 0), "{opened:?}");
+    assert_eq!((files.reads(&a), files.reads(&b)), (0, 0), "opening the project reads no content");
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    assert_eq!((files.reads(&a), files.reads(&b)), (1, 0), "{:?}", files.read.lock().unwrap());
 }

@@ -5617,7 +5617,8 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     // The new pool opens every file anew: what is there now is what the project reads. Reads
     // made for the project before are no longer anything its history can bring back. What the
     // project saved of each file is the last read of it, which the watcher's first look compares
-    // the file with; a file a proxy's record needs is read now, before the proxy is read.
+    // the file with; a file a proxy's record needs is read anew in a job, and the proxy is read
+    // only once that read proves it current.
     s.forget_reads();
     let items: Vec<ItemId> = s.project.items.keys().copied().collect();
     s.note_saved_reads(&items);

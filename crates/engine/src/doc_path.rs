@@ -93,7 +93,26 @@ pub(crate) fn spelled_out(file: &str) -> String {
     if cfg!(target_arch = "wasm32") {
         return file.to_string();
     }
-    std::fs::canonicalize(file).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| file.to_string())
+    std::fs::canonicalize(file).ok().and_then(|p| p.into_os_string().into_string().ok()).map(ordinary_spelling).unwrap_or_else(|| file.to_string())
+}
+
+/// A path `canonicalize` gives in Windows' verbatim form (`\\?\C:\…`, `\\?\UNC\host\share\…`) in
+/// its ordinary spelling (`C:\…`, `\\host\share\…`), the one stored paths, the media pool and the
+/// file services use; std adds the long-path prefix itself where an open needs it. A path whose
+/// ordinary spelling reads as something else (a reserved device name, a name of dots) keeps the
+/// verbatim form.
+fn ordinary_spelling(path: String) -> String {
+    let ordinary = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\").filter(|rest| matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())) {
+        rest.to_string()
+    } else {
+        return path;
+    };
+    match craft_docpath::classify(&ordinary) {
+        craft_docpath::PathKind::Local | craft_docpath::PathKind::Network => ordinary,
+        _ => path,
+    }
 }
 
 /// Whether an unresolved `craft_docpath::resolve` result starts with a drive (`C:`) or a share
@@ -287,6 +306,19 @@ fn same_root_comp(a: &Component, b: &Component) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A canonical Windows path comes back in the spelling the rest of FilmCraft uses, unless that
+    /// spelling would name a device or another file.
+    #[test]
+    fn a_verbatim_path_is_read_in_its_ordinary_spelling() {
+        for ordinary in [r"C:\Media\a.mov", r"d:\x"] {
+            assert_eq!(ordinary_spelling(format!(r"\\?\{ordinary}")), ordinary);
+        }
+        assert_eq!(ordinary_spelling(r"\\?\UNC\host\share\a.mov".into()), r"\\host\share\a.mov");
+        for kept in [r"\\?\C:\Media\CON.mov", r"\\?\C:\Media\...\a.mov", r"\\?\GLOBALROOT\Device\a", "/Users/a.mov"] {
+            assert_eq!(ordinary_spelling(kept.into()), kept);
+        }
+    }
 
     #[test]
     fn relative_paths_are_taken_from_the_document_folder() {

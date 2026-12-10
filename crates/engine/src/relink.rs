@@ -908,7 +908,9 @@ fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// After a project opens: find missing files and ask for them.
+/// After a project opens: find missing files and ask for them. Returns how many items miss a
+/// file (`missingMedia`): a proxy out of date is no missing file, and one whose original is being
+/// read anew is out of date only until the read lands.
 pub fn on_open(s: &mut Session) -> usize {
     let list = refresh(s);
     let refused: Vec<String> =
@@ -923,5 +925,5 @@ pub fn on_open(s: &mut Session) -> usize {
     if missing > 0 {
         s.toast(format!("{missing} media file(s) are missing; File > Link Media… reconnects them"));
     }
-    list.len()
+    list.iter().filter(|m| m.status != "proxyStale").count()
 }

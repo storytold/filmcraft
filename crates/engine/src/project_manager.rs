@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use filmcraft_media::MediaKind;
-use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -78,6 +78,33 @@ struct Work {
     /// Consolidate: the media range to write; None = copy the file.
     range: Option<TimeRange>,
     proxy: Option<(String, String)>,
+    /// The read of the original that listed a proxy which records what it was made from
+    /// ([`read_before_copy`]); the job takes the proxy along only while the file stays that read.
+    pre: Option<FileRecord>,
+}
+
+/// What Collect Files reads of `m`'s original at `file` before it lists the proxy, from the disk
+/// rather than the project's last read of it: `Some(None)` for a proxy that records nothing it was
+/// made from, which goes as it is; `Some(Some(read))` where the read is the file the proxy was
+/// made from; `None` where it isn't, or can't be read, and the proxy stays behind.
+fn read_before_copy(m: &MediaClip, file: &str, services: &dyn crate::Services) -> Option<Option<FileRecord>> {
+    let Some(origin) = &m.proxy_made_from else { return Some(None) };
+    let pre = crate::media_pool::read_record(file, services, Identify::IfReadable).ok()?;
+    origin.describes(&pre).then_some(Some(pre))
+}
+
+/// Why a proxy listed by `pre` can't go with its original's copy, if it can't. It goes only where
+/// the source stayed the file `pre` read across the copy (`post`, read again once it is copied,
+/// has the same identity and stamp, both stamps known: an identity can't see an edit in a file's
+/// middle) and the copy is that file (`copy`'s identity is `pre`'s).
+fn left_behind(pre: &FileRecord, post: Option<&FileRecord>, copy: Option<&FileRecord>) -> Option<&'static str> {
+    match post {
+        Some(post) if pre.stamp.is_none() || post.stamp.is_none() => {
+            Some("the original's modification time can't be read, so its copy can't be proved unchanged")
+        }
+        Some(post) if pre.describes(post) && copy.is_some_and(|copy| copy.identity == pre.identity) => None,
+        _ => Some("the original changed while it was copied"),
+    }
 }
 
 /// Plan, estimate and (unless `dryRun`) run the Project Manager.
@@ -166,27 +193,30 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
         };
         taken.push(out.clone());
-        // Only a proxy the job can take along is listed and counted: a current one, with an
-        // original copied whole. The job checks again as it copies, since the files can change
-        // after this estimate.
-        let proxy = match (&m.proxy, include_proxies && !transcode && !m.proxy_is_stale()) {
+        // Only a proxy the job can take along is listed and counted: with an original copied
+        // whole, one made from the original as it is on disk now, whatever the project last read
+        // of it. The job checks again as it copies, since the file can change after this read.
+        let (proxy, pre) = match (&m.proxy, include_proxies && !transcode) {
             (Some(MediaRef::File { path: pp }), true) => match s.media.follow(pp) {
-                Ok(resolved_proxy) if s.services.file_size(&resolved_proxy).is_ok() => {
-                    let pf = Path::new(&resolved_proxy);
-                    let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
-                    taken.push(o.clone());
-                    let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
-                    original_bytes += b;
-                    result_bytes += b;
-                    Some((resolved_proxy, o))
-                }
-                _ => None,
+                Ok(resolved_proxy) if s.services.file_size(&resolved_proxy).is_ok() => match read_before_copy(&m, &source_path, &*s.services) {
+                    Some(pre) => {
+                        let pf = Path::new(&resolved_proxy);
+                        let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
+                        taken.push(o.clone());
+                        let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
+                        original_bytes += b;
+                        result_bytes += b;
+                        (Some((resolved_proxy, o)), pre)
+                    }
+                    None => (None, None),
+                },
+                _ => (None, None),
             },
-            _ => None,
+            _ => (None, None),
         };
-        work.push(Work { item: id, src_path: source_path, out, range, proxy });
+        work.push(Work { item: id, src_path: source_path, out, range, proxy, pre });
     }
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
@@ -242,12 +272,13 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services, media: &media },
         );
         let secs = t0.elapsed().as_secs_f64();
-        let r = r.map(|bytes| filmcraft_export::Report {
+        let r = r.map(|(bytes, warnings)| filmcraft_export::Report {
             path: project_path.clone(),
             frames: prog.done.load(Ordering::Relaxed),
             seconds: secs,
             bytes,
             render_fps: 0.0,
+            warnings,
             ..Default::default()
         });
         if let Err(e) = &r {
@@ -283,21 +314,9 @@ struct JobEnv<'a> {
 
 #[cfg(test)]
 thread_local! {
-    /// A change of a file Collect Files copies, run between its read of the file and the copy
-    /// ([`execute`]).
+    /// A change of a file Collect Files copies, run in the job just before the copy, after the
+    /// read that listed its proxy ([`execute`]).
     pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
-}
-
-/// Give the copy `to` the modification time its source `from` has now, as a copy that keeps it
-/// (Finder, `cp -p`) does, so the copy is the same file by its stamp as well as its identity
-/// ([`filmcraft_project::FileRecord::describes`]). Where the time can't be read or set, the copy
-/// keeps its own, and proves nothing of its source.
-pub(crate) fn keep_modified(from: &str, to: &str) {
-    if let Ok(modified) = std::fs::metadata(from).and_then(|m| m.modified())
-        && let Ok(copy) = std::fs::File::options().write(true).open(to)
-    {
-        copy.set_modified(modified).ok();
-    }
 }
 
 fn execute(
@@ -306,9 +325,11 @@ fn execute(
     sources: BTreeMap<ItemId, filmcraft_media::SharedSource>,
     previews: Option<(PathBuf, PathBuf)>,
     env: JobEnv<'_>,
-) -> std::result::Result<u64, String> {
+) -> std::result::Result<(u64, Vec<String>), String> {
     let JobEnv { project_path, pr, prog, services, media } = env;
     let mut bytes = 0;
+    // how many proxies stayed behind, by why
+    let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
     let openers = filmcraft_codecs::openers();
     for w in &work {
         if prog.cancel.load(Ordering::Relaxed) {
@@ -318,23 +339,11 @@ fn execute(
         if let Some(d) = Path::new(&w.out).parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        // A proxy made from a record goes with its original only while the records prove it was
-        // made from the file this job copies and that the copy is that file: the proxy's record
-        // describes what this job reads of the file just before copying it, and that read
-        // describes the copy, whose record the proxy then takes. The copy keeps the time its
-        // source has once it is copied, so an edit of the source after that read, even one its
-        // identity can't see, gives the copy another stamp than the read, and the proxy stays.
-        let origin = proj.item(w.item).and_then(|i| i.as_media()).and_then(|m| m.proxy_made_from.clone());
-        let copied_from = match (&w.proxy, w.range, &origin) {
-            (Some(_), None, Some(_)) => crate::media_pool::read_record(&w.src_path, services, Identify::IfReadable).ok(),
-            _ => None,
-        };
         #[cfg(test)]
         crate::media_pool::run_seam(&BEFORE_COLLECT_COPIES);
         match w.range {
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
-                keep_modified(&w.src_path, &w.out);
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
@@ -355,13 +364,21 @@ fn execute(
             }
         }
         let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
-        let proxy = match (&w.proxy, w.range, origin) {
+        // A proxy listed by a read of its original goes along only while the source stayed that
+        // file across the copy and the copy is that file; its copy then records the original's
+        // copy as what it was made from.
+        let proxy = match (&w.proxy, w.range, &w.pre) {
             // a proxy of an older build records nothing it was made from, and goes as it is
             (Some(proxy), None, None) => Some((proxy, None)),
-            (Some(proxy), None, Some(origin))
-                if copied_from.as_ref().is_some_and(|read| origin.describes(read) && record.as_ref().is_some_and(|copy| read.describes(copy))) =>
-            {
-                Some((proxy, record.clone()))
+            (Some(proxy), None, Some(pre)) => {
+                let post = crate::media_pool::read_record(&w.src_path, services, Identify::IfReadable).ok();
+                match left_behind(pre, post.as_ref(), record.as_ref()) {
+                    None => Some((proxy, record.clone())),
+                    Some(why) => {
+                        *behind.entry(why).or_default() += 1;
+                        None
+                    }
+                }
             }
             _ => None,
         };
@@ -390,7 +407,8 @@ fn execute(
     let data = filmcraft_format::encode(&stored, false);
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
-    Ok(bytes + data.len() as u64)
+    let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).collect();
+    Ok((bytes + data.len() as u64, warnings))
 }
 
 fn estimate_bytes(m: &filmcraft_project::MediaClip, dur: Tick, pr: &Preset) -> u64 {
