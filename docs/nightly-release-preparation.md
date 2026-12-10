@@ -234,7 +234,9 @@ A Nightly build refuses to start without its private profile, and refuses the st
 protocol `--launch-profile nightly-v1 --profile-root <dir> -- <files>`. The deb/rpm wrapper, the
 AppImage's `AppRun`, the Arch handoff and the Flatpak use
 `${XDG_DATA_HOME:-$HOME/.local/share}/filmcraft-nightly/profile` (outside stable's folders and
-outside the installed copy, which the app's own fence would reject). The plain tar is the exception:
+outside the installed copy, which the app's own fence would reject). They name that data folder by
+its real path, because the fence also rejects a link in the profile path and some systems link a
+folder above the home folder (Fedora Atomic: `/home` to `var/home`). The plain tar is the exception:
 its `filmcraft` is craft-common-actions' shared launcher template, rendered for this app, whose
 default root is `${XDG_DATA_HOME:-$HOME/.local/share}/ai.storyteller.filmcraft.nightly`. A
 first-argument `--version` or `-V` still answers, and a first-argument `--launch-profile` pair is
