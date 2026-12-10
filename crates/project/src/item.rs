@@ -127,13 +127,15 @@ impl FileStamp {
 /// another file with another stamp (a relink, a copy that didn't keep its time) by its identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyOrigin {
-    /// The file the item read, as the media pool opened it.
+    /// The file the item read, in one spelling (absolute, `.` and `..` folded, where the host has
+    /// such paths), so naming it another way later still names the same file.
     pub file: String,
-    /// Its stamp then; None where the host keeps none.
+    /// Its stamp then; None where the host keeps none (no modification time), whether or not its
+    /// identity was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<FileStamp>,
-    /// Its identity then; None when it could not be read (a missing original), so that only
-    /// `file` ties the proxy to it.
+    /// Its identity then; None when it could not be read (a missing original), whether or not it
+    /// has a stamp. Without either, only `file` ties the proxy to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
 }

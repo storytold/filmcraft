@@ -233,14 +233,16 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   it through `ProxySource`, which reports the original's size. A proxy records the original it was
   made from (`MediaClip::proxy_made_from`: the file, its stamp and its identity). The pool keeps
   its own look at each item's original, outside the project, so neither undo nor a reopened
-  project brings back a file written over since. A proxy whose original is no longer the one it
-  recorded is stale (`MediaPool::proxy_is_stale`), and the item reads the original, as it does
-  when the proxy is missing or won't open. Export always uses `MediaPool::full_res_provider`.
-  Background jobs open their own copy of a file, so they never take turns with the monitors on one
-  decoder. Exports and Render Previews open one of each file they can stream
-  (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every
-  file, looked at just before it is opened, and a generated proxy records that look
-  (`MediaPool::open_copy`). See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+  project brings back a file written over since. A command's record becomes that look only once
+  its edit is made (`Session::saw_records`). A proxy whose original is no
+  longer the one it recorded is stale (`MediaPool::proxy_is_stale`), and the item reads the
+  original, as it does when the proxy is missing or won't open. Export always uses
+  `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so they never take
+  turns with the monitors on one decoder. Exports and Render Previews open one of each file they
+  can stream (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open
+  one of every file, and a generated proxy records what that copy read, taken through its own
+  reader (`ByteReader::modified`, `relink::identity_of_reader`; `MediaPool::open_copy`). See
+  [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
 - **Opens racing changes.** The pool opens files outside its lock, so an item can change while
   one opens: the watcher reads the file replaced on disk, the item is removed, the pool is
   cleared. Each item has a generation that every such change advances. An open caches its source,

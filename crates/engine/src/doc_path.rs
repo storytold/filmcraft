@@ -84,6 +84,20 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
+/// `file`, a file the media pool opens, in the one spelling the pool follows a path stored in a
+/// document to ([`resolve`]): absolute, with `.` and `..` folded. So a file named one way in this session (a
+/// relative path given to the control channel, `a/../b`) and another once the project is opened
+/// again reads as the same file. A relative path is taken from the working directory, as the file
+/// system opens it. A file with no such spelling (one `resolve` refuses, the web host's virtual
+/// paths) keeps its own.
+pub(crate) fn spelled_out(file: &str) -> String {
+    if cfg!(target_arch = "wasm32") {
+        return file.to_string();
+    }
+    let Some(absolute) = std::path::absolute(file).ok().and_then(|p| p.into_os_string().into_string().ok()) else { return file.to_string() };
+    resolve(&absolute, None).unwrap_or(absolute)
+}
+
 /// Whether an unresolved `craft_docpath::resolve` result starts with a drive (`C:`) or a share
 /// root (`\\`) outside Windows. Such a path names no file here, and no document folder makes it one.
 fn foreign_root(path: &Path) -> bool {

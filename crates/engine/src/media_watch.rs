@@ -15,9 +15,11 @@
 //! duration, another frame size) and identity (so relinking compares against the new file), the
 //! media pool swaps in the new source (the old one still indexes the file as it was), and the
 //! view is refreshed without an undo step or modifying a clean project ([`Session::bump_view`]):
-//! the file changed, not the edit. A file seen for the first time is only remembered; one that
-//! can't be opened (still being written) is tried again once it changes again, not on every look.
-//! The pool looks at a changed file again whether or not it opens, so a proxy made from it before
+//! the file changed, not the edit. A file seen for the first time is only remembered, unless the
+//! pool looked at it before and saw another file. One that can't be opened (still being written)
+//! is tried again once it changes again, not on every look; meanwhile the pool lets go of the
+//! source opened from the file before, so the item shows the slate rather than the old file. The
+//! pool looks at a changed file again whether or not it opens, so a proxy made from it before
 //! reads as stale ([`MediaPool::proxy_is_stale`]).
 //!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
@@ -113,7 +115,14 @@ impl Session {
                     self.media_stamps.insert(path, *old);
                 }
                 (old, Some(new)) => {
-                    if old.is_some_and(|o| *o != new) {
+                    // A file seen for the first time is only remembered, unless the media pool
+                    // looked at it before (a proxy attached with automatic refresh off) and saw
+                    // another file: that look is the earlier one, and the file changed since.
+                    let since = match old {
+                        Some(old) => *old != new,
+                        None => self.media.saw_other_than(&path, new),
+                    };
+                    if since {
                         changed.insert(path.clone());
                     }
                     self.media_stamps.insert(path, new);
@@ -150,22 +159,25 @@ impl Session {
                 }
             }
         }
-        // A changed file that won't open is looked at again all the same, so a proxy made from it
-        // before reads as stale and the view refreshes; the project is left alone.
-        let mut stale_proxies = false;
+        // A changed file that won't open is no longer the one the item's source was opened from:
+        // the pool lets go of that source, of the item's proxy's and of its look at the file, so
+        // the item reads the file as it is (the slate, until it opens) rather than the old one
+        // through a source still holding it, a proxy made from it before reads as stale, and the
+        // item's pictures are keyed apart from those of before. The project is left alone.
+        let mut let_go = false;
         for it in self.project.items.values() {
             if let Some(m) = it.as_media()
                 && !m.offline
                 && matches!(&m.media, MediaRef::File { path } if failed.contains(path))
             {
-                self.media.look_again(it.id);
-                stale_proxies |= m.proxy.is_some();
+                self.media.remove(it.id);
+                let_go = true;
             }
         }
         // A file that can't be opened (still being written, or not media FilmCraft reads) keeps its
         // new stamp: it is tried again once it changes again, not on every look.
         if fresh.is_empty() {
-            if stale_proxies {
+            if let_go {
                 self.bump_view();
             }
             return Ok(json!({"refreshed": []}));

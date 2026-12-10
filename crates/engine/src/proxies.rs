@@ -86,8 +86,9 @@ pub struct PendingJob {
     pub outputs: Arc<Mutex<Vec<(ItemId, String)>>>,
     /// What each finished output was encoded from (filled by the worker as it goes).
     pub encoded_from: Arc<Mutex<Vec<(ItemId, EncodedFrom)>>>,
-    /// What each item was when the job started: (item, path, stored duration). An output whose item
-    /// has been relinked or refreshed since was made from a different file and is not applied.
+    /// What each item was when the job started: (item, path, stored duration). An output the
+    /// project takes in is applied only while its item still names that path and length, and its
+    /// file is still the one the output was encoded from ([`unchanged_since_start`]).
     pub started_from: Vec<(ItemId, String, Tick)>,
     /// `Session::document_epoch` when the job started: item ids mean something else in another project.
     pub epoch: u64,
@@ -99,8 +100,9 @@ pub struct EncodedFrom {
     /// Its length: a generated proxy is as long as that copy, which a project's stored duration
     /// can overstate.
     pub duration: Tick,
-    /// The file it read, as looked at just before it was opened: what a generated proxy is made
-    /// from, and what the file must still be when the job ends for its output to apply.
+    /// The file it read, through the copy's own reader (`MediaPool::open_copy`): what a generated
+    /// proxy is made from, and what the file must still be when the job ends for its output to
+    /// apply.
     pub origin: ProxyOrigin,
 }
 
@@ -504,7 +506,14 @@ pub fn poll(s: &mut Session) {
             }
             continue;
         }
-        let (outs, changed): (Vec<_>, Vec<_>) = outs.into_iter().partition(|(item, _)| unchanged_since_start(s, *item, &pj.started_from, &encoded_from));
+        // only an output the project takes in (attached, or swapped in for its clip) has to be of
+        // the item as it is now: one written to disk alone is the job's whole product
+        let (outs, changed): (Vec<_>, Vec<_>) = match pj.on_done {
+            OnDone::Nothing => (outs, Vec::new()),
+            OnDone::AttachProxies | OnDone::ReplaceMedia => {
+                outs.into_iter().partition(|(item, _)| unchanged_since_start(s, *item, &pj.started_from, &encoded_from))
+            }
+        };
         for (item, _) in &changed {
             let name = s.project.item(*item).map_or_else(|| format!("item {}", item.0), |i| i.name.clone());
             s.error_toast("job", format!("{name} changed while its copy was made; the copy was not applied"));
@@ -523,9 +532,11 @@ pub fn poll(s: &mut Session) {
     }
 }
 
-/// Whether `item` is still the file (path and stored length) it was when the job started, and that
-/// file is still the one its output was encoded from (`encoded`). The file is looked at afresh: it
-/// may have been written over while the job ran, whether or not the media watcher saw it.
+/// Whether `item` is, as the job ends, the file (path and stored length) it was when the job
+/// started, and that file is still the one its output was encoded from (`encoded`). It compares
+/// those two states only: an item linked away and back to the same, unchanged file passes. The file
+/// is looked at afresh, as it may have been written over while the job ran whether or not the media
+/// watcher saw it; the look is the check's own.
 pub(crate) fn unchanged_since_start(s: &Session, item: ItemId, started: &[(ItemId, String, Tick)], encoded: &[(ItemId, EncodedFrom)]) -> bool {
     let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == item) else { return true };
     let Some((clip, now, _)) = media_path(&s.project, item) else { return false };
@@ -575,15 +586,17 @@ fn attach_checked(s: &mut Session, pairs: &[(ItemId, String)], force: bool, enco
             check_proxy(s, *i, p, encoded(i).map(|e| e.duration))?;
         }
     }
-    // Each proxy records the file it was made from: a generated one, the copy its job encoded;
-    // one attached by hand, the file its item reads now, whatever the item recorded at import.
-    // A new attachment always records one, so `force` does not attach to an item that has no file
-    // to record: the same refusal the check makes, rather than an attach that records nothing.
-    let mut origins: Vec<ProxyOrigin> = Vec::with_capacity(pairs.len());
-    for (i, _) in pairs {
-        let (_, path, _) = media_path(&s.project, *i).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", i.0)))?;
-        origins.push(encoded(i).map_or_else(|| s.media.proxy_origin(*i, &path, &*s.services), |e| e.origin.clone()));
-    }
+    // A new attachment always records the file it was made from, so `force` does not attach to an
+    // item that has no file to record: the same refusal the check makes, rather than an attach
+    // that records nothing. Every item is checked before anything is looked at.
+    let paths = pairs
+        .iter()
+        .map(|(i, _)| media_path(&s.project, *i).map(|(_, path, _)| path).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", i.0))))
+        .collect::<Result<Vec<_>>>()?;
+    // A generated proxy records the copy its job encoded; one attached by hand, the file its item
+    // reads now, whatever the item recorded at import.
+    let origins: Vec<ProxyOrigin> =
+        pairs.iter().zip(&paths).map(|((i, _), path)| encoded(i).map_or_else(|| s.media.proxy_origin(path, &*s.services), |e| e.origin.clone())).collect();
     let pairs = pairs.to_vec();
     s.edit("Attach Proxies", |proj, _| {
         for ((i, p), origin) in pairs.iter().zip(&origins) {
@@ -593,7 +606,26 @@ fn attach_checked(s: &mut Session, pairs: &[(ItemId, String)], force: bool, enco
         }
         Ok(())
     })?;
+    s.saw_records(pairs.iter().map(|(i, _)| *i));
     Ok(json!({"attached": pairs.iter().map(|(i, p)| json!({"item": i.0, "path": p})).collect::<Vec<_>>()}))
+}
+
+impl Session {
+    /// Take what the project now records of `items`' proxies' originals as the media pool's looks
+    /// at them. A command calls it once the edit that made those records succeeded: what a command
+    /// saw of a file reaches the pool only with the change it was seen for, so a refused command
+    /// leaves what the monitors read alone. The edit that comes first already moved the view's
+    /// revision; the view needs no move of its own, because what a frame cache keys a media item's
+    /// frames on is `MediaPool::picture_key`, which the new looks move themselves.
+    pub(crate) fn saw_records(&mut self, items: impl IntoIterator<Item = ItemId>) {
+        for item in items {
+            if let Some(m) = self.project.item(item).and_then(|it| it.as_media())
+                && let (MediaRef::File { path }, Some(made)) = (&m.media, &m.proxy_made_from)
+            {
+                self.media.saw(item, path, made);
+            }
+        }
+    }
 }
 
 fn replace_media(s: &mut Session, outs: &[(ItemId, String)]) -> Result<()> {

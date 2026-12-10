@@ -319,7 +319,7 @@ fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     std::fs::write(&file, b"the file the proxy is made from").unwrap();
     let path = file.to_string_lossy().into_owned();
     clip(&mut s, id).media = MediaRef::File { path: path.clone() };
-    let origin = s.media.proxy_origin(id, &path, &*s.services);
+    let origin = s.media.proxy_origin(&path, &*s.services);
     clip(&mut s, id).attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, origin);
     s.execute("media.refreshChanged", json!({})).unwrap();
     let current = proxy_cell(&s);

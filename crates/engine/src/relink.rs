@@ -60,11 +60,20 @@ pub fn identity_of_bytes(b: &[u8]) -> MediaIdentity {
 
 /// Identity of a file, reading at most 2 MiB of it.
 pub fn identity_of(services: &dyn Services, path: &str) -> std::io::Result<MediaIdentity> {
-    let size = services.file_size(path)?;
+    identity_read(services.file_size(path)?, |offset, len| services.read_range(path, offset, len))
+}
+
+/// Identity of the bytes `reader` reads, reading at most 2 MiB of them: those of the file it holds
+/// open, whatever its path names by now.
+pub fn identity_of_reader(reader: &dyn filmcraft_media::ByteReader) -> std::io::Result<MediaIdentity> {
+    identity_read(reader.len(), |offset, len| filmcraft_media::reader::read_range(reader, offset, len))
+}
+
+/// Identity of `size` bytes, `read(offset, len)` giving up to `len` of them from `offset`.
+fn identity_read(size: u64, read: impl Fn(u64, usize) -> std::io::Result<Vec<u8>>) -> std::io::Result<MediaIdentity> {
     let n = FINGERPRINT_SPAN as u64;
-    let head = services.read_range(path, 0, FINGERPRINT_SPAN)?;
-    let tail =
-        if size > 2 * n { services.read_range(path, size - n, FINGERPRINT_SPAN)? } else { services.read_range(path, head.len() as u64, FINGERPRINT_SPAN)? };
+    let head = read(0, FINGERPRINT_SPAN)?;
+    let tail = read(if size > 2 * n { size - n } else { head.len() as u64 }, FINGERPRINT_SPAN)?;
     Ok(MediaIdentity { size, fingerprint: fingerprint(size, &head, &tail) })
 }
 
@@ -370,14 +379,15 @@ fn apply(
             ),
         ));
     }
-    // Reconnect Full Resolution Media names the new file as the one a current proxy was made from;
-    // a stale proxy stays stale. Which it is, is decided on the file as it is now, not on the
-    // pool's last look, which may be from before it was written over.
+    // Reconnect Full Resolution Media names the new file as the one a current proxy was made from.
+    // A stale proxy keeps its record, so it is current again only on a file the record describes
+    // (a copy of the original it was made from). Which it is, is decided on the file as it is now,
+    // not on the pool's last look, which may be from before it was written over.
     let reconnected = full_res_of_proxy.and_then(|item| {
         let plan = plans.iter().find(|p| p.item == item)?;
         let m = s.project.item(item)?.as_media()?;
         let proxy = m.proxy.clone().filter(|_| !s.media.proxy_is_stale_now(item, m, &*s.services))?;
-        Some((item, proxy, s.media.proxy_origin(item, &plan.cand.path, &*s.services)))
+        Some((item, proxy, s.media.proxy_origin(&plan.cand.path, &*s.services)))
     });
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
@@ -428,6 +438,10 @@ fn apply(
     for (item, path, src) in sources {
         let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
         s.media.insert_reopened_file(item, &path, src, raw);
+    }
+    // after the new sources, whose swap lets go of the pool's looks at the items' files
+    if let Some((item, ..)) = reconnected {
+        s.saw_records([item]);
     }
     let gone: Vec<ItemId> = plans.iter().map(|p| p.item).collect();
     s.offline.missing.retain(|i| !gone.contains(i));

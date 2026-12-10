@@ -17,7 +17,9 @@
 //!   from it, unless it is missing, unreadable or stale ([`MediaPool::proxy_is_stale`]). Proxy
 //!   frames are smaller; the source still reports the full-resolution size, and the compositor
 //!   derives its pixel scale from the frame it gets, so effects and Motion render the same picture
-//!   at lower resolution. Export asks for [`MediaPool::full_res_provider`].
+//!   at lower resolution. Export asks for [`MediaPool::full_res_provider`]. Staleness is decided
+//!   on the pool's look at the original, which a command's record replaces only once its edit is
+//!   made ([`crate::Session::saw_records`]).
 //! - Background jobs (exports, Render Previews, proxies) read their own copy of each file
 //!   ([`MediaPool::own_source`], [`PoolProvider::own_sources`], `MediaPool::open_copy`): with the
 //!   monitors' source they would take turns on one decoder, seeking it back and forth between
@@ -35,7 +37,7 @@ use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
-use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
+use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
 use filmcraft_project::{FileStamp, ItemId, MediaClip, MediaIdentity, MediaRef, Project, ProxyOrigin};
 use filmcraft_render::offline::OfflineReason;
 
@@ -73,6 +75,8 @@ struct Look {
     /// The path the item names, and the file it follows to.
     path: String,
     file: String,
+    /// `file` in the one spelling a record keeps ([`crate::doc_path::spelled_out`]).
+    spelled: String,
     stamp: Option<FileStamp>,
     /// The file's identity, read only when its stamp can't tell (reading it costs two MiB of the
     /// file, a stamp only a look at its directory entry), then kept with this look.
@@ -82,7 +86,14 @@ struct Look {
 impl Look {
     /// `file` (what `path` follows to) as it is now.
     fn take(path: &str, file: String) -> Self {
-        Self { path: path.to_string(), stamp: crate::media_watch::stamp(&file), file, identity: OnceLock::new() }
+        Self { path: path.to_string(), spelled: crate::doc_path::spelled_out(&file), stamp: crate::media_watch::stamp(&file), file, identity: OnceLock::new() }
+    }
+
+    /// The original of the item naming it `path` as a record (`made`) just described it. None
+    /// for a record of a file it couldn't read, which says nothing of what the file is.
+    fn recorded(path: &str, made: &ProxyOrigin) -> Option<Self> {
+        let identity = made.identity?;
+        Some(Self { path: path.to_string(), file: made.file.clone(), spelled: made.file.clone(), stamp: made.stamp, identity: OnceLock::from(Some(identity)) })
     }
 
     /// The file's identity; None when it can't be read. Bytes the host is still fetching (the
@@ -101,18 +112,19 @@ impl Look {
     /// and modification time) is the same bytes, as far as anything short of reading them all
     /// can tell, at the same path or another (a moved project, a copy that kept its time), and
     /// nothing is read. The same file with another stamp was written over, even at the same size
-    /// with the same first and last MiB, which is all its identity reads. Another file with
-    /// another stamp is compared by identity, since a copy needn't keep its modification time
-    /// (`cp` without `-p` gives it a new one, and FAT and exFAT drives store times far more
-    /// coarsely); its two MiB are read once per look.
+    /// with the same first and last MiB, which is all its identity reads; it is the same file
+    /// however its path is spelled. Another file with another stamp is compared by identity,
+    /// since a copy needn't keep its modification time (`cp` without `-p` gives it a new one, and
+    /// FAT and exFAT drives store times far more coarsely); its two MiB are read once per look.
     fn is(&self, made: &ProxyOrigin, services: &dyn Services) -> bool {
+        let same_file = || self.spelled == crate::doc_path::spelled_out(&made.file);
         match (self.stamp, made.stamp) {
             (Some(now), Some(then)) if now == then => true,
-            (Some(_), Some(_)) if self.file == made.file => false,
+            (Some(_), Some(_)) if same_file() => false,
             _ => match (self.identity(services), made.identity) {
                 (Some(now), Some(then)) => now == then,
                 // made while its original couldn't be read: only the file ties the proxy to it
-                (Some(_), None) => self.file == made.file,
+                (Some(_), None) => same_file(),
                 // the original can't be read now, or not yet: the proxy stands in for it, as for
                 // a missing file
                 (None, _) => true,
@@ -122,15 +134,71 @@ impl Look {
 
     /// What a proxy made from the file as this look saw it is made from.
     fn origin(&self, services: &dyn Services) -> ProxyOrigin {
-        ProxyOrigin { file: self.file.clone(), stamp: self.stamp, identity: self.identity(services) }
+        ProxyOrigin { file: self.spelled.clone(), stamp: self.stamp, identity: self.identity(services) }
     }
 }
 
+/// A file as the host gives it to read: a random-access reader over the open file, or its bytes
+/// read whole (a host without readers).
+enum Input {
+    Reader(SharedReader),
+    Bytes(Arc<[u8]>),
+}
+
+impl Input {
+    fn open(file: &str, services: &dyn Services) -> Result<Self, MediaError> {
+        match services.reader(file) {
+            Some(r) => r.map(Self::Reader).map_err(io_error),
+            None => services.read_file(file).map(|b| Self::Bytes(b.into())).map_err(io_error),
+        }
+    }
+
+    /// What these bytes are, read through this input and nothing else: their stamp from the file
+    /// held open (not a look at its path, which may name another file by now) and their identity.
+    /// `file` is the file they were opened as.
+    fn origin(&self, file: &str) -> Result<ProxyOrigin, MediaError> {
+        let (stamp, identity) = match self {
+            Self::Reader(r) => (r.modified().map(|t| FileStamp::new(r.len(), t)), crate::relink::identity_of_reader(&**r).map_err(io_error)?),
+            Self::Bytes(b) => (None, crate::relink::identity_of_bytes(b)),
+        };
+        Ok(ProxyOrigin { file: crate::doc_path::spelled_out(file), stamp, identity: Some(identity) })
+    }
+}
+
+/// A file read error as a media error: a missing file is offline, anything else an I/O error.
+fn io_error(e: std::io::Error) -> MediaError {
+    if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) }
+}
+
+/// Code a test runs once at a point of the pool's work, on the thread that reaches it.
+#[cfg(test)]
+pub(crate) type Seam = std::thread::LocalKey<SeamCode>;
+
+#[cfg(test)]
+pub(crate) type SeamCode = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
 #[cfg(test)]
 thread_local! {
-    /// Another request for an item, run once on this thread between a staleness decision taking
-    /// its look and reading it ([`MediaPool::made_from`]).
-    pub(crate) static BETWEEN_LOOK_AND_RULE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+    /// Another request for an item, run between a staleness decision taking its look and reading
+    /// it ([`MediaPool::made_from`]).
+    pub(crate) static BETWEEN_LOOK_AND_RULE: SeamCode = SeamCode::new(None);
+    /// A change of the file a job's copy is about to open, run between the job following the
+    /// item's path and opening what it names ([`MediaPool::open_copy`]).
+    pub(crate) static BEFORE_COPY_OPENS: SeamCode = SeamCode::new(None);
+}
+
+/// Run what a test set at `seam`, once.
+#[cfg(test)]
+pub(crate) fn run_seam(seam: &'static Seam) {
+    if let Some(run) = seam.with(|hook| hook.borrow_mut().take()) {
+        run();
+    }
+}
+
+/// Set what `seam` runs, once.
+#[cfg(test)]
+pub(crate) fn set_seam(seam: &'static Seam, run: impl FnOnce() + 'static) {
+    seam.with(|hook| *hook.borrow_mut() = Some(Box::new(run)));
 }
 
 /// The cached sources, with a generation per item: every change of what the pool holds for an
@@ -355,8 +423,8 @@ impl MediaPool {
     ///   Previews, which it does reach;
     /// - the proxy the pool reads instead while proxies are on ([`proxy_in_use`]). A stale proxy
     ///   is not read ([`Self::proxy_is_stale`]), so it is left out, and its going stale moves the
-    ///   key even when no source changes (a missing file back as another). `services` reads the
-    ///   original when the staleness needs it.
+    ///   key even when no source changes (an undo that brings back a record the file no longer
+    ///   matches). `services` reads the original when the staleness needs it.
     pub fn picture_key(&self, p: &Arc<Project>, item: ItemId, services: &dyn Services) -> Option<u64> {
         let (owner, m, _) = p.resolve_media(item)?;
         let mut h = DefaultHasher::new();
@@ -473,53 +541,65 @@ impl MediaPool {
     /// Whether `item`'s original (`m`'s file) is still the one `made` describes ([`Look::is`]), as
     /// last looked at or, `afresh`, as it is now. The decision reads that one look, whatever
     /// another request for the item looks at meanwhile (a render of the project before a relink).
+    /// A look taken afresh stays the decision's own: it becomes the pool's only with the record a
+    /// command makes from it, once that command's edit succeeded ([`Self::saw`]).
     pub(crate) fn made_from(&self, item: ItemId, m: &MediaClip, made: &ProxyOrigin, services: &dyn Services, afresh: bool) -> bool {
         let MediaRef::File { path } = &m.media else { return true };
-        let look = if afresh { self.look_afresh(item, path) } else { self.look(item, path) };
+        let look = if afresh { self.look_now(path) } else { self.look(item, path) };
         let Some(look) = look else { return true };
         #[cfg(test)]
-        if let Some(other) = BETWEEN_LOOK_AND_RULE.with(|hook| hook.borrow_mut().take()) {
-            other();
-        }
+        run_seam(&BETWEEN_LOOK_AND_RULE);
         look.is(made, services)
     }
 
-    /// What a proxy attached to `item` now is made from: its original at `path` (the path the item
-    /// names) looked at afresh, and remembered as the pool's latest look. A file that can't be
-    /// read leaves its stamp and identity out; a path the pool doesn't follow stands for the file.
-    pub fn proxy_origin(&self, item: ItemId, path: &str, services: &dyn Services) -> ProxyOrigin {
-        match self.look_afresh(item, path) {
+    /// What a proxy attached to an item whose path is `path` is made from: its original as it is
+    /// now. A file that can't be read leaves its stamp and identity out; a path the pool doesn't
+    /// follow stands for the file. The look is not kept: the attach makes its record the pool's
+    /// look once it succeeded ([`Self::saw`]).
+    pub fn proxy_origin(&self, path: &str, services: &dyn Services) -> ProxyOrigin {
+        match self.look_now(path) {
             Some(look) => look.origin(services),
-            None => ProxyOrigin { file: path.to_string(), stamp: None, identity: None },
+            None => ProxyOrigin { file: crate::doc_path::spelled_out(path), stamp: None, identity: None },
         }
     }
 
-    /// Look at `item`'s original again on next use: it changed on disk, or may have.
-    pub(crate) fn look_again(&self, item: ItemId) {
-        self.looks.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+    /// Take the record of what `item`'s proxy is made from (`made`, its original at `path`), which
+    /// an edit just made, as the pool's look at that original: it is the latest look at it. A
+    /// record of a file it couldn't read says nothing of what the file is, so the file is looked
+    /// at afresh on next use instead. Only [`crate::Session::saw_records`] calls it, right after
+    /// the edit that made the record.
+    pub(crate) fn saw(&self, item: ItemId, path: &str, made: &ProxyOrigin) {
+        let mut looks = self.looks.write().unwrap_or_else(PoisonError::into_inner);
+        match Look::recorded(path, made) {
+            Some(look) => looks.insert(item, Arc::new(look)),
+            None => looks.remove(&item),
+        };
+    }
+
+    /// Whether the pool looked at the file of an item named `path` and saw another stamp than
+    /// `now`: the file changed since, whether or not the media watcher saw it before.
+    pub(crate) fn saw_other_than(&self, path: &str, now: FileStamp) -> bool {
+        self.looks.read().unwrap_or_else(PoisonError::into_inner).values().any(|l| l.path == path && l.stamp.is_some_and(|then| then != now))
     }
 
     /// `item`'s original at `path` as last looked at. It is looked at once, then again only once
-    /// the pool lets go of the item (the watcher saw the file change, a relink), a decision looks
-    /// afresh, or the item names another path. None for a path the pool doesn't follow.
+    /// the pool lets go of the item (the watcher saw the file change, a relink), a command records
+    /// what it is made from ([`Self::saw`]), or the item names another path. None for a path the
+    /// pool doesn't follow.
     fn look(&self, item: ItemId, path: &str) -> Option<Arc<Look>> {
         if let Some(l) = self.looks.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && l.path == path
         {
             return Some(l.clone());
         }
-        self.look_afresh(item, path)
-    }
-
-    /// `item`'s original at `path` looked at now, and remembered as the pool's latest look.
-    fn look_afresh(&self, item: ItemId, path: &str) -> Option<Arc<Look>> {
-        Some(self.remember(item, Look::take(path, self.follow(path).ok()?)))
-    }
-
-    fn remember(&self, item: ItemId, look: Look) -> Arc<Look> {
-        let look = Arc::new(look);
+        let look = self.look_now(path)?;
         self.looks.write().unwrap_or_else(PoisonError::into_inner).insert(item, look.clone());
-        look
+        Some(look)
+    }
+
+    /// The original at `path` looked at now.
+    fn look_now(&self, path: &str) -> Option<Arc<Look>> {
+        Some(Arc::new(Look::take(path, self.follow(path).ok()?)))
     }
 
     /// Record the media and proxy paths of `p`, loaded from the document at `document` (None: one
@@ -629,13 +709,18 @@ impl MediaPool {
     /// Read and open a file through `services` (through its random-access reader when the host
     /// has one: containers then read only their index now and samples on demand).
     pub fn open_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
-        let io = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) };
-        if let Some(r) = services.reader(path) {
-            let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-            return filmcraft_media::reader::open_reader(&file_name(path), r.map_err(io)?, &filmcraft_codecs::reader_openers(), &openers);
+        self.open_input(path, Input::open(path, services)?)
+    }
+
+    /// Open `input`, the file `path` as the host gives it.
+    fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+        match input {
+            Input::Reader(r) => {
+                let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+                filmcraft_media::reader::open_reader(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers)
+            }
+            Input::Bytes(bytes) => self.open_bytes(&file_name(path), bytes),
         }
-        let bytes = services.read_file(path).map_err(io)?;
-        self.open_bytes(&file_name(path), bytes.into())
     }
 
     /// Open a file to look at it (Media Browser properties and thumbnails), not to import it: a
@@ -643,7 +728,7 @@ impl MediaPool {
     /// (#157). Hosts without random-access readers open the file as [`Self::open_file`] does.
     pub fn probe_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         let Some(r) = services.reader(path) else { return self.open_file(path, services) };
-        let r = r.map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) })?;
+        let r = r.map_err(io_error)?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         filmcraft_media::reader::open_reader_within(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, PROBE_WHOLE_FILE_MAX)
     }
@@ -800,13 +885,28 @@ impl MediaPool {
         }
     }
 
+    /// [`Self::open_media_file`], and what the opened source reads ([`Input::origin`]). An image
+    /// sequence reads each frame's file as it is shown, so what it reads is a look at its first
+    /// frame now.
+    fn open_recorded(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<(SharedSource, ProxyOrigin), MediaError> {
+        if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+            let origin = Look::take(file, file.to_string()).origin(services);
+            return Ok((self.open_media_file(m, file, name, services)?, origin));
+        }
+        let input = Input::open(file, services)?;
+        let origin = input.origin(file)?;
+        Ok((self.open_input(file, input)?, origin))
+    }
+
     /// A copy of `item`'s file for a job that makes a file from it (a proxy, a transcode), and
-    /// what the copy is made from. The file is looked at, then opened, so the copy reads the bytes
-    /// the look describes or later ones, which a look when the job ends tells apart
-    /// ([`Self::made_from`]). Unlike [`Self::own_source`] it never stands in the pool's source:
-    /// that one may have been opened before the file was written over, and the pool doesn't keep
-    /// which bytes it reads. So a file that won't open as it is now is an error, and a format
-    /// without a streaming reader is read whole, as the pool reads it.
+    /// what the copy reads: the stamp and identity of the very file it opened, read through the
+    /// copy's own reader ([`Input::origin`]). A file put at the path before or after the open is
+    /// not the one recorded, so a look when the job ends ([`Self::made_from`]) tells it apart.
+    /// Unlike [`Self::own_source`] it never stands in the pool's source: that one may have been
+    /// opened before the file was written over, and the pool doesn't keep which bytes it reads. So
+    /// a file that won't open as it is now is an error, and a format without a streaming reader is
+    /// read whole, as the pool reads it. Nothing the pool keeps changes: a job's copy changes what
+    /// the monitors read only through the proxy it attaches.
     pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services) -> Result<(SharedSource, ProxyOrigin), MediaError> {
         let not_file = || MediaError::Unsupported(format!("item {} is not file media", item.0));
         let (item, m, _) = p.resolve_media(item).ok_or_else(not_file)?;
@@ -815,9 +915,10 @@ impl MediaPool {
             return Err(MediaError::Offline(format!("{path}: made offline")));
         }
         let file = self.follow_media(path)?;
-        let origin = self.remember(item, Look::take(path, file.clone())).origin(services);
+        #[cfg(test)]
+        run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
-        let src = self.open_media_file(m, &file, &name, services)?;
+        let (src, origin) = self.open_recorded(m, &file, &name, services)?;
         Ok((self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)), origin))
     }
 
