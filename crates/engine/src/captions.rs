@@ -814,23 +814,40 @@ pub fn commands() -> Vec<CommandSpec> {
             let ids = caption_ids(s, p);
             delete(s, &ids, bool_p(p, "ripple").unwrap_or(false))
         }),
-        spec("captions.select", "Select Captions", &[], None, r#"{"captions":[id],"add":bool?}"#, has_seq, |s, p| {
-            let ids: Vec<ClipId> =
-                p.get("captions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
-            let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let ids: Vec<ClipId> = ids.into_iter().filter(|c| seq.find_caption(*c).is_some()).collect();
-            if bool_p(p, "add").unwrap_or(false) {
-                for c in ids {
-                    if !s.state.caption_selection.contains(&c) {
-                        s.state.caption_selection.push(c);
+        spec(
+            "captions.select",
+            "Select Captions",
+            &[],
+            None,
+            r#"{"captions":[id],"add":bool?,"toggle":bool? (a selected caption leaves the selection, another joins it; other captions and clips stay)}"#,
+            has_seq,
+            |s, p| {
+                let ids: Vec<ClipId> =
+                    p.get("captions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
+                let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                let ids: Vec<ClipId> = ids.into_iter().filter(|c| seq.find_caption(*c).is_some()).collect();
+                if bool_p(p, "toggle").unwrap_or(false) {
+                    for c in ids {
+                        match s.state.caption_selection.iter().position(|x| *x == c) {
+                            Some(i) => {
+                                s.state.caption_selection.remove(i);
+                            }
+                            None => s.state.caption_selection.push(c),
+                        }
                     }
+                } else if bool_p(p, "add").unwrap_or(false) {
+                    for c in ids {
+                        if !s.state.caption_selection.contains(&c) {
+                            s.state.caption_selection.push(c);
+                        }
+                    }
+                } else {
+                    s.state.caption_selection = ids;
+                    s.state.selection.clear();
                 }
-            } else {
-                s.state.caption_selection = ids;
-                s.state.selection.clear();
-            }
-            Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
-        }),
+                Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
+            },
+        ),
         spec("captions.goTo", "Go to Caption", &[], None, r#"{"caption":id}"#, has_captions, |s, p| {
             let id = one_caption(s, p, "captions.goTo")?;
             let start = s.active_sequence().and_then(|q| q.find_caption(id)).map(|(_, c)| c.start).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;

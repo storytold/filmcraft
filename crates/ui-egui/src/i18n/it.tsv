@@ -1,7 +1,8 @@
+@id	language.name	Italiano
 # Italian (it) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
+#                           a menu label, or a name the UI translates with `I18N.t`)
 #   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
 #            translators may reorder them. A trailing "…" (dialog commands) is kept.
 #   lines starting with # and blank lines are ignored.
@@ -575,6 +576,7 @@
 	Create a caption track or import a caption file.	Crea una traccia sottotitoli o importa un file di sottotitoli.
 	Create new caption track	Crea nuova traccia sottotitoli
 	Import captions file…	Importa file di sottotitoli…
+	Import Captions…	Importa file di sottotitoli…
 	New {format} track	Nuova traccia {format}
 	Add caption at playhead	Aggiungi sottotitolo all'indicatore di riproduzione
 	Split caption at playhead	Dividi sottotitolo all'indicatore di riproduzione

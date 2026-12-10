@@ -41,7 +41,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
@@ -84,6 +84,8 @@ pub struct Override {
 pub struct LiveMix {
     overrides: Mutex<HashMap<(TrackId, String), Override>>,
     active: AtomicBool,
+    /// Moves on every change to the overrides.
+    revision: AtomicU64,
     meters: Mutex<HashMap<TrackId, Vec<f32>>>,
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
@@ -102,6 +104,7 @@ impl LiveMix {
     pub fn hold(&self, strip: TrackId, lane: &str, value: f64) {
         lock(&self.overrides).insert((strip, lane.to_string()), Override { value, release: None });
         self.active.store(true, Ordering::Release);
+        self.changed();
     }
     /// Release a held control at `at`: playback ramps from the held value back to the automation
     /// over `ramp` (zero = jump back immediately).
@@ -113,15 +116,26 @@ impl LiveMix {
             o.release = Some((at, ramp));
         }
         self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
     }
     pub fn clear(&self, strip: TrackId, lane: &str) {
         let mut g = lock(&self.overrides);
         g.remove(&(strip, lane.to_string()));
         self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
     }
     pub fn clear_all(&self) {
         lock(&self.overrides).clear();
         self.active.store(false, Ordering::Release);
+        self.changed();
+    }
+    /// A number that moves whenever a control is held, released or cleared: what a view caches its reading of the
+    /// overrides against.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
     /// Whether any control is overridden (rendered audio previews are bypassed then).
     pub fn is_active(&self) -> bool {

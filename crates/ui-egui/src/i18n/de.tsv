@@ -1,3 +1,4 @@
+@id	language.name	Deutsch
 # German (de) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English label using ordinary
@@ -608,6 +609,7 @@
 	Create a caption track or import a caption file.	Erstelle eine Untertitelspur oder importiere eine Untertiteldatei.
 	Create new caption track	Neue Untertitelspur erstellen
 	Import captions file…	Untertiteldatei importieren…
+	Import Captions…	Untertiteldatei importieren…
 	New {format} track	Neue {format}-Spur
 	Add caption at playhead	Untertitel an Abspielposition hinzufügen
 	Split caption at playhead	Untertitel an Abspielposition teilen

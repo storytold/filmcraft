@@ -217,8 +217,7 @@ impl FilmcraftMcp {
     pub fn bridge(addr: &str) -> Result<Self, AutomationError> {
         Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
     }
-    /// Plain `mcp` with the suite's `AI-MCP` flag: the open window while agents may use it, otherwise
-    /// headless ([`crate::live`]).
+    /// Plain `mcp`: the open window while agents may use it, otherwise headless ([`crate::live`]).
     pub fn live(config: LiveConfig) -> Self {
         Self { backend: Arc::new(Backend::Live(Arc::new(Live::new(config)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
     }
@@ -240,8 +239,8 @@ impl FilmcraftMcp {
         // A full-size 268M-pixel RGBA PNG encoded as base64 can exceed 1 GiB.
         // Bound both directions without imposing the internal duplex pipe's 1 MiB capacity.
         const MAX_MCP_LINE: usize = 2 * 1024 * 1024 * 1024;
-        let craft_jsonrpc::async_lines::Adapter { service_in, service_out, tasks } =
-            craft_jsonrpc::async_lines::spawn(input, output, MAX_MCP_LINE, MAX_MCP_LINE);
+        let craft::jsonrpc::async_lines::Adapter { service_in, service_out, tasks } =
+            craft::jsonrpc::async_lines::spawn(input, output, MAX_MCP_LINE, MAX_MCP_LINE);
         let running = self.serve((service_in, service_out)).await.map_err(|e| AutomationError::Other(format!("MCP init: {e}")))?;
         let r = running.waiting().await.map_err(|e| AutomationError::Other(e.to_string()));
         tasks.finish().await;
@@ -317,13 +316,14 @@ impl FilmcraftMcp {
     /// Why a tool that needs the open window has none in this session.
     fn no_window(&self) -> String {
         match &*self.backend {
-            Backend::Live(_) => "this tool needs the open FilmCraft window, and this MCP session works without one: the ArtCraft Launcher's \
-                 AI agents switch doesn't let agents use FilmCraft, or FilmCraft was closed and Settings ▸ AI Integrations ▸ When FilmCraft \
+            Backend::Live(_) => "this tool needs the open FilmCraft window, and this MCP session works without one: agents aren't turned on \
+                 for FilmCraft (Settings ▸ AI Integrations, or with the suite's AI-MCP flag the ArtCraft Launcher's AI agents switch), \
+                 or FilmCraft was closed and Settings ▸ AI Integrations ▸ When FilmCraft \
                  Is Closed is set to work without a window (or `--when-closed headless`). The session stays without a window; start a new \
                  MCP session once FilmCraft is open"
                 .into(),
-            _ => "this tool needs the open FilmCraft window: turn on ArtCraft Launcher › Settings › AI agents for FilmCraft and run plain \
-                 `filmcraft-cli mcp` (without --headless)"
+            _ => "this tool needs the open FilmCraft window: turn on agents in FilmCraft's Settings ▸ AI Integrations (with the suite's \
+                 AI-MCP flag: ArtCraft Launcher › Settings › AI agents) and run plain `filmcraft-cli mcp` (without --headless)"
                 .into(),
         }
     }
@@ -603,9 +603,9 @@ impl FilmcraftMcp {
     async fn agent_folders(&self) -> Result<CallToolResult, McpError> {
         let folders = match &*self.backend {
             Backend::Live(live) => match live.current() {
-                Some(Target::Headless(h)) => craft_control::agents::folders_answer(&headless_folders(&h.folders)),
+                Some(Target::Headless(h)) => craft::control::agents::folders_answer(&headless_folders(&h.folders)),
                 _ => match live.window_folders().await {
-                    Ok(folders) => craft_control::agents::folders_answer(&folders),
+                    Ok(folders) => craft::control::agents::folders_answer(&folders),
                     Err(e) => return Ok(fail(e)),
                 },
             },
@@ -616,8 +616,8 @@ impl FilmcraftMcp {
 }
 
 /// A headless session's folders in the shape of the window's: the first read folder.
-fn headless_folders(f: &craft_control::agents::HeadlessFolders) -> craft_control::agents::AgentFolders {
-    let mut folders = craft_control::agents::AgentFolders::default();
+fn headless_folders(f: &craft::control::agents::HeadlessFolders) -> craft::control::agents::AgentFolders {
+    let mut folders = craft::control::agents::AgentFolders::default();
     folders.read = f.read.first().cloned();
     folders.write = f.write.clone();
     folders

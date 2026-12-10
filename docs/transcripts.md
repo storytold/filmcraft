@@ -50,7 +50,7 @@ the control channel and MCP agents can do the same.
 
 | Command | What it does |
 |---|---|
-| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`. One undo step. The result lists each item's word count, speakers, language and model (`items`), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`). |
+| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`; `channel` (a channel index of the primary audio stream, 0 = the first, or `mix`, the default, which mixes every channel down; a channel index always reads the original media, not a proxy, and is refused when the original can't be read); `range` (`{start, end}` in media ticks, clamped to each item) or `inOut: true` (the active sequence's In to Out, mapped to the media of the enabled audio clips there; without `items` it transcribes those clips' media); `merge: true` (keep the existing words outside the transcribed ranges and replace those inside; without it the result replaces the transcript). One undo step. The result lists each item's word count, speakers, language and model (`items`), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`); only a whole-item `mix` without `merge` reads or writes the media cache. |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
@@ -65,22 +65,27 @@ the control channel and MCP agents can do the same.
 
 ## Speech recognition
 
-Recognition goes through the `Transcriber` trait (`crates/speech`). The built-in recogniser is
+Recognition goes through the `Transcriber` trait of [craft-asr](https://github.com/storytold/craft-libs/tree/main/crates/asr)
+(`craft_asr::transcribe`, shared with the other Craft apps; the engine converts each result to the
+project's `Transcript`, which has the same fields). The built-in recogniser is
 OpenAI's Whisper, run in pure Rust on [candle](https://github.com/huggingface/candle) on the CPU,
 with timestamp decoding, language detection and word times from cross-attention alignment (see the
-`filmcraft_speech::whisper` module docs). The alignment makes words contiguous (each word ends where
+`craft_asr::transcribe::whisper` module docs). The alignment makes words contiguous (each word ends where
 the next starts) and places a start that follows a pause late, so the word bounds are then measured
-against the audio (`filmcraft_speech::vad`): a pause of 0.2 s or more inside a word's span ends
+against the audio (`craft_asr::transcribe::vad`): a pause of 0.2 s or more inside a word's span ends
 the word and starts the next one after the pause, and silence at the edges is trimmed. That is
 what `transcript.removePauses` and the extract / lift cuts see. Speakers are labelled by
-clustering per-chunk MFCC statistics (`filmcraft_speech::diarize`); no model is involved.
+clustering per-chunk MFCC statistics (`craft_asr::transcribe::diarize`); no model is involved.
 
-Both are **optional features**, off by default and never built for the web:
+Both are **features**: on by default in the `filmcraft` and `filmcraft-cli` apps, so release
+builds can transcribe (G19), off by default in the library crates and never built for the web:
 
-- `whisper` (on `filmcraft-speech`, `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli`
-  apps, where it also enables downloads): candle inference.
-- `download` (`speech-download` on the engine): HTTPS downloads with rustls + RustCrypto and the
-  operating system's certificate verifier.
+- `whisper` (on `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli` apps, where it is on by
+  default and also enables downloads; craft-asr's `candle`): candle inference.
+  `--no-default-features` builds the apps without it.
+- `speech-download` (on the engine; craft-asr's `download`): HTTPS model downloads through
+  craft-asr's consent-gated downloader. Running `transcript.downloadModel` is the user's consent:
+  hosts show the size, source and licence first.
 
 Without `whisper`, and with no recogniser installed, `transcript.generate` and Transcribe Sequence
 are disabled, with "speech-to-text is not available in this build" as the reason (`describe`,
@@ -100,21 +105,52 @@ install any recogniser in `Session::transcriber`, which enables transcription in
 
 ### Models
 
-Weights are **never** bundled or committed. They are downloaded on request into
+Weights are **never** bundled or committed. In the app, Transcribe (Text panel, or Sequence ▸
+Transcribe Sequence…) without the chosen model asks first: a notice in the Transcript tab, which
+comes forward, names the model, its download
+size, its source and every licence its publishers state (each linked to its terms), says the audio
+stays on the computer, and warns that a long recording keeps the editor busy while it transcribes.
+Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (the
+notice shows its progress and Cancel stops it; a file only counts once it is complete and its
+SHA-256 checks out), then transcribes the clips that were chosen when Transcribe was
+clicked (not whatever is selected by then; nothing, if another project was opened meanwhile).
+A second download of the same model is refused until a cancelled one has stopped, and Transcribe
+during a download keeps that download's notice. From `engine.execute`, `transcript.generate`
+without the model goes on to the engine and answers that the model is missing; from a menu or
+`ui.click` it answers `{"dialog": "speechModel"}` and the notice opens. Settings ▸ Media Analysis &
+Transcription shows whether the chosen model is downloaded, and **Remove…** (then confirm) deletes
+its files, partial downloads included (`transcript.removeModel`; a file it can't read is an error). Downloads go through
+craft-asr's downloader, whose connect, response and read timeouts stop a stalled connection with
+an error instead of hanging. Agents call `transcript.models`, `transcript.downloadModel` and
+`transcript.removeModel` themselves (`wait` defaults to true).
+
+**Licences (G19).** FilmCraft discloses the terms each publisher states and links them; the
+person reads them and decides. OpenAI states MIT for the Whisper code and weights; the safetensors
+files in OpenAI's Hugging Face repositories are labelled Apache-2.0. The notice and
+`transcript.models` (`licences`) list both. The inference code is ours on candle (MIT OR
+Apache-2.0), and nothing model-derived is shipped in the app.
+
+The catalogue is craft-asr's (`craft_asr::transcribe::models`); the licence labels are an interim
+FilmCraft table (`crates/engine/src/speech_models.rs`) until craft-asr carries them. The
+upgrade is the shared AI layer in storytold/craft-ai-integrations: a person chooses a speech model
+once under `audio.transcribe`, downloads go through its guarded resolver, and model folders are
+shared between Craft apps.
+
+Models are downloaded into
 `<data dir>/models/<id>/` (see `filmcraft_engine::autosave::default_data_dir`), each file pinned to a
 revision of OpenAI's Hugging Face repositories and checked against its SHA-256:
 
 | Id | Languages | Licence |
 |---|---|---|
-| `whisper-tiny` | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
-| `whisper-base` (default) | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
-| `whisper-small` | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
+| `whisper-tiny` | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
+| `whisper-base` (default) | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
+| `whisper-small` | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
 
 ### Testing
 
 Unit and engine tests use a fake `Transcriber` (`FixedTranscriber`), so CI needs no model. The
-end-to-end test `crates/speech/tests/whisper_model.rs` (feature `whisper`) runs only when weights are
-in `target/models/<id>/` (or `$FILMCRAFT_MODELS_DIR`) and speech samples (mono 16 kHz f32 with a
+end-to-end test is craft-asr's `tests/it/whisper_model.rs` (feature `candle`, in craft-libs); it runs only when weights are
+in `target/models/<id>/` (or `$CRAFT_ASR_MODELS_DIR`) and speech samples (mono 16 kHz f32 with a
 reference `.txt`) are in `target/fixtures/speech/`; it reports the word error rate and otherwise
 prints SKIPPED. Measured on 2026-10-01: `whisper-tiny`, English, 12.2 % WER over 797 words of
 the local speech samples (LibriSpeech read speech and dialogue clips) (about 9.5 minutes for the run in a release build on an
@@ -127,6 +163,18 @@ Apple-silicon laptop CPU).
   (the identity relinking uses), not a hash of every byte. A file rewritten in the middle without
   changing its size, length or ends would reuse the old transcript; delete the media cache (or
   choose In the project) to transcribe it again. A cached entry is at most 64 MiB.
+- `channel` picks a channel of the primary audio stream only; the other audio streams of a file
+  are not transcribed yet.
+- With `range`, `inOut` or `merge`, a word belongs to a range when its midpoint is inside it.
+  Words kept outside a range keep their bounds; a new word that overlaps one is cut back to it.
+  Words cut by a range edge are recognised from part of their audio, so the words next to the
+  edges can differ from a whole-item run. When merging, speakers of the new words are matched to
+  the existing ones by name (Speaker 1 to Speaker 1), which is only right when speaker labels
+  agree between the runs: each run numbers its speakers on its own.
+- `inOut` skips reversed and frame-hold clips (as the sequence transcript does).
+- In the web build, a `channel`, `range`, `inOut` or `merge` run is refused while the file's bytes
+  are still loading, instead of transcribing the placeholder's silence into the transcript; run it
+  again once the file has loaded.
 - Word bounds are only moved across pauses. A start that the alignment places late inside
   continuous speech (no pause of 0.2 s between the two words) stays where it is, so the word
   before it can hold the beginning of the next one: the audio level gives no boundary to move it
