@@ -79,7 +79,9 @@ impl ScrubAudio {
 impl FilmcraftApp {
     /// Once a frame: play a grain when the playhead moved under a held mouse button.
     pub(crate) fn scrub_audio(&mut self, ctx: &egui::Context) {
-        let (now, down) = (self.now(), ctx.input(|i| i.pointer.any_down()));
+        // The linger counts frames' own time (egui's clock), not the host clock, so a slow
+        // frame cannot close a stream the next press would reuse.
+        let (now, down) = (ctx.input(|i| i.time), ctx.input(|i| i.pointer.any_down()));
         if self.scrub_tick(now, down) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(LINGER_S));
         }
@@ -242,7 +244,7 @@ mod tests {
         let mut s = filmcraft_engine::Session::default();
         s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         s.prefs.audio.scrub_audio = scrub_audio;
-        let mut app = FilmcraftApp::new(s);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
         let fill = Arc::new(Mutex::new(None));
         app.audio = Some(Box::new(Out { fill: fill.clone() }));
         (app, fill)
@@ -267,7 +269,7 @@ mod tests {
         let first = s.state.active_sequence.unwrap();
         s.execute("file.newSequence", serde_json::json!({"name": "B", "video": 1, "audio": 1})).unwrap();
         s.prefs.audio.scrub_audio = true;
-        let mut app = FilmcraftApp::new(s);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
         app.apply_prefs(&egui::Context::default());
         let fill: Arc<Mutex<Option<Fill>>> = Arc::new(Mutex::new(None));
         app.audio = Some(Box::new(Out { fill }));
@@ -299,6 +301,27 @@ mod tests {
         assert!(app.scrub_tick(0.05, false), "lingers briefly after release");
         assert!(!app.scrub_tick(0.05 + LINGER_S, false), "then closes");
         assert!(fill.lock().unwrap().is_none());
+    }
+
+    /// Export's seek command feeds the same per-frame pointer scrub path as the monitors.
+    #[test]
+    fn export_preview_seek_respects_the_shared_scrub_audio_preference() {
+        for enabled in [false, true] {
+            let (mut app, fill) = app(enabled);
+            app.ui.mode = crate::state::Mode::Export;
+            app.ui.export.range = "entire".into();
+            app.session.set_playhead(app.session.sequence_rate().tick_of(48));
+            app.scrub_tick(0.0, true);
+            crate::panels::export_mode::preview_command(&mut app, "export.preview.seek", &serde_json::json!({"frame": 60})).unwrap();
+            assert_eq!(app.scrub_tick(0.02, true), enabled);
+            if enabled {
+                assert!(loudness(&fill) > 0.0, "the export seek auditions the demo's sequence mix");
+            } else {
+                assert!(fill.lock().unwrap().is_none());
+            }
+            assert!(!app.scrub_tick(0.03 + LINGER_S, false));
+            assert!(fill.lock().unwrap().is_none());
+        }
     }
 
     #[test]

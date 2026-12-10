@@ -193,6 +193,30 @@ fn interpret_footage_and_sequence_colour_settings() {
     let spaces = s.execute("color.spaces", json!({})).unwrap();
     assert_eq!(spaces["colorSpaces"].as_array().unwrap().len(), filmcraft_color::ColorSpace::ALL.len());
     assert!(s.execute("sequence.colorSettings", json!({"workingSpace": "xyz"})).is_err());
+    // the HLG to SDR choice: a wrong type or name is refused and keeps the stored choice
+    let hlg = |s: &Session| s.active_sequence().unwrap().settings.color.hlg_sdr;
+    assert_eq!(s.execute("sequence.colorSettings", json!({"hlgSdr": "bt2446"})).unwrap()["hlgSdr"], "bt2446");
+    for bad in [json!({"hlgSdr": 2446}), json!({"hlgSdr": "nope"})] {
+        assert!(s.execute("sequence.colorSettings", bad.clone()).is_err(), "{bad}");
+        assert!(s.execute("sequence.settings", bad.clone()).is_err(), "{bad}");
+        assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "{bad}");
+    }
+    s.execute("sequence.colorSettings", json!({"hlgSdr": null})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "null leaves it unchanged");
+    s.execute("sequence.settings", json!({"hlgSdr": "ootf"})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Ootf);
+}
+
+/// Interpret Footage on a subclip goes to the media its chain of subclips ends in: a subclip of
+/// a subclip reaches it as the movie itself and a direct subclip do.
+#[test]
+fn interpret_footage_through_a_subclip_of_a_subclip_reaches_its_media() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    for item in [direct, nested] {
+        let r = s.execute("clip.interpretFootage", json!({"items": [item.0], "pixelAspect": [2, 1]})).unwrap();
+        assert_eq!(r["items"], json!([media.0]), "{item:?} stands for the media its chain ends in");
+        assert_eq!(r["pixelAspect"], json!([2, 1]));
+    }
 }
 
 #[test]

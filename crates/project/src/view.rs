@@ -36,11 +36,33 @@ impl SequenceView {
     }
 }
 
-/// What was open when a project was saved: the Timeline's sequence tabs in order, the active one,
+/// Open Lined Script tabs in order and the selected tab. A null ID denotes the internal Help
+/// script. Only tab identities belong here, never a copy of the practice document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScriptTabsView {
+    pub open: Vec<Option<ItemId>>,
+    pub active: Option<ItemId>,
+}
+
+impl ScriptTabsView {
+    pub fn checked(mut self, project: &super::Project) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        self.open.retain(|tab| tab.is_none_or(|id| project.item(id).is_some_and(|item| item.as_script().is_some())) && seen.insert(*tab));
+        if !self.open.contains(&self.active) {
+            self.active = self.open.first().copied().flatten();
+        }
+        self
+    }
+}
+
+/// What was open when a project was saved: the Lined Script tabs, the Timeline's sequence tabs,
 /// how each sequence was shown and where its playhead was. Stored beside the project in its file,
 /// not in it: it is not part of the edit and never an undo step.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectView {
+    #[serde(default)]
+    pub script_tabs: ScriptTabsView,
     #[serde(default)]
     pub open_sequences: Vec<ItemId>,
     #[serde(default)]

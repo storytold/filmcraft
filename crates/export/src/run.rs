@@ -5,6 +5,7 @@ use super::{
     Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
     SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
+use filmcraft_project::marked_end;
 
 /// The range to export (settings → In/Out → whole sequence).
 pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<TimeRange> {
@@ -17,10 +18,8 @@ pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -
     let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
     let minimum_end = a.0.checked_add(fd.0).ok_or_else(|| ExportError::Unsupported("export In point overflows the time range".into()))?;
-    let b = match q.mark_out {
-        Some(out) => out.0.checked_add(fd.0).ok_or_else(|| ExportError::Unsupported("export Out point overflows the time range".into()))?,
-        None => q.duration().0,
-    };
+    // `check_bounds` keeps the Out mark and one frame each within `Tick::MAX`, so their sum fits.
+    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or_else(|| q.export_end(a)).0;
     let duration = b.max(minimum_end).checked_sub(a.0).ok_or_else(|| ExportError::Unsupported("export range duration overflows".into()))?;
     let range = TimeRange::new(a, Tick(duration));
     validate_range(range)?;
@@ -64,6 +63,49 @@ fn capped_pool(max_threads: u32) -> Option<rayon::ThreadPool> {
         return None;
     }
     rayon::ThreadPoolBuilder::new().num_threads(cap).thread_name(|i| format!("filmcraft-export-{i}")).build().ok()
+}
+
+/// Run `f`, a background job's exports, on the background pool: one thread per core, shared by
+/// every background job, so two at once (an export and Render Previews) split the cores instead
+/// of each taking them all. A job capped below the cores (`max_threads`, 0 = no cap) gets a pool
+/// of that many threads of its own. From a plain thread an export renders on the global pool,
+/// where the monitors render their frames: those then queue behind the export's work for as long
+/// as it runs. Each thread runs the hook of [`crate::register_background_thread_start`] as it
+/// starts (the platform layer lowers its priority). Runs `f` where it is called in the browser,
+/// or when no pool can be made.
+pub fn on_own_threads<T: Send>(max_threads: u32, f: impl FnOnce() -> T + Send) -> T {
+    static SHARED: std::sync::Mutex<Option<Arc<rayon::ThreadPool>>> = std::sync::Mutex::new(None);
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let pool = match usize::try_from(max_threads) {
+        Ok(cap) if cap > 0 && cap < cores => background_pool(cap).map(Arc::new),
+        _ => made_once(&SHARED, || background_pool(cores)),
+    };
+    match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
+    }
+}
+
+/// What `slot` holds, or what `make` makes, kept in `slot`. A `make` that fails (no threads to be
+/// had for now) leaves the slot empty, so the next call tries again.
+pub(crate) fn made_once<T>(slot: &std::sync::Mutex<Option<Arc<T>>>, make: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if held.is_none() {
+        *held = make().map(Arc::new);
+    }
+    held.clone()
+}
+
+fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("filmcraft-export-{i}"))
+        .start_handler(|_| super::registry::background_thread_start())
+        .build()
+        .ok()
 }
 
 /// Run an export (blocking; call from a worker thread). With `settings.max_threads` set it runs on
