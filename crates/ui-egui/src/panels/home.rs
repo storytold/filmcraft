@@ -237,7 +237,12 @@ fn corner_box(
         let ring = egui::Stroke::new(tokens.stroke.focus, color(tokens.color.line.focus));
         ui.painter().rect_stroke(at, rounding, ring, egui::StrokeKind::Inside);
     }
-    craft::ui::contract::clicked(&button)
+    // A press can put another box or row under the pointer, so the rest of a double-click is not a press of that one.
+    let again = ctx.input(|i| {
+        let primary = egui::PointerButton::Primary;
+        i.pointer.button_double_clicked(primary) || i.pointer.button_triple_clicked(primary)
+    });
+    craft::ui::contract::clicked(&button) && !again
 }
 
 /// Shows the Home page: the starting points, the recent projects and the community links.

@@ -48,6 +48,19 @@ impl Driver {
         self.frames(2);
     }
 
+    /// Double-clicks the middle of `rect`, with a few frames between the clicks, as a hand's come.
+    fn double_click(&mut self, [x, y, w, h]: [f64; 4]) {
+        let pos = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                self.harness.input_mut().events.push(egui::Event::PointerButton { pos, button, pressed, modifiers });
+                self.frames(1);
+            }
+            self.frames(3);
+        }
+    }
+
     /// Opens the context menu of the element `id` with a secondary click.
     fn right_click(&mut self, id: &str) {
         self.ok("ui.click", json!({"id": id, "button": "right"}));
@@ -457,6 +470,20 @@ fn the_open_demo_s_card_is_hidden_from_the_keyboard_beside_its_close_box() {
     assert!(d.app().project_open() && d.app().session.demo_open(), "the demo stays open");
     assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
     assert!(focused(&d, "Open Project…"), "the keyboard's place moves to the card before it");
+}
+
+#[test]
+fn a_double_click_on_the_demo_card_s_close_box_only_closes_it() {
+    let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
+    d.home();
+    d.hover(DEMO_CARD);
+    let rect = d.expect_rect("home.close");
+    // The trash can takes the Close box's place once the demo closes: the second click lands on it.
+    d.double_click(rect);
+    d.assert_no_project();
+    assert!(d.has(DEMO_CARD), "the card stays");
+    let trash = d.expect_rect(HIDE_DEMO);
+    assert!((trash[0] - rect[0]).abs() < 1.0, "the premise: the trash can {trash:?} is where the Close box {rect:?} was");
 }
 
 #[test]
