@@ -175,7 +175,8 @@ impl FolderSnapshot {
         transfers: &TransferSave<'_>,
     ) -> io::Result<SaveResult> {
         let Locked { _guard, bytes: prior_bytes, manifest: prior, mut writer } = self.lock()?;
-        let saved_media_paths = self.media_paths_after(before, after);
+        let stored = self.saved_media_paths.keys().chain(after.saved_media_paths.keys());
+        let saved_media_paths = self.media_paths_after(before, after, stored.copied());
         // Upgrading writes records, so look for nothing to save first.
         if self.schema < SCHEMA_VERSION
             && transfers.copies.is_empty()
@@ -218,24 +219,28 @@ impl FolderSnapshot {
         Ok(SaveResult { revision, bytes, move_backups: backups })
     }
 
-    /// The fallback media paths to store: those `after` has, and those stored for a file that is
-    /// the same one in `before` and `after`. For another, the stored path can be the file it was
-    /// relinked from.
-    fn media_paths_after(&self, before: &Project, after: &Project) -> BTreeMap<ItemId, SavedMediaPaths> {
-        let mut paths = self.saved_media_paths.clone();
-        paths.retain(|id, saved| {
-            let [old, new] = [before, after].map(|project| project.item(*id).and_then(ProjectItem::as_media));
-            let (Some(old), Some(new)) = (old, new) else { return false };
-            if old.media != new.media {
-                saved.media = None;
-            }
-            if old.proxy != new.proxy {
-                saved.proxy = None;
-            }
-            *saved != SavedMediaPaths::default()
-        });
-        paths.extend(after.saved_media_paths.clone());
-        paths
+    /// The fallback media paths to store for the items `ids`.
+    fn media_paths_after(&self, before: &Project, after: &Project, ids: impl IntoIterator<Item = ItemId>) -> BTreeMap<ItemId, SavedMediaPaths> {
+        ids.into_iter().filter_map(|id| Some((id, self.media_path_after(before, after, id)?))).collect()
+    }
+
+    /// The fallback media paths to store for the item `id`: those `after` has, or those stored for
+    /// a file that is the same one in `before` and `after`. For another, the stored path can be the
+    /// file it was relinked from.
+    fn media_path_after(&self, before: &Project, after: &Project, id: ItemId) -> Option<SavedMediaPaths> {
+        if let Some(paths) = after.saved_media_paths.get(&id) {
+            return Some(paths.clone());
+        }
+        let mut saved = self.saved_media_paths.get(&id)?.clone();
+        let [old, new] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media));
+        let (old, new) = (old?, new?);
+        if old.media != new.media {
+            saved.media = None;
+        }
+        if old.proxy != new.proxy {
+            saved.proxy = None;
+        }
+        (saved != SavedMediaPaths::default()).then_some(saved)
     }
 }
 
@@ -445,11 +450,13 @@ impl RecordWriter {
         let snapshot = match departure.cut {
             DepartureCut::Archived(hash) => hash.to_owned(),
             DepartureCut::Working(project) => {
-                let media_paths = live.media_paths_after(before, project);
-                match changed_sources((before, &live.saved_media_paths), (project, &media_paths), sequence)? {
+                match changed_sources(live, before, project, sequence)? {
                     // The manifest this save replaces is archived with it.
                     None => revision.to_owned(),
-                    Some(sources) => self.archive_cut(base, before, project, media_paths, &sources)?,
+                    Some(sources) => {
+                        let media_paths = live.media_paths_after(before, project, sources.iter().copied());
+                        self.archive_cut(base, before, project, media_paths, &sources)?
+                    }
                 }
             }
         };
@@ -478,7 +485,7 @@ impl RecordWriter {
     }
 
     /// Write a manifest for the items `ids` of `project` alone, with what belongs to them, such as
-    /// their `media_paths`.
+    /// the fallback `media_paths` to store for them.
     fn archive_cut(
         &mut self,
         base: &Manifest,
@@ -507,7 +514,7 @@ impl RecordWriter {
             revision: None,
             copies: Vec::new(),
             identities: BTreeMap::new(),
-            envelope: self.put(&envelope(&metadata(&cut, only(&media_paths, ids))?, &ProjectView::default(), &cut)?)?,
+            envelope: self.put(&envelope(&metadata(&cut, media_paths)?, &ProjectView::default(), &cut)?)?,
             bins: Vec::new(),
             items: Vec::new(),
         };
@@ -612,13 +619,9 @@ fn surviving_copies(stored: &[BinCopy], added: &[BinCopy], new: &BTreeMap<u64, V
     copies
 }
 
-/// The items `sequence` needs in `after`, itself included, unless they are all as in `before`. Each
-/// project comes with the fallback media paths a folder stores for it.
-fn changed_sources(
-    (before, before_paths): (&Project, &BTreeMap<ItemId, SavedMediaPaths>),
-    (after, after_paths): (&Project, &BTreeMap<ItemId, SavedMediaPaths>),
-    sequence: ItemId,
-) -> io::Result<Option<BTreeSet<ItemId>>> {
+/// The items `sequence` needs in `after`, itself included, unless they are all as in `before`, the
+/// project that `live` stores, down to the fallback media paths a folder stores for them.
+fn changed_sources(live: &FolderSnapshot, before: &Project, after: &Project, sequence: ItemId) -> io::Result<Option<BTreeSet<ItemId>>> {
     let mut same = before.luts == after.luts && before.settings == after.settings;
     let mut seen = BTreeSet::new();
     let mut found = BTreeSet::new();
@@ -636,7 +639,7 @@ fn changed_sources(
             && before.transcripts.get(&id) == after.transcripts.get(&id)
             && before.narrations.get(&id) == after.narrations.get(&id)
             && before.source_graphics.get(&id) == after.source_graphics.get(&id)
-            && before_paths.get(&id) == after_paths.get(&id);
+            && live.saved_media_paths.get(&id) == live.media_path_after(before, after, id).as_ref();
         found.insert(id);
         item.visit_source_items(|source| pending.push(source));
     }
