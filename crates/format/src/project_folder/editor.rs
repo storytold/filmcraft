@@ -3,7 +3,7 @@
 use super::moves::{self, BinCopy, CopyIdentity, MoveBackup, Side};
 use super::{
     FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, decode_at, digest, invalid, load_payload, materialize,
-    overlay, publication, read_member, read_records, recovery, revisions,
+    overlay, read_member, read_records, recovery, revisions,
 };
 use crate::{FORMAT_ID, Loaded, MAX_PROJECT_BYTES, SCHEMA_VERSION};
 use craft_fcproj_format::{EnvelopeOut, records::ProjectRecords};
@@ -292,13 +292,12 @@ impl RecordWriter {
         let bytes = serde_json::to_vec(value)?;
         let hash = digest(&bytes);
         let path = self.folder.join(&hash);
-        match publication::publish_record(&path, &bytes) {
-            Ok(()) => {
-                self.bytes += bytes.len() as u64;
-                self.files.insert(hash.clone(), FileStamp::read(&path)?);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.verify(&hash)?,
-            Err(e) => return Err(e),
+        if revisions::has_member(&path)? {
+            self.verify(&hash)?;
+        } else {
+            revisions::publish(&path, &bytes)?;
+            self.bytes += bytes.len() as u64;
+            self.files.insert(hash.clone(), FileStamp::read(&path)?);
         }
         Ok(hash)
     }
@@ -338,8 +337,10 @@ impl RecordWriter {
         let records = ProjectRecords::split(&serde_json::to_vec(&document)?).map_err(invalid)?;
         let mut bytes = 0;
         let upgraded = materialize(&self.folder, records, |path, data| {
-            publication::publish_record(path, data)?;
-            bytes += data.len() as u64;
+            if !revisions::has_member(path)? {
+                revisions::publish(path, data)?;
+                bytes += data.len() as u64;
+            }
             Ok(())
         })?;
         self.bytes += bytes;

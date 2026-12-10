@@ -1,13 +1,14 @@
 //! Local writer serialization and optimistic revision checks. The manifest rename is the
 //! commit point. Older manifests and payloads stay available by digest.
 use super::{
-    MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, assemble, check_manifest, check_record_count, digest, encode_at, invalid, is_digest, materialize, publication,
-    read_member, read_records, records_from,
+    MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, assemble, check_manifest, check_record_count, digest, encode_at, invalid, is_digest, materialize, read_member,
+    read_records, records_from,
 };
+use crate::atomic::atomic_write_new_unsynced;
 use crate::atomic_write_new;
 use craft_fcproj_format::records::ProjectRecords;
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -75,12 +76,22 @@ pub fn checkout(folder: &Path, destination: &Path) -> io::Result<String> {
 }
 
 /// Publish one file of a project folder: replace [`ROOT`] atomically, and create any other member,
-/// failing if it exists. The writer [`save`] and [`save_records`] use, and the one to give
-/// [`super::pack`] and [`save_with`], which keep other writers out of the folder: on exFAT a member
-/// created by two at once could be replaced. Creating a member doesn't sync the folder; they do,
-/// before [`ROOT`].
+/// failing if it exists. The writer [`save`] and [`save_records`] use. Creating a member doesn't
+/// sync the folder: [`super::pack`] and [`save_with`] do, once, before [`ROOT`].
 pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.file_name().is_some_and(|name| name == ROOT) { crate::atomic_write(path, bytes) } else { publication::publish_record(path, bytes) }
+    if path.file_name().is_some_and(|name| name == ROOT) { crate::atomic_write(path, bytes) } else { atomic_write_new_unsynced(path, bytes) }
+}
+
+/// Whether the folder has the member at `path`. An empty file there isn't one, as every member is
+/// JSON: on exFAT, a crash in [`publish`] can leave it. It is removed, so that saving the same
+/// edit again works. Call this under the writer lock, after verifying the live revision.
+pub(super) fn has_member(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => fs::remove_file(path).map(|()| false),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Save the edited standard project at `source` as the next revision, if the live revision is
@@ -119,7 +130,7 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
     }
     let next = materialize(folder, records, |p, b| {
         // All reused bytes are verified by assemble before publishing the candidate.
-        if p.try_exists()? { Ok(()) } else { write(p, b) }
+        if has_member(p)? { Ok(()) } else { write(p, b) }
     })?;
     assemble(folder, &next, &root)?;
     commit(folder, (&previous_bytes, &previous), next, Vec::new(), write).map(|(revision, _)| revision)
@@ -166,7 +177,7 @@ pub(super) fn commit(
         return Err(invalid("revision manifest exceeds size limit"));
     }
     let archive = folder.join(&base);
-    if archive.try_exists()? {
+    if has_member(&archive)? {
         if read_member(&archive, MANIFEST_LIMIT)? != previous_bytes {
             return Err(invalid("damaged archived manifest"));
         }

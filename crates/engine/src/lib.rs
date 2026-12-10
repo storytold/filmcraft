@@ -25,6 +25,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
 pub mod masks;
@@ -52,6 +53,7 @@ pub mod raw_settings;
 pub mod recent_projects;
 pub mod relink;
 pub mod remix;
+pub mod rolls;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -66,6 +68,7 @@ pub mod still_migration;
 pub mod sync;
 pub mod transcript;
 pub mod transcript_cache;
+pub mod transcript_long;
 pub mod trim;
 pub mod voiceover;
 
@@ -165,6 +168,10 @@ pub enum EngineError {
     Edit(#[from] filmcraft_edit::EditError),
     #[error("media: {0}")]
     Media(#[from] filmcraft_media::MediaError),
+    /// A project with unsaved changes would be closed, or would be replaced and they cannot be kept (a copy
+    /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
+    #[error("{0}")]
+    UnsavedChanges(String),
     #[error("{0}")]
     Other(String),
 }
@@ -328,6 +335,9 @@ pub struct History {
     /// Key of the last [`Session::edit_merged`] step: a continuous gesture (a fader drag) with the
     /// same key folds into that one undo step.
     pub merge_key: Option<String>,
+    /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
+    /// first edit after them adds a step, and every later one folds into it.
+    one_step_from: Option<usize>,
 }
 
 impl History {
@@ -564,6 +574,9 @@ pub struct Session {
     pub prefs_path: Option<std::path::PathBuf>,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
+    /// Folders the snapshots taken before a project was replaced went to, newest last: the only places
+    /// besides the current project's own where `file.listAutoSaves` lists another project's versions.
+    pub(crate) snapshot_dirs: Vec<std::path::PathBuf>,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
@@ -610,6 +623,8 @@ pub struct Session {
     /// Speech recogniser for `transcript.generate` (None = the Whisper model named by the command,
     /// feature `whisper`). Hosts and tests install one here.
     pub transcriber: Option<Arc<dyn craft_asr::transcribe::Transcriber>>,
+    /// Physical memory currently available for long-recording planning, when the host can report it.
+    pub memory_probe: Option<fn() -> Option<u64>>,
     /// The Events panel log: failed commands, job results, auto-save errors, messages.
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
@@ -729,6 +744,7 @@ impl Session {
             prefs: Default::default(),
             prefs_path: None,
             persistence: None,
+            snapshot_dirs: Vec::new(),
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
@@ -751,6 +767,7 @@ impl Session {
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
+            memory_probe: None,
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,
@@ -1143,9 +1160,12 @@ impl Session {
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let old = std::mem::replace(&mut self.project, Arc::new(p));
-        self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
-        if self.history.undo.len() > self.history.limit {
-            self.history.undo.remove(0);
+        // in `one_undo_step`, only the project from before its first edit is kept
+        if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
+            self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
+            if self.history.undo.len() > self.history.limit {
+                self.history.undo.remove(0);
+            }
         }
         self.history.redo.clear();
         self.history.merge_key = None;
@@ -1215,6 +1235,28 @@ impl Session {
                 std::panic::resume_unwind(panic)
             }
         }
+    }
+
+    /// Run any number of undoable edits as one undo step labelled `label`, for work that can make
+    /// thousands of them (an import). Unlike [`Session::edit_group`] it keeps one copy of the
+    /// project, not one per edit, and takes nothing back when part of `f` fails. `f` must not undo
+    /// or revert its own edits: the steps between them don't exist.
+    pub(crate) fn one_undo_step<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (undo, limit, outer) = (self.history.undo.len(), self.history.limit, self.history.one_step_from);
+        // a full history must not drop a step, and so move the new one, while `f` runs
+        self.history.limit = usize::MAX;
+        self.history.one_step_from = outer.or(Some(undo));
+        // a panic must not leave the history in this mode: restore, then let it go on
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        self.history.limit = limit;
+        self.history.one_step_from = outer;
+        if let Some(step) = self.history.undo.get_mut(undo) {
+            step.0 = label.to_string();
+        }
+        if self.history.undo.len() > limit {
+            self.history.undo.remove(0);
+        }
+        r.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
@@ -1632,6 +1674,8 @@ mod project_manager_tests;
 mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
+#[cfg(test)]
+mod prproj_import_tests;
 #[cfg(test)]
 mod raw_settings_tests;
 #[cfg(test)]

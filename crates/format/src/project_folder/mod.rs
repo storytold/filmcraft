@@ -17,7 +17,6 @@ mod editor;
 mod moves;
 mod overlay;
 mod paths;
-mod publication;
 mod recovery;
 mod revisions;
 

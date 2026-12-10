@@ -186,10 +186,6 @@ The first changed save upgrades the folder to layout version 2, which retains it
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
 
-A folder can be on an exFAT drive. macOS can't create a file there without the chance of
-replacing one, so the writer checks each record's name first, while it holds the lock. The
-commands that write a standard file still need a destination that isn't exFAT on macOS.
-
 ### Editor sessions
 
 `filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
@@ -247,6 +243,10 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
 one. If a step fails, the temp file is removed and the old file is untouched.
 
+An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
+exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
+and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
+
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
@@ -288,6 +288,17 @@ unsaved project uses `<data dir>/Auto-Save/`. After each write the oldest copies
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
 first.
+
+Before New Project, Open Project, Demo Project or Import with `replace` replaces a project that has
+unsaved changes, the project is written to its auto-save copies at once, also when it was never
+saved, and the command's answer names that file in `snapshot` (New, Open and Demo answer `null`
+when nothing was unsaved; Import leaves it out).
+The copy stores media paths the way an auto-save does. When there is nowhere to keep a copy (no
+auto-save folder) or it can't be written, the command refuses and leaves the project as it is,
+unless `{"force": true}` says to discard the changes, as Close Project's `force` does. The web build
+has no auto-save folder and is unchanged: it takes no snapshot, and its crash-recovery copy follows
+the project that replaces it. `file.listAutoSaves` takes `name` (and `dir`, the folder a `snapshot`
+went to) to list a replaced project's copies after the switch.
 
 Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), render previews (Video
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
@@ -378,7 +389,7 @@ write (two fsynced files).
 | `file.discardRecovery {id?, all?}` | delete a candidate's journal |
 | `file.autoSaveNow` | write an auto-save now (if anything is unsaved) |
 | `file.autoSaveStatus` | prefs, folders, last auto-save / journal times, last encode/write ms and bytes |
-| `file.listAutoSaves` | auto-save files of the current project, newest first |
+| `file.listAutoSaves` | auto-save files of the current project, newest first; `name` and `dir` list a replaced project's copies |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
@@ -475,7 +486,7 @@ have no identity, so relinking them skips the fingerprint check.
 |---|---|
 | `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing, duration, startTimecode}]}` |
 | `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy |
-| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog) |
+| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing) |
 | `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
@@ -526,7 +537,7 @@ be read, such as "no decoder for Apple Intermediate Codec video".
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ |
+| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |

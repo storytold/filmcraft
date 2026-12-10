@@ -94,14 +94,8 @@ fn toggled(cur: bool, params: &Value) -> bool {
 pub(crate) fn frame_size(app: &FilmcraftApp, w: Which) -> Option<(u32, u32)> {
     match w {
         Which::Program => app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)),
-        Which::Source => {
-            let pi = app.session.project.item(app.session.state.source_item?)?;
-            match &pi.kind {
-                filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
-                filmcraft_project::ItemKind::Sequence(s) => Some((s.settings.width, s.settings.height)),
-                _ => Some((1920, 1080)),
-            }
-        }
+        // a subclip shows the picture of the media its chain of subclips ends in
+        Which::Source => app.session.project.source_size(app.session.state.source_item?),
     }
 }
 

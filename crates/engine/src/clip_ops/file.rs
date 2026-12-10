@@ -1,4 +1,4 @@
-use super::common::{collapse_history, item_rate, items_p, media_root};
+use super::common::{collapse_history, items_p, media_root};
 use super::enabled::is_clip_item;
 use super::{
     AudioChannels, BTreeMap, BinEntry, EngineError, FrameRate, ItemId, ItemKind, Label, MediaClip, MediaRef, Project, Result, Session, Tick, TimeRange, Value,
@@ -47,7 +47,7 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let mut at = Tick::ZERO;
     let mut placed = Vec::new();
     for item in items {
-        let still = s.prefs.timeline.still_duration(item_rate(&s.project, item));
+        let still = s.prefs.timeline.still_duration(s.project.item_rate(item));
         let Some(range) = item_range(&s.project, item, still) else { continue };
         let tg = s.targeting();
         let ids = place_item(
@@ -75,7 +75,7 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
 /// The media range an item edits in with: its In/Out marks, a subclip's range, or the whole item.
 pub(crate) fn item_range(p: &Project, id: ItemId, still: Tick) -> Option<TimeRange> {
     let it = p.item(id)?;
-    let rate = item_rate(p, id);
+    let rate = p.item_rate(id);
     Some(match &it.kind {
         ItemKind::Media(m) => {
             let is_still = matches!(m.info.kind, filmcraft_media::MediaKind::Still);
@@ -217,7 +217,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
-        return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
+        return Err(EngineError::UnsavedChanges("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
     s.project = std::sync::Arc::new(Project::new("Untitled"));
     s.project_instance = std::sync::Arc::new(());

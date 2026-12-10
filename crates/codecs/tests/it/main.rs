@@ -10,6 +10,7 @@ mod h264_high_oracle;
 mod matroska_audio_oracle;
 mod media_oracle;
 mod mkv_mp1_oracle;
+mod mp4_cut_oracle;
 mod mp4_oracle;
 mod mp4_rtmd;
 mod mpeg_oracle;

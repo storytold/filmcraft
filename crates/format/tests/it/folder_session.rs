@@ -212,6 +212,56 @@ fn records_in_an_older_schema_are_all_brought_up_by_the_first_edit_saved() {
     assert_eq!(edits.keys().collect::<Vec<_>>(), ["73"]);
 }
 
+/// On exFAT, a crash while a save publishes a member leaves an empty file at its name.
+#[test]
+fn an_edit_saves_again_after_an_interrupted_save_left_empty_members() {
+    let older = |folder: &Path| {
+        let mut root = manifest(folder);
+        let mut envelope = read_json(&folder.join(root["envelope"].as_str().unwrap()));
+        envelope["schema_version"] = json!(SCHEMA_VERSION - 1);
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        let name = format!("{:x}", Sha256::digest(&bytes));
+        fs::write(folder.join(&name), bytes).unwrap();
+        root["envelope"] = json!(name);
+        write_doc(&folder.join(ROOT), &root);
+    };
+    for upgrade in [false, true] {
+        let save = |folder: &Path| {
+            let (mut session, Loaded { project, view, .. }) = open(folder);
+            let view = view.unwrap_or_default();
+            let mut edited = project.clone();
+            edited.sequence_mut(ItemId(73)).unwrap().start_timecode = 24;
+            edited.notes = "Deliver Friday".into();
+            session.save(&project, &view, &edited, &view).unwrap();
+            assert_eq!(opened(folder), edited);
+        };
+        let [(_tmp, folder), (_finished, finished)] = [packed(&current()), packed(&current())];
+        for folder in [&folder, &finished] {
+            if upgrade {
+                older(folder);
+                // the record this build would write, if nothing else keeps it
+                let live = manifest(folder).to_string();
+                for name in members(folder) {
+                    if name != ROOT && !live.contains(&name) {
+                        fs::remove_file(folder.join(name)).unwrap();
+                    }
+                }
+            }
+        }
+        let before = members(&folder);
+        save(&finished);
+        let written: Vec<_> = members(&finished).into_iter().filter(|name| !before.contains(name)).collect();
+        assert!(written.len() >= 3, "two records and the manifest it replaced: {written:?}");
+        for name in &written {
+            fs::write(folder.join(name), b"").unwrap();
+        }
+        save(&folder);
+        for name in &written {
+            assert!(fs::metadata(folder.join(name)).unwrap().len() > 0, "{name} is whole");
+        }
+    }
+}
+
 fn set_file(reference: &mut MediaRef, path: &Path) {
     *reference = MediaRef::File { path: path.to_str().unwrap().to_owned() };
 }
