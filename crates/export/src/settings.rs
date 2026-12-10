@@ -751,10 +751,10 @@ impl ExportSettings {
                 }
                 Format::WebmAv1 => {
                     // the pure-Rust craft-video encoder, not the hardware one MP4 AV1 uses
-                    v += &format!(", AV1 Main (software encoder), {}", self.bitrate_mode.label());
+                    v += ", AV1 Main (software encoder)";
                     v += &match self.bitrate_mode {
-                        BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
-                        BitrateMode::Crf => format!(" {}", self.crf),
+                        BitrateMode::Cbr | BitrateMode::Vbr1Pass => format!(", average target {}", mbps(r.target_kbps.max(50))),
+                        BitrateMode::Crf => format!(", CRF {}", self.crf),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &format!(", keyframe every {} frames", r.keyint);
