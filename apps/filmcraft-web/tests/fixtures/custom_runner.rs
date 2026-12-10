@@ -30,6 +30,14 @@ pub fn probe_exclusive_writes() -> Result<bool, JsValue> {
     if filmcraft_web::fs::mem_bytes("/files/reserved-probe.wav").is_some() || writes.get() != 0 {
         return Err("reserved write rejection must preserve the file table and skip write callbacks".into());
     }
+    let exclusive_opfs = "/opfs/projects/exclusive-probe.bin";
+    match services.write_file_new(exclusive_opfs, b"probe") {
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {}
+        _ => return Err("exclusive writes must reject OPFS before it changes storage".into()),
+    }
+    if filmcraft_web::fs::mem_bytes(exclusive_opfs).is_some() || writes.get() != 0 {
+        return Err("the OPFS rejection must preserve the file table and skip write callbacks".into());
+    }
     services.write_file("/exports/normal-probe.bin", b"first").map_err(|error| JsValue::from_str(&error.to_string()))?;
     services.write_file("/exports/normal-probe.bin", b"second").map_err(|error| JsValue::from_str(&error.to_string()))?;
     if filmcraft_web::fs::mem_bytes("/exports/normal-probe.bin").as_deref() != Some(b"second".as_slice()) || writes.get() != 2 {
@@ -63,13 +71,21 @@ pub async fn start_custom() -> Result<(), JsValue> {
             canvas,
             options,
             Box::new(|cc| {
+                let wake = cc.egui_ctx.clone();
+                filmcraft_ui_egui::framework::install_web(
+                    &cc.egui_ctx,
+                    filmcraft_ui_egui::framework::HostServices {
+                        files: Arc::new(craft::platform::browser_files::BrowserFiles::new(move || wake.request_repaint())),
+                        ..filmcraft_ui_egui::framework::HostServices::headless()
+                    },
+                );
                 filmcraft_web::set_context(cc.egui_ctx.clone());
                 let context = cc.egui_ctx.clone();
                 filmcraft_web::fs::set_on_data(move || context.request_repaint());
                 let session = Session::new(Arc::new(filmcraft_web::fs::WebServices));
                 let (sender, receiver) = std::sync::mpsc::channel();
                 filmcraft_web::api::set_sender(sender);
-                Ok(Box::new(filmcraft_web::WebApp::new(FilmcraftApp::new(session).with_control(receiver))))
+                Ok(Box::new(filmcraft_web::WebApp::new(FilmcraftApp::new(session, &cc.egui_ctx).with_control(receiver))))
             }),
         )
         .await?;

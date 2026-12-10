@@ -86,6 +86,234 @@ async function until(check, timeoutMs = 15000, message = "browser recovery test 
   throw new Error(message);
 }
 
+function opfsText(name) {
+  return `(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
+    return (await (await dir.getFileHandle(${JSON.stringify(name)})).getFile()).text();
+  })()`;
+}
+
+// A snapshot can change between getFile() and text() while autosave replaces it.
+function recoveryContains(text) {
+  return js(`(async () => {
+    try { return (await ${opfsText("snapshot.fcproj")}).includes(${JSON.stringify(text)}); }
+    catch (error) { if (error.name === "NotFoundError") return false; throw error; }
+  })()`);
+}
+
+// Tiny mono PCM used to exercise the real host and recovery entry points.
+const reviewWaveBytes = [82,73,70,70,38,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,128,187,0,0,0,119,1,0,2,0,16,0,100,97,116,97,2,0,0,0,0,0];
+
+async function navigateForReview(location) {
+  const previousOrigin = await js("performance.timeOrigin");
+  await send("Page.navigate", { url: location.href });
+  await until(async () => await js(`performance.timeOrigin !== ${previousOrigin} && !!window.filmcraftLoad?.readyMs`));
+  assert.equal(await js("window.filmcraftLoad.fatal ?? null"), null);
+}
+
+async function testRecoveryMediaEnumeration() {
+  const standalone = new URL(url);
+  await navigateForReview(standalone);
+  await js(`filmcraft.execute("file.newProject", {name: "Review recovery media"})`);
+  const media = await js(`filmcraft.importFiles([new File([new Uint8Array(${JSON.stringify(reviewWaveBytes)})], "review-retained.wav", {type:"audio/wav"})])`);
+  assert.deepEqual(media.errors, []);
+  assert.deepEqual(media.paths, ["/files/review-retained.wav"]);
+  const snapshot = opfsText("snapshot.fcproj");
+  await until(() => recoveryContains(media.paths[0]), 30000, "autosave must reference the retained WAV");
+  const original = await js(snapshot);
+  const fault = new URL(standalone);
+  fault.searchParams.set("failFirstMediaListing", "");
+  const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    const mediaValues = FileSystemDirectoryHandle.prototype.values;
+    window.reviewMediaListings = 0;
+    FileSystemDirectoryHandle.prototype.values = function(...args) {
+      if (this.name === "media" && ++window.reviewMediaListings === 1 &&
+          new URLSearchParams(location.search).has("failFirstMediaListing")) {
+        throw new DOMException("injected transient media directory failure", "NotAllowedError");
+      }
+      return mediaValues.apply(this, args);
+    };
+  ` });
+  try {
+    await navigateForReview(fault);
+    assert.equal(await js("window.reviewMediaListings"), 1, "startup must use only the failed media listing");
+    await until(async () => (await js(`filmcraft.request("ui.elements", {prefix: "recovery."})`))
+      .some(element => element.id === "recovery.download"),
+      15000, "a failed media enumeration must hold the snapshot and offer its download");
+    assert.equal(await js(snapshot), original);
+
+    await navigateForReview(standalone);
+    assert.equal(await js("window.reviewMediaListings"), 1, "startup must share the successful listing");
+    assert.ok(await js(`filmcraft.info().restoredMedia > 0`), "a subsequent load restores the media");
+    assert.ok((await js(`(async () => JSON.stringify(await filmcraft.execute("project.inspect")))()`)).includes("Review recovery media"));
+    assert.deepEqual(await js(`(async () => Array.from(await filmcraft.readFile(${JSON.stringify(media.paths[0])})))()`), reviewWaveBytes);
+    console.log("one media listing preserves recovery on error and restores it on reload: PASS");
+  } finally {
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+}
+
+async function testHostedMediaBrowser() {
+  const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    addEventListener("readystatechange", () => {
+      const canvas = document.getElementById("filmcraft_canvas");
+      if (document.readyState === "interactive" && canvas) canvas.dataset.host = "page";
+    }, true);
+  ` });
+  try {
+    await navigateForReview(new URL(url));
+    await js(`document.getElementById("filmcraft_canvas").dispatchEvent(new CustomEvent("filmcraft:open", {
+      detail: {name: "hosted-take.wav", bytes: new Uint8Array(${JSON.stringify(reviewWaveBytes)})}
+    }))`);
+    await until(async () => (await js("filmcraft.files()")).some(file => file.path === "/files/hosted-take.wav"));
+    const imported = await js(`filmcraft.importFiles([new File([new Uint8Array(${JSON.stringify(reviewWaveBytes)})], "hosted-take.wav", {type:"audio/wav"})])`);
+    assert.deepEqual(imported.errors, []);
+    assert.equal(imported.paths.length, 1);
+    const [sessionFile] = imported.paths;
+    assert.match(sessionFile, /^\/session-files\/[^/]+\/hosted-take\.wav$/);
+
+    const list = (path) => js(`filmcraft.execute("mediaBrowser.list", ${JSON.stringify(path ? {path} : {})})`);
+    const home = await list();
+    assert.ok(home.entries.some(entry => entry.path === "/files" && entry.isDir),
+      "the default Media Browser must show the host media folder");
+    assert.ok(home.entries.some(entry => entry.path === "/session-files" && entry.isDir),
+      "the default Media Browser must show the session media folder");
+    assert.ok((await list("/files")).entries.some(entry => entry.path === "/files/hosted-take.wav"));
+    const sessionFolders = await list("/session-files");
+    const sessionFolder = sessionFile.slice(0, sessionFile.lastIndexOf("/"));
+    assert.ok(sessionFolders.entries.some(entry => entry.path === sessionFolder && entry.isDir));
+    assert.ok((await list(sessionFolder)).entries.some(entry => entry.path === sessionFile));
+    console.log("host media and same-name session imports are reachable from Media Browser: PASS");
+  } finally {
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+}
+
+async function testFailedRecoverySeed() {
+  const location = new URL(url);
+  location.searchParams.set("norecover", "");
+  await navigateForReview(location);
+  const result = await js(`(async () => {
+    await filmcraft.seedRecovery(new Uint8Array([1, 2, 3]), "Prior seed");
+    const recovery = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
+    const read = async name => {
+      const handle = await recovery.getFileHandle(name);
+      return (await handle.getFile()).text();
+    };
+    const before = [await read("snapshot.fcproj"), await read("meta.json")];
+    const attempts = [];
+    const create = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = async function(...args) {
+      attempts.push(this.name);
+      if (this.name === "snapshot.fcproj") {
+        throw new DOMException("injected seed write failure", "NotAllowedError");
+      }
+      return create.apply(this, args);
+    };
+    try {
+      const error = await filmcraft.seedRecovery(new Uint8Array([4, 5, 6]), "Failed seed")
+        .then(() => null, error => error.message);
+      return {error, attempts, before, after: [await read("snapshot.fcproj"), await read("meta.json")]};
+    } finally {
+      FileSystemFileHandle.prototype.createWritable = create;
+    }
+  })()`);
+  assert.match(result.error, /OPFS write failed/);
+  assert.deepEqual(result.attempts, ["snapshot.fcproj"], "a failed seed must not attempt a marker write");
+  assert.deepEqual(result.after, result.before, "a failed seed must preserve previous snapshot bytes and metadata");
+  console.log("failed explicit seed preserves the previous snapshot and recovery marker: PASS");
+}
+
+async function testFreshWithPendingStorage() {
+  await navigateForReview(new URL(url));
+  await js(`(async () => {
+    const root = await navigator.storage.getDirectory();
+    const media = await root.getDirectoryHandle("media", {create:true});
+    const file = await media.getFileHandle("late-media.wav", {create:true});
+    const writable = await file.createWritable();
+    await writable.write("original retained media");
+    await writable.close();
+  })()`);
+  const held = "retained before the fresh launch";
+  await js(`filmcraft.seedRecovery(new TextEncoder().encode(${JSON.stringify(held)}), "Fresh recovery hold")`);
+  const heldMeta = await js(opfsText("meta.json"));
+  const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", {source: `
+    const stall = new URLSearchParams(location.search).get("stallRecovery");
+    const values = FileSystemDirectoryHandle.prototype.values;
+    const getFile = FileSystemFileHandle.prototype.getFile;
+    const pending = () => new Promise(resolve => { window.releaseRecoveryRead = resolve; });
+    window.freshMediaRequests = 0;
+    FileSystemDirectoryHandle.prototype.values = function(...args) {
+      if (stall === "media" && this.name === "media") {
+        return {next() {
+          window.freshMediaRequests++;
+          return window.freshMediaRequests === 1 ? pending() : Promise.resolve({done:true});
+        }};
+      }
+      return values.apply(this, args);
+    };
+    FileSystemFileHandle.prototype.getFile = function(...args) {
+      if (stall === "snapshot" && this.name === "meta.json") return pending();
+      return getFile.apply(this, args);
+    };
+    window.restoreRecoveryReads = () => {
+      FileSystemDirectoryHandle.prototype.values = values;
+      FileSystemFileHandle.prototype.getFile = getFile;
+    };
+  `});
+  try {
+    for (const stall of ["media", "snapshot"]) {
+      const fresh = new URL(url);
+      fresh.searchParams.set("fresh", "");
+      fresh.searchParams.set("stallRecovery", stall);
+      await navigateForReview(fresh);
+      assert.equal(await js('typeof window.releaseRecoveryRead'), "function", "the injected storage request must stay pending");
+      if (stall === "media") {
+        await until(async () => (await js(`filmcraft.request("ui.elements", {prefix: "recovery."})`))
+          .some(element => element.id === "recovery.download"));
+      } else {
+        await until(async () => (await js(`filmcraft.request("ui.elements", {prefix: "browserRecovery."})`))
+          .some(element => element.id === "browserRecovery.unavailable"));
+      }
+      await js("window.restoreRecoveryReads()");
+      if (stall === "media") {
+        await js(`(async () => {
+          const root = await navigator.storage.getDirectory();
+          const media = await root.getDirectoryHandle("media");
+          const handle = await media.getFileHandle("late-media.wav");
+          window.releaseRecoveryRead({done:false, value:handle});
+        })()`);
+        const imported = await js(`filmcraft.importFiles([new File([new Uint8Array(${JSON.stringify(reviewWaveBytes)})], "late-media.wav", {type:"audio/wav"})])`);
+        assert.deepEqual(imported.errors, []);
+        assert.match(imported.paths[0], /^\/session-files\/[^/]+\/late-media\.wav$/);
+        assert.equal(await js("window.freshMediaRequests"), 1, "a late storage result must not resume the old directory list");
+        assert.equal(await js(`(async () => {
+          const media = await (await navigator.storage.getDirectory()).getDirectoryHandle("media");
+          return (await (await media.getFileHandle("late-media.wav")).getFile()).text();
+        })()`), "original retained media");
+      } else {
+        await js(`(async () => {
+          const recovery = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
+          const file = await (await recovery.getFileHandle("meta.json")).getFile();
+          window.releaseRecoveryRead(file);
+        })()`);
+      }
+      const sequence = `Manual save after ${stall} stalls`;
+      const filename = `fresh-${stall}-stall.fcproj`;
+      await js(`filmcraft.execute("file.newSequence", {name: ${JSON.stringify(sequence)}})`);
+      await js(`filmcraft.execute("file.saveCopy", {path: ${JSON.stringify(`/exports/${filename}`)}})`);
+      await until(() => readdirSync(downloads).includes(filename));
+      assert.ok(readFileSync(join(downloads, filename), "utf8").includes(sequence));
+      await sleep(6000);
+      assert.equal(await js(opfsText("snapshot.fcproj")), held);
+      assert.equal(await js(opfsText("meta.json")), heldMeta);
+      console.log(`fresh startup supports manual saves after a pending ${stall} request: PASS`);
+    }
+  } finally {
+    await send("Page.removeScriptToEvaluateOnNewDocument", {identifier});
+  }
+}
+
 async function testCustomRunner() {
   await send("Page.navigate", { url });
   await until(async () => await js("!!window.customModuleReady"));
@@ -107,6 +335,18 @@ async function testCustomRunner() {
   await js("window.startCustomRunner()");
   await until(async () => await js("!!window.filmcraftLoad.readyMs"));
   await js("window.filmcraft.execute('file.newSequence',{name:'Custom runner edit'})");
+  await js(`filmcraft.request("ui.menu.invoke", {id: "file.import"})`);
+  await until(async () => await js("!!document.getElementById('rfd-input')"), 15000, "File Import must open the custom runner's browser picker");
+  await js(`(() => {
+    const picker = document.getElementById("rfd-input");
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(${JSON.stringify(reviewWaveBytes)})], "picked-take.wav", {type: "audio/wav"}));
+    picker.files = files.files;
+    picker.dispatchEvent(new Event("change", {bubbles: true}));
+  })()`);
+  await until(async () => (await js(`(async () => JSON.stringify(await filmcraft.execute("project.inspect")))()`)).includes("picked-take.wav"),
+    15000, "a custom runner's File Import must place the picked file in the project");
+  console.log("custom runner File Import receives the browser pick: PASS");
   const imported = await js(`window.filmcraft.importFiles([new File([
     new Uint8Array([82,73,70,70,38,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,128,187,0,0,0,119,1,0,2,0,16,0,100,97,116,97,2,0,0,0,0,0])
   ],"take.wav",{type:"audio/wav"})])`);
@@ -143,14 +383,10 @@ async function scrollRecoveryActionIntoView(id) {
 }
 
 async function testRecoveryWriteFailures() {
-  const read = (name) => `(async () => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
-    return (await (await dir.getFileHandle(${JSON.stringify(name)})).getFile()).text();
-  })()`;
   for (const target of ["meta.json", "snapshot.fcproj"]) {
     for (const stage of ["createWritable", "write", "close"]) {
-      const before = await js(read("snapshot.fcproj"));
-      const beforeMeta = await js(read("meta.json"));
+      const before = await js(opfsText("snapshot.fcproj"));
+      const beforeMeta = await js(opfsText("meta.json"));
       await js(`(() => {
         const original = FileSystemFileHandle.prototype.createWritable;
         window.recoveryWriteFailures = 0;
@@ -176,18 +412,18 @@ async function testRecoveryWriteFailures() {
       try {
         await js(`window.filmcraft.execute("file.newSequence",{name:${JSON.stringify(sequence)}})`);
         await until(async () => await js("window.recoveryWriteFailures > 0"), 15000, "the actual recovery writer must encounter the injected failure");
-        assert.equal(await js(read("snapshot.fcproj")), before, "failed recovery writes must preserve the previous snapshot");
+        assert.equal(await js(opfsText("snapshot.fcproj")), before, "failed recovery writes must preserve the previous snapshot");
         if (target === "meta.json") {
-          assert.equal(await js(read("meta.json")), beforeMeta, "failed dirty metadata writes must preserve previous metadata");
+          assert.equal(await js(opfsText("meta.json")), beforeMeta, "failed dirty metadata writes must preserve previous metadata");
           assert.equal(await js('window.recoveryWriteAttempts.includes("snapshot.fcproj")'), false,
             "snapshot replacement must not start before dirty metadata succeeds");
         } else {
-          assert.equal(JSON.parse(await js(read("meta.json"))).dirty, true);
+          assert.equal(JSON.parse(await js(opfsText("meta.json"))).dirty, true);
         }
       } finally {
         await js("window.restoreRecoveryWriter()");
       }
-      await until(async () => (await js(read("snapshot.fcproj"))).includes(sequence), 15000,
+      await until(() => recoveryContains(sequence), 15000,
         "recovery must retry the same revision after the writer recovers");
       console.log(`recovery ${target} ${stage} failure preserves bytes and retries: PASS`);
     }
@@ -201,6 +437,14 @@ try {
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   if (process.argv[4] === "custom") {
     await testCustomRunner();
+  } else if (process.argv[4] === "stall") {
+    await testFreshWithPendingStorage();
+  } else if (process.argv[4] === "review") {
+    const failures = [];
+    for (const test of [testRecoveryMediaEnumeration, testHostedMediaBrowser, testFailedRecoverySeed, testFreshWithPendingStorage]) {
+      try { await test(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, "browser recovery review regressions");
   } else {
     await send("Page.navigate", { url });
     await until(async () => await js("!!window.filmcraftLoad?.readyMs"));
@@ -239,7 +483,6 @@ try {
       })()`), 15000, `startup with an ${shape} snapshot must resume autosave`);
     }
     console.log("interrupted first snapshots resume autosave: PASS");
-    const opfsText = (name) => `(async () => {\n      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");\n      return (await (await dir.getFileHandle(${JSON.stringify(name)})).getFile()).text();\n    })()`;
     const validSnapshot = await js(`(async () => {
       const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("recovery");
       return (await (await dir.getFileHandle("snapshot.fcproj")).getFile()).text();
@@ -380,7 +623,7 @@ try {
     for (const failure of ["anchor", "style", "append"]) {
       await js(`(() => {
         const create = Document.prototype.createElement;
-        const style = CSSStyleDeclaration.prototype.setProperty;
+        const setAttribute = Element.prototype.setAttribute;
         const append = Node.prototype.appendChild;
         window.injectedDownloadFailures = 0;
         Document.prototype.createElement = function(name, ...args) {
@@ -390,12 +633,12 @@ try {
           }
           return create.call(this, name, ...args);
         };
-        CSSStyleDeclaration.prototype.setProperty = function(name, value, ...args) {
-          if (${JSON.stringify(failure)} === "style" && name === "display" && value === "none") {
+        Element.prototype.setAttribute = function(name, value, ...args) {
+          if (${JSON.stringify(failure)} === "style" && this.tagName === "A" && name === "style") {
             window.injectedDownloadFailures++;
             throw "injected anchor styling failure";
           }
-          return style.call(this, name, value, ...args);
+          return setAttribute.call(this, name, value, ...args);
         };
         Node.prototype.appendChild = function(node) {
           if (${JSON.stringify(failure)} === "append" && node.tagName === "A") {
@@ -406,7 +649,7 @@ try {
         };
         window.restoreDownloadSetup = () => {
           Document.prototype.createElement = create;
-          CSSStyleDeclaration.prototype.setProperty = style;
+          Element.prototype.setAttribute = setAttribute;
           Node.prototype.appendChild = append;
         };
       })()`);
@@ -445,7 +688,7 @@ try {
 
     await js("window.filmcraft.request('ui.click',{id:'recovery.continue'})");
     await until(async () => (await js("window.filmcraft.request('ui.elements',{prefix:'recovery.'})")).length === 0);
-    await until(async () => await js(opfsText("snapshot.fcproj")) !== invalidSnapshot, 15000);
+    await until(() => recoveryContains("Held unsaved edit"), 15000, "resumed autosave must preserve the edit");
     assert.equal(await js("window.filmcraftLoad.fatal ?? null"), null);
     console.log("recovery startup, held snapshot, download, and resumed autosave: PASS");
     await testRecoveryWriteFailures();

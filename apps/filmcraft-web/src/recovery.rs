@@ -77,23 +77,13 @@ impl Autosave {
             Action::Nothing => {}
             Action::WakeAfter(secs) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs)),
             Action::WriteSnapshot(revision) => {
-                // A failed dirty-meta write must not replace the previous snapshot.
                 let bytes = filmcraft_format::encode(&s.project, false);
-                let meta = json!({"dirty": true, "name": crate::recovery_policy::recovery_display_name(&s.project.name), "revision": s.revision});
                 let (out, ctx) = (self.outcomes.clone(), ctx.clone());
-                let after_meta: opfs::Done = Box::new(move |ok| {
-                    if !ok {
-                        out.borrow_mut().push(Outcome::Snapshot { revision, ok: false });
-                        ctx.request_repaint();
-                        return;
-                    }
-                    let after_snapshot: opfs::Done = Box::new(move |ok| {
-                        out.borrow_mut().push(Outcome::Snapshot { revision, ok });
-                        ctx.request_repaint();
-                    });
-                    opfs::write_then(SNAPSHOT.into(), bytes, Some(after_snapshot));
+                let done: opfs::Done = Box::new(move |ok| {
+                    out.borrow_mut().push(Outcome::Snapshot { revision, ok });
+                    ctx.request_repaint();
                 });
-                opfs::write_then(META.into(), meta.to_string().into_bytes(), Some(after_meta));
+                write_snapshot(bytes, &s.project.name, revision, done);
             }
             Action::WriteClean => {
                 let (out, ctx) = (self.outcomes.clone(), ctx.clone());
@@ -105,6 +95,38 @@ impl Autosave {
             }
         }
     }
+}
+
+/// Write a dirty marker before replacing its snapshot. A marker error leaves the earlier bytes available.
+fn write_snapshot(bytes: Vec<u8>, name: &str, revision: u64, done: opfs::Done) {
+    let meta = json!({"dirty": true, "name": crate::recovery_policy::recovery_display_name(name), "revision": revision});
+    let after_meta: opfs::Done = Box::new(move |ok| {
+        if ok {
+            opfs::write_then(SNAPSHOT.into(), bytes, Some(done));
+        } else {
+            done(false);
+        }
+    });
+    opfs::write_then(META.into(), meta.to_string().into_bytes(), Some(after_meta));
+}
+
+/// Seed or clear a recovery snapshot for the next page load.
+pub fn seed(project: Option<Vec<u8>>, name: &str, done: opfs::Done) {
+    if !opfs::available() {
+        return done(false);
+    }
+    let Some(bytes) = project else {
+        return opfs::write_then(META.into(), json!({"dirty": false}).to_string().into_bytes(), Some(done));
+    };
+    let meta = json!({"dirty": true, "name": name, "revision": 0});
+    let write_meta: opfs::Done = Box::new(move |ok| {
+        if ok {
+            opfs::write_then(META.into(), meta.to_string().into_bytes(), Some(done));
+        } else {
+            done(false);
+        }
+    });
+    opfs::write_then(SNAPSHOT.into(), bytes, Some(write_meta));
 }
 
 /// Read the dirty marker and sanitize its suggested filename; report unreadable or inconsistent metadata.
@@ -169,27 +191,28 @@ pub fn keep_media(path: &str, file: &web_sys::File) {
     });
 }
 
-/// Protect recovery media from same-name imports, including files skipped or unreadable during restoration.
-pub async fn reserve_media_names() -> Result<(), String> {
-    let names = opfs::file_names_in_result("media").await.map_err(|error| {
+/// Reserve every listed name and restore readable files from the same directory listing.
+pub(crate) async fn prepare_media(restore: bool) -> Result<usize, String> {
+    let handles = opfs::file_handles_in_result("media").await.map_err(|error| {
         js_sys::Reflect::get(&error, &"message".into())
             .ok()
             .and_then(|message| message.as_string())
             .or_else(|| error.as_string())
             .unwrap_or_else(|| format!("{error:?}"))
     })?;
-    for name in names {
+    let mut restored = 0;
+    for handle in handles {
+        let name = handle.name();
+        if restore && let Ok(file) = opfs::file_from_handle(&handle).await {
+            crate::fs::register_recovery_blob(&name, file.into());
+            restored += 1;
+        }
         crate::fs::reserve_blob_name(&name);
     }
-    Ok(())
+    Ok(restored)
 }
 
-/// Register the media kept in OPFS under their `/files/` paths; returns how many.
+/// Register the media kept in OPFS under their `/files/` paths.
 pub async fn restore_media() -> usize {
-    let files = opfs::files_in("media").await;
-    let n = files.len();
-    for (name, f) in files {
-        crate::fs::register_recovery_blob(&name, f.into());
-    }
-    n
+    prepare_media(true).await.unwrap_or_default()
 }

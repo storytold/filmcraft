@@ -1,39 +1,30 @@
-//! Multi-camera UI: the Program monitor's Multi-Camera view (angle grid next to the program) and
-//! the Synchronize, Merge Clips and Create Multi-Camera Source Sequence dialogs.
+//! Multi-camera monitor and Synchronize, Merge Clips and Create Multi-Camera dialogs.
 //!
-//! The grid is one frame job ([`Target::MulticamGrid`]): every shown angle rendered at the grid
-//! cell's size (reduced resolution) and tiled, prefetched like the program while playing.
-//! Clicking an angle (or keys 1–9) cuts to it while recording (playing with Multi-Camera Record
-//! on) and switches the clip at the playhead when stopped; Ctrl/⌘-click switches the video only.
-//!
-//! Automation ids:
-//! - Multi-Camera view: `program.multicam.grid`, `program.multicam.angle.<n>` (n = 1-based camera
-//!   in shown order, so cameras on page 2 of a 4×4 grid are 17…), `program.multicam.record`,
-//!   `program.multicam.pagePrev`, `program.multicam.pageNext` (when there is more than one page).
-//! - Edit Cameras dialog (`multicam.editCamerasDialog`): `editCameras.name.<angle>`,
-//!   `editCameras.enabled.<angle>`, `editCameras.thumb.<angle>`, `editCameras.ok`, `editCameras.cancel`.
-//! - Synchronize: `sync.method.<in|out|timecode|marker|audio>`, `sync.ignoreHours`, `sync.marker`,
-//!   `sync.offset`, `sync.track`, `sync.ok`, `sync.cancel`.
-//! - Merge Clips: `merge.name`, `merge.method.<…>`, `merge.ignoreHours`, `merge.marker`,
-//!   `merge.offset`, `merge.removeVideoAudio`, `merge.ok`, `merge.cancel`.
-//! - Create Multi-Camera Source Sequence: `mcam.name`, `mcam.method.<…>`, `mcam.ignoreHours`,
-//!   `mcam.marker`, `mcam.offset`, `mcam.audio.<camera1|all|switch>`,
-//!   `mcam.cameraNames.<clip|track|metadata>`, `mcam.processedBin`, `mcam.ok`, `mcam.cancel`.
+//! Automation keys: `program.multicam`, `.angle.<n>`, `.record`, `.pagePrev`, `.pageNext`;
+//! `sync.*`, `merge.*`, `mcam.*`, and `editCameras.{enabled,thumb,name}.<angle>`.
 
-use egui::{Align2, Color32, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use std::sync::{Arc, Mutex};
+
+use craft::timeline::ui::{AngleCell, AngleGrid};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Picture, PictureSize, Text};
+use craft::ui::layout_components::Row;
+use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, PagerStep, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::text::TextField;
+use egui::{Rect, TextureId, Vec2, pos2, vec2};
 use filmcraft_project::ItemId;
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
-use crate::state::SyncDraft;
-use crate::theme::Tokens;
+use crate::panels::command_forms::{self, Accepted, ActionDone, FormOwner};
 
-type Elems = Vec<(String, Rect, String)>;
-
-/// Menu / shortcut entry points: the three dialogs (without params) and the view toggles.
-pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+/// Menu and shortcut entry points for the dialogs and view toggles.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
         "multicam.toggleView" => {
             app.ui.program.multicam = params.get("enabled").and_then(Value::as_bool).unwrap_or(!app.ui.program.multicam);
@@ -43,13 +34,27 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
             let Some(src) = filmcraft_engine::multicam::multicam_clip_at(&app.session, app.session.playhead()).map(|c| c.1.item) else {
                 return Some(Err("no multi-camera clip at the playhead".into()));
             };
-            let cams = app.session.project.sequence(src).map(|q| q.cameras()).unwrap_or_default();
-            app.ui.edit_cameras = Some(crate::state::EditCamerasDraft {
-                sequence: src.0,
-                names: cams.cameras.iter().map(|c| c.name.clone()).collect(),
-                enabled: cams.cameras.iter().map(|c| c.enabled).collect(),
+            let Some(sequence) = app.session.project.sequence(src) else {
+                return Some(Err("multi-camera sequence is unavailable".into()));
+            };
+            let cameras = sequence.cameras();
+            let names: Vec<_> = cameras.cameras.iter().map(|c| c.name.clone()).collect();
+            let enabled: Vec<_> = cameras.cameras.iter().map(|c| c.enabled).collect();
+            let video: Vec<_> = (0..names.len()).map(|a| sequence.angle_video_track_index(a).is_some()).collect();
+            let aspect = ThumbAspect::new(sequence.settings.width.min(u16::MAX as u32) as u16, sequence.settings.height.min(u16::MAX as u32) as u16);
+            let thumbs = Arc::new(Mutex::new(vec![None; names.len()]));
+            let mut fields = DialogFields::new();
+            for (a, (name, on)) in names.iter().zip(&enabled).enumerate() {
+                fields.set(format!("name.{a}"), name.clone());
+                fields.set(format!("enabled.{a}"), *on);
+            }
+            let rows = camera_rows(&video, aspect, Arc::clone(&thumbs));
+            let form = HostedParamDialog::new(ctx, "editCameras", fields, move |fields| {
+                // Production accented OK after Cancel.
+                ParamDialog::new("editCameras", tl!("Edit Cameras"), rows.clone()).values(Bind::bound(fields)).accent_ok(true)
             });
-            return Some(Ok(json!({"dialog": "editCameras", "sequence": src.0})));
+            let owner = EditCamerasOwner { src, count: names.len(), thumbs };
+            return Some(command_forms::open(app, ctx, form, Box::new(owner)).map(|_| json!({"dialog": "editCameras", "sequence": src.0})));
         }
         "multicam.recordToggle" => {
             app.ui.multicam_record = params.get("enabled").and_then(Value::as_bool).unwrap_or(!app.ui.multicam_record);
@@ -61,227 +66,272 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     if !params.as_object().is_none_or(|m| m.is_empty()) {
         return None;
     }
-    let kind = match id {
-        "clip.synchronize" => "synchronize",
-        "clip.mergeClips" => "merge",
-        "clip.createMulticam" => "multicam",
+    let (kind, key, title) = match id {
+        "clip.synchronize" => ("synchronize", "sync", tl!("Synchronize Clips")),
+        "clip.mergeClips" => ("merge", "merge", tl!("Merge Clips")),
+        "clip.createMulticam" => ("multicam", "mcam", tl!("Create Multi-Camera Source Sequence")),
         _ => return None,
     };
     if let Err(e) = filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session)) {
         return Some(Err(e));
     }
-    // the Project panel's selection, or the media of the clips selected in the Timeline (#1362)
     let selected = filmcraft_engine::multicam::selected_items(&app.session);
     let items: Vec<u64> = selected.iter().map(|i| i.0).collect();
-    let first = selected.first().and_then(|i| app.session.project.item(*i)).map(|i| i.name.clone()).unwrap_or_default();
+    // Synchronize moves the timeline clips selected now, not those selected when OK is pressed.
+    let clips: Vec<u64> = app.session.state.selection.iter().map(|c| c.0).collect();
+    let names: Vec<String> = selected.iter().filter_map(|i| app.session.project.item(*i).map(|it| it.name.clone())).collect();
+    let first = names.first().cloned().unwrap_or_default();
     let name = match kind {
         "merge" => tlf!("{first} - Merged", first),
         "multicam" => tlf!("{first} Multicam", first),
         _ => String::new(),
     };
-    app.ui.sync_dialog = Some(SyncDraft { kind: kind.into(), items, name, ..Default::default() });
-    Some(Ok(json!({"dialog": kind})))
+    let rows = sync_params(kind, &name, &names, app.session.state.selection.len());
+    let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
+        // Production accented OK after Cancel; its Create Multi-Camera window stood 438 px wide, the three Camera Names
+        // options on one row.
+        let form = ParamDialog::new(key, title, rows.clone()).values(Bind::bound(fields)).accent_ok(true);
+        if kind == "multicam" { form.shaped(command_forms::width(craft::ui::contract::LeastWidth::Points(422))) } else { form }
+    });
+    // The reply names the dialog by its command's kind, as it did before the forms had keys.
+    Some(command_forms::open(app, ctx, form, Box::new(SyncOwner { kind, items, clips })).map(|_| json!({"dialog": kind})))
 }
 
-fn push(elems: &mut Elems, id: impl Into<String>, r: &egui::Response, label: impl Into<String>) {
-    elems.push((id.into(), r.rect, label.into()));
-}
-
-/// Synchronize Point choices: (key, label).
 fn methods() -> [(&'static str, &'static str); 5] {
     [("in", tl!("In Points")), ("out", tl!("Out Points")), ("timecode", tl!("Timecode")), ("marker", tl!("Clip Marker")), ("audio", tl!("Audio"))]
 }
 
-/// Draw the open Synchronize / Merge Clips / Create Multi-Camera dialog.
-pub fn show_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut d) = app.ui.sync_dialog.clone() else { return };
-    crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("sync-dialog-before-drag"), &mut d);
-    let (title, pre) = match d.kind.as_str() {
-        "merge" => (tl!("Merge Clips"), "merge"),
-        "multicam" => (tl!("Create Multi-Camera Source Sequence"), "mcam"),
-        _ => (tl!("Synchronize Clips"), "sync"),
-    };
-    let mut elems: Elems = Vec::new();
-    let mut action: Option<&str> = None;
-    let accent = app.tokens.accent;
-    let names: Vec<String> = d.items.iter().filter_map(|i| app.session.project.item(ItemId(*i)).map(|it| it.name.clone())).collect();
-    egui::Window::new(title)
-        .id(egui::Id::unique(("sync-dialog", pre)))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(440.0)
-        .pivot(Align2::CENTER_CENTER)
-        .default_pos(crate::widgets::dialog_center(ctx))
-        .show(ctx, |ui| {
-            if pre != "sync" {
-                ui.horizontal(|ui| {
-                    ui.label(if pre == "merge" { tl!("Clip Name:") } else { tl!("Sequence Name:") });
-                    let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0)), "Sequence Name");
-                    push(&mut elems, format!("{pre}.name"), &r, "name");
-                });
-                ui.label(RichText::new(tlf!("{n} clip(s): {names}", n = names.len(), names = names.join(", "))).weak().small());
-                ui.add_space(4.0);
-            } else {
-                let n = app.session.state.selection.len();
-                ui.label(RichText::new(tlf!("{n} clip(s) selected; the clip on the reference track stays put.", n)).weak().small());
-            }
-            ui.group(|ui| {
-                ui.set_min_width(400.0);
-                ui.label(RichText::new(tl!("Synchronize Point")).strong());
-                for (m, label) in methods() {
-                    ui.horizontal(|ui| {
-                        let r = ui.radio(d.method == m, label);
-                        push(&mut elems, format!("{pre}.method.{m}"), &r, label);
-                        if r.clicked() {
-                            d.method = m.into();
-                        }
-                        match m {
-                            "timecode" => {
-                                let r = ui.add_enabled(d.method == "timecode", egui::Checkbox::new(&mut d.ignore_hours, tl!("Ignore Hours")));
-                                push(&mut elems, format!("{pre}.ignoreHours"), &r, "Ignore Hours");
-                            }
-                            "marker" => {
-                                let r = crate::widgets::accessible_name(
-                                    ui.add_enabled(
-                                        d.method == "marker",
-                                        egui::TextEdit::singleline(&mut d.marker).hint_text(tl!("first marker")).desired_width(140.0),
-                                    ),
-                                    "first marker",
-                                );
-                                push(&mut elems, format!("{pre}.marker"), &r, "marker name");
-                            }
-                            _ => {}
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.label(if pre == "merge" { tl!("Offset Audio by:") } else { tl!("Offset:") });
-                    let r = ui.add(crate::widgets::number_drag(&mut d.offset).range(-100_000..=100_000).suffix(tl!(" frames")));
-                    push(&mut elems, format!("{pre}.offset"), &r, "offset");
-                });
-            });
-            match pre {
-                "sync" => {
-                    ui.horizontal(|ui| {
-                        ui.label(tl!("Reference track:"));
-                        let r = crate::widgets::accessible_name(
-                            ui.add(egui::TextEdit::singleline(&mut d.track).hint_text(tl!("lowest (V1…)")).desired_width(90.0)),
-                            "Reference track",
-                        );
-                        push(&mut elems, "sync.track", &r, "reference track");
-                    });
-                }
-                "merge" => {
-                    let r = ui.checkbox(&mut d.remove_video_audio, tl!("Remove Audio from AV Clip"));
-                    push(&mut elems, "merge.removeVideoAudio", &r, "Remove Audio from AV Clip");
-                }
-                _ => {
-                    ui.group(|ui| {
-                        ui.set_min_width(400.0);
-                        ui.label(RichText::new(tl!("Audio")).strong());
-                        ui.horizontal(|ui| {
-                            for (a, label) in [("camera1", tl!("Camera 1")), ("all", tl!("All Cameras")), ("switch", tl!("Switch Audio"))] {
-                                let r = ui.radio(d.audio == a, label);
-                                push(&mut elems, format!("mcam.audio.{a}"), &r, label);
-                                if r.clicked() {
-                                    d.audio = a.into();
-                                }
-                            }
-                        });
-                        ui.label(RichText::new(tl!("Camera Names")).strong());
-                        ui.horizontal(|ui| {
-                            for (a, label) in [("clip", tl!("Clip Names")), ("track", tl!("Enumerate Cameras")), ("metadata", tl!("Camera Angle Metadata"))] {
-                                let r = ui.radio(d.camera_names == a, label);
-                                push(&mut elems, format!("mcam.cameraNames.{a}"), &r, label);
-                                if r.clicked() {
-                                    d.camera_names = a.into();
-                                }
-                            }
-                        });
-                    });
-                    let r = ui.checkbox(&mut d.processed_bin, tl!("Move source clips to Processed Clips bin"));
-                    push(&mut elems, "mcam.processedBin", &r, "Move source clips to Processed Clips bin");
-                }
-            }
-            if !d.message.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xe0, 0x8a, 0x6a), &d.message);
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let r = ui.button(tl!("Cancel"));
-                push(&mut elems, format!("{pre}.cancel"), &r, "Cancel");
-                if r.clicked() {
-                    action = Some("cancel");
-                }
-                let r = ui.add(egui::Button::new(RichText::new(tl!("OK")).color(Color32::WHITE)).fill(accent));
-                push(&mut elems, format!("{pre}.ok"), &r, "OK");
-                if r.clicked() {
-                    action = Some("ok");
-                }
-            });
-        });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    if crate::widgets::escape_closes(ctx) {
-        action = Some("cancel");
-    }
-    match action {
-        Some("cancel") => {
-            app.ui.sync_dialog = None;
-            return;
-        }
-        Some("ok") => {
-            let mut p = json!({"method": d.method, "offset": d.offset, "ignoreHours": d.ignore_hours});
-            if !d.marker.is_empty() {
-                p["marker"] = json!(d.marker);
-            }
-            let cmd = match pre {
-                "merge" => {
-                    p["items"] = json!(d.items);
-                    p["removeVideoAudio"] = json!(d.remove_video_audio);
-                    if !d.name.is_empty() {
-                        p["name"] = json!(d.name);
-                    }
-                    "clip.mergeClips"
-                }
-                "mcam" => {
-                    p["items"] = json!(d.items);
-                    p["audio"] = json!(d.audio);
-                    p["cameraNames"] = json!(d.camera_names);
-                    p["processedBin"] = json!(d.processed_bin);
-                    if !d.name.is_empty() {
-                        p["name"] = json!(d.name);
-                    }
-                    "clip.createMulticam"
-                }
-                _ => {
-                    if !d.track.is_empty() {
-                        p["track"] = json!(d.track);
-                    }
-                    "clip.synchronize"
-                }
-            };
-            match app.session.execute(cmd, p) {
-                Ok(v) => {
-                    app.ui.status = match pre {
-                        "sync" => tlf!("Synchronized {n} clip group(s)", n = v["moved"]),
-                        "merge" => tl!("Merged clip created").into(),
-                        _ => tlf!("Multi-camera source sequence with {n} camera(s)", n = v["cameras"].as_array().map_or(0, Vec::len)),
-                    };
-                    app.ui.sync_dialog = None;
-                    return;
-                }
-                Err(e) => d.message = e.to_string(),
-            }
-        }
-        _ => {}
-    }
-    app.ui.sync_dialog = Some(d);
+fn options(values: &[(&str, &'static str)]) -> Vec<(String, craft::ui::runtime::env::Label)> {
+    values.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect()
 }
 
-/// A revision for grid frames: changes when the multi-camera source (or its cameras' media)
-/// changes, not with every edit of the cut (cuts recorded live must not throw away the grid).
+fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec<Param> {
+    let mut rows = Vec::new();
+    if kind != "synchronize" {
+        rows.push(Param::new("name", if kind == "merge" { tl!("Clip Name") } else { tl!("Sequence Name") }, ParamKind::text(name)));
+    }
+    // Synchronize names how many timeline clips move; the dialogs that make a clip list the media they take.
+    let note = if kind == "synchronize" {
+        tlf!("{n} clip(s) selected; the clip on the reference track stays put.", n = selected)
+    } else {
+        tlf!("{n} clip(s): {names}", n = names.len(), names = names.join(", "))
+    };
+    rows.push(Param::read_only_text("clips", "", note).full_width());
+    // Production's framed group: the title in the frame, the options at its edge, the offset inside it.
+    rows.push(Param::framed(tl!("Synchronize Point")));
+    rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options());
+    // Production's Ignore Hours and marker field stand right after their options' labels.
+    rows.push(
+        Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous(),
+    );
+    rows.push(
+        Param::new("marker", tl!("Clip Marker"), ParamKind::text(""))
+            .enabled_when("method", "marker")
+            .hint(tl!("first marker"))
+            .under_option("marker")
+            .beside_previous(),
+    );
+    rows.push(
+        Param::new("offset", if kind == "merge" { tl!("Offset Audio by") } else { tl!("Offset") }, ParamKind::int(Some(-100_000), Some(100_000), 0))
+            .unit(UnitKind::Frames)
+            .unit_label(tl!("frames")),
+    );
+    match kind {
+        "synchronize" => {
+            rows.push(Param::section_end("syncEnd"));
+            rows.push(Param::new("track", tl!("Reference track"), ParamKind::text("")).hint(tl!("lowest (V1…)")));
+        }
+        "merge" => {
+            rows.push(Param::section_end("syncEnd"));
+            rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false)));
+        }
+        _ => {
+            // Production's second, untitled group holds the Audio and Camera Names choices.
+            rows.push(Param::framed(""));
+            rows.push(
+                Param::new(
+                    "audio",
+                    tl!("Audio"),
+                    ParamKind::radio(
+                        options(&[("camera1", tl!("Camera 1")), ("all", tl!("All Cameras")), ("switch", tl!("Switch Audio"))]),
+                        Some("camera1".into()),
+                    ),
+                )
+                // Production's options stand in one row under their caption, as the first group's title stands over its
+                // options, so the three fit one line.
+                .options_under_caption(),
+            );
+            rows.push(
+                Param::new(
+                    "cameraNames",
+                    tl!("Camera Names"),
+                    ParamKind::radio(
+                        options(&[("clip", tl!("Clip Names")), ("track", tl!("Enumerate Cameras")), ("metadata", tl!("Camera Angle Metadata"))]),
+                        Some("clip".into()),
+                    ),
+                )
+                .options_under_caption(),
+            );
+            rows.push(Param::section_end("namesEnd"));
+            rows.push(Param::new("processedBin", tl!("Move source clips to Processed Clips bin"), ParamKind::bool(true)));
+        }
+    }
+    rows
+}
+
+struct SyncOwner {
+    kind: &'static str,
+    items: Vec<u64>,
+    /// The timeline clips selected when the form opened, which Synchronize moves.
+    clips: Vec<u64>,
+}
+
+impl FormOwner for SyncOwner {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
+        let mut p = json!({"method": fields.text("method").unwrap_or("audio"), "offset": fields.int("offset").unwrap_or(0), "ignoreHours": fields.bool("ignoreHours").unwrap_or(false)});
+        if let Some(marker) = fields.text("marker").filter(|s| !s.is_empty()) {
+            p["marker"] = json!(marker);
+        }
+        let cmd = match self.kind {
+            "merge" => {
+                p["items"] = json!(self.items);
+                p["removeVideoAudio"] = json!(fields.bool("removeVideoAudio").unwrap_or(false));
+                if let Some(name) = fields.text("name").filter(|s| !s.is_empty()) {
+                    p["name"] = json!(name);
+                }
+                "clip.mergeClips"
+            }
+            "multicam" => {
+                p["items"] = json!(self.items);
+                p["audio"] = json!(fields.text("audio").unwrap_or("camera1"));
+                p["cameraNames"] = json!(fields.text("cameraNames").unwrap_or("clip"));
+                p["processedBin"] = json!(fields.bool("processedBin").unwrap_or(true));
+                if let Some(name) = fields.text("name").filter(|s| !s.is_empty()) {
+                    p["name"] = json!(name);
+                }
+                "clip.createMulticam"
+            }
+            _ => {
+                p["clips"] = json!(self.clips);
+                if let Some(track) = fields.text("track").filter(|s| !s.is_empty()) {
+                    p["track"] = json!(track);
+                }
+                "clip.synchronize"
+            }
+        };
+        match app.session.execute(cmd, p) {
+            Ok(v) => {
+                app.ui.status = match self.kind {
+                    "synchronize" => tlf!("Synchronized {n} clip group(s)", n = v["moved"]),
+                    "merge" => tl!("Merged clip created").into(),
+                    _ => tlf!("Multi-camera source sequence with {n} camera(s)", n = v["cameras"].as_array().map_or(0, Vec::len)),
+                };
+                Accepted::Close
+            }
+            Err(e) => Accepted::Refused(e.to_string()),
+        }
+    }
+}
+
+type Thumbs = Arc<Mutex<Vec<Option<(TextureId, Vec2)>>>>;
+
+fn camera_rows(video: &[bool], aspect: ThumbAspect, thumbs: Thumbs) -> Vec<Param> {
+    let hint = Param::read_only_text("hint", "", tl!("Cameras shown in the Multi-Camera view (uncheck to hide).")).full_width();
+    let cameras = video.iter().copied().enumerate().map(|(a, has_video)| {
+        let thumbs = Arc::clone(&thumbs);
+        let enabled = format!("enabled.{a}");
+        let name = format!("name.{a}");
+        let companions = [enabled.clone(), name.clone()];
+        Param::custom(format!("camera.{a}"), "", move |ui, fields, cx| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    let mut on = fields.bool(&enabled).unwrap_or(true);
+                    let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
+                    if let Some(key) = cx.part_key(&enabled) {
+                        check = check.automation_key(key);
+                    }
+                    check.show(ui);
+                    fields.set(&enabled, on);
+                    let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
+                    let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
+                        if let Some((texture, _)) = thumb {
+                            paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                        } else if !has_video {
+                            paint.with_draw(|draw| {
+                                draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
+                            });
+                        }
+                    })
+                    .extent(PictureSize::Thumb(ThumbSize::Large));
+                    if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
+                        picture = picture.automation_key(key);
+                    }
+                    picture.show(ui);
+                    Text::new((a + 1).to_string()).show(ui);
+                    let mut text = fields.text(&name).unwrap_or("").to_owned();
+                    let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
+                    if let Some(key) = cx.part_key(&name) {
+                        field = field.automation_key(key);
+                    }
+                    field.show(ui);
+                    fields.set(&name, text);
+                })
+                .output
+        })
+        .companions(companions)
+        .full_width()
+    });
+    std::iter::once(hint).chain(cameras).collect()
+}
+
+struct EditCamerasOwner {
+    src: ItemId,
+    count: usize,
+    thumbs: Thumbs,
+}
+
+impl FormOwner for EditCamerasOwner {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
+        let Some(q) = app.session.project.sequence(self.src).cloned() else {
+            return ActionDone::Close;
+        };
+        let rate = q.settings.frame_rate;
+        let time = filmcraft_engine::multicam::inspect_at(&app.session, app.session.playhead())["sourceTime"].as_i64().unwrap_or(0);
+        let frame = rate.frame_at(Tick(time));
+        let rev = grid_revision(app, self.src);
+        let thumb_width = Env::of_root(ctx).tokens.size.thumb.lg;
+        let scale = crate::panels::monitor::quantize_scale((thumb_width * ctx.pixels_per_point() / q.settings.width.max(1) as f32).clamp(1.0 / 32.0, 1.0));
+        let project = app.session.project.clone();
+        let mut values = vec![None; self.count];
+        for (a, slot) in values.iter_mut().enumerate() {
+            // A camera that is off keeps its picture beside its empty check box, as production's did.
+            if q.angle_video_track_index(a).is_none() {
+                continue;
+            }
+            let key = FrameKey { target: Target::MulticamAngle(self.src, a as u32), frame, size: (scale * 1000.0) as u32, revision: rev, draft: false };
+            app.frames.request(key, rate.tick_of(frame), scale, &project, 2);
+            *slot = app.frames.get(&key).map(|img| {
+                (app.texture_for(ctx, &format!("edit-cameras-{}-{a}", self.src.0), key, &img), vec2(q.settings.width as f32, q.settings.height as f32))
+            });
+        }
+        if let Ok(mut thumbs) = self.thumbs.lock() {
+            *thumbs = values;
+        }
+        ActionDone::Stay
+    }
+
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
+        let cameras: Vec<Value> = (0..self.count).map(|a| json!({"angle": a, "name": fields.text(&format!("name.{a}")).unwrap_or(""), "enabled": fields.bool(&format!("enabled.{a}")).unwrap_or(true)})).collect();
+        match app.session.execute("multicam.editCameras", json!({"sequence": self.src.0, "cameras": cameras})) {
+            Ok(_) => Accepted::Close,
+            Err(e) => Accepted::Refused(e.to_string()),
+        }
+    }
+}
+
+/// A revision that follows the source and its media, rather than live cuts.
 fn grid_revision(app: &FilmcraftApp, src: ItemId) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -296,44 +346,12 @@ fn grid_revision(app: &FilmcraftApp, src: ItemId) -> u64 {
     h.finish()
 }
 
-/// Whether this activation switches only video. On macOS the runtime delivers Control-click as a secondary click.
-fn angle_click(response: &egui::Response) -> Option<bool> {
-    let button = if response.clicked() {
-        PointerButton::Primary
-    } else if response.clicked_by(PointerButton::Secondary) && craft_ui::runtime::windows::os_of(&response.ctx) == craft_host::target::Os::Mac {
-        PointerButton::Secondary
-    } else {
-        return None;
-    };
-    // A modifier can be released later in the same frame. Use the button release on this cell
-    // when present, and the current modifiers for a keyboard or accessibility activation.
-    let modifiers = response.ctx.input(|input| {
-        for event in input.events.iter().rev() {
-            if let egui::Event::PointerButton { pos, button: released, pressed: false, modifiers } = event
-                && *released == button
-                && response.interact_rect.contains(*pos)
-            {
-                return *modifiers;
-            }
-        }
-        input.modifiers
-    });
-    if button == PointerButton::Secondary {
-        return (modifiers.ctrl && !modifiers.alt && !modifiers.command).then_some(true);
-    }
-    Some(modifiers.ctrl || modifiers.command)
-}
-
-/// The angle grid of the Multi-Camera view in `area`.
-pub fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) {
-    let t = app.tokens;
-    let ctx = ui.ctx().clone();
-    ui.painter().rect_filled(area, 0.0, t.panel_bg);
-    app.auto.add("program.multicam.grid", area, "Multi-Camera");
-    let playhead = app.session.playhead();
-    let info = filmcraft_engine::multicam::inspect_at(&app.session, playhead);
+/// Show the multi-camera angle grid.
+pub(crate) fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let info = filmcraft_engine::multicam::inspect_at(&app.session, app.session.playhead());
     let Some(src) = info["source"].as_u64().map(ItemId) else {
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, tl!("No multi-camera clip at the playhead"), Tokens::ui(12.0), t.text_dim);
+        let room = ui.available_rect_before_wrap();
+        crate::panels::monitor::empty_monitor(ui, room, tl!("No multi-camera clip at the playhead"));
         return;
     };
     let Some(q) = app.session.project.sequence(src) else { return };
@@ -344,213 +362,76 @@ pub fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) {
     let (cols, rows) = (lay.cols, lay.rows);
     let (sw, sh) = (q.settings.width as f32, q.settings.height as f32);
     let rate = q.settings.frame_rate;
-    // page arrows under the grid when the angles don't fit on one page
-    let paged = lay.pages > 1;
-    let grid_area = if paged { Rect::from_min_max(area.min, pos2(area.max.x, area.max.y - 24.0)) } else { area };
-    let pic = crate::panels::monitor::fit(grid_area.shrink(2.0), sw * cols as f32, sh * rows as f32);
-    let (cw, ch) = (pic.width() / cols as f32, pic.height() / rows as f32);
-    // decode and composite at the cell's size (never more than the playback resolution; lower
-    // while playing with Auto-Adjust Multi-Camera Playback Quality)
-    let cell_px = cw * ctx.pixels_per_point();
-    let scale = crate::panels::monitor::quantize_scale(filmcraft_render::multicam::grid_cell_scale(
-        q.settings.width,
-        cell_px,
-        app.ui.program.res.scale(),
-        app.playback.playing,
-        view.auto_quality,
-        lay.per_page,
-    ));
-    let mt = Tick(info["sourceTime"].as_i64().unwrap_or(0));
-    let frame = rate.frame_at(mt);
-    let target = Target::MulticamGrid(src, view.layout.unwrap_or(0) as u8, lay.page as u16);
-    let key = FrameKey { target, frame, size: (scale * 1000.0) as u32, revision: grid_revision(app, src), draft: false };
+    let area = ui.available_rect_before_wrap();
+    let (w, h) = (sw * cols as f32, sh * rows as f32);
+    let pic = crate::panels::monitor::fit(area, w, h);
+    let scale = crate::panels::monitor::quantize_scale((pic.width() * ui.ctx().pixels_per_point() / w).clamp(1.0 / 32.0, 1.0));
+    let frame = rate.frame_at(Tick(info["sourceTime"].as_i64().unwrap_or(0)));
+    let key = FrameKey {
+        target: Target::MulticamGrid(src, view.layout.unwrap_or(0) as u8, lay.page as u16),
+        frame,
+        size: (scale * 1000.0) as u32,
+        revision: grid_revision(app, src),
+        draft: false,
+    };
     let project = app.session.project.clone();
     if app.playback.playing {
         app.frames.schedule_playback(key, rate, scale, &project, app.playback.speed, app.playback.preroll.is_some());
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
-    let tex = match app.frames.get(&key) {
+    let ctx = ui.ctx().clone();
+    let texture = match app.frames.get(&key) {
         Some(img) => Some(app.texture_for(&ctx, "monitor-multicam", key, &img)),
         None => match app.frames.nearest(key.target, frame, key.size, key.revision, 6) {
             Some(img) => Some(app.texture_for(&ctx, "monitor-multicam", FrameKey { frame: frame - 1, ..key }, &img)),
             None => app.texture_existing("monitor-multicam").map(|(id, _)| id),
         },
     };
-    ui.painter().rect_filled(pic, 0.0, t.monitor_bg);
-    if let Some(tex) = tex {
-        ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    let cells: Vec<_> = shown
+        .iter()
+        .enumerate()
+        .skip(lay.first)
+        .take(lay.count)
+        .map(|(k, &angle)| {
+            let name = cams.cameras.get(angle).map(|c| c.name.as_str()).unwrap_or("");
+            AngleCell::new(format!("{}  {name}", k + 1)).tooltip(tlf!("Camera {n} — {name}", n = k + 1, name))
+        })
+        .collect();
+    let active = info["angle"].as_u64().and_then(|a| shown.iter().skip(lay.first).take(lay.count).position(|&angle| angle == a as usize));
+    let recording = app.multicam_recording();
+    let mut grid = AngleGrid::new(tl!("Multi-Camera"), &cells, cols, rows)
+        .automation_key("program.multicam")
+        .recording(recording)
+        .record(Bind::bound(&mut app.ui.multicam_record));
+    if let Some(id) = texture {
+        grid = grid.picture((id, vec2(sw * cols as f32, sh * rows as f32)));
     }
-    let current = info["angle"].as_u64().map(|a| a as usize);
-    let recording = app.session.mcrec.active();
-    let mut click: Option<(usize, bool)> = None;
-    for (k, &angle) in shown.iter().enumerate().skip(lay.first).take(lay.count) {
-        let cell_i = k - lay.first;
-        let cell = Rect::from_min_size(pic.min + vec2((cell_i % cols) as f32 * cw, (cell_i / cols) as f32 * ch), vec2(cw, ch));
-        let name = cams.cameras.get(angle).map(|c| c.name.clone()).unwrap_or_default();
-        let resp = ui.interact(cell, egui::Id::unique(("multicam-angle", k)), Sense::click()).on_hover_text(tlf!("Camera {n} — {name}", n = k + 1, name));
-        app.auto.add(&format!("program.multicam.angle.{}", k + 1), cell, &name);
-        if let Some(video_only) = angle_click(&resp) {
-            click = Some((k + 1, video_only));
-        }
-        if resp.hovered() {
-            ui.painter().rect_stroke(cell.shrink(1.0), 0.0, Stroke::new(1.0, Color32::from_white_alpha(90)), StrokeKind::Inside);
-        }
-        if current == Some(angle) {
-            // the active angle: yellow, red while recording
-            let col = if recording { Color32::from_rgb(0xe0, 0x3a, 0x3a) } else { Color32::from_rgb(0xf2, 0xc9, 0x4c) };
-            ui.painter().rect_stroke(cell.shrink(1.5), 0.0, Stroke::new(3.0, col), StrokeKind::Inside);
-        }
-        let label = format!("{}  {name}", k + 1);
-        let galley = ui.painter().layout_no_wrap(label, Tokens::ui(11.0), Color32::WHITE);
-        let lr = Rect::from_min_size(cell.left_bottom() + vec2(6.0, -galley.size().y - 8.0), galley.size() + vec2(8.0, 4.0));
-        ui.painter().rect_filled(lr, 3.0, Color32::from_black_alpha(160));
-        ui.painter().galley(lr.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+    if let Some(active) = active {
+        grid = grid.active(active);
     }
-    if paged {
-        let bar = Rect::from_min_max(pos2(area.min.x, area.max.y - 22.0), area.max);
-        let mid = bar.center();
-        ui.painter().text(mid, Align2::CENTER_CENTER, tlf!("Page {page} of {pages}", page = lay.page + 1, pages = lay.pages), Tokens::ui(11.0), t.text_dim);
-        for (id, label, dx, cmd) in [("pagePrev", "◀", -70.0, "multicam.prevPage"), ("pageNext", "▶", 70.0, "multicam.nextPage")] {
-            let r = Rect::from_center_size(mid + vec2(dx, 0.0), vec2(26.0, 18.0));
-            let enabled = if cmd == "multicam.prevPage" { lay.page > 0 } else { lay.page + 1 < lay.pages };
-            let resp = ui.interact(r, egui::Id::unique(("multicam-page", id)), Sense::click()).on_hover_text(if dx < 0.0 {
-                tl!("Previous page")
-            } else {
-                tl!("Next page")
-            });
-            ui.painter().rect_filled(r, 3.0, if resp.hovered() && enabled { t.hover } else { t.field_bg });
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::ui(10.0), if enabled { t.text } else { t.text_faint });
-            app.auto.add(&format!("program.multicam.{id}"), r, label);
-            if resp.clicked() && enabled {
-                let _ = app.session.execute(cmd, json!({}));
-            }
-        }
+    if lay.pages > 1 {
+        grid = grid.pager((lay.page, lay.pages));
     }
-    // record indicator
-    let rr = Rect::from_min_size(area.min + vec2(8.0, 8.0), vec2(64.0, 18.0));
-    let rec_on = app.ui.multicam_record;
-    let resp = ui.interact(rr, egui::Id::unique("multicam-record"), Sense::click()).on_hover_text(tl!("Multi-Camera Record On/Off (0)"));
-    app.auto.add("program.multicam.record", rr, "Multi-Camera Record");
-    let dot = if recording {
-        Color32::from_rgb(0xe0, 0x3a, 0x3a)
-    } else if rec_on {
-        Color32::from_rgb(0x9a, 0x3a, 0x3a)
-    } else {
-        t.text_faint
-    };
-    ui.painter().rect_filled(rr, 3.0, Color32::from_black_alpha(140));
-    ui.painter().circle_filled(rr.left_center() + vec2(9.0, 0.0), 4.5, dot);
-    ui.painter().text(rr.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, if recording { "REC" } else { tl!("Record") }, Tokens::ui(10.5), Color32::WHITE);
-    if resp.clicked() {
-        app.ui.multicam_record = !app.ui.multicam_record;
-    }
-    if let Some((n, video_only)) = click
-        && let Err(e) = app.session.execute("multicam.cut", json!({"camera": n, "videoOnly": video_only}))
+    let out = grid.show(ui);
+    // Ctrl/⌘-click switches the video only. macOS delivers a Control-click as a secondary click with Control held, so
+    // that one switches the video only too, as do the Menu key and the access tree's secondary action; an ordinary
+    // right-click switches nothing.
+    let secondary = out.secondary.filter(|s| !s.pointer || s.mods.ctrl || s.mods.cmd).map(|s| (s.cell, true));
+    let cut = out.pressed.map(|(i, mods)| (i, mods.cmd || mods.ctrl)).or(secondary);
+    if let Some((i, video_only)) = cut
+        && let Err(e) = app.session.execute("multicam.cut", json!({"camera": lay.first + i + 1, "videoOnly": video_only}))
     {
         app.ui.status = e.to_string();
     }
-}
-
-/// The Edit Cameras dialog: a thumbnail, name and on/off switch per camera (`multicam.editCameras`).
-pub fn show_edit_cameras(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut d) = app.ui.edit_cameras.clone() else { return };
-    let src = ItemId(d.sequence);
-    let Some(q) = app.session.project.sequence(src).cloned() else {
-        app.ui.edit_cameras = None;
-        return;
-    };
-    let rate = q.settings.frame_rate;
-    let mt = filmcraft_engine::multicam::inspect_at(&app.session, app.session.playhead())["sourceTime"].as_i64().unwrap_or(0);
-    let frame = rate.frame_at(Tick(mt));
-    let rev = grid_revision(app, src);
-    let mut elems: Elems = Vec::new();
-    let mut action: Option<&str> = None;
-    let thumb_w = 96.0;
-    let scale = crate::panels::monitor::quantize_scale((thumb_w * ctx.pixels_per_point() / q.settings.width.max(1) as f32).clamp(1.0 / 32.0, 1.0));
-    let project = app.session.project.clone();
-    let mut thumbs = Vec::new();
-    for a in 0..d.names.len() {
-        let has_video = q.angle_video_track_index(a).is_some();
-        let key = FrameKey { target: Target::MulticamAngle(src, a as u32), frame, size: (scale * 1000.0) as u32, revision: rev, draft: false };
-        let tex = if has_video {
-            app.frames.request(key, rate.tick_of(frame), scale, &project, 2);
-            app.frames.get(&key).map(|img| app.texture_for(ctx, &format!("edit-cameras-{}-{a}", src.0), key, &img))
-        } else {
-            None
+    if let Some(page) = out.page {
+        let cmd = match page {
+            PagerStep::Back => "multicam.prevPage",
+            PagerStep::Next => "multicam.nextPage",
         };
-        thumbs.push((has_video, tex));
-    }
-    let th = thumb_w * q.settings.height.max(1) as f32 / q.settings.width.max(1) as f32;
-    let tokens = app.tokens;
-    egui::Window::new(tl!("Edit Cameras"))
-        .id(egui::Id::unique("Edit Cameras"))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(420.0)
-        .pivot(Align2::CENTER_CENTER)
-        .default_pos(crate::widgets::dialog_center(ctx))
-        .show(ctx, |ui| {
-            ui.label(RichText::new(tl!("Cameras shown in the Multi-Camera view (uncheck to hide).")).weak().small());
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                for a in 0..d.names.len() {
-                    ui.horizontal(|ui| {
-                        let r = ui.checkbox(&mut d.enabled[a], "");
-                        push(&mut elems, format!("editCameras.enabled.{a}"), &r, "Enabled");
-                        let (tr, _) = ui.allocate_exact_size(vec2(thumb_w, th), Sense::hover());
-                        ui.painter().rect_filled(tr, 2.0, tokens.monitor_bg);
-                        match thumbs[a] {
-                            (_, Some(tex)) => {
-                                ui.painter().image(tex, tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                            }
-                            (false, None) => {
-                                ui.painter().text(tr.center(), Align2::CENTER_CENTER, tl!("Audio"), Tokens::ui(10.0), tokens.text_dim);
-                            }
-                            _ => {}
-                        }
-                        elems.push((format!("editCameras.thumb.{a}"), tr, format!("Camera {}", a + 1)));
-                        ui.label(format!("{}", a + 1));
-                        let r = crate::widgets::accessible_name(
-                            ui.add(egui::TextEdit::singleline(&mut d.names[a]).desired_width(180.0)),
-                            format!("Camera {}", a + 1),
-                        );
-                        push(&mut elems, format!("editCameras.name.{a}"), &r, "Camera name");
-                    });
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let r = ui.button(tl!("Cancel"));
-                push(&mut elems, "editCameras.cancel", &r, "Cancel");
-                if r.clicked() {
-                    action = Some("cancel");
-                }
-                let r = ui.add(egui::Button::new(RichText::new(tl!("OK")).color(Color32::WHITE)).fill(tokens.accent));
-                push(&mut elems, "editCameras.ok", &r, "OK");
-                if r.clicked() {
-                    action = Some("ok");
-                }
-            });
-        });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    if crate::widgets::escape_closes(ctx) {
-        action = Some("cancel");
-    }
-    match action {
-        Some("cancel") => app.ui.edit_cameras = None,
-        Some("ok") => {
-            let cameras: Vec<Value> = (0..d.names.len()).map(|a| json!({"angle": a, "name": d.names[a], "enabled": d.enabled[a]})).collect();
-            match app.session.execute("multicam.editCameras", json!({"sequence": src.0, "cameras": cameras})) {
-                Ok(_) => app.ui.edit_cameras = None,
-                Err(e) => {
-                    app.ui.status = e.to_string();
-                    app.ui.edit_cameras = Some(d);
-                }
-            }
+        if let Err(e) = app.session.execute(cmd, json!({})) {
+            app.ui.status = e.to_string();
         }
-        _ => app.ui.edit_cameras = Some(d),
     }
 }
 
@@ -564,14 +445,71 @@ pub fn on_play(app: &mut FilmcraftApp) {
     }
 }
 
-/// End the recording pass (one undo step) when playback stops.
+/// Frames a held pass waits at most for automation input that never settles.
+const HELD_PASS_MAX_FRAMES: u64 = 60;
+
+/// End the recording pass when playback stops. When playback stopped by itself (its end or a stop
+/// point), the pass is held open for the camera keys pressed before the stop showed (a slow frame
+/// can carry the clock to the end first); [`after_input`] ends it once they ran.
 pub fn on_stop(app: &mut FilmcraftApp) {
-    if app.session.mcrec.active() {
-        let t = app.session.playhead();
-        match app.session.execute("multicam.recordStop", json!({"time": t.0})) {
-            Ok(v) if v["cuts"].as_u64().unwrap_or(0) > 0 => app.ui.status = tlf!("Recorded {n} multi-camera cut(s)", n = v["cuts"]),
-            Ok(_) => {}
-            Err(e) => app.ui.status = e.to_string(),
+    if !app.session.mcrec.active() {
+        return;
+    }
+    if let Some(frame) = app.playback.stopping_by_itself
+        && !app.session.mcrec.held()
+    {
+        // A stop resting on the end of its range (a postroll's) holds the pass on the last frame played, so a late
+        // camera key cuts that frame rather than the first one past the range; the pass still ends at the range's end.
+        let end = app.playback.stop_end;
+        let t = match end {
+            Some(end) => (end - app.session.sequence_rate().frame_duration()).max(Tick::ZERO),
+            None => app.session.playhead(),
+        };
+        if app.session.execute("multicam.recordStop", json!({"time": t.0, "hold": true})).is_ok() {
+            app.playback.held_since = Some(frame);
+            app.playback.held_end = end;
+            return;
         }
+    }
+    end_pass(app);
+}
+
+/// After the fired commands ran: end a held pass once the input that arrived before its stop has
+/// run. The stopping frame's own keys fire in its UI pass and run in a later frame's first logic
+/// pass; keys automation injected wait until no injected step is queued or awaits its pass (they
+/// fired in that pass, and ran just now).
+pub fn after_input(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(since) = app.playback.held_since else { return };
+    if !app.session.mcrec.held() {
+        app.playback.held_since = None;
+        return;
+    }
+    let frame = ctx.cumulative_frame_nr();
+    let idle = craft::ui::runtime::windows::WindowHost::of(ctx).injected_idle();
+    if (frame > since && idle) || frame >= since + HELD_PASS_MAX_FRAMES {
+        end_pass(app);
+    }
+}
+
+/// End a pass held open at a stop now (playback starts again).
+pub fn end_held_pass(app: &mut FilmcraftApp) {
+    if app.session.mcrec.held() {
+        end_pass(app);
+    }
+}
+
+fn end_pass(app: &mut FilmcraftApp) {
+    app.playback.held_since = None;
+    let held_end = app.playback.held_end.take();
+    // a held pass ends at the time it was held at, or at the end of the range it was held in
+    let params = match held_end {
+        _ if !app.session.mcrec.held() => json!({"time": app.session.playhead().0}),
+        Some(end) => json!({"time": end.0}),
+        None => json!({}),
+    };
+    match app.session.execute("multicam.recordStop", params) {
+        Ok(v) if v["cuts"].as_u64().unwrap_or(0) > 0 => app.ui.status = tlf!("Recorded {n} multi-camera cut(s)", n = v["cuts"]),
+        Ok(_) => {}
+        Err(e) => app.ui.status = e.to_string(),
     }
 }

@@ -8,7 +8,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 ```json
 {
   "format": "filmcraft.project",
-  "schema_version": 19,
+  "schema_version": 22,
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -78,6 +78,26 @@ The result lists new timeline IDs in `sequences`. Each native-project entry unde
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
 | 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
+| 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges. This build keeps a mask's colour range as read and writes it back unchanged, but does not apply it yet; no-op step |
+| 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
+| 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as stereo, with a warning in the import report; no-op step |
+
+### Releases
+
+Which released FilmCraft reads which schema. A release refuses a project written in a newer schema
+(see [Newer files](#newer-files)) and opens every older one.
+
+| Release | Writes | Reads |
+|---|---|---|
+| 0.21.0 | v19 | v1 to v19 |
+| the next release after 0.21.0 | v22 | v1 to v22 |
+
+**After 0.21.0, projects are saved in schema v22.** Projects saved by FilmCraft after 0.21.0 need
+that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
+by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
+open it." They do not open part of the file. Older projects open and upgrade as before. The first
+save over an older project keeps the original next to it as a backup (see below). The backup keeps
+the original's schema, so FilmCraft 0.21.0 can open it only when that schema is v19 or earlier.
 
 ### Migrations
 
@@ -114,6 +134,8 @@ Reading it partially and saving it back would silently drop whatever the newer v
 
 Use the native `project_folder` example to split a saved project into a new directory or
 rebuild a standard project file from that directory. Both destination parents must exist.
+The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
+built for native targets only. The editor doesn't use project folders yet.
 
 ```sh
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
@@ -197,6 +219,10 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
 one. If a step fails, the temp file is removed and the old file is untouched.
 
+An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
+exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
+and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
+
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
@@ -214,8 +240,8 @@ to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
-the chosen project opens after Save or Don't Save. File ▸ Open Recent and the Recent list on Home
-ask the same way.
+the chosen project opens after Save or Don't Save. File ▸ Open Recent, and Home's Recent list and its
+New Project and Demo project cards, ask the same way.
 
 ## Auto Save
 
@@ -238,6 +264,17 @@ unsaved project uses `<data dir>/Auto-Save/`. After each write the oldest copies
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
 first.
+
+Before New Project, Open Project, Demo Project or Import with `replace` replaces a project that has
+unsaved changes, the project is written to its auto-save copies at once, also when it was never
+saved, and the command's answer names that file in `snapshot` (New, Open and Demo answer `null`
+when nothing was unsaved; Import leaves it out).
+The copy stores media paths the way an auto-save does. When there is nowhere to keep a copy (no
+auto-save folder) or it can't be written, the command refuses and leaves the project as it is,
+unless `{"force": true}` says to discard the changes, as Close Project's `force` does. The web build
+has no auto-save folder and is unchanged: it takes no snapshot, and its crash-recovery copy follows
+the project that replaces it. `file.listAutoSaves` takes `name` (and `dir`, the folder a `snapshot`
+went to) to list a replaced project's copies after the switch.
 
 Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), render previews (Video
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
@@ -328,11 +365,12 @@ write (two fsynced files).
 | `file.discardRecovery {id?, all?}` | delete a candidate's journal |
 | `file.autoSaveNow` | write an auto-save now (if anything is unsaved) |
 | `file.autoSaveStatus` | prefs, folders, last auto-save / journal times, last encode/write ms and bytes |
-| `file.listAutoSaves` | auto-save files of the current project, newest first |
+| `file.listAutoSaves` | auto-save files of the current project, newest first; `name` and `dir` list a replaced project's copies |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
-UI automation ids: `recovery.recover`, `recovery.later`, `recovery.discard`, `recovery.item.<n>`;
-`revert.yes`, `revert.no` (File ▸ Revert asks first when invoked without params).
+Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params on a project with
+unsaved changes; on a clean project it reverts without a prompt.
 
 ## Settings
 
@@ -354,14 +392,14 @@ opens the dialog on a page.
 | Category | Takes effect |
 |---|---|
 | General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
-| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle it), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients, View ▸ Appearance ▸ a theme) selects that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
+| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
 | Auto Save | the auto-save ring and the crash-recovery journal |
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
@@ -405,6 +443,18 @@ have no identity, so relinking them skips the fingerprint check.
   `craft-docpath`); a relative path is taken from the document's folder. Other paths (another
   computer, a device) count as missing: the item shows the offline slate, the open says why, and
   the Link Media dialog lists it. A file imported or linked in this session is opened as given.
+- **Relative and saved locations.** A project file stores a media or proxy path relative to its
+  own folder when it can, so a project and the media beside it can move together (#3067). For
+  each path stored that way it also keeps the file's absolute path (`project.saved_media_paths`,
+  by media item). Opening tries both and uses the first that names a file, so a project file
+  copied away from its media, such as a template duplicated for each video, still finds it
+  (#5568). Settings ▸ Media ▸ Find media picks the order (`media.findMedia`:
+  `relativeFirst`, the default, or `savedLocationFirst`). It matters only when both paths name a
+  file, for example a template folder copied whole while the original is still in place:
+  relative first uses the copy's media. Both paths follow the rules above. The field is
+  optional and needs no schema step: a build that does not know it opens the file and only
+  loses the fallback. Files saved by v0.21.0 have relative paths only; a copy of one that has
+  lost its media needs Link Media once, and saving it again stores both.
 
 ### Link Media
 
@@ -412,7 +462,7 @@ have no identity, so relinking them skips the fingerprint check.
 |---|---|
 | `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing, duration, startTimecode}]}` |
 | `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy |
-| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog) |
+| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing) |
 | `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
@@ -453,7 +503,7 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
 `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
-Make Offline: `makeOffline.keep|delete|ok|cancel`. In the Project panel, offline items get a
+Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
 a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot
 be read, such as "no decoder for Apple Intermediate Codec video".
@@ -463,7 +513,7 @@ be read, such as "no decoder for Apple Intermediate Codec video".
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ |
+| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |

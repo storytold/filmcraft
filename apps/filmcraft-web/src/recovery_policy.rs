@@ -25,7 +25,7 @@ pub fn engine_opfs_write_allowed(path: &str) -> bool {
     first.is_some() && !matches!(first, Some("recovery" | "media"))
 }
 
-/// A skipped recovery file is held as an OPFS Blob so `?fresh` does not load its contents.
+/// Startup opens a snapshot or holds its OPFS Blob. `?fresh` uses the Blob directly for downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartupRecoveryMode {
     Open,

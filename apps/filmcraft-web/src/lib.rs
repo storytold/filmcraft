@@ -4,15 +4,15 @@
 //! by eframe's web runner on WebGPU (WebGL2 fallback). What the desktop shell gets from the OS,
 //! this crate gets from the browser:
 //!
-//! | Desktop | Web ([module]) |
+//! | Desktop | Web (`module`) |
 //! |---|---|
-//! | file system ([`filmcraft_engine::FsServices`]) | virtual file table of `File`/`Blob`s with chunked range reads, downloads ([`fs`]) |
-//! | file dialogs (rfd) | `<input type=file>` / File System Access pickers, drag-and-drop ([`import`]) |
-//! | auto-save + recovery journal (data dir) | OPFS snapshot + media copies ([`recovery`], [`opfs`]) |
-//! | cpal audio output | WebAudio `AudioWorklet`, played-frame clock ([`audio`]) |
-//! | VideoToolbox… | WebCodecs `VideoDecoder` ([`webcodecs`]) |
+//! | file system (`filmcraft_engine::FsServices`) | virtual file table of `File`/`Blob`s with chunked range reads, downloads (`fs`) |
+//! | file dialogs (rfd) | `<input type=file>` / File System Access pickers, drag-and-drop (`import`) |
+//! | auto-save + recovery journal (data dir) | OPFS snapshot + media copies (`recovery`, `opfs`) |
+//! | cpal audio output | WebAudio `AudioWorklet`, played-frame clock (`audio`) |
+//! | VideoToolbox… | WebCodecs `VideoDecoder` (`webcodecs`) |
 //! | frame worker threads | cooperative frame queue pumped between UI frames (`FrameServer::pump`) |
-//! | TCP control channel / MCP | `window.filmcraft` JavaScript API ([`api`]) |
+//! | TCP control channel / MCP | `window.filmcraft` JavaScript API (`api`) |
 //!
 //! Everything here is `wasm32`-only; on other targets the crate is empty.
 #![cfg(target_arch = "wasm32")]
@@ -20,14 +20,13 @@
 
 pub mod api;
 pub mod audio;
-pub mod download_pacing;
 pub mod fs;
 pub mod host;
 pub mod hostmode;
 pub mod import;
 pub mod opfs;
 pub mod recovery;
-pub mod recovery_policy;
+mod recovery_policy;
 pub mod webcodecs;
 
 use std::cell::RefCell;
@@ -66,7 +65,6 @@ pub fn repaint() {
 /// Call once from the app creator. An embedder's already installed window runtime is retained.
 pub fn set_context(ctx: egui::Context) {
     filmcraft_ui_egui::framework::install_headless(&ctx);
-    filmcraft_ui_egui::install_ime_reset_callbacks(&ctx);
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
 }
 
@@ -85,7 +83,7 @@ pub fn info() -> serde_json::Value {
     INFO.with(|i| i.borrow().clone())
 }
 
-/// An existing browser snapshot held for preservation before new recovery writes may replace it.
+/// Why the browser holds a snapshot for download before a new recovery write can replace it.
 enum RecoveryHoldReason {
     OpenFailed(String),
     SkippedByLaunchOption,
@@ -145,14 +143,19 @@ pub struct WebApp {
     /// the host instead of downloads, it hears about unsaved changes, and it opens the files it
     /// sends.
     pub host: Option<host::Bridge>,
+    /// Writes waiting for delivery through the browser file service.
+    pub saves: host::Saves,
+    /// Browser picks and window drops waiting to be imported.
+    pub intake: craft::platform::open::FileIntake,
 }
 
 impl WebApp {
     /// Wrap the shared UI for a custom eframe runner, with no audio, host bridge or automatic browser recovery.
     /// Call [`set_context`] from the runner's app creator so posted actions can wake it.
     pub fn new(app: FilmcraftApp) -> Self {
+        let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(repaint));
         Self {
-            app,
+            app: app.with_intake(sender),
             audio: None,
             autosave: recovery::Autosave::default(),
             rejected_recovery: None,
@@ -160,19 +163,40 @@ impl WebApp {
             browser_recovery_initialized: false,
             media_entry_limit: false,
             host: None,
+            saves: host::Saves::default(),
+            intake,
         }
     }
 }
 
+/// Give a recovery control a stable key in the accessibility tree.
+fn key_recovery_response(response: &egui::Response, key: &str, label: &str) {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_author_id(key.to_owned());
+        if node.label().is_none_or(|name| name.trim().is_empty()) {
+            node.set_label(label.to_owned());
+        }
+        if node.bounds().is_none() {
+            node.set_bounds(egui::accesskit::Rect {
+                x0: response.rect.min.x.into(),
+                y0: response.rect.min.y.into(),
+                x1: response.rect.max.x.into(),
+                y1: response.rect.max.y.into(),
+            });
+        }
+    });
+}
+
 /// Recovery diagnostics are untrusted text; keep their actions reachable within the viewport.
 fn recovery_window(
+    key: &str,
     title: &str,
     ctx: &egui::Context,
     configure: impl FnOnce(egui::Window<'static>) -> egui::Window<'static>,
     contents: impl FnOnce(&mut egui::Ui),
-) -> Option<egui::Response> {
+) {
     let max_height = (ctx.content_rect().height() - 80.0).max(1.0);
-    configure(
+    let window = configure(
         egui::Window::new(title.to_owned())
             .collapsible(false)
             .default_width(420.0)
@@ -181,8 +205,11 @@ fn recovery_window(
     )
     .show(ctx, |ui| {
         egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, contents);
-    })
-    .map(|window| window.response)
+    });
+    if let Some(window) = window {
+        window.response.ctx.accesskit_node_builder(window.response.id, |node| node.set_role(egui::accesskit::Role::Dialog));
+        key_recovery_response(&window.response, key, title);
+    }
 }
 
 impl eframe::App for WebApp {
@@ -190,20 +217,28 @@ impl eframe::App for WebApp {
         self.app.raw_input_hook(ctx, raw_input);
     }
 
-    /// Hidden logic pass: host actions, app logic, API replies, jobs, host saves and dirty reports, audio, autosave, then IME reset; it does not draw UI.
+    /// Hidden logic pass for actions, jobs, saves, audio and recovery.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        i18n::set_current(self.app.ui.language);
         let actions = ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
+            // An action may open another project, under the same file name even: what was saved
+            // before it goes out first, while the saved bytes and the project's path are still there.
+            self.saves.flush(ctx, &self.app.session);
             f(self, ctx);
         }
         self.app.logic_inner(ctx);
+        for event in self.intake.take() {
+            if let craft::platform::open::Intake::Dropped { files, .. } = event {
+                import::take_dropped(&mut self.app, files);
+            }
+        }
         // exports advance between frames (no threads)
         if self.app.session.pump_jobs(std::time::Duration::from_millis(30)) {
             ctx.request_repaint();
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.
+        self.saves.flush(ctx, &self.app.session);
         if let Some(host) = &self.host {
             host.sync(&self.app.session);
         }
@@ -213,38 +248,32 @@ impl eframe::App for WebApp {
         if self.browser_recovery_initialized && self.host.is_none() && self.rejected_recovery.is_none() && self.recovery_unavailable.is_none() {
             self.autosave.tick(&self.app.session, ctx);
         }
-        self.app.finish_ime_reset_logic(ctx);
         filmcraft_ui_egui::framework::close_path(ctx, &mut self.app);
     }
 
     /// Draw recovery holds and warnings only after the shared UI has installed its fonts.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let Self { app, rejected_recovery, recovery_unavailable, media_entry_limit, .. } = self;
-        app.ui_with_host_overlays(ui, frame, |app, ui| {
-            // These host dialogs use FilmCraft's named fonts after the app installs them.
-            if !app.host_overlays_ready() {
-                return;
-            }
+        app.ui_with_host_overlays(ui, frame, |_, ui| {
             if let Some(error) = recovery_unavailable.as_ref()
                 && rejected_recovery.is_none()
             {
-                let window = recovery_window(
+                recovery_window(
+                    "browserRecovery.unavailableWindow",
                     i18n::t("Recovery unavailable"),
                     ui.ctx(),
                     |window| window.resizable(false),
                     |ui| {
                         let message = recovery_storage_message(error, *media_entry_limit);
                         let response = ui.label(&message);
-                        app.auto.add_response("browserRecovery.unavailable", &response, &message);
+                        key_recovery_response(&response, "browserRecovery.unavailable", &message);
                     },
                 );
-                if let Some(response) = window {
-                    app.auto.add_response("browserRecovery.unavailableWindow", &response, i18n::t("Recovery unavailable"));
-                }
             }
             if let Some(rejected) = rejected_recovery.as_mut() {
                 let mut continue_after_download = false;
-                let window = recovery_window(
+                recovery_window(
+                    "browserRecovery.holdWindow",
                     i18n::t("Recover Unsaved Changes"),
                     ui.ctx(),
                     |window| window,
@@ -265,7 +294,7 @@ impl eframe::App for WebApp {
                             }
                         };
                         let response = ui.label(&message);
-                        app.auto.add_response("recovery.reason", &response, &message);
+                        key_recovery_response(&response, "recovery.reason", &message);
                         if let Some(error) = recovery_unavailable.as_deref()
                             && !matches!(&rejected.reason, RecoveryHoldReason::StorageUnavailable)
                         {
@@ -276,7 +305,7 @@ impl eframe::App for WebApp {
                         }
                         let download_label = i18n::t("Download recovery file");
                         let download = ui.button(download_label);
-                        app.auto.add_response("recovery.download", &download, download_label);
+                        key_recovery_response(&download, "recovery.download", download_label);
                         if download.clicked() {
                             let result = match &rejected.download {
                                 RecoveryDownload::Bytes(bytes) => fs::download_bytes_now(bytes, &rejected.name),
@@ -296,7 +325,7 @@ impl eframe::App for WebApp {
                             }
                             let continue_label = i18n::t("I saved the recovery file");
                             let continue_button = ui.button(continue_label);
-                            app.auto.add_response("recovery.continue", &continue_button, continue_label);
+                            key_recovery_response(&continue_button, "recovery.continue", continue_label);
                             if continue_button.clicked() {
                                 continue_after_download = true;
                             }
@@ -306,9 +335,6 @@ impl eframe::App for WebApp {
                         }
                     },
                 );
-                if let Some(response) = window {
-                    app.auto.add_response("browserRecovery.holdWindow", &response, i18n::t("Recover Unsaved Changes"));
-                }
                 if continue_after_download {
                     *rejected_recovery = None;
                 }
@@ -347,24 +373,26 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     set_info("frameWorkers", json!("cooperative"));
     set_info("opfs", json!(opfs::available()));
 
-    // Media kept in OPFS by earlier sessions come back under their paths (recovery).
-    let skip_recovery = query_flag("fresh") || query_flag("norecover");
-    let restored = if !in_host_mode && opfs::available() && !query_flag("fresh") { recovery::restore_media().await } else { 0 };
-    // Skipped or unreadable media still own the names referenced by the recovery snapshot.
-    let media_protection_error = if in_host_mode {
-        None
-    } else if opfs::available() {
-        recovery::reserve_media_names().await.err()
+    let skip_media = query_flag("fresh");
+    let skip_recovery = skip_media || query_flag("norecover");
+    let prepared = if in_host_mode {
+        Ok(0)
+    } else if !opfs::available() {
+        Err("OPFS not available".into())
+    } else if skip_media {
+        opfs::read_for_fresh_startup(recovery::prepare_media(false)).await.unwrap_or_else(|error| Err(error.into()))
     } else {
-        Some("OPFS not available".into())
+        recovery::prepare_media(true).await
     };
-    let media_names_ready = !in_host_mode && opfs::available() && media_protection_error.is_none();
+    let (restored, media_protection_error) = match prepared {
+        Ok(count) => (count, None),
+        Err(error) => (0, Some(error)),
+    };
+    let media_names_ready = !in_host_mode && media_protection_error.is_none();
     let media_protection_failed = media_protection_error.is_some();
     let media_entry_limit = media_protection_error.as_deref() == Some(opfs::MEDIA_ENTRY_LIMIT_ERROR);
     // A skipped dirty snapshot stays in OPFS as a Blob; do not decode it or load its bytes.
-    let recovered = if in_host_mode {
-        None
-    } else {
+    let read_recovery = async {
         let recovered_result = match recovery_policy::startup_recovery_mode(skip_recovery || media_protection_failed) {
             recovery_policy::StartupRecoveryMode::Open => {
                 recovery::load_snapshot().await.map(|snapshot| snapshot.map(|(name, bytes)| StartupRecovery::Open(name, bytes)))
@@ -373,7 +401,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 recovery::load_snapshot_blob().await.map(|snapshot| snapshot.map(|(name, blob)| StartupRecovery::Skipped(name, blob)))
             }
         };
-        let recovered = match recovered_result {
+        match recovered_result {
             Ok(recovered) => recovered,
             Err(error) => match recovery_policy::recovery_read_fallback(recovery::load_raw_snapshot_blob().await) {
                 recovery_policy::RecoveryReadFallback::Hold(blob) => Some(StartupRecovery::Unreadable(error, blob)),
@@ -383,13 +411,19 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 }
                 recovery_policy::RecoveryReadFallback::Unavailable(fallback_error) => Some(StartupRecovery::Unavailable(format!("{error}; {fallback_error}"))),
             },
-        };
-        recovered
+        }
+    };
+    let recovered = if in_host_mode {
+        None
+    } else if skip_media {
+        opfs::read_for_fresh_startup(read_recovery).await.unwrap_or_else(|error| Some(StartupRecovery::Unavailable(error.into())))
+    } else {
+        read_recovery.await
     };
     webcodecs::probe().await;
 
     api::install()?;
-    import::install_drop_handlers()?;
+    filmcraft_ui_egui::framework::start_font_catalog(craft::font_catalog::app::AppFonts::default());
 
     let demo = !in_host_mode && !query_flag("empty");
     let mut web_options = eframe::WebOptions::default();
@@ -407,21 +441,38 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
             canvas,
             web_options,
             Box::new(move |cc| {
+                let wake = cc.egui_ctx.clone();
+                let files = craft::platform::browser_files::BrowserFiles::new(move || wake.request_repaint()).page_saves(craft::web_host::files::page_save);
+                let pass = cc.egui_ctx.clone();
+                let copy = cc.egui_ctx.clone();
+                let clipboard = craft::platform::clipboard::EventClipboard::new(
+                    move || pass.cumulative_pass_nr(),
+                    move |flavors| {
+                        for (index, flavor) in flavors.iter().enumerate() {
+                            if flavor.mime == craft::platform::clipboard::TEXT
+                                && let Ok(text) = std::str::from_utf8(&flavor.data)
+                            {
+                                copy.copy_text(text.to_owned());
+                                return Ok(index);
+                            }
+                        }
+                        Err(craft::platform::clipboard::ClipboardError::NoFormat)
+                    },
+                );
+                let services =
+                    filmcraft_ui_egui::framework::HostServices { files: Arc::new(files), clipboard: craft::platform::clipboard::Clipboard::new(clipboard) };
+                filmcraft_ui_egui::framework::install_web(&cc.egui_ctx, services);
                 set_context(cc.egui_ctx.clone());
                 let ctx = cc.egui_ctx.clone();
-                fs::set_on_data(move || ctx.request_repaint());
+                let data_wake = ctx.clone();
+                fs::set_on_data(move || data_wake.request_repaint());
                 // Host mode: written files (saved projects, exports, …) are handed to the host
                 // instead of downloading, and it opens the files it sends. Otherwise the app
                 // offers what it writes as a browser download.
-                match &host_for_app {
-                    Some(bridge) => bridge.install(),
-                    None => {
-                        fs::set_on_write(|path, data| {
-                            if let Err(e) = fs::download(path, data) {
-                                log::warn!("download {path}: {e:?}");
-                            }
-                        });
-                    }
+                let saves = host_for_app.as_ref().map(host::Bridge::saves).unwrap_or_default();
+                saves.install();
+                if let Some(bridge) = &host_for_app {
+                    bridge.install();
                 }
                 webcodecs::install();
                 let mut session = Session::new(Arc::new(fs::WebServices));
@@ -493,14 +544,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                     }
                     None => {}
                 }
-                let mut app = FilmcraftApp::new(session);
-                import::install_hooks(&mut app);
-                // Settings ▸ General ▸ Interface Language ▸ System Language (#218): the browser's languages.
-                app.hooks.system_languages =
-                    Some(Box::new(|| web_sys::window().map(|w| w.navigator().languages().iter().filter_map(|v| v.as_string()).collect()).unwrap_or_default()));
                 let (tx, rx) = std::sync::mpsc::channel();
                 api::set_sender(tx);
-                app = app.with_control(rx);
+                let mut app = FilmcraftApp::new(session, &ctx).with_control(rx);
                 if let Some(t) = toast {
                     app.status(t);
                 }
@@ -529,6 +575,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 web_app.recovery_unavailable = recovery_unavailable;
                 web_app.host = host_for_app;
                 web_app.browser_recovery_initialized = !in_host_mode;
+                web_app.saves = saves;
                 web_app.media_entry_limit = media_entry_limit;
                 recovery::set_media_names_ready(media_names_ready);
                 Ok(Box::new(web_app))

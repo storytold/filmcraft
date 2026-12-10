@@ -7,6 +7,7 @@ use filmcraft_edit as edit;
 use filmcraft_edit::{Edge, TrimMode};
 use filmcraft_media::Generator;
 use filmcraft_media::generators::GeneratorSource;
+use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
     ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
     Transition, TransitionAlign, TransitionId, resolve_auto_points,
@@ -14,6 +15,7 @@ use filmcraft_project::{
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecode};
 use serde_json::{Value, json};
 
+use crate::rolls::RollLimits;
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -37,7 +39,7 @@ pub struct CommandSpec {
     /// (see [`Session::execute`]). Set once for the whole registry by [`command_specs`] from the
     /// parameter doc, and checked against what each command really reads by the
     /// `named_targets_are_read_by_the_commands_that_declare_them` test; a command that documents
-    /// a key but reads only the selection is listed in [`SELECTION_ONLY`].
+    /// a key but reads only the selection is listed in `SELECTION_ONLY`.
     pub named: NamedKeys,
 }
 
@@ -78,7 +80,7 @@ impl NamedKeys {
 const SELECTION_ONLY: &[&str] = &[];
 
 macro_rules! cmd {
-    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:expr, $en:expr, $run:expr) => {
         CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, named: NamedKeys::NONE }
     };
 }
@@ -274,6 +276,10 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
     if key == "integrations" || key.starts_with("integrations.") {
         return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
     }
+    // The saved suite theme selection is the theme store's own copy, which only the interface writes.
+    if crate::settings::is_last_suite_key(key) {
+        return Err(bad(cmd, "the saved theme selection (`appearance.lastSuite`) is written only by the interface; choose a theme with View ▸ Appearance"));
+    }
     Ok(())
 }
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
@@ -326,6 +332,15 @@ fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
 }
 pub(crate) fn bool_p(p: &Value, k: &str) -> Option<bool> {
     p.get(k).and_then(Value::as_bool)
+}
+/// The undo merge key of a command's edits: `derived` (what the command edits) when `merge` is
+/// `true`, and `derived` with the gesture's own key when `merge` is a non-empty key, so the updates
+/// of one gesture share an undo step and the next gesture starts its own; `None` without `merge`.
+pub(crate) fn merge_key_p(p: &Value, derived: impl FnOnce() -> String) -> Option<String> {
+    match p.get("merge") {
+        Some(Value::String(key)) if !key.is_empty() => Some(format!("{}#{key}", derived())),
+        other => other.and_then(Value::as_bool).unwrap_or(false).then(derived),
+    }
 }
 pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
@@ -965,39 +980,12 @@ fn with_links_p(s: &Session, p: &Value, clip: ClipId) -> Vec<ClipId> {
     if bool_p(p, "linked").unwrap_or(true) { with_links(s, &[clip]) } else { vec![clip] }
 }
 
-/// The delta a roll of every cut in `pairs` can apply together: `delta` clamped by each pair's
-/// media and the frame left in each clip, each tried on a copy of `q`. 0 when a pair would roll
-/// by another amount (a clip whose Out point is past the end of its media rolls the other way).
-fn clamp_roll_linked(q: &filmcraft_project::Sequence, pairs: &[(ClipId, ClipId)], delta: Tick, ctx: &mut edit::EditCtx) -> Result<Tick> {
-    let mut d = delta;
-    for &(pl, pr) in pairs {
-        let mut probe = q.clone();
-        let x = edit::roll(&mut probe, pl, pr, d, ctx)?;
-        if x.abs() < d.abs() {
-            d = x;
-        }
-    }
-    if d != Tick::ZERO {
-        for &(pl, pr) in pairs {
-            let mut probe = q.clone();
-            if edit::roll(&mut probe, pl, pr, d, ctx)? != d {
-                return Ok(Tick::ZERO);
-            }
-        }
-    }
-    Ok(d)
-}
-
 /// The delta `timeline.roll` would apply for `delta`, without editing anything: the Timeline's
 /// Rolling Edit drag shows this, so the cut stops where the roll on release stops instead of
 /// following the pointer past the media.
 pub fn roll_delta(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Result<Tick> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
-    let starts = |id: ItemId| crate::media_start(&s.project, id);
-    let mut next = s.project.next_id;
-    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
-    clamp_roll_linked(q, &linked_roll_pairs(q, left, right, s.state.linked_selection), delta, &mut ctx)
+    RollLimits::new(q, s.state.linked_selection).delta(s, left, right, delta)
 }
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
@@ -1009,9 +997,9 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
-        st.frame_rate = v.frame_rate;
+        st.frame_rate = media.frame_rate();
         st.par = media.pixel_aspect();
-        st.preset = format!("{}x{} {}", v.width, v.height, v.frame_rate.label());
+        st.preset = format!("{}x{} {}", v.width, v.height, st.frame_rate.label());
     }
     if let Some(a) = info.audio() {
         st.sample_rate = a.sample_rate.max(8000);
@@ -1075,14 +1063,26 @@ pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_projec
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
-/// Sequence): one movie item at Settings ▸ Media ▸ Indeterminate Media Timebase. Returns the item,
-/// the frame count and the missing frame numbers (relative to the first).
+/// Sequence): one movie item at the embedded CinemaDNG rate or Settings ▸ Media ▸ Indeterminate
+/// Media Timebase. Returns the item, frame count and missing frames (relative to the first).
 pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<(ItemId, usize, Vec<usize>)> {
+    import_image_sequence_at_rate(s, path, bin, None)
+}
+
+fn import_image_sequence_at_rate(
+    s: &mut Session,
+    path: &str,
+    bin: Option<filmcraft_project::BinId>,
+    rate_override: Option<FrameRate>,
+) -> Result<(ItemId, usize, Vec<usize>)> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
     let frames = crate::media_pool::image_sequence_frames(path, &*s.services)?;
     let missing: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-    let src = crate::media_pool::open_image_sequence(path, &*s.services, rate, &name)?;
+    let rate = match rate_override {
+        Some(rate) => ImageSequenceRate::Override(rate),
+        None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
+    };
+    let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
     let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let id = import_source(s, path, name, src, identity, bin)?;
     Ok((id, frames.len(), missing))
@@ -1132,6 +1132,148 @@ fn import_source(
     })?;
     s.media.insert_file(id, path, src);
     Ok(id)
+}
+
+/// The undo step of an import of `paths`.
+pub(crate) fn import_label(paths: &[String]) -> String {
+    match paths {
+        [path] => format!("Import {}", std::path::Path::new(path).file_name().map_or(path.into(), |n| n.to_string_lossy())),
+        _ => "Import".into(),
+    }
+}
+
+/// `file.import`'s work on `paths`, with the ingest and transcription they start.
+fn import_paths(
+    s: &mut Session,
+    p: &Value,
+    paths: Vec<String>,
+    bin: Option<filmcraft_project::BinId>,
+    image_sequence_rate: Option<FrameRate>,
+) -> Result<Value> {
+    let mut ids = Vec::new();
+    let mut errors = Vec::new();
+    let mut sequences = Vec::new();
+    let mut reports = Vec::new();
+    let mut image_sequences = Vec::new();
+    let mut preset_names = Vec::new();
+    // Image Sequence: each path is the first frame of a numbered still sequence. With
+    // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
+    let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
+    let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
+    for path in paths {
+        // A project file merges natively, even when the Media Browser asks for image sequences.
+        if crate::project_import::is_project_file(&path) {
+            match crate::project_import::import(s, &path, bin) {
+                Ok(r) => {
+                    sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                    reports.push(r);
+                }
+                Err(e) => errors.push(e.to_string()),
+            }
+            continue;
+        }
+        // So does a timeline document or a caption file: neither is a frame.
+        if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
+            let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
+            match imported {
+                Ok((id, frames, missing)) => {
+                    ids.push(id.0);
+                    image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
+                }
+                Err(e) => errors.push(format!("{path}: {e}")),
+            }
+            continue;
+        }
+        // Media files through the host's reader (no whole-file read) when it has one.
+        let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(&path).is_some();
+        let read = if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) };
+        match read {
+            Ok(_) if streamed => match import_streamed(s, &path, bin) {
+                Ok(id) => ids.push(id.0),
+                Err(e) => errors.push(format!("{path}: {e}")),
+            },
+            Ok(b) => {
+                if let Some(fmt) = crate::captions::detect(&path, &b) {
+                    match crate::captions::import(s, &path, &b, fmt, None, None) {
+                        Ok(r) => reports.push(r),
+                        Err(e) => errors.push(format!("{path}: {e}")),
+                    }
+                } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
+                    match crate::interchange::import(s, &path, &b, fmt, bin) {
+                        Ok(r) => {
+                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                            reports.push(r);
+                        }
+                        Err(e) => errors.push(format!("{path}: {e}")),
+                    }
+                } else if crate::presets::is_preset_file(std::path::Path::new(&path), &b) {
+                    match s.execute("presets.import", json!({"path": path})) {
+                        Ok(r) => {
+                            if let Some(arr) = r["imported"].as_array() {
+                                preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                            }
+                            reports.push(r);
+                        }
+                        Err(e) => errors.push(format!("{path}: {e}")),
+                    }
+                } else {
+                    match import_bytes(s, &path, b.into(), bin) {
+                        Ok(id) => ids.push(id.0),
+                        Err(e) => errors.push(format!("{path}: {e}")),
+                    }
+                }
+            }
+            Err(e) => errors.push(format!("{path}: {e}")),
+        }
+    }
+    if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
+        return Err(EngineError::Other(errors.join("; ")));
+    }
+    // Project Settings ▸ Ingest: copy / transcode / create proxies
+    // (image sequences are many files: ingest copies and transcodes single files only)
+    let item_ids: Vec<ItemId> = ids.iter().filter(|i| !image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();
+    // Settings ▸ Media Analysis & Transcription ▸ Automatically transcribe clips
+    let ma = &s.prefs.media_analysis;
+    if ma.auto_transcribe && ma.auto_transcribe_scope == "allImported" && !ids.is_empty() {
+        let audio: Vec<u64> = ids.iter().copied().filter(|i| s.project.item(ItemId(*i)).is_some_and(|it| it.has_audio())).collect();
+        if !audio.is_empty() {
+            // without speech-to-text the setting can't act: say so instead of importing
+            // silently untranscribed (#89)
+            let r = crate::transcript::can_transcribe(s).map_err(EngineError::Other).and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
+            if let Err(e) = r {
+                errors.push(format!("transcription: {e}"));
+            }
+        }
+    }
+    let ingest = match crate::proxies::ingest(s, &item_ids) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!("ingest: {e}"));
+            Value::Null
+        }
+    };
+    let mut out = if !ingest.is_null() {
+        json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors, "ingest": ingest})
+    } else if reports.is_empty() {
+        json!({"items": ids, "errors": errors})
+    } else {
+        json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors})
+    };
+    if !image_sequences.is_empty() {
+        out["imageSequences"] = json!(image_sequences);
+    }
+    if !preset_names.is_empty() {
+        out["presets"] = json!(preset_names);
+    }
+    // Newly imported files may resolve paths the project already listed as offline
+    // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
+    // the cached slate of every item that came back so the monitors show the file again.
+    let was_missing = s.offline.missing.clone();
+    crate::relink::refresh(s);
+    for item in was_missing.iter().filter(|i| !s.offline.missing.contains(i)) {
+        s.media.remove(*item);
+    }
+    Ok(out)
 }
 
 /// The optional `bin` of a `file.new…` command: the bin the new item lands in (the project's root
@@ -1420,7 +1562,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
 impl Session {
     /// How many video and audio tracks placing `item` (its `range`) fills, counted from the
     /// destination tracks: video lanes go up from the video destination, audio lanes down from the
-    /// audio destination. It follows [`place_item`]: one lane per stream the item carries, one
+    /// audio destination. It follows `place_item`: one lane per stream the item carries, one
     /// audio lane per Modify ▸ Audio Channels clip and further container stream, and with the nest
     /// toggle off one lane per source-sequence track that has clips in `range`. `video` / `audio`
     /// off leave that kind out. Used by the Timeline's drop preview (#1887).
@@ -1610,13 +1752,14 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range);
     let base = vr.start.min(ar.start);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
+    // equal ranges are one linked edit; the split Ins may still have moved both off the ordinary In
     let ids = if vr == ar {
-        place_item(s, ItemPlacement { item, range, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
+        place_item(s, ItemPlacement { item, range: vr, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
     } else {
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?
     };
     let end =
-        if vr == ar { at + s.sequence_rate().snap_nearest(range.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
+        if vr == ar { at + s.sequence_rate().snap_nearest(vr.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
     s.set_playhead(end);
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
@@ -1628,10 +1771,13 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
+    const FILE_IMPORT_ARGS: &str =
+        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
         // ================= File =================
-        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
+        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str,"force":bool?}"#, always, |s, p| {
             let name = str_p(p, "name").unwrap_or("Untitled").to_string();
+            let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             crate::masks::discard_jobs(s);
             s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
             s.project_instance = std::sync::Arc::new(());
@@ -1646,13 +1792,15 @@ fn build() -> Vec<CommandSpec> {
             s.saved_revision = s.revision;
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
-            Ok(json!({"name": name, "revision": s.revision}))
+            Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot}))
         }),
-        cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, "{}", always, |s, _| {
+        cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
+            let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
             s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
             s.state = crate::Session::default().state;
@@ -1666,7 +1814,7 @@ fn build() -> Vec<CommandSpec> {
             s.saved_revision = s.revision;
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             s.events.push(crate::Event::OpenSequence(seq));
-            Ok(json!({"sequence": seq.0}))
+            Ok(json!({"sequence": seq.0, "snapshot": snapshot}))
         }),
         cmd!(
             "file.newSequence",
@@ -1689,7 +1837,8 @@ fn build() -> Vec<CommandSpec> {
                     from_ids.insert(0, one);
                 }
                 let mut st = SequenceSettings::default();
-                if let Some(from) = from_ids.first().and_then(|i| s.project.item(*i)).and_then(|i| i.as_media()) {
+                // a subclip's picture and rate are those of the media its chain of subclips ends in
+                if let Some((_, from, _)) = from_ids.first().and_then(|i| s.project.resolve_media(*i)) {
                     st = default_seq_settings_for(from);
                 }
                 if let Some(w) = checked_u32_p(p, "width", "file.newSequence")? {
@@ -1841,7 +1990,7 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"items": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
             }
         ),
-        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"replace":bool?}"#, always, |s, p| {
+        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), FILE_IMPORT_ARGS, always, |s, p| {
             let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
             let paths: Vec<String> = match p.get("paths").and_then(Value::as_array) {
                 Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
@@ -1850,132 +1999,21 @@ fn build() -> Vec<CommandSpec> {
             if paths.is_empty() {
                 return Err(bad("file.import", "need `paths`"));
             }
+            if p.get("fps").is_some_and(|fps| !fps.is_null() && !fps.is_number()) {
+                return Err(bad("file.import", "fps must be a positive frame rate"));
+            }
+            let image_sequence_rate = fps_p(p, "file.import")?;
+            // `force` only matters with `replace`; the replaced project's snapshot is in the answer
+            let mut snapshot = Value::Null;
             if bool_p(p, "replace").unwrap_or(false) {
                 let name = s.project.name.clone();
-                s.execute("file.newProject", json!({ "name": name }))?;
+                let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
+                snapshot = replaced["snapshot"].clone();
             }
-            let mut ids = Vec::new();
-            let mut errors = Vec::new();
-            let mut sequences = Vec::new();
-            let mut reports = Vec::new();
-            let mut image_sequences = Vec::new();
-            let mut preset_names = Vec::new();
-            // Image Sequence: each path is the first frame of a numbered still sequence. With
-            // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
-            let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-            let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
-            for path in paths {
-                // A project file merges natively, even when the Media Browser asks for image sequences.
-                if crate::project_import::is_project_file(&path) {
-                    match crate::project_import::import(s, &path, bin) {
-                        Ok(r) => {
-                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
-                            reports.push(r);
-                        }
-                        Err(e) => errors.push(e.to_string()),
-                    }
-                    continue;
-                }
-                if as_sequence || (detect && detect_image_sequence(s, &path)) {
-                    match import_image_sequence(s, &path, bin) {
-                        Ok((id, frames, missing)) => {
-                            ids.push(id.0);
-                            image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
-                        }
-                        Err(e) => errors.push(format!("{path}: {e}")),
-                    }
-                    continue;
-                }
-                // Media files through the host's reader (no whole-file read) when it has one.
-                let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(&path).is_some();
-                let read = if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) };
-                match read {
-                    Ok(_) if streamed => match import_streamed(s, &path, bin) {
-                        Ok(id) => ids.push(id.0),
-                        Err(e) => errors.push(format!("{path}: {e}")),
-                    },
-                    Ok(b) => {
-                        if let Some(fmt) = crate::captions::detect(&path, &b) {
-                            match crate::captions::import(s, &path, &b, fmt, None, None) {
-                                Ok(r) => reports.push(r),
-                                Err(e) => errors.push(format!("{path}: {e}")),
-                            }
-                        } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
-                            match crate::interchange::import(s, &path, &b, fmt, bin) {
-                                Ok(r) => {
-                                    sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
-                                    reports.push(r);
-                                }
-                                Err(e) => errors.push(format!("{path}: {e}")),
-                            }
-                        } else if crate::presets::is_preset_file(std::path::Path::new(&path), &b) {
-                            match s.execute("presets.import", json!({"path": path})) {
-                                Ok(r) => {
-                                    if let Some(arr) = r["imported"].as_array() {
-                                        preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
-                                    }
-                                    reports.push(r);
-                                }
-                                Err(e) => errors.push(format!("{path}: {e}")),
-                            }
-                        } else {
-                            match import_bytes(s, &path, b.into(), bin) {
-                                Ok(id) => ids.push(id.0),
-                                Err(e) => errors.push(format!("{path}: {e}")),
-                            }
-                        }
-                    }
-                    Err(e) => errors.push(format!("{path}: {e}")),
-                }
-            }
-            if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
-                return Err(EngineError::Other(errors.join("; ")));
-            }
-            // Project Settings ▸ Ingest: copy / transcode / create proxies
-            // (image sequences are many files: ingest copies and transcodes single files only)
-            let item_ids: Vec<ItemId> = ids.iter().filter(|i| !image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();
-            // Settings ▸ Media Analysis & Transcription ▸ Automatically transcribe clips
-            let ma = &s.prefs.media_analysis;
-            if ma.auto_transcribe && ma.auto_transcribe_scope == "allImported" && !ids.is_empty() {
-                let audio: Vec<u64> = ids.iter().copied().filter(|i| s.project.item(ItemId(*i)).is_some_and(|it| it.has_audio())).collect();
-                if !audio.is_empty() {
-                    // without speech-to-text the setting can't act: say so instead of importing
-                    // silently untranscribed (#89)
-                    let r = crate::transcript::can_transcribe(s)
-                        .map_err(EngineError::Other)
-                        .and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
-                    if let Err(e) = r {
-                        errors.push(format!("transcription: {e}"));
-                    }
-                }
-            }
-            let ingest = match crate::proxies::ingest(s, &item_ids) {
-                Ok(v) => v,
-                Err(e) => {
-                    errors.push(format!("ingest: {e}"));
-                    Value::Null
-                }
-            };
-            let mut out = if !ingest.is_null() {
-                json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors, "ingest": ingest})
-            } else if reports.is_empty() {
-                json!({"items": ids, "errors": errors})
-            } else {
-                json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors})
-            };
-            if !image_sequences.is_empty() {
-                out["imageSequences"] = json!(image_sequences);
-            }
-            if !preset_names.is_empty() {
-                out["presets"] = json!(preset_names);
-            }
-            // Newly imported files may resolve paths the project already listed as offline
-            // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
-            // the cached slate of every item that came back so the monitors show the file again.
-            let was_missing = s.offline.missing.clone();
-            crate::relink::refresh(s);
-            for item in was_missing.iter().filter(|i| !s.offline.missing.contains(i)) {
-                s.media.remove(*item);
+            let label = import_label(&paths);
+            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))?;
+            if !snapshot.is_null() {
+                out["snapshot"] = snapshot;
             }
             Ok(out)
         }),
@@ -2044,16 +2082,17 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.revert", "Revert", ["File"], None, "{}", has_saved_path, |s, _| {
             let path = s.path.clone().ok_or_else(|| bad("file.revert", "project was never saved"))?;
             let keep = s.state.active_sequence;
-            let r = open_project(s, &path)?;
+            // Revert discards the edits on purpose
+            let r = open_project(s, &path, true)?;
             if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
                 s.state.active_sequence = Some(k);
                 s.state.open_sequences = vec![k];
             }
             Ok(r)
         }),
-        cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str}"#, always, |s, p| {
+        cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str,"force":bool?}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
-            open_project(s, &path)
+            open_project(s, &path, bool_p(p, "force").unwrap_or(false))
         }),
         cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
@@ -2109,9 +2148,21 @@ fn build() -> Vec<CommandSpec> {
                 "recoverable": per.candidates.len(),
             }))
         }),
-        query!("file.listAutoSaves", "Browse Auto-Saves", "{}", |s, _| {
-            let dir = auto_save_dir(s);
-            let files = filmcraft_format::autosave::list_auto_saves(&dir, &auto_save_name(s));
+        query!("file.listAutoSaves", "Browse Auto-Saves", r#"{"name":str?,"dir":str?}"#, |s, p| {
+            // `name` and `dir`: another project's versions (e.g. the one a New/Open just replaced, from its `snapshot` path)
+            let dir = match str_p(p, "dir") {
+                None => auto_save_dir(s),
+                // only an auto-save location: the current project's, or where a replaced project's snapshot went
+                Some(d) => {
+                    let d = std::path::PathBuf::from(d);
+                    if d != auto_save_dir(s) && !s.snapshot_dirs.contains(&d) {
+                        return Err(bad("file.listAutoSaves", "`dir` must be an auto-save folder: the project's own, or the one a `snapshot` went to"));
+                    }
+                    d
+                }
+            };
+            let name = str_p(p, "name").map_or_else(|| auto_save_name(s), str::to_string);
+            let files = filmcraft_format::autosave::list_auto_saves(&dir, &name);
             Ok(json!({"dir": dir, "files": files.iter().rev().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
         }),
         query!("prefs.get", "Get Preferences", r#"{"key":str?}"#, |s, p| match str_p(p, "key") {
@@ -3335,7 +3386,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Source monitor =================
-        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?}"#, always, |s, p| {
+        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?,"ifDifferent":bool?}"#, always, |s, p| {
             if let Some(clip) = clip_p(p, "clip") {
                 return crate::source_monitor::open_clip(s, clip);
             }
@@ -3345,6 +3396,9 @@ fn build() -> Vec<CommandSpec> {
             let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             if matches!(source.kind, ItemKind::Script(_)) {
                 return Err(bad("source.open", "Scripts open in the Lined Script panel"));
+            }
+            if p.get("ifDifferent").and_then(Value::as_bool) == Some(true) && s.state.source_item == Some(id) {
+                return Ok(Value::Null);
             }
             s.state.source_item = Some(id);
             // a subclip opens at its In point
@@ -3617,7 +3671,7 @@ fn build() -> Vec<CommandSpec> {
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
                 let pairs = linked_roll_pairs(q, l, r, follow);
                 let linked = pairs.len() > 1;
-                let d = clamp_roll_linked(q, &pairs, d, ctx)?;
+                let d = RollLimits::new(q, follow).clamp(&pairs, d, ctx)?;
                 if d != Tick::ZERO {
                     for &(pl, pr) in &pairs {
                         edit::roll(q, pl, pr, d, ctx)?;
@@ -3866,7 +3920,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -3874,6 +3928,7 @@ fn build() -> Vec<CommandSpec> {
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
+                let interp = str_p(p, "interp").map(parse_interpolation);
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
                 let at = time_p(s, p, "");
@@ -3932,15 +3987,20 @@ fn build() -> Vec<CommandSpec> {
                         {
                             return Err(bad("effects.setParam", format!("`{pid}` must be between {min} and {max}, got {x}")));
                         }
-                        let keyframes = if keyframe {
+                        let before = prm.keyframes.len();
+                        if keyframe {
                             // the stopwatch and the value in one step
                             prm.put_keyframe(mt, v.clone());
-                            prm.keyframes.len()
                         } else {
                             prm.set_at(mt, v.clone());
-                            prm.keyframes.len()
-                        };
-                        (keyframes, v)
+                        }
+                        if let Some(interp) = interp
+                            && prm.keyframes.len() > before
+                            && let Ok(i) = prm.keyframes.binary_search_by_key(&mt, |k| k.time)
+                        {
+                            prm.keyframes[i].interp = interp;
+                        }
+                        (prm.keyframes.len(), v)
                     };
                     let accepted_value = param_value_to_json(&v);
 
@@ -3964,33 +4024,48 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
             }
         ),
-        cmd!("effects.toggleAnimation", "Toggle Animation", [], None, r#"{"clip":id,"effect":str|index,"param":str,"mask":n?}"#, has_seq, |s, p| {
-            let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleAnimation", "need `clip`"))?;
-            let pid = str_p(p, "param").ok_or_else(|| bad("effects.toggleAnimation", "need `param`"))?.to_string();
-            let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
-            let ph = s.playhead();
-            s.edit_sequence("Toggle Animation", |q, _, _| {
-                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
-                let e = match &eff {
-                    Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
-                    Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
-                    _ => None,
-                }
-                .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                // a parameter an older instance lacks (added to the effect later) starts from its
-                // default, as the UI shows it, without touching an existing one
-                if p.get("mask").is_none_or(Value::is_null)
-                    && !e.params.contains_key(&pid)
-                    && let Some(d) = e.def().and_then(|d| d.param(&pid))
-                {
-                    e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
-                }
-                crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?.toggle_animation(mt);
-                Ok(())
-            })?;
-            Ok(Value::Null)
-        }),
+        cmd!(
+            "effects.toggleAnimation",
+            "Toggle Animation",
+            [],
+            None,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?}"#,
+            has_seq,
+            |s, p| {
+                let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleAnimation", "need `clip`"))?;
+                let pid = str_p(p, "param").ok_or_else(|| bad("effects.toggleAnimation", "need `param`"))?.to_string();
+                let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
+                let interp = str_p(p, "interp").map(parse_interpolation);
+                let ph = s.playhead();
+                s.edit_sequence("Toggle Animation", |q, _, _| {
+                    let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                    let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                    let e = match &eff {
+                        Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
+                        Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
+                        _ => None,
+                    }
+                    .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
+                    // a parameter an older instance lacks (added to the effect later) starts from its
+                    // default, as the UI shows it, without touching an existing one
+                    if p.get("mask").is_none_or(Value::is_null)
+                        && !e.params.contains_key(&pid)
+                        && let Some(d) = e.def().and_then(|d| d.param(&pid))
+                    {
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                    }
+                    let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    prm.toggle_animation(mt);
+                    if let Some(interp) = interp
+                        && let Some(key) = prm.keyframes.first_mut()
+                    {
+                        key.interp = interp;
+                    }
+                    Ok(())
+                })?;
+                Ok(Value::Null)
+            }
+        ),
         cmd!("effects.toggleEnabled", "Toggle Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleEnabled", "need `clip`"))?;
             let idx = u64_p(p, "index").unwrap_or(0) as usize;
@@ -4047,13 +4122,22 @@ fn build() -> Vec<CommandSpec> {
             "Add/Remove Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?}"#,
             has_seq,
             |s, p| { keyframe_op(s, p, "add") }
         ),
         cmd!("effects.deleteKeyframe", "Delete Keyframe", [], None, r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks}"#, has_seq, |s, p| {
             keyframe_op(s, p, "delete")
         }),
+        cmd!(
+            "effects.deleteKeyframes",
+            "Delete Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}]}"#,
+            has_seq,
+            crate::keyframe_move::delete_many
+        ),
         cmd!(
             "effects.moveKeyframe",
             "Move Keyframe",
@@ -4274,7 +4358,8 @@ fn build() -> Vec<CommandSpec> {
                 command_specs()
                     .iter()
                     .map(|c| {
-                        let all: Vec<&str> = s.shortcuts.for_command(c.id).iter().map(|b| b.keys.as_str()).collect();
+                        let bound = s.shortcuts.for_command(c.id);
+                        let all: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
                         json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok()})
                     })
                     .collect(),
@@ -4323,6 +4408,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::keyboard::commands());
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());
+    v.extend(crate::recent_projects::commands());
     v.extend(crate::paste_media::commands());
     v.extend(crate::script_commands::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
@@ -4330,6 +4416,8 @@ fn build() -> Vec<CommandSpec> {
     crate::clip_ops::apply_layout(&mut v);
     // Search Bin, Find, Project Settings, Scene Edit Detection, Normalize Mix Track… (M3.11)
     crate::project_tools::apply_layout(&mut v);
+    // Markers ▸ Add Colored Marker ▸ <color>, after the Add Marker commands
+    crate::marker_color_commands::insert(&mut v);
     v.shrink_to_fit();
     v
 }
@@ -4361,7 +4449,11 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
 
 /// The `interpolation` parameter; a missing or unknown name is linear.
 pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
-    match str_p(p, "interpolation").unwrap_or("linear").to_ascii_lowercase().as_str() {
+    str_p(p, "interpolation").map(parse_interpolation).unwrap_or_default()
+}
+
+fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
+    match name.to_ascii_lowercase().as_str() {
         "bezier" => filmcraft_project::Interpolation::Bezier,
         "autobezier" => filmcraft_project::Interpolation::AutoBezier,
         "continuousbezier" => filmcraft_project::Interpolation::ContinuousBezier,
@@ -4385,7 +4477,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let playhead = s.playhead();
     let mtime = p.get("mediaTime").and_then(Value::as_i64).map(Tick);
     let to = p.get("to").and_then(Value::as_i64).map(Tick);
-    let interp = interpolation_p(p);
     let label = match op {
         "add" => "Add Keyframe",
         "delete" => "Delete Keyframe",
@@ -4394,7 +4485,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         _ => "Keyframe Interpolation",
     };
     // a keyframe dragged on the timeline is one undo step, like a dragged value
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
+    let merge = merge_key_p(p, || format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
@@ -4424,16 +4515,24 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
                     prm.add_keyframe(mt_now);
-                    if let Some(v) = p.get("value")
-                        && let Some(k) = prm.keyframes.iter_mut().find(|k| k.time == mt_now)
+                    let value = p.get("value");
+                    let interp = str_p(p, "interp").map(parse_interpolation);
+                    if (value.is_some() || interp.is_some())
+                        && let Ok(i) = prm.keyframes.binary_search_by_key(&mt_now, |k| k.time)
                     {
-                        let value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-                        if let (Some((min, max)), ParamValue::Float(x)) = (range, &value)
-                            && !(min..=max).contains(x)
-                        {
-                            return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
+                        let key = &mut prm.keyframes[i];
+                        if let Some(v) = value {
+                            let v = json_to_param(&key.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                            if let (Some((min, max)), ParamValue::Float(x)) = (range, &v)
+                                && !(min..=max).contains(x)
+                            {
+                                return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
+                            }
+                            key.value = v;
                         }
-                        k.value = value;
+                        if let Some(interp) = interp {
+                            key.interp = interp;
+                        }
                     }
                 }
                 reply = json!({"added": added, "mediaTime": mt_now.0});
@@ -4472,14 +4571,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => {
                 let at = mtime.unwrap_or(mt_now);
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
-                k.interp = interp;
+                k.interp = interpolation_p(p);
             }
         }
         Ok(reply)
     })
 }
 
-fn in_out_range(s: &Session) -> Result<TimeRange> {
+/// The active sequence's In to Out (Out inclusive; the whole sequence when neither is set).
+pub(crate) fn in_out_range(s: &Session) -> Result<TimeRange> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
@@ -5211,7 +5311,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("setTransition:{id}"));
+    let merge = merge_key_p(p, || format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
             edit::transitions::set_span(q, tid, st, d, frame, frame)?;
@@ -5397,7 +5497,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
         })
     };
     // the frames export renders, a partial last frame included
-    let (f0, f1) = filmcraft_export::frame_span(rate, TimeRange::new(Tick::ZERO, q.duration()));
+    let (f0, f1) = filmcraft_export::frame_span(rate, TimeRange::new(Tick::ZERO, q.export_end(Tick::ZERO)));
     json!({
         "id": id.0,
         "name": s.project.item(id).map(|i| i.name.clone()),
@@ -5486,7 +5586,7 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
-    crate::doc_path::absolutize(&mut proj, path.as_deref());
+    crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
@@ -5518,11 +5618,16 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     crate::project_tools::warn_untrusted_scratch(s);
 }
 
-fn open_project(s: &mut Session, path: &str) -> Result<Value> {
+fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
     let loaded = crate::project_import::read(&*s.services, path)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
+    // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
+    let snapshot = snapshot_if_dirty(s, discard)?;
+    // the snapshot's rotation may have removed the very version being opened: then nothing backs it
+    // and it stays unsaved
+    let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
-    install_project(s, loaded.project, Some(path.to_string()), true);
+    install_project(s, loaded.project, Some(path.to_string()), backed);
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -5536,7 +5641,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
-    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing, "snapshot": snapshot}))
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
@@ -5573,6 +5678,76 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
     Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+}
+
+/// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was
+/// never saved) so it can be brought back through `file.listAutoSaves`. Returns the snapshot's path, or
+/// `None` when the project has no unsaved changes. When the unsaved changes cannot be kept, the
+/// replacement is refused unless `force` (here `discard`) says to drop them; with it a snapshot is still taken
+/// when it can be, and a failure to take it is ignored (#3621).
+fn snapshot_if_dirty(s: &mut Session, discard: bool) -> Result<Option<String>> {
+    // The browser has no auto-save folder; replacing a project there works as before (documented in project-files.md).
+    if cfg!(target_arch = "wasm32") || !s.is_dirty() {
+        return Ok(None);
+    }
+    match snapshot_dirty(s) {
+        Ok(Some(path)) => {
+            // remembered, so `file.listAutoSaves` may list the replaced project's versions from there
+            if let Some(dir) = std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf) {
+                // a folder used again is the newest one again, so the limit drops the folders left longest
+                s.snapshot_dirs.retain(|d| *d != dir);
+                s.snapshot_dirs.push(dir);
+                let extra = s.snapshot_dirs.len().saturating_sub(16);
+                s.snapshot_dirs.drain(..extra);
+            }
+            // not after the user chose to discard the changes (Don't Save): the copy is only a precaution then
+            if !discard {
+                s.toast(format!("Kept the unsaved changes to \u{201c}{}\u{201d} as an auto-save version: {path}", s.project.name));
+            }
+            Ok(Some(path))
+        }
+        Ok(None) if discard => Ok(None),
+        Ok(None) => Err(EngineError::UnsavedChanges(
+            "the project has unsaved changes and nowhere to keep a copy of them: save it first, or pass {\"force\": true} to discard them".into(),
+        )),
+        Err(_) if discard => Ok(None),
+        Err(e) => Err(EngineError::UnsavedChanges(format!("{e}; save the project first, or pass {{\"force\": true}} to discard its unsaved changes"))),
+    }
+}
+
+fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
+    // Without a project path or a data directory there is nowhere that is not the working directory.
+    if s.path.is_none() && s.persistence.is_none() {
+        return Ok(None);
+    }
+    // an auto-save the worker has under way finishes first, so it cannot land after (and over) this one
+    if let Some(per) = &s.persistence {
+        let _ = per.flush();
+    }
+    let dir = auto_save_dir(s);
+    let name = auto_save_name(s);
+    let now = crate::autosave::unix_now();
+    let offset = s.persistence.as_ref().map_or(0, |p| (p.local_offset)(now));
+    // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
+    // snapshot opens with its media wherever the project file is (#3621).
+    let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
+    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
+    // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
+    // barrier), and with a short version limit its rotation could remove the snapshot just written. So the
+    // snapshot is checked after rotating and taken again when it is gone, a few times, before giving up.
+    for _ in 0..4 {
+        // never replaces a version there (a name in use gets the next collision number, which sorts after it);
+        // it rotates nothing itself, since pruning must not fail the snapshot
+        let path = filmcraft_format::autosave::write_auto_save(&dir, &name, now, offset, &bytes, usize::MAX)
+            .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
+        // Pruning old versions is best effort: a lost race with the worker's rotation must not stop the replacement
+        let _ = filmcraft_format::autosave::rotate(&dir, &name, max);
+        if path.exists() {
+            return Ok(Some(path.to_string_lossy().into_owned()));
+        }
+    }
+    Err(EngineError::Other("could not snapshot the unsaved project: its copy kept being removed by the auto-save rotation".into()))
 }
 
 /// Where auto-saves of the current project go.

@@ -1,65 +1,76 @@
-//! File dialogs that don't stop the frame loop (#260), headless with a stand-in host runner
-//! (`HostHooks::run_dialog`) the test answers by hand: while a dialog is open the app keeps
-//! answering requests and drawing, and the chosen path is used when the answer arrives (a menu
-//! command, a panel's field), cancelled or lost dialogs do nothing, one dialog is open at a time,
-//! and a path for a dialog the user has closed meanwhile goes nowhere. Also: with the synchronous
-//! pickers (no runner) a panel's Browse… still fills its field.
+//! File picker continuations and save prompts under a held host file service.
 
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc::channel};
 
-use crate::support::{Drive, build, builder, demo_session, driver, start};
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::native_dialogs::FileDialog;
-use serde_json::json;
-
-/// Dialogs the app asked for, with the sender that answers each.
-type Asked = Arc<Mutex<Vec<(FileDialog, Sender<Vec<String>>)>>>;
+use crate::support::{Drive, builder, demo_session, driver, start};
+use craft::host::{PickKind, Picked, ScriptedFiles};
+use craft::window::system::NoWindows;
+use egui_kittest::kittest::Queryable;
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{HostServices, install_headless_with},
+};
+use serde_json::{Value, json};
 
 driver! {
-    Driver {
-        asked: Asked,
-    };
+    Driver { files: Arc<ScriptedFiles> };
     const CLICK_SETTLE: usize = 3;
 }
 
 impl Driver {
-    /// The demo project; `runner`: dialogs go to the stand-in host runner (else synchronous hooks).
-    fn new(runner: bool) -> Self {
+    fn new() -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        let asked: Asked = Arc::default();
-        if runner {
-            let a = asked.clone();
-            app.hooks.run_dialog = Some(Box::new(move |dialog: FileDialog| -> Receiver<Vec<String>> {
-                let (tx, rx) = channel();
-                a.lock().unwrap().push((dialog, tx));
-                rx
-            }));
-        }
-        let harness = build(builder(), app);
-        start(Driver { harness, tx, asked })
-    }
-
-    /// The one dialog asked for so far (taken), with its answering sender.
-    fn asked(&mut self) -> (FileDialog, Sender<Vec<String>>) {
-        let mut a = self.asked.lock().unwrap();
-        assert_eq!(a.len(), 1, "one dialog asked for: {:?}", a.iter().map(|x| &x.0).collect::<Vec<_>>());
-        a.pop().unwrap()
+        let files = Arc::new(ScriptedFiles::held());
+        let services = HostServices { files: files.clone(), ..HostServices::headless() };
+        let harness = builder().build_eframe(move |cc| {
+            install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), services);
+            FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+        });
+        start(Driver { harness, tx, files })
     }
 
     fn items(&mut self) -> usize {
         self.app().session.project.items.len()
     }
+
+    fn answer(&mut self, picked: Picked) {
+        assert!(self.files.answer(picked).is_some());
+        self.frames(3);
+    }
+
+    fn close(&mut self) {
+        self.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        self.frames(3);
+    }
+
+    fn save(&mut self) {
+        self.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "save"}));
+        self.frames(3);
+    }
+
+    fn prompt(&mut self) -> Value {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "quit").cloned().expect("quit save prompt")
+    }
+
+    fn dirty(&mut self) {
+        self.app().session.path = None;
+        self.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Unsaved"}}));
+        assert!(self.app().session.is_dirty());
+    }
 }
 
-/// A one-second 8 kHz mono WAV in Cargo's temporary folder for integration tests.
 fn wav() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tone.wav");
+    write_wav(&path);
+    path
+}
+
+/// Writes a one-second tone to `path`.
+fn write_wav(path: &Path) {
     let (rate, n) = (8000u32, 8000u32);
     let mut b = Vec::new();
     b.extend_from_slice(b"RIFF");
@@ -77,306 +88,500 @@ fn wav() -> PathBuf {
     for i in 0..n {
         b.extend_from_slice(&(((i as f32 * 0.2).sin() * 8000.0) as i16).to_le_bytes());
     }
-    std::fs::write(&path, b).unwrap();
-    path
+    std::fs::write(path, b).unwrap();
 }
 
-#[test]
-fn the_app_keeps_running_while_the_import_dialog_is_open_and_imports_when_it_answers() {
-    let mut d = Driver::new(true);
-    let before = d.items();
-    // File ▸ Import answers at once: the dialog is open, nothing is imported yet
-    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
-    assert!(d.app().native_dialog_open());
-    let (dialog, answer) = d.asked();
-    assert!(matches!(&dialog, FileDialog::OpenFiles { exts } if exts.iter().any(|e| e == "wav")), "{dialog:?}");
-    // the frame loop runs and requests are answered while the dialog is open
-    for _ in 0..5 {
-        d.ok("ui.inspect", json!({}));
-    }
-    d.frames(20);
-    assert_eq!(d.items(), before);
-    // the user chooses a file: it is imported on the next frame
-    answer.send(vec![wav().to_string_lossy().into_owned()]).unwrap();
-    d.frames(2);
-    assert!(!d.app().native_dialog_open());
-    assert_eq!(d.items(), before + 1);
-    assert!(d.app().session.project.items.values().any(|i| i.name == "tone.wav"));
+/// An empty directory of this test's own, removed when the guard drops: tests running at the same
+/// time never share one.
+fn fresh_dir(name: &str) -> tempfile::TempDir {
+    let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs");
+    std::fs::create_dir_all(&parent).unwrap();
+    tempfile::Builder::new().prefix(name).tempdir_in(parent).unwrap()
 }
 
-#[test]
-fn cancelled_or_lost_dialogs_do_nothing_and_one_dialog_is_open_at_a_time() {
-    let mut d = Driver::new(true);
-    let before = d.items();
-    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
-    // a second dialog while one is open is refused
-    let r = d.call("ui.menu.invoke", json!({"id": "file.open"}));
-    assert_eq!(r["ok"], false, "{r}");
-    assert!(r.to_string().contains("already open"), "{r}");
-    let (_, answer) = d.asked();
-    // cancelled: no path
-    answer.send(vec![]).unwrap();
-    d.frames(2);
-    assert!(!d.app().native_dialog_open());
-    assert_eq!(d.items(), before);
-    // the host's dialog went away without an answer (its thread failed): as if cancelled
-    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
-    let (_, answer) = d.asked();
-    drop(answer);
-    d.frames(2);
-    assert!(!d.app().native_dialog_open());
-    assert_eq!(d.items(), before);
-    // and the next dialog opens normally
-    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.open"})), json!({"dialog": "open"}));
-    assert!(matches!(d.asked().0, FileDialog::OpenProject));
-}
-
-#[test]
-fn a_panel_folder_arrives_in_its_open_dialog_and_nowhere_once_it_is_closed() {
-    let mut d = Driver::new(true);
-    // Settings ▸ Media Cache ▸ Location ▸ Browse…
-    d.ok("ui.menu.invoke", json!({"id": "app.settings.mediaCache"}));
-    d.frames(3);
-    d.click("settings.mediaCache.location.browse");
-    let (dialog, answer) = d.asked();
-    assert!(matches!(dialog, FileDialog::Folder { .. }), "{dialog:?}");
-    d.frames(10);
-    answer.send(vec!["/tmp/filmcraft-cache-test".into()]).unwrap();
-    d.frames(3);
-    let loc = d.app().ui.settings.as_ref().map(|s| s.values.pointer("/mediaCache/location").cloned());
-    assert_eq!(loc, Some(Some(json!("/tmp/filmcraft-cache-test"))));
-    // Browse… again, then Cancel the Settings dialog before the folder comes back: nothing to write into
-    d.click("settings.mediaCache.location.browse");
-    let (_, answer) = d.asked();
-    d.click("settings.cancel");
-    assert!(d.app().ui.settings.is_none());
-    answer.send(vec!["/tmp/elsewhere".into()]).unwrap();
-    d.frames(3);
-    assert!(d.app().ui.settings.is_none());
-    assert!(!d.app().native_dialog_open());
-    assert_ne!(d.app().session.prefs.to_value().pointer("/mediaCache/location"), Some(&json!("/tmp/elsewhere")));
-}
-
-#[test]
-fn export_location_browse_works_with_the_runner_and_with_synchronous_pickers() {
-    // runner: the folder arrives later
-    let mut d = Driver::new(true);
-    d.ok("ui.set", json!({"mode": "export"}));
-    d.frames(3);
-    d.click("export.location.browse");
-    let (_, answer) = d.asked();
-    answer.send(vec!["/tmp/exports-a".into()]).unwrap();
-    d.frames(2);
-    assert_eq!(d.app().ui.export.location, "/tmp/exports-a");
-
-    // synchronous picker (no runner, as on macOS / Windows / other hosts): still filled in
-    let mut d = Driver::new(false);
-    d.app().hooks.pick_folder = Some(Box::new(|| Some("/tmp/exports-b".into())));
-    d.ok("ui.set", json!({"mode": "export"}));
-    d.frames(3);
-    d.click("export.location.browse");
-    assert_eq!(d.app().ui.export.location, "/tmp/exports-b");
-    assert!(!d.app().native_dialog_open());
-}
-
-/// An empty folder for one test in Cargo's temporary folder.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn s(p: &std::path::Path) -> String {
+fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// #1644: GTK's file chooser saves the name as typed. Save As adds `.fcproj` when the name has no
-/// such extension, and asks before replacing a file that only the added extension names (the
-/// dialog's own prompt was about the name as typed).
 #[test]
-fn save_as_adds_the_project_extension_and_asks_before_replacing_what_that_names() {
-    let dir = fresh_dir("save-extension");
-    let mut d = Driver::new(true);
-    let save_as = |d: &mut Driver, answer: String| {
-        assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
-        let (dialog, tx) = d.asked();
-        assert!(matches!(dialog, FileDialog::SaveProject { .. }), "{dialog:?}");
-        tx.send(vec![answer]).unwrap();
-        d.frames(3);
-    };
-    // no extension: `cut` is saved as `cut.fcproj`
-    save_as(&mut d, s(&dir.join("cut")));
-    assert!(dir.join("cut.fcproj").is_file());
-    assert!(!dir.join("cut").exists());
-    assert_eq!(d.app().session.path.as_deref(), Some(s(&dir.join("cut.fcproj")).as_str()));
-    // another extension keeps it and adds ours; an upper-case `.FCPROJ` is kept as typed
-    save_as(&mut d, s(&dir.join("a.filmcraft")));
-    assert!(dir.join("a.filmcraft.fcproj").is_file());
-    save_as(&mut d, s(&dir.join("UPPER.FCPROJ")));
-    assert!(dir.join("UPPER.FCPROJ").is_file());
-    assert!(d.app().overwrite_prompt_path().is_none());
-
-    // `keep` + `.fcproj` is an existing file: nothing is written until the user answers
-    let keep = dir.join("keep.fcproj");
-    std::fs::write(&keep, "not a project").unwrap();
-    save_as(&mut d, s(&dir.join("keep")));
-    assert_eq!(d.app().overwrite_prompt_path(), Some(s(&keep).as_str()));
-    // the app keeps running, and no other dialog opens meanwhile
-    d.ok("ui.inspect", json!({}));
-    let r = d.call("ui.menu.invoke", json!({"id": "file.open"}));
-    assert_eq!(r["ok"], false, "{r}");
-    // Cancel: the file is untouched
-    d.click("overwrite.cancel");
-    assert!(d.app().overwrite_prompt_path().is_none());
-    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "not a project");
-    // Replace: the project is written there
-    save_as(&mut d, s(&dir.join("keep")));
-    d.click("overwrite.replace");
-    assert!(d.app().overwrite_prompt_path().is_none());
-    assert!(std::fs::read_to_string(&keep).unwrap().starts_with('{'));
-    assert_eq!(d.app().session.path.as_deref(), Some(s(&keep).as_str()));
-    // the chosen name already ends in `.fcproj`: the dialog asked, the app doesn't ask again
-    save_as(&mut d, s(&keep));
-    assert!(d.app().overwrite_prompt_path().is_none());
-    // cancelled: nothing saved, no prompt
-    let n = std::fs::read_dir(&dir).unwrap().count();
-    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
-    d.asked().1.send(vec![]).unwrap();
-    d.frames(3);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), n);
-    assert!(d.app().overwrite_prompt_path().is_none());
+fn file_commands_run_with_the_picked_path() {
+    // each row on a fresh app: (name, the picks it makes and checks)
+    let rows: [(&str, fn(&mut Driver)); 7] = [
+        ("import", |d| import(d, false)),
+        ("export folder", export_folder),
+        ("second pick", |d| import(d, true)),
+        ("closed settings", closed_settings),
+        ("open", open),
+        ("save as", save_as),
+        ("media", media),
+    ];
+    for (_, row) in rows {
+        row(&mut Driver::new());
+    }
 }
 
-/// The synchronous pickers (no runner) get the same treatment, and so do export save dialogs:
-/// File ▸ Export ▸ EDL… answered with `cut` writes `cut.edl`.
-#[test]
-fn export_save_dialogs_add_their_extension_with_synchronous_pickers_too() {
-    let dir = fresh_dir("export-extension");
-    let mut d = Driver::new(false);
-    let answer = s(&dir.join("cut"));
-    d.app().hooks.pick_save_as = Some(Box::new(move |_, _, _| Some(answer.clone())));
-    d.ok("ui.menu.invoke", json!({"id": "file.exportEdl"}));
+/// Import through the file picker; with `second_pick`, a second file command while the pick is open is refused.
+fn import(d: &mut Driver, second_pick: bool) {
+    let before = d.items();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
     d.frames(2);
-    assert!(dir.join("cut.edl").is_file(), "{:?}", std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
-    assert!(!dir.join("cut").exists());
+    assert!(d.app().pending_pick());
+    assert_eq!(d.files.requests()[0].kind, PickKind::OpenMany);
+    if second_pick {
+        let count = d.files.requests().len();
+        let result = d.call("ui.menu.invoke", json!({"id": "file.open"}));
+        assert_eq!(result["ok"], false);
+        d.frames(2);
+        assert_eq!(d.files.requests().len(), count);
+    }
+    for _ in 0..5 {
+        d.ok("ui.inspect", json!({}));
+    }
+    d.frames(10);
+    assert_eq!(d.items(), before);
+    d.answer(Picked::Paths(vec![wav()]));
+    assert!(!d.app().pending_pick());
+    assert_eq!(d.items(), before + 1);
+    assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
+    d.frames(3);
+    assert_eq!(d.items(), before + 1);
 }
 
-/// #2211: Quit ▸ Save on a new project with a dialog the host answers later (Linux, Windows):
-/// once the file is picked the project is saved and the window closes; a cancelled dialog brings
-/// the prompt back and nothing quits.
+fn export_folder(d: &mut Driver) {
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    d.click("export.location.browse");
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Folder);
+    d.answer(Picked::Paths(vec![PathBuf::from("/tmp/exports-a")]));
+    assert_eq!(d.app().ui.export.location, "/tmp/exports-a");
+    d.frames(3);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+fn closed_settings(d: &mut Driver) {
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.mediaCache"}));
+    d.frames(3);
+    d.harness.get_by_role_and_label(egui::accesskit::Role::Group, "Media Cache Files").get_by_label("Browse…").click();
+    d.frames(3);
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Folder);
+    d.answer(Picked::Paths(vec![PathBuf::from("/tmp/filmcraft-cache-test")]));
+    assert_eq!(d.app().ui.settings.as_ref().unwrap().values.pointer("/mediaCache/location"), Some(&json!("/tmp/filmcraft-cache-test")));
+    d.harness.get_by_role_and_label(egui::accesskit::Role::Group, "Media Cache Files").get_by_label("Browse…").click();
+    d.frames(3);
+    let count = d.files.requests().len();
+    d.harness.get_by_label("Cancel").click();
+    d.frames(3);
+    assert!(d.app().ui.settings.is_none());
+    let before = d.app().session.prefs.to_value().pointer("/mediaCache/location").cloned();
+    d.answer(Picked::Paths(vec![PathBuf::from("/tmp/elsewhere")]));
+    assert_eq!(d.app().session.prefs.to_value().pointer("/mediaCache/location").cloned(), before);
+    assert_eq!(d.files.requests().len(), count);
+}
+
+fn save_as(d: &mut Driver) {
+    let dir = fresh_dir("save-as");
+    let path = dir.path().join("project.fcproj");
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
+    d.frames(2);
+    let requests = d.files.requests();
+    let request = requests.last().unwrap();
+    assert_eq!(request.kind, PickKind::Save);
+    assert_eq!(request.suggested_extension.as_deref(), Some("fcproj"));
+    assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == "fcproj")));
+    d.answer(Picked::Saved { path: path.clone(), file_type: None });
+    assert!(path.is_file());
+    assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
+    d.frames(3);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+fn open(d: &mut Driver) {
+    let dir = fresh_dir("open");
+    let path = dir.path().join("project.fcproj");
+    d.ok("engine.execute", json!({"command": "file.saveAs", "params": {"path": s(&path)}}));
+    d.ok("engine.execute", json!({"command": "file.newProject", "params": {"force": true}}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.open"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
+    d.answer(Picked::Paths(vec![path.clone()]));
+    assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
+    d.frames(3);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+fn media(d: &mut Driver) {
+    let dir = fresh_dir("media");
+    let path = dir.path().join("picked.png");
+    image::RgbaImage::from_pixel(16, 9, image::Rgba([20, 100, 200, 255])).save(&path).unwrap();
+    let before = d.items();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "graphics.newFromFile"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
+    d.answer(Picked::Paths(vec![path]));
+    assert_eq!(d.items(), before + 1);
+    assert!(d.app().session.project.items.values().any(|item| item.name == "picked.png"));
+    d.frames(3);
+    assert_eq!(d.items(), before + 1);
+}
+
 #[test]
 fn quit_save_waits_for_a_save_dialog_answered_later() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs-quit");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("quit.fcproj");
-    let _ = std::fs::remove_file(&path);
-    let mut d = Driver::new(true);
-    d.app().session.path = None;
-    d.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Unsaved"}}));
-    assert!(d.app().session.is_dirty());
-    let close = |d: &mut Driver| {
-        d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-        d.frames(3);
-    };
-    let closes =
-        |d: &Driver| d.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
-    // cancelled: the prompt comes back, nothing quits
-    close(&mut d);
-    d.click("quit.save");
-    let (dialog, answer) = d.asked();
-    assert!(matches!(dialog, FileDialog::SaveProject { .. }), "{dialog:?}");
-    answer.send(Vec::new()).unwrap();
+    let dir = fresh_dir("quit");
+    let path = dir.path().join("quit.fcproj");
+    let mut d = Driver::new();
+    d.dirty();
+    d.close();
+    d.save();
+    assert!(d.app().pending_pick());
+    d.answer(Picked::Cancelled);
+    d.prompt();
+    assert!(!d.app().quit_confirmed);
+    d.save();
     d.frames(3);
-    assert!(d.app().ui.clip_dialog.is_some() && !d.app().quit_confirmed, "back to the prompt");
-    // a file is picked a few frames later: saved, and the window closes
-    d.click("quit.save");
-    let (_, answer) = d.asked();
-    d.frames(3);
-    assert!(!d.app().quit_confirmed, "waits for the answer");
-    answer.send(vec![path.to_string_lossy().into_owned()]).unwrap();
+    assert!(!d.app().quit_confirmed);
+    assert!(d.files.answer(Picked::Saved { path: path.clone(), file_type: None }).is_some());
     let mut closed = false;
     for _ in 0..10 {
         d.frames(1);
-        closed |= closes(&d);
+        closed |= d.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
     }
-    assert!(d.app().quit_confirmed && !d.app().session.is_dirty(), "saved and quitting");
-    assert!(closed, "the window was asked to close");
-    assert!(path.exists());
-    let _ = std::fs::remove_file(&path);
+    assert!(d.app().quit_confirmed && !d.app().session.is_dirty());
+    assert!(closed && path.is_file());
 }
 
-/// While Close Project ▸ Save's dialog is open the window is asked to close: once a file is picked
-/// the project is saved and the app quits (the newer Quit prompt is the one finished). And an
-/// answer that arrives after another project was opened saves nothing.
 #[test]
 fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs-late");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("late.fcproj");
-    let _ = std::fs::remove_file(&path);
-    let mut d = Driver::new(true);
-    d.app().session.path = None;
-    d.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Unsaved"}}));
-    d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
-    d.frames(2);
-    d.click("closeProject.save");
-    let (_, answer) = d.asked();
-    // Quit while the Save dialog is open
-    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    d.frames(3);
-    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|c| c.command.clone()).as_deref(), Some("app.quit"));
-    answer.send(vec![path.to_string_lossy().into_owned()]).unwrap();
-    d.frames(5);
-    assert!(path.exists() && d.app().quit_confirmed, "saved, then quit (not just closed)");
-    let _ = std::fs::remove_file(&path);
-
-    // the same, but the save fails: the newer Quit prompt stays, with the reason (#2437 review)
-    let blocker = dir.join("not-a-folder");
-    std::fs::write(&blocker, b"").unwrap();
-    let mut d = Driver::new(true);
-    d.app().session.path = None;
-    d.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Unsaved"}}));
-    d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
-    d.frames(2);
-    d.click("closeProject.save");
-    let (_, answer) = d.asked();
-    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    d.frames(3);
-    answer.send(vec![blocker.join("late.fcproj").to_string_lossy().into_owned()]).unwrap();
-    d.frames(5);
-    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|c| c.command.clone()).as_deref(), Some("app.quit"), "the Quit prompt stays");
-    assert!(!d.app().quit_confirmed && !d.app().ui.status.is_empty(), "not quitting, with the reason");
-    let _ = std::fs::remove_file(&blocker);
-
-    // a project opened while the dialog is open: the late answer saves nothing
-    let mut d = Driver::new(true);
-    d.app().session.path = None;
-    d.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Unsaved"}}));
-    d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
-    d.frames(2);
-    d.click("closeProject.save");
-    let (_, answer) = d.asked();
-    d.ok("engine.execute", json!({"command": "file.newProject", "params": {"force": true}}));
-    answer.send(vec![path.to_string_lossy().into_owned()]).unwrap();
-    d.frames(5);
-    assert!(!path.exists(), "the other project was not saved under the old project's file");
+    for case in ["quit", "failure", "other project"] {
+        let dir = fresh_dir(case);
+        let path = if case == "failure" {
+            let blocker = dir.path().join("not-a-folder");
+            std::fs::write(&blocker, b"").unwrap();
+            blocker.join("late.fcproj")
+        } else {
+            dir.path().join("late.fcproj")
+        };
+        let mut d = Driver::new();
+        d.dirty();
+        d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
+        d.frames(2);
+        d.save();
+        assert_eq!(d.files.requests().len(), 1);
+        if case == "other project" {
+            d.ok("engine.execute", json!({"command": "file.newProject", "params": {"force": true}}));
+        } else {
+            d.close();
+        }
+        // The one pick ever asked is still the one open, so the newest open pick is the late one.
+        assert_eq!((d.files.requests().len(), d.files.open()), (1, 1));
+        assert!(d.files.answer(Picked::Saved { path: path.clone(), file_type: None }).is_some());
+        d.frames(5);
+        match case {
+            "quit" => assert!(path.is_file() && d.app().quit_confirmed),
+            "failure" => {
+                let prompt = d.prompt();
+                assert!(prompt["fields"]["reason"].is_string(), "the reopened Quit prompt says why the save failed");
+                assert!(!d.app().quit_confirmed);
+            }
+            "other project" => assert!(!path.exists()),
+            _ => unreachable!(),
+        }
+    }
 }
 
-/// Save on the quit prompt while another file dialog is already open: no Save dialog can be shown,
-/// so the prompt stays (with the reason) instead of disappearing.
 #[test]
 fn quit_save_keeps_the_prompt_when_no_dialog_can_open() {
-    let mut d = Driver::new(true);
-    d.app().session.path = None;
-    d.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Unsaved"}}));
-    // another dialog, still open
+    let mut d = Driver::new();
+    d.dirty();
     d.ok("ui.menu.invoke", json!({"id": "file.open"}));
-    let _pending = d.asked();
-    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    d.frames(2);
+    let count = d.files.requests().len();
+    d.close();
+    let prompt = d.prompt();
+    assert!(prompt["fields"]["saveBlocked"].is_string());
+    let result = d.call("ui.dialog.confirm", json!({"dialog": "top", "choice": "save"}));
+    assert_eq!(result["ok"], false);
     d.frames(3);
-    d.click("quit.save");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|c| c.command.clone()).as_deref(), Some("app.quit"), "the prompt stays");
-    assert!(!d.app().ui.status.is_empty(), "with the reason");
-    assert!(d.asked.lock().unwrap().is_empty(), "no second dialog");
+    d.prompt();
+    assert_eq!(d.files.requests().len(), count);
+    assert!(!d.app().quit_confirmed);
+}
+
+#[test]
+fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
+    let mut d = Driver::new();
+    let (_, clips) = crate::support::demo_footage(d.app());
+    let (first, second) = (clips[0], clips[1]);
+    d.exec("project.select", json!({"items": [first]}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    // A second relink while the first pick is open is refused, and the open pick keeps its hint.
+    d.exec("project.select", json!({"items": [second]}));
+    assert_eq!(d.call("ui.menu.invoke", json!({"id": "media.attachProxies"}))["ok"], false);
+    d.frames(2);
+    assert_eq!(d.app().pending_relink(), Some(&("media.attachProxies".to_string(), json!({"item": first}))));
+}
+
+/// Attach Proxies with several clips selected asks for several files at once and attaches each
+/// to the clip it is named for, whatever order the picker returns them in (#2280); other items in
+/// the selection are left out.
+#[test]
+fn attach_proxies_for_several_clips_pairs_the_picked_files_by_name() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies");
+    let dir = dir.path();
+    // Two clips, and copies of them (each clip's duration) named as Create Proxies names them.
+    let (mut originals, mut proxies) = (Vec::new(), Vec::new());
+    for name in ["Dawn", "Dusk"] {
+        let (file, proxy) = (dir.join(format!("{name}.wav")), dir.join(format!("{name}_Proxy.wav")));
+        write_wav(&file);
+        write_wav(&proxy);
+        let r = d.exec("file.import", json!({"paths": [file.to_string_lossy()]}));
+        originals.push((r["items"][0].as_u64().unwrap(), file));
+        proxies.push(proxy);
+    }
+    // a sequence selected with them takes no proxy and is left out of the pick
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    let mut selected: Vec<u64> = originals.iter().map(|(id, _)| *id).collect();
+    selected.push(sequence);
+    d.exec("project.select", json!({"items": selected}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert!(d.files.requests().last().is_some_and(|r| r.kind == PickKind::OpenMany), "one pick of several files");
+    d.answer(Picked::Paths(proxies.iter().rev().cloned().collect()));
+    for ((id, _), proxy) in originals.iter().zip(&proxies) {
+        let attached = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        assert_eq!(attached, Some(filmcraft_engine::project::MediaRef::File { path: proxy.to_string_lossy().into_owned() }), "clip {id}");
+    }
+}
+
+/// Attach Proxies' pick answered after another project replaced the one it was opened for runs
+/// nothing: its clip ids named clips of the old project, and the new one may hold clips of the
+/// same names under the same ids.
+#[test]
+fn attach_proxies_answered_after_the_project_changed_attaches_nothing() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies-replaced");
+    let dir = dir.path();
+    let (mut files, mut proxies) = (Vec::new(), Vec::new());
+    for name in ["Dawn", "Dusk"] {
+        let (file, proxy) = (dir.join(format!("{name}.wav")), dir.join(format!("{name}_Proxy.wav")));
+        write_wav(&file);
+        write_wav(&proxy);
+        files.push(file.to_string_lossy().into_owned());
+        proxies.push(proxy);
+    }
+    let import = |d: &mut Driver| -> Vec<u64> { files.iter().map(|f| d.exec("file.import", json!({"paths": [f]}))["items"][0].as_u64().unwrap()).collect() };
+    let before = import(&mut d);
+    d.exec("project.select", json!({"items": before}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    // the pick is still open when another project replaces this one, with the same clips in it
+    d.exec("file.newProject", json!({"name": "Other", "force": true}));
+    let after = import(&mut d);
+    d.answer(Picked::Paths(proxies.clone()));
+    assert_eq!(d.app().ui.status, "Nothing attached: another project opened meanwhile", "the dropped pick says why");
+    for id in &after {
+        let proxy = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        assert_eq!(proxy, None, "clip {id} of the new project took a proxy picked for the old one");
+    }
+    // a pick for one clip says so too
+    d.app().ui.status.clear();
+    d.exec("project.select", json!({"items": [after[0]]}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    d.exec("file.newProject", json!({"name": "Third", "force": true}));
+    d.answer(Picked::Paths(proxies[..1].to_vec()));
+    assert_eq!(d.app().ui.status, "Nothing attached: another project opened meanwhile");
+}
+
+/// A desktop picker that fails keeps its own error in the status bar: Attach Proxies' message for a
+/// browser (which attaches one clip at a time) is only for a browser's answer.
+#[test]
+fn attach_proxies_keeps_the_pickers_error() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies-failed");
+    let dir = dir.path();
+    let clips: Vec<u64> = ["Dawn", "Dusk"]
+        .iter()
+        .map(|name| {
+            let file = dir.join(format!("{name}.wav"));
+            write_wav(&file);
+            d.exec("file.import", json!({"paths": [file.to_string_lossy()]}))["items"][0].as_u64().unwrap()
+        })
+        .collect();
+    d.exec("project.select", json!({"items": clips}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    d.answer(Picked::Failed("the picker broke".into()));
+    assert_eq!(d.app().ui.status, "the picker broke");
+}
+
+/// A file the OS dropped on the window, as the native integration hands it to egui.
+#[derive(Debug)]
+struct OsFile(PathBuf);
+
+impl egui::DroppedFile for OsFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// A native menu bar whose clicks the test queues, as the bar's dispatch makes them.
+#[derive(Default)]
+struct MenuBackend {
+    events: std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>,
+    dispatch: std::rc::Rc<std::cell::RefCell<Option<craft::menu::Dispatch>>>,
+}
+
+impl craft::menu::Backend for MenuBackend {
+    fn sync(&mut self, _bar: &craft::menu::MenuBar) {}
+    fn drain(&mut self) -> Vec<craft::menu::Event> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+    fn attach(&mut self, dispatch: craft::menu::Dispatch) {
+        *self.dispatch.borrow_mut() = Some(dispatch);
+    }
+}
+
+impl Driver {
+    /// Drops `path` on the window, as the OS does (egui only reports it once): the pointer hovers first (the
+    /// window's drop veil waits for it), over the Program picture, which takes no files itself.
+    fn drop_file(&mut self, path: &Path) {
+        let [x, y, w, h] = self.element("program.picture").expect("the Program picture");
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x + w / 2.0, y + h / 2.0)));
+        self.frames(1);
+        self.harness.input_mut().dropped_files.push(Arc::new(OsFile(path.to_path_buf())));
+        self.frames(2);
+        self.harness.input_mut().dropped_files.clear();
+        self.frames(3);
+    }
+
+    /// The window was asked to close in the last frames (a native Quit's way out).
+    fn close_sent(&mut self) -> bool {
+        let sent =
+            |d: &Self| d.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+        let mut close = sent(self);
+        for _ in 0..3 {
+            self.frames(1);
+            close |= sent(self);
+        }
+        close
+    }
+}
+
+/// While a pick is open the app is modal: a file dropped on the window is swallowed (#2018). The
+/// same drop imports once the pick has been answered.
+#[test]
+fn a_drop_while_a_dialog_is_open_is_swallowed_until_the_dialog_closes() {
+    let mut d = Driver::new();
+    let before = d.items();
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    d.drop_file(&wav());
+    assert_eq!(d.items(), before, "the drop is swallowed while the dialog is open");
+    // answered: the dialog's file is imported, and a fresh drop imports again
+    d.answer(Picked::Paths(vec![wav()]));
+    assert!(!d.app().pending_pick());
+    assert_eq!(d.items(), before + 1);
+    // another file: the one the dialog imported is in the project already
+    let other = wav().with_file_name("tone-dropped.wav");
+    std::fs::copy(wav(), &other).unwrap();
+    d.drop_file(&other);
+    assert_eq!(d.items(), before + 2, "the drop imports once the dialog is closed");
+}
+
+/// A close request (Cmd+Q, the close button, the OS) while a pick is open is not refused: as on
+/// macOS the app quits, through the unsaved-changes prompt of the normal flow, whose buttons take
+/// real clicks although the pick is still open (#2018).
+#[test]
+fn a_close_request_while_a_dialog_is_open_asks_about_unsaved_changes() {
+    use egui::accesskit::Role;
+    let mut d = Driver::new();
+    d.dirty();
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    d.close();
+    d.prompt();
+    assert!(d.app().pending_pick(), "the file dialog stays open behind the prompt");
+    // Cancel keeps the app and the dialog
+    d.harness.get_by_role_and_label(Role::Button, "Cancel").click();
+    d.frames(3);
+    assert!(!d.app().quit_confirmed, "Cancel closes the prompt, nothing quits");
+    assert!(d.app().pending_pick());
+    // asked again, Don't Save quits
+    d.close();
+    d.prompt();
+    d.harness.get_by_role_and_label(Role::Button, "Don't Save").click();
+    d.frames(3);
+    assert!(d.app().quit_confirmed, "Don't Save quits while the dialog is open");
+}
+
+/// While a pick is open the native menu's commands do nothing, but Quit still goes through the
+/// normal flow (#2018). Once the pick is answered the same command runs.
+#[test]
+fn menu_commands_wait_for_the_dialog_but_quit_does_not() {
+    let mut d = Driver::new();
+    let backend = MenuBackend::default();
+    let (events, dispatch) = (backend.events.clone(), backend.dispatch.clone());
+    d.app().native_menu = Some(craft::menu::NativeMenu::new(Box::new(backend)));
+    d.frames(2);
+    let click = |d: &mut Driver, command: craft::menu::CommandRef| {
+        let event =
+            dispatch.borrow().as_ref().expect("the bar attached its dispatch").chosen(&command, None, false, false, craft::keymap::Mods::default(), None);
+        events.borrow_mut().push(event);
+        d.frames(1);
+    };
+    d.dirty();
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    click(&mut d, craft::menu::CommandRef::new("playback.reverse"));
+    assert!(!d.app().playback.playing, "a menu command is ignored while the dialog is open");
+    assert!(d.app().pending_pick());
+    // the native menu's Quit item runs the menu's built-in Quit (`menu_model::native_quit`)
+    click(&mut d, craft::menu::Builtin::Quit.command());
+    assert!(d.close_sent(), "Quit asks the window to close");
+    d.close();
+    d.prompt();
+    // the prompt's Cancel, then the pick answered: menu commands run again
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "cancel"}));
+    d.frames(3);
+    d.answer(Picked::Cancelled);
+    assert!(!d.app().pending_pick());
+    click(&mut d, craft::menu::CommandRef::new("playback.reverse"));
+    assert!(d.app().playback.playing, "the same command runs once the dialog is closed");
+}
+
+driver! {
+    PanelsDriver;
+    const CLICK_SETTLE: usize = 3;
+}
+
+/// The desktop app's file service is craft-dialogs' `FileService`, whose requests only the `FilePanels` read: the
+/// app's frame pumps them, so a pick is answered. Here the panels answer from a script instead of a native panel,
+/// through the same pump (`FileService::scripted`); without the pump File ▸ Import waits for ever.
+#[test]
+fn a_pick_through_the_native_file_service_is_answered() {
+    let session = demo_session();
+    let (tx, rx) = channel();
+    let harness = builder().build_eframe(move |cc| {
+        let ctx = cc.egui_ctx.clone();
+        let (service, panels) =
+            craft::dialogs::service::FileService::scripted(craft::host::Wake::new(move || ctx.request_repaint()), [craft::dialogs::Answer::Paths(vec![wav()])]);
+        install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: Arc::new(service), ..HostServices::headless() });
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx).with_file_panels(panels)
+    });
+    let mut d: PanelsDriver = start(PanelsDriver { harness, tx });
+    let before = d.app().session.project.items.len();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.frames(10);
+    assert!(!d.app().pending_pick(), "the pick was answered");
+    assert_eq!(d.app().session.project.items.len(), before + 1, "and the picked file imported");
+    assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
 }

@@ -59,6 +59,17 @@ fn engine_exports_cannot_replace_browser_recovery_files() {
     assert!(engine_opfs_write_allowed("/exports/copy.fcproj"));
 }
 
+/// A new project writes its first edit at once. Later edits wait for the interval.
+#[test]
+fn first_dirty_revision_is_written_at_once() {
+    let mut policy = Policy::default();
+    assert_eq!(policy.tick(0.0, 0, 0), Action::Nothing);
+    assert_eq!(policy.tick(1.0, 1, 0), Action::WriteSnapshot(1));
+    policy.written(1, true, 1.0);
+    assert!(matches!(policy.tick(2.0, 2, 0), Action::WakeAfter(_)));
+    assert_eq!(policy.tick(1.0 + INTERVAL_S, 2, 0), Action::WriteSnapshot(2));
+}
+
 /// #197: a snapshot write that fails is retried after the interval without another edit.
 #[test]
 fn failed_snapshot_write_is_retried_without_another_edit() {

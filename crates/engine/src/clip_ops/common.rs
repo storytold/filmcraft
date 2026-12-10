@@ -98,14 +98,6 @@ pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
     })
 }
 
-/// Frame rate of an item, resolving subclips to their media.
-pub(super) fn item_rate(p: &Project, id: ItemId) -> FrameRate {
-    match media_root(p, id) {
-        Some((_, m, _)) => m.frame_rate(),
-        None => p.item(id).map(|i| i.frame_rate()).unwrap_or_default(),
-    }
-}
-
 pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     match p.get("items").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect(),
@@ -113,7 +105,8 @@ pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
-/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`.
+/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`. Does
+/// nothing, or keeps too late a project, once the history is full: use [`Session::one_undo_step`].
 pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
     if s.history.undo.len() > n0 {
         let (first, origin) = (s.history.undo[n0].1.clone(), s.history.undo[n0].2.clone());

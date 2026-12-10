@@ -42,6 +42,7 @@ struct Fs {
     entries: HashMap<String, Entry>,
     /// Recovery media keep their durable names even when skipped or unreadable during restoration.
     reserved_paths: HashSet<String>,
+    host_mode: bool,
     blobs: HashMap<u32, web_sys::Blob>,
     next_id: u32,
     chunks: HashMap<(u32, u64), (Arc<[u8]>, u64)>,
@@ -63,12 +64,16 @@ thread_local! {
         js_sys::Math::random().to_bits(),
         js_sys::Math::random().to_bits(),
     );
-    static DOWNLOADS: RefCell<crate::download_pacing::Pacer> = RefCell::new(crate::download_pacing::Pacer::default());
 }
 
 /// Wake-up hook for arriving data.
 pub fn set_on_data(f: impl Fn() + 'static) {
     FS.with(|fs| fs.borrow_mut().on_data = Some(Rc::new(f)));
+}
+
+/// Enable the virtual Media Browser root for an active host bridge.
+pub(crate) fn enable_host_browser_root() {
+    FS.with(|fs| fs.borrow_mut().host_mode = true);
 }
 
 /// Hook for written files (downloads).
@@ -422,6 +427,7 @@ impl Services for WebServices {
     }
 
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        // OPFS cannot guarantee an exclusive create. Reject it before changing the file table or storage.
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
         }
@@ -464,6 +470,9 @@ impl Services for WebServices {
             let mut dirs: Vec<String> = Vec::new();
             let mut files = Vec::new();
             for (path, e) in &fs.entries {
+                if fs.host_mode && dir == "/" && !(path.starts_with("/files/") || path.starts_with("/session-files/")) {
+                    continue;
+                }
                 let Some(rest) = path.strip_prefix(&prefix) else { continue };
                 match rest.split_once('/') {
                     Some((d, _)) if !d.is_empty() => {
@@ -491,6 +500,10 @@ impl Services for WebServices {
     fn home_dir(&self) -> Option<String> {
         Some(import_directory())
     }
+
+    fn media_browser_home(&self) -> Option<String> {
+        if FS.with(|fs| fs.borrow().host_mode) { Some("/".into()) } else { self.home_dir() }
+    }
 }
 
 /// Start a direct download when the recovery button is activated, before a new snapshot may replace
@@ -505,7 +518,7 @@ pub fn download_blob_now(blob: &web_sys::Blob, name: &str) -> Result<(), wasm_bi
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
     let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
     a.set_download(file_name(name));
-    a.style().set_property("display", "none")?;
+    a.set_attribute("style", "display:none")?;
     let url = web_sys::Url::create_object_url_with_blob(blob)?;
     a.set_href(&url);
     let Some(body) = doc.body() else {
@@ -525,42 +538,6 @@ pub fn download_blob_now(blob: &web_sys::Blob, name: &str) -> Result<(), wasm_bi
     });
     Ok(())
 }
-
-thread_local! {
-    static DOWNLOAD_CLOCK: web_time::Instant = web_time::Instant::now();
-}
-
-/// Offer bytes as a browser download named `name`. Downloads are clicked at least
-/// [`crate::download_pacing::GAP_MS`] apart: Chrome drops a burst of them (#378).
-pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
-    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let blob = bytes_to_blob(data, "application/octet-stream")?;
-    let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
-    a.set_download(file_name(name));
-    a.style().set_property("display", "none")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-    a.set_href(&url);
-    let now_ms = DOWNLOAD_CLOCK.with(|clock| clock.elapsed().as_secs_f64() * 1000.0);
-    let delay = DOWNLOADS.with(|d| d.borrow_mut().reserve(now_ms));
-    let name = name.to_owned();
-    wasm_bindgen_futures::spawn_local(async move {
-        if delay > 0.0 {
-            sleep(delay as i32).await;
-        }
-        let clicked = match doc.body() {
-            Some(body) => body.append_child(&a).map(|_| a.click()),
-            None => Err("no body".into()),
-        };
-        a.remove();
-        if let Err(e) = clicked {
-            log::warn!("download {name}: {e:?}");
-        }
-        sleep(60_000).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
-    Ok(())
-}
-
 #[cfg(test)]
 mod exclusive_write_tests {
     use super::*;

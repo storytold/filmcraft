@@ -5,6 +5,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
 
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -25,6 +28,33 @@ pub fn available() -> bool {
         let storage = js_sys::Reflect::get(&w.navigator(), &"storage".into()).unwrap_or(JsValue::UNDEFINED);
         !storage.is_undefined() && js_sys::Reflect::has(&storage, &"getDirectory".into()).unwrap_or(false)
     })
+}
+
+// The fresh launch must reach manual save even when a browser storage request stays pending.
+const FRESH_STORAGE_WAIT_MS: i32 = 5_000;
+
+pub(crate) async fn read_for_fresh_startup<T>(operation: impl Future<Output = T>) -> Result<T, &'static str> {
+    let window = web_sys::window().ok_or("no window")?;
+    let mut timer = None;
+    let alarm = js_sys::Promise::new(&mut |resolve, _| {
+        if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, FRESH_STORAGE_WAIT_MS) {
+            timer = Some((handle, resolve));
+        }
+    });
+    let (handle, resolve) = timer.ok_or("could not schedule a browser recovery timer")?;
+    let mut alarm = pin!(JsFuture::from(alarm));
+    let mut operation = pin!(operation);
+    let result = poll_fn(|cx| {
+        if alarm.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err("browser recovery storage did not respond in time"));
+        }
+        operation.as_mut().poll(cx).map(Ok)
+    })
+    .await;
+    window.clear_timeout_with_handle(handle);
+    // Settle the cancelled timer so its JS future can release its callbacks.
+    let _ = resolve.call0(&JsValue::UNDEFINED);
+    result
 }
 
 async fn root() -> Result<FileSystemDirectoryHandle, JsValue> {
@@ -160,7 +190,7 @@ pub async fn store_blob(rel: &str, blob: &web_sys::Blob) -> Result<(), JsValue> 
 pub(crate) const MAX_MEDIA_DIRECTORY_ENTRIES: usize = 100_000;
 pub(crate) const MEDIA_ENTRY_LIMIT_ERROR: &str = "browser recovery media directory entry limit exceeded";
 
-async fn file_handles_in_result(dir_rel: &str) -> Result<Vec<FileSystemFileHandle>, JsValue> {
+pub(crate) async fn file_handles_in_result(dir_rel: &str) -> Result<Vec<FileSystemFileHandle>, JsValue> {
     let mut dir = root().await?;
     for part in dir_rel.split('/').filter(|part| !part.is_empty()) {
         dir = match JsFuture::from(dir.get_directory_handle(part)).await {
@@ -194,9 +224,11 @@ async fn file_handles_in_result(dir_rel: &str) -> Result<Vec<FileSystemFileHandl
     Err("browser recovery media enumeration did not finish".into())
 }
 
-/// List file names without reading file contents; a missing directory is empty, other errors are preserved.
-pub async fn file_names_in_result(dir_rel: &str) -> Result<Vec<String>, JsValue> {
-    Ok(file_handles_in_result(dir_rel).await?.into_iter().map(|handle| handle.name()).collect())
+/// Open an enumerated file without looking up its directory again.
+pub(crate) async fn file_from_handle(handle: &FileSystemFileHandle) -> Result<web_sys::File, JsValue> {
+    let get_file: js_sys::Function = js_sys::Reflect::get(handle, &"getFile".into())?.dyn_into()?;
+    let read = get_file.call0(handle)?;
+    JsFuture::from(js_sys::Promise::resolve(&read)).await?.dyn_into()
 }
 
 /// The readable files in an OPFS directory: (name, File). Enumeration errors return an empty list.
@@ -204,14 +236,7 @@ pub async fn files_in(dir_rel: &str) -> Vec<(String, web_sys::File)> {
     let mut out = Vec::new();
     let Ok(files) = file_handles_in_result(dir_rel).await else { return out };
     for handle in files {
-        let read = (|| {
-            let get_file: js_sys::Function = js_sys::Reflect::get(&handle, &"getFile".into())?.dyn_into()?;
-            get_file.call0(&handle)
-        })();
-        let Ok(read) = read else { continue };
-        if let Ok(file) = JsFuture::from(js_sys::Promise::resolve(&read)).await
-            && let Ok(file) = file.dyn_into::<web_sys::File>()
-        {
+        if let Ok(file) = file_from_handle(&handle).await {
             out.push((file.name(), file));
         }
     }

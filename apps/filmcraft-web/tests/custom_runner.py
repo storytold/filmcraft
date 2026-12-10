@@ -20,7 +20,9 @@ manifest = '[package]\nname="custom-runner"\nversion="0.0.0"\nedition="2024"\n[w
 for name, path in [("filmcraft-web", "apps/filmcraft-web"), ("filmcraft-engine", "crates/engine"), ("filmcraft-ui-egui", "crates/ui-egui")]:
     manifest += name + '={path="' + (root / path).as_posix() + '"}\n'
 manifest += 'eframe={version="0.37",default-features=false,features=["default_fonts","wgpu"]}\nwasm-bindgen="=0.2.129"\nwasm-bindgen-futures="0.4"\nweb-sys={version="0.3",features=["Window","Document","HtmlCanvasElement"]}\n'
-patch = (root / "Cargo.toml").read_text().split("[patch.crates-io]", 1)[1].split("\n[", 1)[0]
+workspace_manifest = (root / "Cargo.toml").read_text()
+manifest += next(line for line in workspace_manifest.splitlines() if line.startswith("craft = {")) + "\n"
+patch = workspace_manifest.split("[patch.crates-io]", 1)[1].split("\n[", 1)[0]
 manifest += "[patch.crates-io]\n" + patch
 (work / "Cargo.toml").write_text(manifest)
 shutil.copyfile(root / "Cargo.lock", work / "Cargo.lock")
