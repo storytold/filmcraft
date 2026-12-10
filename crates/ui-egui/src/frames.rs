@@ -1389,10 +1389,16 @@ impl FrameServer {
     /// decodes ahead: [`start_buffer_frames`], at most what half the cache holds and possibly
     /// none. Its frames are not protected from eviction, so a count that does not fit would be
     /// evicted as it is decoded and asked for again on every refresh. Until `key`'s frame is
-    /// cached, its size is `shown`'s scaled to `key`'s resolution.
+    /// cached, its size is estimated from `shown`'s: a CPU image is rendered at the output size,
+    /// so it scales with the resolution; a GPU plan keeps its sources' pictures at their decoded
+    /// size whatever the resolution (only draft playback shrinks them, and the paused plan is
+    /// not a draft), so it is taken as it is.
     fn paused_prefetch_frames(&self, shown: &FrameKey, key: &FrameKey, fps: f64) -> i64 {
         let sized = self.cached_bytes(key).or_else(|| {
             let (bytes, budget) = self.cached_bytes(shown)?;
+            if matches!(key.target, Target::SequencePlan(..)) {
+                return Some((bytes, budget));
+            }
             let ratio = f64::from(key.size) / f64::from(shown.size.max(1));
             Some(((bytes as f64 * ratio * ratio).ceil() as usize, budget))
         });
@@ -2532,6 +2538,30 @@ mod tests {
         // 64 KiB shown, 1 MiB a playback frame: as many as half the cache (12.8 MiB of 16) holds
         let n = queued(64 << 10);
         assert!(n > 0 && n << 20 <= (16 << 20) / 10 * 8 / 2, "{n}");
+    }
+
+    #[test]
+    fn a_gpu_plans_size_does_not_scale_with_the_output_resolution() {
+        use super::{FrameKey, FrameServer, GpuPlan};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // paused at Quarter resolution, playback at Full: a plan keeps its source's full-size
+        // picture either way (40 MiB here), only its layer's matrix scales
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba8(2560, 4096, vec![0; 2560 * 4096 * 4]));
+        let layer = PlanLayer::new(frame, filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal);
+        let plan = GpuPlan { plan: FramePlan::Layers { width: 640, height: 1024, layers: vec![layer] }, prepared: Default::default() };
+        server.shared.plans.lock().unwrap().insert(shown, plan);
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
+        // a dozen such plans fit half the plan cache; scaled by the resolution (16 times) none would
+        let n = server.shared.queue.lock().unwrap().len();
+        assert!(n > 0 && n * (40 << 20) <= super::PlanCache::BUDGET / 2, "{n}");
     }
 
     #[test]
