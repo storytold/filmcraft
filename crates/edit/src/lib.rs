@@ -814,32 +814,38 @@ fn captions_follow_ripple(seq: &mut Sequence, edge: Edge, cut: Tick, shift: Tick
     }
 }
 
-/// Sync-locked captions after a ripple speed change of the clip that spanned `start..old_end` and
-/// is now `delta` longer: a speed change plays all of its material, faster or slower, so the
-/// captions over it are retimed with it (none is cut), and the captions after it move by `shift`
-/// with the later clips. A caption across the clip's end keeps its end with the later clips.
-fn captions_follow_speed(seq: &mut Sequence, start: Tick, old_end: Tick, delta: Tick, shift: Tick) {
-    let old_len = (old_end - start).0 as i128;
-    let new_len = old_len + delta.0 as i128;
-    if old_len <= 0 || (delta == Tick::ZERO && shift == Tick::ZERO) {
+/// Sync-locked captions after a ripple speed change of the clips that spanned `start..old_end` and
+/// are now `delta` longer (`spans`, one per member of a linked group): a speed change plays all of
+/// a clip's material, faster or slower, so the captions over it are retimed with it (none is cut),
+/// and the captions after the clips move by `shift` with the later clips. A time over several of
+/// the clips goes with the one that ends last. A caption across a clip's end keeps its end with
+/// the later clips.
+fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift: Tick) {
+    let Some(first) = spans.iter().map(|s| s.0).min() else {
+        return;
+    };
+    if spans.iter().all(|s| s.2 == Tick::ZERO) && shift == Tick::ZERO {
         return;
     }
-    // monotonic, so the captions keep their order and do not overlap
-    let over = |t: Tick| start + Tick(((t - start).0 as i128 * new_len / old_len) as i64);
+    // `end`: `t` ends a caption, so a caption that ends with a clip ends with its new end
+    let map = |t: Tick, end: bool| {
+        let over = spans
+            .iter()
+            .filter(|&&(s, e, _)| s < e && if end { s < t && t <= e } else { s <= t && t < e })
+            .max_by_key(|&&(s, e, d)| (e, std::cmp::Reverse(s), d));
+        match over {
+            // monotonic, so the captions keep their order and do not overlap
+            Some(&(s, e, d)) => {
+                let old_len = (e - s).0 as i128;
+                s + Tick(((t - s).0 as i128 * (old_len + d.0 as i128) / old_len) as i64)
+            }
+            None if t < first || (end && t == first) => t,
+            None => t + shift,
+        }
+    };
     for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
         for c in &mut ct.captions {
-            let (s, e) = (c.start, c.end());
-            if e <= start {
-                continue;
-            }
-            let ns = if s < start {
-                s
-            } else if s < old_end {
-                over(s)
-            } else {
-                s + shift
-            };
-            let ne = if e <= old_end { over(e) } else { e + shift };
+            let (ns, ne) = (map(c.start, false), map(c.end(), true));
             c.start = ns;
             c.duration = ne - ns;
         }
@@ -1314,9 +1320,12 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
             tr.sort();
         }
     }
-    if ripple && let Some(&(_, old_end, delta)) = origins.first() {
-        let start = work.find_item(clips[0]).ok_or(EditError::NoItem(clips[0]))?.1.start;
-        captions_follow_speed(&mut work, start, old_end, delta, shift);
+    if ripple {
+        let mut spans = Vec::with_capacity(origins.len());
+        for (clip, &(_, old_end, delta)) in clips.iter().zip(&origins) {
+            spans.push((work.find_item(*clip).ok_or(EditError::NoItem(*clip))?.1.start, old_end, delta));
+        }
+        captions_follow_speed(&mut work, &spans, shift);
     }
     if ripple {
         transitions_follow_cuts(seq, &mut work);

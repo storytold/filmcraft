@@ -1040,6 +1040,30 @@ fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
 }
 
 #[test]
+fn linked_speed_change_retimes_each_captions_with_its_own_clip() {
+    // a split edit: picture [0,10), its sound [0,14), later clips after both, and a caption at
+    // [12,14) over the sound only. At 2x the sound plays in [0,7), so the caption is retimed to
+    // [6,7) with it, whichever member of the group comes first.
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for order in [false, true] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let sound = fx.put(a1, 0, 14, 0);
+        fx.put(a1, 14, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, 2.0, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let c = fx.seq.find_caption(ClipId(1)).unwrap().1;
+        assert_eq!((c.start, c.duration), (f(6), f(1)), "sound first: {order}");
+    }
+}
+
+#[test]
 fn linked_rate_stretch_uses_the_tighter_neighbour() {
     // picture and sound are 60 frames; a later clip on A1 starts at 70, so the sound has only 10
     // frames of room. Stretching the pair +20 must not leave the picture at 80f / 0.75x and the
