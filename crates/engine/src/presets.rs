@@ -1029,7 +1029,9 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         .filter_map(|e| e.layer.as_ref().map(|layer| layer.uid))
         .filter(|uid| *uid != 0)
         .collect();
-    let mut next = used.iter().next_back().copied().unwrap_or(0).saturating_add(1);
+    // Start from 1 rather than the highest used UID: an imported preset may contain `u64::MAX`,
+    // and saturating past it would loop forever in the synchronous apply command.
+    let mut next = 1;
     let extra = effects.len();
     let mut extras = effects;
     let label = format!("Apply Preset {}", preset.name);
@@ -1046,6 +1048,14 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         let mut batch = Vec::with_capacity(1 + extras.len());
         batch.push(replacement);
         batch.append(&mut extras);
+        // A preset saved from a stabilized clip must not enable stabilization on a clip that has
+        // no analysis: the flag is only meaningful together with a stored analysis.
+        for e in &mut batch {
+            if let Some(param) = e.params.get_mut("stabilize") {
+                param.value = filmcraft_project::ParamValue::Bool(false);
+                param.keyframes.clear();
+            }
+        }
         let mut remap = BTreeMap::new();
         if let Some(layer) = batch.first_mut().and_then(|e| e.layer.as_mut()) {
             let old = layer.uid;
@@ -1061,13 +1071,20 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         for e in batch.iter_mut().skip(1) {
             let Some(layer) = e.layer.as_mut() else { continue };
             let old = layer.uid;
-            while used.contains(&next) {
-                next = next.saturating_add(1);
-            }
-            layer.uid = next;
-            used.insert(next);
+            let uid = loop {
+                if !used.contains(&next) {
+                    break next;
+                }
+                match next.checked_add(1) {
+                    Some(value) => next = value,
+                    None => return Err(bad("presets.applyEffect", "no free layer UID")),
+                }
+            };
+            layer.uid = uid;
+            used.insert(uid);
+            next = uid.checked_add(1).unwrap_or(u64::MAX);
             if old != 0 {
-                remap.insert(old, next);
+                remap.insert(old, uid);
             }
             next = next.saturating_add(1);
         }
