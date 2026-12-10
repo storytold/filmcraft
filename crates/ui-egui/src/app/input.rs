@@ -1,8 +1,63 @@
+use craft::platform::open::{Intake, same_file};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use filmcraft_engine::project::ItemId;
 
-use super::{FilmcraftApp, json};
+use super::{FilmcraftApp, json, panels, state::Mode};
 
 impl FilmcraftApp {
+    /// Act on what the OS asked of the app since the last pass: files to open (a Finder double-click, Open With, a drop
+    /// on the Dock icon) and Quit (from the Dock, or logging out), which asks about unsaved changes as Cmd+Q does.
+    pub(super) fn logic_os_requests(&mut self, ctx: &egui::Context) {
+        // an open file dialog answers for the project it was opened over: what the OS asks waits for it
+        if self.pending_pick() {
+            return;
+        }
+        let Some(requests) = self.os_requests.as_ref().map(|intake| intake.take()) else { return };
+        for request in requests {
+            match request {
+                // a window that takes control input only takes no files from outside either
+                Intake::Open(_) if self.control_input_only => {}
+                Intake::Open(paths) => self.open_from_os(ctx, &paths),
+                Intake::Quit => _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close),
+                // nothing feeds these to the desktop app: its drops go to `handle_drops`
+                Intake::Dropped { .. } | Intake::OpenFor { .. } | Intake::Bytes { .. } => {}
+            }
+        }
+    }
+
+    /// Open the first project in `paths` as Home's Recent list does, import the media beside it, and bring the window
+    /// forward: another app asked. A project that can't be opened leaves the open one as it was, with nothing imported.
+    fn open_from_os(&mut self, ctx: &egui::Context, paths: &[std::path::PathBuf]) {
+        let windows = WindowHost::of(ctx);
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            windows.act(egui::ViewportId::ROOT, WindowAction::Restore);
+        }
+        windows.act(egui::ViewportId::ROOT, WindowAction::Focus);
+        let (projects, media): (Vec<String>, Vec<String>) =
+            paths.iter().map(|path| path.to_string_lossy().into_owned()).partition(|path| is_project_file(path));
+        // the project that is open shows as it stands, not as its file last saved it
+        let other = projects.first().filter(|path| !self.is_open(path));
+        if let Some(path) = other {
+            if panels::save_prompts::ask_before_open(self, ctx, path, true, media.clone()).is_some() {
+                return;
+            }
+            if let Err(e) = crate::menus::invoke(self, ctx, "file.open", json!({"path": path})) {
+                self.status(e);
+                return;
+            }
+        }
+        let imported = !media.is_empty() && !self.import_paths(ctx, media).is_empty();
+        if other.is_some() || self.ui.mode == Mode::Home && (!projects.is_empty() || imported) {
+            self.ui.mode = Mode::Edit;
+        }
+    }
+
+    /// Whether the project at `path` is the one open.
+    fn is_open(&self, path: &str) -> bool {
+        let path = std::path::Path::new(path);
+        self.session.path.as_deref().is_some_and(|open| same_file(std::path::Path::new(open), path, std::fs::canonicalize(path).ok().as_deref()))
+    }
+
     /// Import the files the window took: those the dock's windows and the window's drop veil
     /// reported last frame (`window_files`), which no panel's own target took. Files with a path
     /// import into the bin; a by-reference page drop (a handle, no path and no bytes) goes to the

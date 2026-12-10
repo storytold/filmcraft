@@ -258,6 +258,9 @@ pub struct FilmcraftApp {
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// What the OS asks of the desktop app from outside (macOS: files opened from Finder, the Dock's Quit), read every
+    /// logic pass.
+    pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.

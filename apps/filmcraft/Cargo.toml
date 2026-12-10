@@ -43,6 +43,8 @@ cpal = { git = "https://github.com/storytold/cpal", rev = "46a1628163deed5c3304e
 chrono = { workspace = true, features = ["clock"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Files opened from Finder, and the Dock's Quit, arrive as Apple events.
+craft = { workspace = true, features = ["platform-apple-events"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSArray"] }
 
 # Icon + VERSIONINFO for filmcraft.exe (build.rs); only needed when building on Windows.
