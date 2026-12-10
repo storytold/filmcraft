@@ -4,7 +4,7 @@ use super::project_folder::current;
 use filmcraft_format::project_folder::{Checkpoint, CheckpointStore, load_checkpoint};
 use filmcraft_project::{ItemId, Project};
 use std::path::{Path, PathBuf};
-use std::{fs, io, sync::Arc};
+use std::{fs, io, io::Write, sync::Arc};
 use tempfile::{TempDir, tempdir};
 
 const CUT: ItemId = ItemId(73);
@@ -78,6 +78,13 @@ fn a_checkpoint_writes_what_changed_and_recovers_all_of_it() {
     let item = serde_json::to_vec(e.project.item(CUT).unwrap()).unwrap().len() as u64;
     let trimmed = e.checkpoint();
     assert!((item..item + same + 16).contains(&trimmed) && trimmed < whole, "{trimmed} of {whole}, for {item}");
+    assert_eq!(e.recovered(), *e.project);
+
+    // Bytes left by a write that failed go with the next one.
+    let before = e.size();
+    let mut file = fs::OpenOptions::new().append(true).open(&e.files()[0]).unwrap();
+    file.write_all(&[7; 1 << 20]).unwrap();
+    assert_eq!(e.checkpoint(), e.size() - before);
     assert_eq!(e.recovered(), *e.project);
 
     let edited = Arc::make_mut(&mut e.project);

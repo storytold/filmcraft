@@ -223,6 +223,7 @@ impl CheckpointFile {
         let end = out.end;
         out.out.flush()?;
         drop(out);
+        self.file.set_len(end)?; // without what a longer write that failed left
         self.file.sync_all()?;
         let written = end - self.end;
         (self.end, self.live) = (end, live);
