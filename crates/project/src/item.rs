@@ -120,6 +120,26 @@ impl MediaClip {
     pub fn timecode_start(&self) -> Tick {
         self.info.start_timecode.map(|f| self.frame_rate().tick_of(f)).unwrap_or(Tick::ZERO)
     }
+    /// What the clip's media shows and plays depends on of the clip ([`MediaContent`]). Every
+    /// field is named, so a new one has to be put in or left out here.
+    pub fn content(&self) -> MediaContent<'_> {
+        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, identity } = self;
+        MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref() }
+    }
+}
+
+/// What a media clip's pictures and sound depend on of the clip ([`MediaClip::content`]), for
+/// the keys of caches of them (Render Previews, the frames of the clip itself): all of it but
+/// the marks and markers, which only place edits in the media, and the proxy, which stands in
+/// for the media only while proxies are on, a setting of the session rather than of the clip,
+/// and which Render Previews never read.
+#[derive(Debug, Serialize)]
+pub struct MediaContent<'a> {
+    pub media: &'a MediaRef,
+    pub info: &'a MediaInfo,
+    pub interpret: &'a Interpretation,
+    pub offline: bool,
+    pub identity: Option<&'a MediaIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
