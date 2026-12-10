@@ -1,3 +1,4 @@
+@id	language.name	Čeština
 # Czech (cs) catalog. Columns separated by TAB: context <TAB> source <TAB> translation.
 #
 # Clean-room, AI-assisted translation from the meaning of English source keys using Czech desktop UI
@@ -160,7 +161,6 @@
 	Go to Previous Caption Segment	Přejít na předchozí segment titulků
 	Go to Previous Marker	Přejít na předchozí značku
 	Go to Split	Přejít na rozdělený střih
-	Graphics and Titles	Grafika a titulky
 	Graphics…	Grafika…
 	Green	Zelená
 	Group	Seskupit
@@ -197,8 +197,8 @@
 	Refresh Changed Media	Obnovit změněná média
 	Linked Selection	Propojený výběr
 	Lock Guides	Zamknout vodítka
-	Lumetri Color	Barvy Lumetri
-	Lumetri Scopes	Obrazové měřiče Lumetri
+	Color Grading	Barevné úpravy
+	Video Scopes	Videoskopy
 	Magnification	Zvětšení
 	Make Offline…	Přepnout do režimu offline…
 	Make Subclip…	Vytvořit podklip…
@@ -449,7 +449,7 @@
 	Are you sure you want to discard your changes to '{file}'?	Opravdu chcete zahodit změny v souboru „{file}“?
 	Yes	Ano
 	No	Ne
-	Add media to your project. Drop files anywhere in the window, or choose a source below.	Přidejte média do projektu. Přetáhněte soubory kamkoli do okna nebo vyberte zdroj níže.
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Přidejte média do projektu. Přetáhněte soubory nebo složky kamkoli do okna nebo vyberte zdroj níže.
 	Browse files…	Procházet soubory…
 	Movies, audio and stills from disk	Video, zvuk a statické obrázky z disku
 	Demo footage	Ukázkové záběry
@@ -571,6 +571,7 @@
 	Create a caption track or import a caption file.	Vytvořte stopu titulků nebo importujte soubor titulků.
 	Create new caption track	Vytvořit novou stopu titulků
 	Import captions file…	Importovat soubor titulků…
+	Import Captions…	Importovat soubor titulků…
 	New {format} track	Nová stopa {format}
 	Add caption at playhead	Přidat titulek na pozici přehrávací hlavy
 	Split caption at playhead	Rozdělit titulek na pozici přehrávací hlavy
@@ -888,7 +889,7 @@
 	Clip Volume	Hlasitost klipu
 	(no clip selected)	(žádný vybraný klip)
 	Master · {name}	Hlavní klip · {name}
-	Add Lumetri Color to clip	Přidat barvy Lumetri do klipu
+	Add Color Grading to clip	Přidat barevné úpravy do klipu
 	Input LUT	Vstupní LUT
 	Color	Barva
 	Temperature	Teplota
@@ -1666,7 +1667,7 @@
 	Elliptical	Eliptický
 	Emboss	Reliéf
 	Enable HSL Secondary	Povolit sekundární korekci HSL
-	Enable Mercury Transmit	Povolit Mercury Transmit
+	Enable External Video Output	Povolit externí výstup videa
 	Enable ProRes hardware accelerated encoding, if available	Povolit hardwarově akcelerované kódování ProRes, je-li dostupné
 	Enable clip and XMP metadata linking	Povolit propojení metadat klipu a XMP
 	Enable developer mode	Povolit vývojářský režim
@@ -1734,7 +1735,7 @@
 	Focus Size	Velikost oblasti zaostření
 	Fold Motion	Pohyb přeložení
 	Foldback	Zpětné přeložení
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Parametry správy barev najdete na kartě Nastavení v panelu Barvy Lumetri.
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Parametry správy barev najdete na kartě Nastavení v panelu Barevné úpravy.
 	Format	Formát
 	Four Scopes (RGB, 8 bit)	Čtyři měřiče (RGB, 8bitové)
 	Four Scopes (YUV, float, no clamp)	Čtyři měřiče (YUV, plovoucí desetinná čárka, bez omezení)
@@ -2003,7 +2004,7 @@
 	Luma Key	Klíčování podle jasové složky
 	Luma Source	Zdroj jasové složky
 	Luma and Chroma	Jasová a barevná složka
-	Lumetri Presets	Přednastavení Lumetri
+	Color Grading Presets	Přednastavení barevných úprav
 	Luminance	Luminance
 	Luminance Threshold	Práh luminance
 	Luminosity	Světlost
@@ -3113,7 +3114,6 @@
 	Left align text	Zarovnat text vlevo
 	Looping GIF, 640×360 at 15 fps	Opakovaný GIF, 640×360 při 15 sn./s
 	Lower First	Dolní půlsnímek první
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3446,6 +3446,7 @@
 	Clip Speed / Duration	Rychlost / doba trvání klipu
 	Speed:	Rychlost:
 	Reverse Speed	Obrátit směr přehrávání
+	Maintain Audio Pitch	Zachovat výšku tónu
 	Ripple Edit, Shifting Trailing Clips	Úprava s posunem následujících klipů
 	About	O aplikaci
 	Contributors	Přispěvatelé
@@ -3579,6 +3580,7 @@
 	Delete this preset	Odstranit toto přednastavení
 	DirectX 12 only	Pouze DirectX 12
 	software rendering	softwarové vykreslování
+	integrated GPU	integrovaný GPU
 	Drag inward to round the corners	Tažením dovnitř zaoblíte rohy
 	Export the labels to a preset file…	Exportovat štítky do souboru přednastavení…
 	Import a preset file…	Importovat soubor přednastavení…
@@ -3609,6 +3611,7 @@
 	no Korean font is installed on this system; the interface stays in English	v systému není nainstalováno korejské písmo; rozhraní zůstává v angličtině
 	Animate zoom, scrolling and menus	Animovat přibližování, posouvání a nabídky
 	No matching text.	Žádný odpovídající text.
+	Set Playhead	Nastavit přehrávací hlavu
 	No text graphics in this sequence. Add text with the Type tool.	V této sekvenci nejsou žádné textové grafiky. Přidejte text nástrojem Text.
 	Open a sequence to search its graphics	Pro hledání v grafikách otevřete sekvenci
 	Reset Interface Zoom	Obnovit měřítko rozhraní
@@ -3633,3 +3636,31 @@
 	Could not check for updates:\n{error}	Aktualizace se nepodařilo zkontrolovat:\n{error}
 	FilmCraft {version} is currently the newest version available.	FilmCraft {version} je nejnovější dostupná verze.
 	Looks for a newer FilmCraft release and offers to update.	Vyhledá novější vydání FilmCraftu a nabídne aktualizaci.
+
+# Export: H.264 High 10 and all-intra (#1221).
+	High 10	High 10
+	10-bit color	10bitová barva
+	All Intra	Pouze intra
+	Every frame a keyframe (edit-friendly, larger files)	Každý snímek klíčový (vhodné pro střih, větší soubory)
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10bitové 4:2:0) ve velikosti sekvence, konstantní kvalita CRF 16, AAC 320 kb/s; 10bitový master
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10bitové 4:2:0, každý snímek klíčový), CRF 12, AAC 320 kb/s; mezilehlý formát vhodný pro střih
+	List Color Grading Presets	Vypsat přednastavení barevných úprav
+	Apply Color Grading Preset	Použít přednastavení barevných úprav
+	Color Grading Preset Thumbnails	Náhledy přednastavení barevných úprav
+	Toggle Color Grading Section	Přepnout sekci barevných úprav
+	Color Grading Section	Sekce barevných úprav
+	Read Video Scopes	Načíst videoskopy
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 průchod, cíl 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 průchod, cíl 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (konstantní kvantizátor)
+	Quantizer (QP)	Kvantizátor (QP)
+	Multipass	Víceprůchodový
+	Spatial AQ	Prostorová AQ
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Povolit hardwarové dvouprůchodové / víceprůchodové řízení datového toku
+	Enable spatial adaptive quantization	Povolit prostorovou adaptivní kvantizaci
+	Enable lookahead frame analysis	Povolit dopřednou analýzu snímků

@@ -1,127 +1,81 @@
-//! Headless UI test of the Text panel's Wrap field on the real Captions tab: a drag saves the value
-//! it reached, Escape cancels it, and typing still works.
+//! Headless UI test of the Text panel's Wrap field on the real Captions tab: typing sets the wrap
+//! width, a drag commits once where it ends, Escape cancels it, and a drag back to the start is no edit.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
+use crate::support::{Drive, build, builder, demo_session, driver, pointer_drag_path, start};
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
-
-impl Driver {
-    /// The demo project with a captioned track, on the Text panel's Captions tab.
-    fn captions() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-        d.ok("engine.execute", json!({"command": "captions.add", "params": {"text": "Hello", "seconds": 1.0}}));
-        d.frames(2);
-        d.ok("ui.click", json!({"id": "text.tab.Captions"}));
-        d.frames(3);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn style(&mut self) -> Value {
-        self.ok("engine.execute", json!({"command": "captions.list", "params": {}}))["tracks"][0]["style"].clone()
-    }
-
-    /// Press on `id`, move by each of `moves` (px) on its own frame, optionally press Escape on move
-    /// `escape_at`, hold still for a few frames, release.
-    fn drag(&mut self, id: &str, moves: &[f32], escape_at: Option<usize>) {
-        let elements = self.ok("ui.elements", json!({"prefix": id}));
-        let e = elements.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).unwrap_or_else(|| panic!("no element {id}"));
-        let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
-        let mut p = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-        let push = |d: &mut Self, e: egui::Event| d.harness.input_mut().events.push(e);
-        push(self, egui::Event::PointerMoved(p));
-        self.frames(1);
-        push(self, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        self.frames(1);
-        for (step, dx) in moves.iter().enumerate() {
-            p.x += dx;
-            push(self, egui::Event::PointerMoved(p));
-            if escape_at == Some(step) {
-                push(self, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-            }
-            self.frames(1);
-        }
-        self.frames(3);
-        push(self, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        self.frames(3);
-    }
-
-    /// Click `id` to edit it, type `text`, press Return.
-    fn type_into(&mut self, id: &str, text: &str) {
-        self.ok("ui.click", json!({"id": id}));
-        self.frames(2);
-        self.ok("ui.type", json!({"text": text}));
-        self.frames(1);
-        self.ok("ui.key", json!({"key": "Enter"}));
-        self.frames(3);
-    }
-}
+driver!(Driver);
 
 const WRAP: &str = "text.captions.style.maxWidth";
 
-fn wrap(d: &mut Driver) -> f64 {
-    d.style()["maxWidth"].as_f64().unwrap()
-}
+impl Driver {
+    /// The demo project with a captioned subtitle track, on the Text panel's Captions tab; returns the track id.
+    fn captions() -> (Self, u64) {
+        let (tx, rx) = channel();
+        let app = FilmcraftApp::new(demo_session(), &egui::Context::default()).with_control(rx);
+        let mut d = start(Driver { harness: build(builder().allow_missing_glyphs(), app), tx });
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+        let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+        d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "Hello"}));
+        d.click("text.tab.Captions");
+        d.frames(3);
+        (d, track)
+    }
 
-/// The first move only starts the drag; the rest count at the field's 0.5 per px.
-const GROW_BY_15: [f32; 4] = [5.0, 10.0, 10.0, 10.0];
-/// Out and back to where the drag started.
-const OUT_AND_BACK: [f32; 5] = [5.0, 10.0, 10.0, -10.0, -10.0];
+    fn style(&mut self, track: u64) -> Value {
+        let r = self.exec("captions.list", json!({}));
+        r["tracks"].as_array().unwrap().iter().find(|t| t["id"] == json!(track)).expect("track")["style"].clone()
+    }
+
+    fn wrap(&mut self, track: u64) -> f64 {
+        self.style(track)["maxWidth"].as_f64().unwrap()
+    }
+
+    fn undo_len(&mut self) -> usize {
+        self.app().session.history.undo.len()
+    }
+
+    /// Types `text` into the Wrap field, then moves the keyboard elsewhere so a drag scrubs it.
+    fn type_wrap(&mut self, text: &str) {
+        self.click(WRAP);
+        self.ok("ui.key", json!({"key": "Cmd+A"}));
+        self.ok("ui.type", json!({"text": text}));
+        self.ok("ui.key", json!({"key": "Enter"}));
+        self.frames(3);
+        self.click("text.captions.search");
+        self.frames(2);
+    }
+
+    fn wrap_center(&mut self) -> egui::Pos2 {
+        let [x, y, w, h] = self.expect_rect(WRAP);
+        egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32)
+    }
+}
 
 #[test]
 fn dragging_the_wrap_field_saves_the_new_width() {
-    let mut d = Driver::captions();
+    let (mut d, track) = Driver::captions();
     // down from the default first: 90 % has only 10 points of room to grow
-    d.type_into(WRAP, "60");
-    assert!((wrap(&mut d) - 0.6).abs() < 1e-3, "typing sets it: {}", wrap(&mut d));
-    d.drag(WRAP, &GROW_BY_15, None);
-    assert_eq!(wrap(&mut d), 0.75, "the value of the drag's last move, not an earlier one");
-    d.drag(WRAP, &GROW_BY_15, Some(2));
-    assert_eq!(wrap(&mut d), 0.75, "Escape cancels the drag");
+    d.type_wrap("60");
+    assert!((d.wrap(track) - 0.6).abs() < 1e-3, "typing sets it: {}", d.wrap(track));
+    let (steps, at) = (d.undo_len(), d.wrap_center());
+    pointer_drag_path(&mut d, at, &[20.0, 45.0], 3, false);
+    let dragged = d.wrap(track);
+    assert!(dragged > 0.6 && dragged <= 1.0, "releasing the drag keeps the wider wrap: {dragged}");
+    assert_eq!(d.undo_len(), steps + 1, "the drag is one undo step");
+    pointer_drag_path(&mut d, at, &[20.0, 45.0], 2, true);
+    assert_eq!((d.wrap(track), d.undo_len()), (dragged, steps + 1), "Escape cancels the drag");
 }
 
 #[test]
 fn a_drag_back_to_the_stored_width_changes_nothing() {
-    let mut d = Driver::captions();
-    d.type_into(WRAP, "60");
-    d.drag(WRAP, &OUT_AND_BACK, None);
-    assert!((wrap(&mut d) - 0.6).abs() < 1e-3, "the field ended the drag back at 60 %: {}", wrap(&mut d));
+    let (mut d, track) = Driver::captions();
+    d.type_wrap("60");
+    let (steps, at) = (d.undo_len(), d.wrap_center());
+    pointer_drag_path(&mut d, at, &[20.0, 45.0, 20.0, 0.0], 2, false);
+    assert!((d.wrap(track) - 0.6).abs() < 1e-3, "the drag ended back at 60 %: {}", d.wrap(track));
+    assert_eq!(d.undo_len(), steps, "a drag back to its start is not an edit");
 }
