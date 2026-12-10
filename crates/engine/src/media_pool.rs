@@ -27,7 +27,7 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
-use filmcraft_project::{ItemId, MediaClip, MediaIdentity, MediaRef, Project};
+use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
@@ -69,10 +69,13 @@ pub struct MediaPool {
     /// Media and proxy paths that came from a document, with that document's path (see
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
-    /// Per stored path, the file last read there again ([`Self::insert_reopened_file`]): how many
-    /// of those reads had no identity, and the last one's identity. The project's recorded
-    /// identity can go back with an undo; the file on disk and the source opened from it cannot.
-    rereads: RwLock<HashMap<String, (u64, Option<MediaIdentity>)>>,
+    /// Per item, how many times its source was swapped for one opened on its file anew
+    /// ([`Self::count_source_swap`]). [`Self::picture_key`] counts them, so no key from before a
+    /// swap names the pictures after it, even when the file kept its size and both ends, all its
+    /// recorded identity sees: telling new bytes from old would mean reading all of them. The count
+    /// only goes up, as neither an undo nor a removed item takes back the file on disk or the
+    /// source opened from it.
+    source_swaps: RwLock<HashMap<ItemId, u64>>,
 }
 
 impl Default for MediaPool {
@@ -86,7 +89,7 @@ impl Default for MediaPool {
             failures: Arc::default(),
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
-            rereads: RwLock::default(),
+            source_swaps: RwLock::default(),
         }
     }
 }
@@ -198,48 +201,40 @@ impl MediaPool {
         self.cache_file(item, path, src, None);
     }
 
-    /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open, and note
-    /// what was read at `path` for [`Self::picture_key`]: the file's `identity`, None when unknown.
-    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>, identity: Option<MediaIdentity>) {
-        {
-            let mut rereads = self.rereads.write().unwrap_or_else(PoisonError::into_inner);
-            let read = rereads.entry(path.to_string()).or_default();
-            // a file of unknown identity can hold anything: each such read counts as a new file
-            if identity.is_none() {
-                read.0 += 1;
-            }
-            read.1 = identity;
-        }
+    /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open, and move
+    /// the item's picture key to it ([`Self::count_source_swap`]).
+    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>) {
         self.cache_file(item, path, src, raw);
+        self.count_source_swap(item);
     }
 
-    /// Cache key of the pictures a media clip shows through this pool: equal keys give equal
-    /// pictures, so frames rendered from the clip stay valid across edits that keep the key. Pixel
-    /// aspect stays out, because the monitors apply it as they draw, so it never reaches the frames.
-    pub fn picture_key(&self, m: &MediaClip) -> u64 {
+    /// Note that `item`'s source was swapped for one opened on its file anew, so that its
+    /// [`Self::picture_key`] moves. Called once the new source is in place: a frame requested
+    /// under the new key then finds it.
+    fn count_source_swap(&self, item: ItemId) {
+        *self.source_swaps.write().unwrap_or_else(PoisonError::into_inner).entry(item).or_default() += 1;
+    }
+
+    /// Cache key of the pictures `item` shows through this pool, a subclip through the media it
+    /// ends in, as [`Self::source_for`] reads them; None for an item without media (a sequence).
+    /// Equal keys give equal pictures, so frames rendered from the item stay valid across edits
+    /// that keep the key. Pixel aspect stays out, because the monitors apply it as they draw, so
+    /// it never reaches the frames.
+    pub fn picture_key(&self, p: &Project, item: ItemId) -> Option<u64> {
         use std::hash::{DefaultHasher, Hash, Hasher};
+        let (item, m, _) = p.resolve_media(item)?;
         let mut h = DefaultHasher::new();
         media_key(m).hash(&mut h);
-        // a file saved over in place keeps its path and so its media key: what was read there
-        // tells the files apart, and the same bytes read again keep their pictures
-        self.file_read(m).hash(&mut h);
+        // a file read again keeps its path and so its media key: the swap of the item's source
+        // moves the key instead, whatever bytes the new source reads
+        self.source_swaps.read().unwrap_or_else(PoisonError::into_inner).get(&item).hash(&mut h);
         // not in the media key, whose every change opens the file again: the renderer converts the
         // decoded frames into this colour space, so a change keeps the open file but not the pictures
         m.interpret.color_space.hash(&mut h);
         // the path, as the pool opens a different proxy fresh; nothing while the original is read,
         // so a proxy change then keeps the full-resolution pictures
         proxy_in_use(m, self.use_proxies()).hash(&mut h);
-        h.finish()
-    }
-
-    /// What the pool reads at a media clip's file, as noted when it read the file again; until
-    /// then the identity the clip recorded when its file was imported or linked.
-    fn file_read(&self, m: &MediaClip) -> (u64, Option<MediaIdentity>) {
-        let read = match &m.media {
-            MediaRef::File { path } => self.rereads.read().unwrap_or_else(PoisonError::into_inner).get(path).copied(),
-            MediaRef::Generator(_) => None,
-        };
-        read.unwrap_or((0, m.identity))
+        Some(h.finish())
     }
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
