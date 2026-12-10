@@ -63,11 +63,11 @@ fn community_links_everywhere() {
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(3);
     assert!(d.harness.state().dialog.is_none(), "Escape closes About");
-    // Home screen (Import mode): community links.
-    d.ok("engine.execute", json!({"command": "mode.import", "params": {}}));
+    // Home: community links.
+    d.ok("engine.execute", json!({"command": "mode.home", "params": {}}));
     d.frames(3);
-    let home = d.ids("import.link.");
-    for id in ["import.link.discord", "import.link.website", "import.link.appPage", "import.link.github"] {
+    let home = d.ids("home.link.");
+    for id in ["home.link.discord", "home.link.website", "home.link.appPage", "home.link.github"] {
         assert!(home.iter().any(|a| a == id), "{id} in {home:?}");
     }
     d.snapshot("home");

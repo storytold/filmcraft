@@ -1,6 +1,9 @@
-//! Developer-only project-folder conversion. See docs/project-files.md.
+//! Native, content-addressed project-folder storage: convert a standard project into a folder of
+//! verified bin and item records and back, save changed records as one revision, and recover a
+//! historical cut. The `project_folder` example is a developer CLI over this module. See
+//! docs/project-files.md.
+use crate::{MAX_PROJECT_BYTES, atomic_write_new};
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
 use filmcraft_media::reader::read_regular_file_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,14 +13,15 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-#[path = "paths.rs"]
 mod paths;
-#[path = "recovery.rs"]
-pub(super) mod recovery;
-#[path = "revisions.rs"]
-pub(super) mod revisions;
+mod recovery;
+mod revisions;
 
-pub(super) const ROOT: &str = "project.fcmod";
+pub use recovery::{history, rescue, restore_copy};
+pub use revisions::{checkout, publish, save, save_records, save_with};
+
+/// The manifest file inside a project folder. Publishing it commits a conversion or revision.
+pub const ROOT: &str = "project.fcmod";
 const FORMAT: &str = "filmcraft.project-folder";
 const MANIFEST_LIMIT: u64 = 16 << 20;
 const RECORD_LIMIT: usize = 100_000;
@@ -88,7 +92,11 @@ fn check_manifest(manifest: &Manifest) -> io::Result<()> {
     if let Some(revision) = &manifest.revision {
         revision.validate()?;
     }
-    if manifest.bins.len().saturating_add(manifest.items.len()) > RECORD_LIMIT {
+    check_record_count(manifest.bins.len(), manifest.items.len())
+}
+
+fn check_record_count(bins: usize, items: usize) -> io::Result<()> {
+    if bins.saturating_add(items) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
     }
     Ok(())
@@ -117,7 +125,7 @@ fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> 
     paths::rebase(&mut records, &folder.join(ROOT), destination)?;
     let document = records.into_document().map_err(invalid)?;
     let bytes = serde_json::to_vec(&document)?;
-    let project = filmcraft_format::decode(&bytes).map_err(invalid)?.project;
+    let project = crate::decode(&bytes).map_err(invalid)?.project;
     Ok((bytes, project))
 }
 
@@ -134,15 +142,15 @@ fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, 
     Ok(hash)
 }
 
-pub(super) fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> {
+/// The shared records of the standard project at `source`, with file-backed media paths rebased
+/// to the folder at `folder`.
+pub fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> {
     let mut records = {
         let bytes = read_regular_file_bounded(source, MAX_PROJECT_BYTES)?;
-        filmcraft_format::decode(&bytes).map_err(invalid)?;
+        crate::decode(&bytes).map_err(invalid)?;
         ProjectRecords::split(&bytes).map_err(invalid)?
     };
-    if records.bins.len().saturating_add(records.items.len()) > RECORD_LIMIT {
-        return Err(invalid("too many project records"));
-    }
+    check_record_count(records.bins.len(), records.items.len())?;
     let root = folder.join(ROOT);
     paths::rebase(&mut records, source, &root)?;
     Ok(records)
@@ -156,7 +164,9 @@ fn materialize(folder: &Path, records: ProjectRecords, mut write_new: impl FnMut
     Ok(Manifest { format: FORMAT.to_owned(), layout: 1, revision: None, envelope, bins: group(records.bins)?, items: group(records.items)? })
 }
 
-pub(super) fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
+/// Split the standard project at `source` into the new folder `folder`, writing each member
+/// through `write_new`. The manifest is written last, after the reassembled project verifies.
+pub fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
     let records = records_from(source, folder)?;
     fs::create_dir(folder)?; // Exclusively reserve a fresh destination. Never adopt an existing directory.
     let root = folder.join(ROOT);
@@ -171,7 +181,8 @@ pub(super) fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path
     write_new(&root, &bytes)
 }
 
-pub(super) fn unpack(folder: &Path, destination: &Path) -> io::Result<()> {
+/// Write the folder's current snapshot to the new standard project file `destination`.
+pub fn unpack(folder: &Path, destination: &Path) -> io::Result<()> {
     let manifest = serde_json::from_slice(&read_member(&folder.join(ROOT), MANIFEST_LIMIT)?)?;
     atomic_write_new(destination, &assemble(folder, &manifest, destination)?)
 }

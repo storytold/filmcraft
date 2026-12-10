@@ -289,7 +289,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
             });
             Field::new(tl!("Format")).show(ui, |ui, _| {
-                // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
+                // a format without an encoder here says why: H.265 has hardware encoders only; AV1 uses the software encoder path
                 let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
                 if let Some(i) =
                     select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, (Listing::Whole, Width::Column))
