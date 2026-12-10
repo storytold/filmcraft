@@ -120,10 +120,12 @@ pub fn atomic_write_no_follow(_path: &Path, _data: &[u8]) -> io::Result<()> {
 }
 
 /// Publish a complete new file without replacing an occupied final path, including a symlink.
-/// Bytes are staged and synced in the destination directory before no-clobber publication.
-/// A write failure leaves no partial final file; temporary-file cleanup is best effort. Where the
-/// file system can't rename without replacing (exFAT on macOS), a crash while publishing can leave
-/// an empty final file.
+/// Bytes are staged and synced in the destination directory before no-clobber publication, except
+/// on a file system that reports `fsync` as unsupported (macOS SMB shares): there the file is still
+/// published whole, but its bytes are not guaranteed to survive a sudden power loss. Any other sync
+/// error fails the write. A write failure leaves no partial final file; temporary-file cleanup is
+/// best effort. Where the file system can't rename without replacing (exFAT on macOS), a crash while
+/// publishing can leave an empty final file.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     atomic_write_new_with(path, |file| {
