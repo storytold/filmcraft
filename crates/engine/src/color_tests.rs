@@ -193,6 +193,30 @@ fn interpret_footage_and_sequence_colour_settings() {
     let spaces = s.execute("color.spaces", json!({})).unwrap();
     assert_eq!(spaces["colorSpaces"].as_array().unwrap().len(), filmcraft_color::ColorSpace::ALL.len());
     assert!(s.execute("sequence.colorSettings", json!({"workingSpace": "xyz"})).is_err());
+    // the HLG to SDR choice: a wrong type or name is refused and keeps the stored choice
+    let hlg = |s: &Session| s.active_sequence().unwrap().settings.color.hlg_sdr;
+    assert_eq!(s.execute("sequence.colorSettings", json!({"hlgSdr": "bt2446"})).unwrap()["hlgSdr"], "bt2446");
+    for bad in [json!({"hlgSdr": 2446}), json!({"hlgSdr": "nope"})] {
+        assert!(s.execute("sequence.colorSettings", bad.clone()).is_err(), "{bad}");
+        assert!(s.execute("sequence.settings", bad.clone()).is_err(), "{bad}");
+        assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "{bad}");
+    }
+    s.execute("sequence.colorSettings", json!({"hlgSdr": null})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "null leaves it unchanged");
+    s.execute("sequence.settings", json!({"hlgSdr": "ootf"})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Ootf);
+}
+
+/// Interpret Footage on a subclip goes to the media its chain of subclips ends in: a subclip of
+/// a subclip reaches it as the movie itself and a direct subclip do.
+#[test]
+fn interpret_footage_through_a_subclip_of_a_subclip_reaches_its_media() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    for item in [direct, nested] {
+        let r = s.execute("clip.interpretFootage", json!({"items": [item.0], "pixelAspect": [2, 1]})).unwrap();
+        assert_eq!(r["items"], json!([media.0]), "{item:?} stands for the media its chain ends in");
+        assert_eq!(r["pixelAspect"], json!([2, 1]));
+    }
 }
 
 #[test]
@@ -203,7 +227,7 @@ fn lumetri_presets_list_apply_and_thumbnails() {
     assert_eq!(r["folders"], json!(["Cinematic", "Film Emulation", "Monochrome", "Technical"]));
     let mono = s.execute("lumetri.presets", json!({"folder": "monochrome"})).unwrap();
     assert!(mono["presets"].as_array().unwrap().iter().all(|p| p["folder"] == "Monochrome"));
-    // apply: one undo step adding a configured Lumetri Color at the end of the clip's effects
+    // apply: one undo step adding a configured Color Grading at the end of the clip's effects
     let before = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.len();
     let r = s.execute("lumetri.applyPreset", json!({"name": "Neutral Mono"})).unwrap();
     assert_eq!(r["clips"], 1);
@@ -243,7 +267,7 @@ fn hdr_lumetri_and_mastering_metadata_through_commands() {
         assert!((m1[k] / m0[k] - 2.0).abs() < 0.08, "channel {k}: {m0:?} → {m1:?}");
     }
     assert!(up.px.as_chunks::<4>().0.iter().any(|p| p[1] > 1.2), "values above reference white survive");
-    // HDR White / HDR Specular / HDR Range are ordinary Lumetri parameters
+    // HDR White / HDR Specular / HDR Range are ordinary Color Grading parameters
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "hdr_white", "value": 2000.0})).unwrap();
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "hdr_specular", "value": -50.0})).unwrap();
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "curves_hdr_range", "value": 4000.0})).unwrap();
@@ -381,7 +405,7 @@ fn export_cube_exports_an_apply_match_result_and_refuses_what_it_cannot() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
     let path = tmp("nolumetri.cube");
-    // no Lumetri on the clip: nothing to export, and the command does not add one
+    // no Color Grading on the clip: nothing to export, and the command does not add one
     assert!(s.execute("lumetri.exportCube", json!({"path": path})).is_err());
     assert!(s.execute("lumetri.exportCube", json!({"clip": clip.0, "path": path})).is_err());
     assert!(!std::path::Path::new(&path).exists());
@@ -397,7 +421,7 @@ fn export_cube_exports_an_apply_match_result_and_refuses_what_it_cannot() {
     let lut = Lut3d::parse_cube(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let grey = lut.apply([0.5, 0.5, 0.5]);
     assert!((0..3).any(|k| (grey[k] - 0.5).abs() > 0.002), "the match grades: {grey:?}");
-    // a Lumetri that is switched off is not a grade to export
+    // a Color Grading that is switched off is not a grade to export
     let set_enabled = |s: &mut Session, on: bool| {
         s.edit_sequence("toggle", |q, _, _| {
             let (_, it) = q.find_item_mut(clip).unwrap();
@@ -435,7 +459,7 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
     s.execute("lumetri.exportCube", json!({"path": path, "size": 9})).unwrap();
     assert!(files.read_file(path).unwrap().starts_with(b"TITLE"));
     assert!(!std::path::Path::new(path).exists());
-    // a LUT has no spatial input: a masked Lumetri is an error, not a whole-frame grade
+    // a LUT has no spatial input: a masked Color Grading is an error, not a whole-frame grade
     s.edit_sequence("mask", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).unwrap();
         it.effects.iter_mut().filter(|e| e.effect == "lumetri").for_each(|e| e.masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 100.0, 100.0))));
