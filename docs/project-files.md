@@ -134,6 +134,8 @@ Reading it partially and saving it back would silently drop whatever the newer v
 
 Use the native `project_folder` example to split a saved project into a new directory or
 rebuild a standard project file from that directory. Both destination parents must exist.
+The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
+built for native targets only. The editor doesn't use project folders yet.
 
 ```sh
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
@@ -184,6 +186,44 @@ The first changed save upgrades the folder to layout version 2, which retains it
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
 
+### Editor sessions
+
+`filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
+every record. `save` takes the project as last saved and as it is now, and writes only the
+records that differ, so an editor can save or discard one bin's changes on their own. Unknown
+fields of an edited record are kept where possible. A changed list is replaced whole unless each
+of its elements has an ID of its own, so editing one of a clip's effects also drops the unknown
+fields of the others. If keeping them would make the record unreadable, or read as something
+other than the edit, the record is saved without any of them. `while_current` runs a step with
+other writers locked out, if the folder is still at the revision the editor has.
+The first edit to a folder in an older schema rewrites all of its records in the current one.
+
+`save_transfers` saves one side of a sequence moved between bins:
+
+- **The destination alone.** The sequence keeps its ID there, and whatever plays it follows
+  the saved cut. The source bin's record isn't rewritten. Until that bin is saved, its entry
+  reads as a copy of the cut as it was. The copy is a new sequence, saved in its own record: it,
+  its tracks, clips, markers and transitions have new IDs, and it has only the fields this build
+  knows. The manifest's `copies` hold which entry it stands for.
+- **The source alone.** The revision keeps the cut as it left, in its `moves`. `rescue` and
+  `restore-copy` take that cut's digest in place of a historical revision, and
+  `project_folder move-backups FOLDER` lists them, newest first: revision number, source bin,
+  destination bin, sequence, the revision that last saved it there, and the cut.
+
+Builds from before these fields refuse a folder that has them, rather than save without them.
+
+### Crash-recovery checkpoints
+
+`CheckpointStore` writes checkpoints of a project that has unsaved changes, in a directory that
+belongs to one editing session. It isn't part of a project folder: a checkpoint publishes nothing
+to one, and needs nothing from one. The first checkpoint writes the whole project. Each later one
+appends the items that changed, the rest of the project if that did, and an index of where all of
+them are. Then the editor stores where the checkpoint is, such as in its recovery journal, and
+`load_checkpoint` reads it from there after a crash. Until that is stored, the checkpoint before
+is the one to recover, and it is still whole: nothing in the file is ever written over. When most
+of the file is out of date, the next checkpoint is a whole one in a new file. The old file goes
+once the new checkpoint is stored.
+
 ### Recover a sequence
 
 Run `project_folder history FOLDER` to list revision numbers and digests, newest first.
@@ -192,8 +232,8 @@ to add the old cut alongside the current one. The result prints the new project 
 and revision. The copy goes into the current cut's bin, or the root if the original
 was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
 one cut never changes the other. Existing media and nested sequences keep their IDs. If a
-required source is missing or changed, its attached data changed, or the project LUT
-library differs, use `rescue` to export the historical cut as a separate project. Sources
+required source is missing or changed, one deleted before that revision is back, its attached data
+changed, or the project LUT library differs, use `rescue` to export the historical cut as a separate project. Sources
 saved again by the editor without changes still count as unchanged.
 
 `project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes
@@ -217,6 +257,10 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
 one. If a step fails, the temp file is removed and the old file is untouched.
 
+An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
+exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
+and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
+
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
@@ -234,8 +278,8 @@ to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
-the chosen project opens after Save or Don't Save. File ▸ Open Recent and the Recent list on Home
-ask the same way.
+the chosen project opens after Save or Don't Save. File ▸ Open Recent, and Home's Recent list and its
+New Project and Demo project cards, ask the same way.
 
 ## Auto Save
 
@@ -258,6 +302,17 @@ unsaved project uses `<data dir>/Auto-Save/`. After each write the oldest copies
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
 first.
+
+Before New Project, Open Project, Demo Project or Import with `replace` replaces a project that has
+unsaved changes, the project is written to its auto-save copies at once, also when it was never
+saved, and the command's answer names that file in `snapshot` (New, Open and Demo answer `null`
+when nothing was unsaved; Import leaves it out).
+The copy stores media paths the way an auto-save does. When there is nowhere to keep a copy (no
+auto-save folder) or it can't be written, the command refuses and leaves the project as it is,
+unless `{"force": true}` says to discard the changes, as Close Project's `force` does. The web build
+has no auto-save folder and is unchanged: it takes no snapshot, and its crash-recovery copy follows
+the project that replaces it. `file.listAutoSaves` takes `name` (and `dir`, the folder a `snapshot`
+went to) to list a replaced project's copies after the switch.
 
 Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), render previews (Video
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
@@ -348,7 +403,7 @@ write (two fsynced files).
 | `file.discardRecovery {id?, all?}` | delete a candidate's journal |
 | `file.autoSaveNow` | write an auto-save now (if anything is unsaved) |
 | `file.autoSaveStatus` | prefs, folders, last auto-save / journal times, last encode/write ms and bytes |
-| `file.listAutoSaves` | auto-save files of the current project, newest first |
+| `file.listAutoSaves` | auto-save files of the current project, newest first; `name` and `dir` list a replaced project's copies |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
@@ -445,7 +500,7 @@ have no identity, so relinking them skips the fingerprint check.
 |---|---|
 | `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing, duration, startTimecode}]}` |
 | `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy |
-| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog) |
+| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing) |
 | `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
@@ -496,7 +551,7 @@ be read, such as "no decoder for Apple Intermediate Codec video".
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ |
+| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |

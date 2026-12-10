@@ -598,6 +598,7 @@ fn system_language_preference_uses_the_host_languages() {
         "tr" => "tr_TR.UTF-8",
         "ru" => "ru-RU",
         "uk" => "uk-UA",
+        "hi" => "hi_IN.UTF-8",
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
         "ko" => "ko-KR",
@@ -642,22 +643,28 @@ fn the_system_language_comes_from_the_host_tags_everywhere() {
     let ctx = with_build_fonts();
     let mut app = App::new(english_session(), &ctx);
     let fr = code_lang("fr").unwrap();
+    let hi = code_lang("hi").unwrap();
     for hindi in ["hi", "hi-IN", "hi_IN.UTF-8"] {
-        assert_eq!(lang_for_pref("system", &[hindi.into()]), Lang::EN);
-        assert_eq!(lang_for_pref("system", &[hindi.into(), "fr-FR".into()]), fr);
+        assert_eq!(lang_for_pref("system", &[hindi.into()]), hi);
+        assert_eq!(lang_for_pref("system", &[hindi.into(), "fr-FR".into()]), hi);
+        assert_eq!(lang_for_pref("system", &["fr-FR".into(), hindi.into()]), fr);
+    }
+    if !crate::appearance::covers_language(&ctx, "hi") {
+        eprintln!("skipped Automatic in Hindi: no craft or system face draws Hindi here");
+        return;
     }
     app.hooks = host(&["hi-IN", "fr-FR"]);
     let r = crate::menus::invoke(&mut app, &ctx, "app.language", serde_json::json!({"lang": "auto"}));
-    assert_eq!(r.ok(), Some(serde_json::json!("fr")), "Automatic skips Hindi and uses French");
-    assert_eq!((app.ui.language.as_str(), app.session.prefs.general.interface_language.as_str()), ("fr", "system"));
+    assert_eq!(r.ok(), Some(serde_json::json!("hi")), "Automatic picks Hindi before French");
+    assert_eq!((app.ui.language.as_str(), app.session.prefs.general.interface_language.as_str()), ("hi", "system"));
     crate::i18n::apply_language(&mut app, &ctx, "en");
     crate::i18n::apply_language(&mut app, &ctx, "system");
-    assert_eq!(app.ui.language, "fr", "a `system` preference resolves the same way");
+    assert_eq!(app.ui.language, "hi", "a `system` preference resolves the same way");
     switch(&mut app, &ctx, "app.language.english");
 }
 
 #[test]
-fn hindi_requires_devanagari_and_reports_the_english_fallback() {
+fn hindi_requires_devanagari_and_switches_to_its_catalog() {
     let _english = English::hold();
     let source = without_cjk_source();
     let ctx = installed(&source);
@@ -683,13 +690,11 @@ fn hindi_requires_devanagari_and_reports_the_english_fallback() {
         return;
     }
     let mut app = App::new(english_session(), &ctx);
-    app.ui.status = "saving preferences: stale error".into();
     let result = crate::menus::invoke(&mut app, &ctx, "app.language", serde_json::json!({"lang": "hi"})).unwrap();
-    let warning = "the interface stays in English until a Hindi catalog exists";
-    assert_eq!(result, serde_json::json!({"language": "hi", "warning": warning}));
-    assert_eq!((app.ui.language.as_str(), lang()), ("hi", Lang::EN));
+    assert_eq!(result, serde_json::json!("hi"));
+    assert_eq!((app.ui.language.as_str(), lang()), ("hi", code_lang("hi").unwrap()));
     assert_eq!(app.session.prefs.general.interface_language, "hi");
-    assert_eq!(app.ui.status, warning);
+    assert_ne!(t("Video Scopes"), "Video Scopes", "the interface draws from the Hindi catalog");
     assert!(menu_labels(&crate::menu_model::build(&app)).iter().any(|label| label == "हिन्दी"));
 
     app.ui.status = "Opened the project".into();
@@ -700,17 +705,30 @@ fn hindi_requires_devanagari_and_reports_the_english_fallback() {
 #[test]
 fn failed_hindi_preference_write_keeps_its_status() {
     let _english = English::hold();
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, b"x").unwrap();
+    let params = serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"});
+
+    // Without a Hindi face, a write that failed and then succeeded leaves only the refusal.
+    let source = without_cjk_source();
+    let ctx = installed(&source);
+    let mut app = App::new(english_session(), &ctx).with_font_source(source);
+    app.session.prefs_path = Some(blocker.join("preferences.json"));
+    assert!(crate::menus::invoke(&mut app, &ctx, "prefs.set", params.clone()).is_err());
+    app.session.prefs_path = Some(dir.path().join("preferences.json"));
+    assert!(crate::menus::invoke(&mut app, &ctx, "prefs.set", params.clone()).is_ok());
+    app.apply_prefs(&ctx);
+    assert_eq!(app.ui.status, "no Hindi font is installed on this system; the interface stays in English");
+
     let ctx = with_build_fonts();
     if !crate::appearance::covers_language(&ctx, "hi") {
         eprintln!("skipped: no craft or system face draws Hindi here");
         return;
     }
     let mut app = App::new(english_session(), &ctx);
-    let dir = tempfile::tempdir().unwrap();
-    let blocker = dir.path().join("not-a-directory");
-    std::fs::write(&blocker, b"x").unwrap();
     app.session.prefs_path = Some(blocker.join("preferences.json"));
-    let result = crate::menus::invoke(&mut app, &ctx, "prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"}));
+    let result = crate::menus::invoke(&mut app, &ctx, "prefs.set", params);
     assert!(result.is_err(), "{result:?}");
     let status = app.ui.status.clone();
     assert!(status.starts_with("saving preferences:"), "{status}");
@@ -719,19 +737,12 @@ fn failed_hindi_preference_write_keeps_its_status() {
     assert_eq!(app.ui.status, status);
 
     let result = crate::menus::invoke(&mut app, &ctx, "app.language.hindi", serde_json::json!({})).unwrap();
-    assert_eq!(result["language"], "hi");
-    assert!(result["warning"].as_str().unwrap().contains("stays in English"));
-    assert!(result["save_error"].as_str().unwrap().contains("saving preferences:"));
-    assert!(app.ui.status.starts_with("The language changed but could not be saved:"));
-
-    let mut app = App::new(english_session(), &ctx);
-    app.session.prefs_path = Some(blocker.join("preferences.json"));
-    let params = serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"});
-    assert!(crate::menus::invoke(&mut app, &ctx, "prefs.set", params.clone()).is_err());
-    app.session.prefs_path = Some(dir.path().join("preferences.json"));
-    assert!(crate::menus::invoke(&mut app, &ctx, "prefs.set", params).is_ok());
-    app.apply_prefs(&ctx);
-    assert_eq!(app.ui.status, "the interface stays in English until a Hindi catalog exists");
+    assert_eq!(result, serde_json::json!("hi"));
+    // The status is drawn in Hindi now: compare with the translated template's text before `{e}`.
+    let template = "The language changed but could not be saved: {e}";
+    let saved_prefix = t(template).split("{e}").next().unwrap_or_default();
+    assert_ne!(t(template), template, "the failed-save status has a Hindi translation");
+    assert!(app.ui.status.starts_with(saved_prefix), "{}", app.ui.status);
 }
 
 /// Japanese is refused, and the interface stays English, while no installed face draws it (no

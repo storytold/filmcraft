@@ -4,12 +4,18 @@
 //! of its settled path, and an appended destination is checked separately before exporting.
 //! Commands with a path bypass this dialog.
 //!
+//! An export whose file could not hold every caption as it is (characters a format has no code
+//! for, text cut to the rows a format shows) lists what changed in a dialog until Close.
+//!
 //! Automation keys are `captionExport.format.<ext>`, `captionExport.track.<n>`,
-//! `captionExport.ok` and `captionExport.cancel`.
+//! `captionExport.ok` and `captionExport.cancel`; the warnings dialog is `captionExport.warnings`,
+//! with `captionExport.warnings.close`.
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
 use craft::host::PickRequest;
+use craft::ui::dialog::Prompt;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::sections::{DialogRole, FooterButton};
 use filmcraft_captions::Format;
 use serde_json::{Map, Value, json};
 
@@ -109,6 +115,7 @@ fn export(app: &mut FilmcraftApp, answered: &str, chosen: Format, mut params: Ma
     app.ui.caption_export_format = Some(format.extension().to_string());
     params.insert("format".into(), json!(format.extension()));
     params.insert("path".into(), json!(path));
+    app.ui.caption_export_warnings = None;
     match app.session.execute("captions.export", Value::Object(params)) {
         Ok(v) => {
             let path = v["path"].as_str().unwrap_or_default();
@@ -117,8 +124,36 @@ fn export(app: &mut FilmcraftApp, answered: &str, chosen: Format, mut params: Ma
             } else {
                 tlf!("Exported {path} as {format}, from its file extension", path, format = format.name())
             };
+            let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            if !warnings.is_empty() {
+                app.ui.caption_export_warnings = Some(ExportWarnings { path: path.to_string(), warnings });
+            }
         }
         Err(e) => app.ui.status = e.to_string(),
+    }
+}
+
+/// What a caption export wrote differently from the captions: the file and the export's warnings.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExportWarnings {
+    pub path: String,
+    pub warnings: Vec<String>,
+}
+
+/// The dialog listing what the last caption export could not write as it is, one warning a line,
+/// until Close or Escape.
+pub fn show_warnings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let Some(shown) = app.ui.caption_export_warnings.as_ref() else { return };
+    let name = std::path::Path::new(&shown.path).file_name().map_or_else(|| shown.path.clone(), |n| n.to_string_lossy().into_owned());
+    let mut still_open = true;
+    let prompt = Prompt::new(tl!("Not every caption fits this format"), tlf!("{name} was exported with these changes:", name))
+        .lines(shown.warnings.iter().map(|w| w.clone().into()))
+        .automation_key("captionExport.warnings")
+        .opened(craft::ui::contract::Bind::bound(&mut still_open))
+        .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
+    let answer = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
+    if answer.picked.is_some() || answer.closed.is_some() || !still_open {
+        app.ui.caption_export_warnings = None;
     }
 }
 
