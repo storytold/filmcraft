@@ -148,8 +148,17 @@ impl HybridDecoder {
     /// call's, while the pictures replayed before it are kept for the next output.
     fn fall_back(&mut self, err: CodecError) -> Result<Vec<DecodedFrame>> {
         let Some(mut hw) = self.hw.take() else { return Err(err) };
-        log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
-        filmcraft_codecs::hw::note_hw_fallback();
+        // A decoder still waiting for its first key frame never made its session (a lazily
+        // started VP9 session its first key frame declined): the stream is declined at the
+        // start, counted with the factory declines, not a mid-stream failure. A decoder
+        // that had started and failed is a fallback, even before its first picture.
+        if hw.awaits_keyframe() {
+            log::warn!("{} declined to start ({err}); continuing with the software decoder", hw.name());
+            filmcraft_codecs::hw::note_hw_declined();
+        } else {
+            log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
+            filmcraft_codecs::hw::note_hw_fallback();
+        }
         for f in hw.flush() {
             if !self.emitted.contains(&f.pts) {
                 self.carry.insert(f.pts, f);
@@ -290,5 +299,60 @@ mod tests {
         let err = HybridDecoder::retain_replay(&mut retained, vec![frame(REPLAY_OUTPUT_MAX as i64)]).unwrap_err();
         assert!(err.to_string().contains("too many frames"));
         assert_eq!(retained.len(), REPLAY_OUTPUT_MAX);
+    }
+
+    /// A stand-in hardware decoder that fails every decode: while `pending` it has not made
+    /// its session yet (still waiting for its first key frame), as the VA-API VP9 decoder is
+    /// until a key frame selects its profile.
+    struct Failing {
+        pending: bool,
+    }
+
+    impl VideoDecoder for Failing {
+        fn decode(&mut self, _sample: &[u8], _pts: i64) -> Result<Vec<DecodedFrame>> {
+            Err(CodecError::Decode("no session (test)".into()))
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            Vec::new()
+        }
+        fn reset(&mut self) {}
+        fn name(&self) -> &str {
+            "stand-in hardware"
+        }
+        fn awaits_keyframe(&self) -> bool {
+            self.pending
+        }
+    }
+
+    fn failing_hybrid(pending: bool) -> HybridDecoder {
+        use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, StreamInfo};
+        use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry, VpcConfig};
+        let entry = SampleEntry::video(FourCc(*b"vp09"), CodecConfig::Vp9(VpcConfig { profile: 0, bit_depth: 8, ..Default::default() }), 320, 184);
+        let info = FrameStreamInfo::for_tests(FrameCodec::Vp9, 0, 8, (1, 1), (320, 184));
+        HybridDecoder::new(Box::new(Failing { pending }), entry, StreamInfo::Frame(info))
+    }
+
+    #[test]
+    fn a_pending_session_failure_is_declined_not_a_fallback() {
+        // A minimal VP9 key frame header (Profile 0, 8-bit, 320x184), as the VA-API
+        // pending decoder meets it on its first sample.
+        const KEYFRAME: [u8; 14] = [0x82, 0x49, 0x83, 0x42, 0x00, 0x13, 0xF0, 0x0B, 0x72, 0x00, 0x00, 0x00, 0x00, 0x01];
+        // Counters are process-wide: snapshot around each case (the prescribed test command
+        // runs with --test-threads=1, and no other unit test drives a HybridDecoder).
+        let before = filmcraft_codecs::hw::hw_stats();
+        let mut pending = failing_hybrid(true);
+        let _ = pending.decode(&KEYFRAME, 0);
+        let after = filmcraft_codecs::hw::hw_stats();
+        assert!(!pending.is_hardware(), "a pending failure switches to software");
+        assert!(after.declined > before.declined, "declined at the start: {before:?} -> {after:?}");
+        assert_eq!(after.fallbacks, before.fallbacks, "not a mid-stream fallback");
+
+        let before = filmcraft_codecs::hw::hw_stats();
+        let mut started = failing_hybrid(false);
+        let _ = started.decode(&KEYFRAME, 0);
+        let after = filmcraft_codecs::hw::hw_stats();
+        assert!(!started.is_hardware(), "a started failure switches to software");
+        assert!(after.fallbacks > before.fallbacks, "started failure is a fallback: {before:?} -> {after:?}");
+        assert_eq!(after.declined, before.declined, "not a decline");
     }
 }

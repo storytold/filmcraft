@@ -164,7 +164,7 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
     let hi = r.read_flag().map_err(decode_err)? as u8;
     let profile = (hi << 1) | lo;
     if profile == 3 {
-        let _ = r.read_flag().map_err(decode_err)?; // reserved bit, must be 0
+        read_reserved_zero(&mut r)?;
     }
     let show_existing_frame = r.read_flag().map_err(decode_err)?;
     if show_existing_frame {
@@ -306,6 +306,14 @@ fn read_frame_sync_code(r: &mut BitReader) -> Result<()> {
     Ok(())
 }
 
+/// A reserved bit that must be 0: a set reserved bit is not valid VP9 (6.2).
+fn read_reserved_zero(r: &mut BitReader) -> Result<()> {
+    if r.read_flag().map_err(decode_err)? {
+        return Err(decode_err("invalid VP9 reserved bit"));
+    }
+    Ok(())
+}
+
 /// Colour config (6.2.2): returns (bit depth, subsampling x, subsampling y).
 fn read_color_config(r: &mut BitReader, profile: u8) -> Result<(u32, bool, bool)> {
     let bit_depth = if profile >= 2 { if r.read_flag().map_err(decode_err)? { 12 } else { 10 } } else { 8 };
@@ -317,14 +325,14 @@ fn read_color_config(r: &mut BitReader, profile: u8) -> Result<(u32, bool, bool)
         if profile == 1 || profile == 3 {
             subsampling_x = false;
             subsampling_y = false;
-            let _ = r.read_flag().map_err(decode_err)?; // reserved, must be 0
+            read_reserved_zero(r)?;
         }
     } else {
         let _ = r.read_flag().map_err(decode_err)?; // color_range
         if profile == 1 || profile == 3 {
             subsampling_x = r.read_flag().map_err(decode_err)?;
             subsampling_y = r.read_flag().map_err(decode_err)?;
-            let _ = r.read_flag().map_err(decode_err)?; // reserved, must be 0
+            read_reserved_zero(r)?;
         }
     }
     Ok((bit_depth, subsampling_x, subsampling_y))
@@ -909,6 +917,66 @@ mod tests {
         let info = parse_uncompressed_header(&data, (320, 184), &mut HeaderState::default()).unwrap();
         assert_eq!((info.width, info.height), (320, 184));
         assert_eq!(info.bit_depth, 10);
+    }
+
+    #[test]
+    fn vp9_colour_config_reserved_bit_must_be_zero() {
+        use filmcraft_bitstream::BitWriter;
+        // Profiles 1 and 3 code a reserved bit after the subsampling flags (6.2.2), in both
+        // the RGB and the YUV colour configurations; a set bit is not valid VP9.
+        let colour_config = |reserved: bool, rgb: bool, profile: u8| {
+            let mut w = BitWriter::new();
+            if profile >= 2 {
+                w.write_bit(false); // ten_or_twelve_bit
+            }
+            w.write_bits(if rgb { 7 } else { 0 }, 3); // color_space
+            if rgb {
+                if matches!(profile, 1 | 3) {
+                    w.write_bit(reserved);
+                }
+            } else {
+                w.write_bit(false); // color_range
+                if matches!(profile, 1 | 3) {
+                    w.write_bit(true); // subsampling_x
+                    w.write_bit(true); // subsampling_y
+                    w.write_bit(reserved);
+                }
+            }
+            w.finish()
+        };
+        for rgb in [false, true] {
+            for profile in [1, 3] {
+                let bad = colour_config(true, rgb, profile);
+                let err = read_color_config(&mut BitReader::new(&bad), profile).expect_err("a set reserved bit is rejected");
+                assert!(err.to_string().contains("reserved"), "{err}");
+                let good = colour_config(false, rgb, profile);
+                assert!(read_color_config(&mut BitReader::new(&good), profile).is_ok(), "profile {profile} rgb {rgb}");
+            }
+        }
+        // Profiles 0 and 2 code no reserved bit here (the next bits are not theirs to reject).
+        assert!(read_color_config(&mut BitReader::new(&colour_config(true, false, 0)), 0).is_ok());
+        assert!(read_color_config(&mut BitReader::new(&colour_config(true, false, 2)), 2).is_ok());
+    }
+
+    #[test]
+    fn vp9_profile_3_reserved_bit_must_be_zero() {
+        use filmcraft_bitstream::BitWriter;
+        // Profile 3 codes a reserved bit after the profile bits (6.2.1).
+        let header = |reserved: bool| {
+            let mut w = BitWriter::new();
+            w.write_bits(2, 2); // frame marker
+            w.write_bit(true); // profile low bit
+            w.write_bit(true); // profile high bit: profile 3
+            w.write_bit(reserved);
+            w.write_bit(true); // show_existing_frame
+            w.write_bits(3, 3); // frame_to_show_map_idx
+            w.finish()
+        };
+        let err = parse_uncompressed_header(&header(true), (0, 0), &mut HeaderState::default()).err().expect("a set reserved bit is rejected");
+        assert!(err.to_string().contains("reserved"), "{err}");
+        let info = parse_uncompressed_header(&header(false), (0, 0), &mut HeaderState::default()).unwrap();
+        assert!(info.show_existing_frame);
+        assert_eq!(info.profile, 3);
     }
 
     #[test]

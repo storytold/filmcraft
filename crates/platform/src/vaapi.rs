@@ -26,6 +26,8 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 pub use linux::VaDecoder;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::vp9_driver_supports;
 
 use filmcraft_frame::VideoFrame;
 
@@ -107,6 +109,15 @@ mod linux {
             (2, 10) => &[ffi::VAProfileVP9Profile2],
             _ => return None,
         })
+    }
+
+    /// Whether the driver decodes VP9 `profile` at `bits`: the exact check `vp9_session`
+    /// makes from a key frame's own header, and the one a sample entry's declared profile
+    /// can be held to without making a session (`va::supports` probes the loaded driver;
+    /// see `vaapi::va::supports`). Profiles the hardware path does not take are false
+    /// whatever the driver advertises.
+    pub(crate) fn vp9_driver_supports(profile: u8, bits: u32) -> bool {
+        vp9_profiles(profile, bits).is_some_and(|profiles| profiles.iter().any(|&driver_profile| super::va::supports(driver_profile, bits)))
     }
 
     enum Front {
@@ -255,7 +266,7 @@ mod linux {
             let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
             // The exact check the entry-based pre-filter cannot make: this key frame selects
             // this profile, so the driver must decode it (and not merely the other one).
-            if !profiles.iter().any(|&profile| super::va::supports(profile, bits)) {
+            if !vp9_driver_supports(info.profile, bits) {
                 return Err(format!("the VA-API driver does not decode VP9 profile {} at {bits}-bit", info.profile));
             }
             let session = Session::new(profiles, info.size, 10, geometry)?;
@@ -346,6 +357,20 @@ mod linux {
 
         fn awaits_keyframe(&self) -> bool {
             matches!(self.front, Front::Vp9Pending(_))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::vp9_driver_supports;
+
+        #[test]
+        fn vp9_profiles_the_path_does_not_take_are_never_claimed() {
+            // Profiles 1 and 3 and the mismatched depths have no VA-API profile on this
+            // path: the exact check is false without probing, whatever the driver offers.
+            for (profile, bits) in [(1, 8), (1, 10), (3, 8), (3, 10), (0, 10), (2, 8)] {
+                assert!(!vp9_driver_supports(profile, bits), "profile {profile} at {bits}-bit");
+            }
         }
     }
 }

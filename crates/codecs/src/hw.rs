@@ -52,8 +52,9 @@ pub struct HwStats {
     pub frames: u64,
     /// Hardware decoders created (one per decoder instance; a seek reuses it).
     pub sessions: u64,
-    /// Streams a hardware factory handed to the software decoder (unsupported profile, size,
-    /// chroma format or bit depth, no hardware, or the switch is Off).
+    /// Streams handed to the software decoder without hardware decoding (a factory declined
+    /// them: unsupported profile, size, chroma format or bit depth, no hardware, or the
+    /// switch is Off; or a lazily started session declined at its first key frame).
     pub declined: u64,
     /// Hardware decoders that failed mid-stream and continued in software.
     pub fallbacks: u64,

@@ -220,9 +220,17 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
                 return true;
             }
             vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)).is_ok()
-        }) || filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)
-            .and_then(|r| r.ok())
-            .is_some_and(|info| vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info)).is_ok())
+        }) || filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| {
+            // VaDecoder::new's VP9 pre-filter accepts either profile, because a WebM entry
+            // may carry Profile 0 defaults for a Profile 2 stream (settled at its first key
+            // frame, in vp9_session): from it alone this would claim the entry's profile on
+            // a driver that decodes only the other one. This answer is for the entry, so
+            // require the entry's exact declared profile, by the same probe vp9_session
+            // uses (no session is made to ask). The decoder itself is unchanged.
+            info.codec == filmcraft_codecs::hw::FrameCodec::Vp9
+                && vaapi::vp9_driver_supports(info.profile, info.bit_depth)
+                && vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info)).is_ok()
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
