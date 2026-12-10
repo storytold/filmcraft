@@ -592,7 +592,6 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
         outputs: std::sync::Arc::new(std::sync::Mutex::new(vec![output.clone()])),
         started_from: Vec::new(),
         epoch,
-        reads_asked: 0,
     };
     s.media_jobs.push(pending(s.document_epoch.wrapping_sub(1)));
     crate::proxies::poll(&mut s);
@@ -1152,14 +1151,26 @@ fn a_generated_proxy_records_what_its_job_encoded_even_when_the_original_is_gone
     assert!(reported_stale(&mut s, item), "another file at the path is not what the proxy was made from");
 }
 
-/// `out`, a job's output on `item`, encoded from `copy`, which read the file `origin` describes.
-fn output_of(item: ItemId, out: &Path, (copy, origin): (filmcraft_media::SharedSource, filmcraft_project::FileRecord)) -> crate::proxies::JobOutput {
-    crate::proxies::JobOutput { item, path: out.to_string_lossy().into_owned(), duration: copy.info().duration, origin }
+/// `out`, a job's output on `item`, encoded from `copy`, which read the file `origin` describes,
+/// opened once `s` had seen the reads anew it has been asked for.
+fn output_of(
+    s: &Session,
+    item: ItemId,
+    out: &Path,
+    (copy, origin): (filmcraft_media::SharedSource, filmcraft_project::FileRecord),
+) -> crate::proxies::JobOutput {
+    crate::proxies::JobOutput {
+        item,
+        path: out.to_string_lossy().into_owned(),
+        duration: copy.info().duration,
+        origin,
+        reads_opened: s.pending_reads.asked.load(std::sync::atomic::Ordering::Relaxed),
+    }
 }
 
 /// `out`, a job's output on `item`, encoded from a copy of the item's file as it is now.
 fn job_output(s: &Session, item: ItemId, out: &Path) -> crate::proxies::JobOutput {
-    output_of(item, out, s.media.open_copy(&s.project, item, &*s.services).unwrap())
+    output_of(s, item, out, s.media.open_copy(&s.project, item, &*s.services).unwrap())
 }
 
 /// Queue `outputs` of a finished job on `item`, for the next poll to apply as `on_done`, by a job
@@ -1172,7 +1183,6 @@ fn queue_outputs(s: &mut Session, item: ItemId, on_done: crate::proxies::OnDone,
         outputs: std::sync::Arc::new(std::sync::Mutex::new(outputs)),
         started_from: vec![started],
         epoch: s.document_epoch,
-        reads_asked: s.pending_reads.asked,
     });
 }
 
@@ -1184,7 +1194,7 @@ fn queue_finished(
     out: &Path,
     copy: (filmcraft_media::SharedSource, filmcraft_project::FileRecord),
 ) {
-    queue_outputs(s, item, on_done, vec![output_of(item, out, copy)]);
+    queue_outputs(s, item, on_done, vec![output_of(s, item, out, copy)]);
 }
 
 /// Put `bytes` at `at` the way an app saving by rename does: a source opened on the file before
@@ -2049,9 +2059,9 @@ fn back_as_another_at_its_size_and_time(s: &mut Session, item: ItemId, a: &Path,
     assert!(s.offline.missing.contains(&item), "the premise: the file went missing");
     copy_keeping_its_time(&away, a);
     another_at_its_size_and_time(a);
-    let asked = s.pending_reads.asked;
+    let asked = s.pending_reads.asked.load(std::sync::atomic::Ordering::Relaxed);
     s.execute("file.import", json!({"paths": [b.to_string_lossy()]})).unwrap();
-    assert!(s.pending_reads.asked > asked, "the premise: the import asks for a read anew");
+    assert!(s.pending_reads.asked.load(std::sync::atomic::Ordering::Relaxed) > asked, "the premise: the import asks for a read anew");
 }
 
 /// Two reads anew of one file: the one a project's open asked for, and the one an import asked for
@@ -2143,15 +2153,63 @@ fn a_copy_opened_before_a_read_anew_was_asked_for_never_lands_in_its_place() {
     let early = root.join("early.mp4");
     std::fs::copy(&proxy, &early).unwrap();
     let copy = s.media.open_copy(&s.project, item, &*s.services).unwrap();
-    let started = s.pending_reads.asked;
+    let opened = s.pending_reads.asked.load(std::sync::atomic::Ordering::Relaxed);
     back_as_another_at_its_size_and_time(&mut s, item, &a, &b);
     queue_finished(&mut s, item, crate::proxies::OnDone::AttachProxies, &early, copy);
-    s.media_jobs.last_mut().unwrap().reads_asked = started;
+    // the copy opened before the request the import made: its output carries the count of then
+    s.media_jobs.last_mut().unwrap().outputs.lock().unwrap().last_mut().unwrap().reads_opened = opened;
     crate::proxies::poll(&mut s);
     let attached = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
     assert_eq!(attached, Some(MediaRef::File { path: proxy.clone() }), "the output of a copy older than the read is not attached");
     reads_landed(&mut s);
     assert_stale(&mut s, item, &proxy);
+}
+
+/// A proxy job queued behind another media job opens its copy only when its turn comes. While it
+/// waits its file goes missing and comes back as another at its size and time, which an import
+/// finds again; that asks for a read anew. The copy, opened after the request, at the file and the
+/// stamp it names, is that read: the proxy attaches, current, though the job was queued before the
+/// request, and nothing says the clip changed.
+#[test]
+fn a_copy_a_queued_media_job_opens_after_a_read_anew_was_asked_for_lands_in_its_place() {
+    let Proxied { mut s, item, root, a, b, .. } = proxied("proxy-copy-queued-behind");
+    let second = root.join("second.mov");
+    make_movie(&second, DemoScene::OceanSunset, W / 2, H / 2, 12);
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let files = std::sync::Arc::new(TestFiles::default());
+    let mut t = Session::new(files.clone());
+    t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    assert!(t.pending_reads.is_empty(), "the premise: the saved project asks for no read at its open");
+    forget_identity_read(&mut t, item);
+    let r = t.execute("file.import", json!({"paths": [second.to_string_lossy()]})).unwrap();
+    let other = ItemId(r["items"][0].as_u64().unwrap());
+    // open the sources both jobs resolve on their main-thread start, so the next reader opened
+    // after this is the held job's own copy, nothing else
+    assert!(t.media.full_res_source(&t.project, item, &*t.services).is_some(), "the premise: the proxied file is open");
+    assert!(t.media.full_res_source(&t.project, other, &*t.services).is_some(), "the premise: the second file is open");
+    let (release_hold, at_copy_open) = files.hold_next_reader(false);
+    t.execute("media.createProxies", json!({"items": [other.0], "wait": false})).unwrap();
+    let r = t.execute("media.createProxies", json!({"items": [item.0], "wait": false})).unwrap();
+    at_copy_open.recv_timeout(std::time::Duration::from_secs(60)).expect("the premise: the first job holds the queue at its copy's open");
+    back_as_another_at_its_size_and_time(&mut t, item, &a, &b);
+    assert!(!t.pending_reads.is_empty(), "the premise: the read the import asked for is still on its way");
+    release_hold.send(()).unwrap();
+    jobs_finished(&t, |j| j.label != "Checking proxies are up to date");
+    t.poll_persistence();
+    let errors: Vec<_> = t.drain_events().into_iter().filter(|e| matches!(e, crate::Event::Toast { error: true, .. })).collect();
+    assert!(errors.is_empty(), "nothing says the clip changed: {errors:?}");
+    let out = PathBuf::from(r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")));
+    assert_eq!(
+        t.project.item(item).unwrap().as_media().unwrap().proxy,
+        Some(MediaRef::File { path: out.to_string_lossy().into_owned() }),
+        "the queued job's proxy attaches"
+    );
+    assert_eq!((listed_status(&mut t, item), reported_stale(&mut t, item)), (None, false), "current against the file that came back");
+    assert_eq!(monitor_width(&t, item), file_width(&t, &out.to_string_lossy()), "the monitors read the attached proxy");
+    reads_landed(&mut t);
+    assert_eq!((listed_status(&mut t, item), reported_stale(&mut t, item)), (None, false), "the import's own read changes nothing");
 }
 
 /// On a host that keeps no modification times (the browser) a look at a file can't show it

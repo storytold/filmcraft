@@ -91,9 +91,6 @@ pub struct PendingJob {
     pub started_from: Vec<(ItemId, String, Tick)>,
     /// `Session::document_epoch` when the job started: item ids mean something else in another project.
     pub epoch: u64,
-    /// How many reads anew had been asked for when the job started: its copies are opened after
-    /// each of them, so a copy's own read is newer than theirs ([`Session::land_reads`]).
-    pub reads_asked: u64,
 }
 
 /// One finished output of a media job, with the copy of its item's file it was encoded from
@@ -112,6 +109,10 @@ pub struct JobOutput {
     /// what the records must prove the item's file still is when the job ends for the output to
     /// apply.
     pub origin: FileRecord,
+    /// How many reads anew had been asked for just before this copy opened: a request that comes
+    /// between the reading of this number and the open numbers higher, and outranks this copy
+    /// ([`crate::media_watch::Made::Since`]).
+    pub reads_opened: u64,
 }
 
 /// Transcode `range` (whole media when None) of one media clip to `out` with `preset`, blocking.
@@ -415,6 +416,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         crate::media_queue::MEDIA_JOBS.ticket()
     };
     let (pool, project, services) = (s.media.clone(), s.project.clone(), s.services.clone());
+    let reads_asked = s.pending_reads.asked.clone();
     let waiting = job.progress.clone();
     let run = move || {
         let t0 = web_time::Instant::now();
@@ -430,6 +432,11 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             let out = output.path().to_string_lossy().into_owned();
             // its own copy of the file, opened here rather than on the main thread, so the
             // monitors keep their decoder; with the file it reads, which the output is made from
+            // the count read just before the open: a read asked for from here on numbers higher,
+            // and this copy is never taken for one asked for after it. Acquired, so the open can't
+            // be ordered before the read of the count on a weakly ordered processor and pass for
+            // a copy made since a request it came before
+            let reads_opened = reads_asked.load(std::sync::atomic::Ordering::Acquire);
             let (src, origin) = match pool.open_copy(&project, item, &*services) {
                 Ok(opened) => opened,
                 Err(e) => {
@@ -443,7 +450,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                 Ok(r) => {
                     bytes += r.bytes;
                     output.preserve();
-                    outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, path: out, duration, origin });
+                    outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, path: out, duration, origin, reads_opened });
                 }
                 Err(e) => {
                     err = Some(format!("{name}: {e}"));
@@ -481,7 +488,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.media_jobs.push(PendingJob { job: id, on_done, outputs, started_from, epoch: s.document_epoch, reads_asked: s.pending_reads.asked });
+    s.media_jobs.push(PendingJob { job: id, on_done, outputs, started_from, epoch: s.document_epoch });
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
@@ -514,9 +521,10 @@ pub fn poll(s: &mut Session) {
         // A copy's own read is a whole read of its item's file. Where the item's path still awaits
         // one, a copy of the file the path's stat names, at its stamp, opened since that read was
         // asked for, is that read: the outputs are checked against it rather than refused for a
-        // read still on its way.
-        let copies = outs.iter().filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone()))).collect();
-        s.land_reads(copies, crate::media_watch::Made::Since(pj.reads_asked));
+        // read still on its way. Each copy carries the count of reads asked for when it opened.
+        let copies =
+            outs.iter().filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened)))).collect();
+        s.land_reads(copies);
         // only an output the project takes in (attached, or swapped in for its clip) has to be of
         // the item as it is now: one written to disk alone is the job's whole product
         let (outs, changed): (Vec<_>, Vec<_>) = match pj.on_done {

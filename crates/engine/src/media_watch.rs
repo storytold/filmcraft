@@ -50,7 +50,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
@@ -97,8 +97,9 @@ pub(crate) struct Due {
 #[derive(Default)]
 pub(crate) struct PendingReads {
     /// How many reads anew have been asked for: one asked for later has a higher number, and is
-    /// the newer read.
-    pub(crate) asked: u64,
+    /// the newer read. A media job's thread reads this count as its copy opens, so the copy counts
+    /// as a read made then ([`crate::proxies::JobOutput::reads_opened`]).
+    pub(crate) asked: Arc<AtomicU64>,
     /// Each path whose items hold the record a stat of its file gave until a whole read of the file
     /// lands there ([`Session::land_reads`]).
     awaited: HashMap<String, Awaited>,
@@ -402,8 +403,9 @@ impl Session {
             return;
         }
         self.give_reads(due.iter().map(|d| (d.path.clone(), d.stat.clone())).collect::<Vec<_>>());
-        self.pending_reads.asked += 1;
-        let asked = self.pending_reads.asked;
+        // released after the stats above: a job's copy that sees this number (acquired before it
+        // opens) opens after them
+        let asked = self.pending_reads.asked.fetch_add(1, Ordering::Release) + 1;
         for d in &due {
             self.pending_reads.awaited.insert(d.path.clone(), Awaited { asked, stat: d.stat.clone() });
         }
@@ -454,25 +456,25 @@ impl Session {
                 }
             } else if job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)) {
                 let reads = std::mem::take(&mut *pending.reads.lock().unwrap_or_else(PoisonError::into_inner));
-                self.land_reads(reads.into_iter().map(|(due, read)| (due.path, read)).collect(), Made::Asked(pending.asked));
+                self.land_reads(reads.into_iter().map(|(due, read)| (due.path, read, Made::Asked(pending.asked))).collect());
             } else {
                 self.pending_reads.jobs.push(pending);
             }
         }
     }
 
-    /// Land `reads`, whole reads of the files at their paths made as `made` says, at the paths that
-    /// await one and take them ([`Awaited::taken_by`]): the read asked for last at the path, or a
-    /// proxy or transcode job's own copy of the file the stat names, at its stamp, opened since. A
-    /// read lands as the latest read at its path, where the stat's record is still that, and as the
-    /// record of each item on the path still recording the stat's, which lets go of the source
-    /// opened under it, as the watcher's reads do ([`Self::give_reads`]); the path then awaits no
-    /// read. An older read lands nowhere, and so does any read where a read made since (the
-    /// watcher's, an import's, a link's) took the stat's place.
-    pub(crate) fn land_reads(&mut self, reads: Vec<(String, FileRecord)>, made: Made) {
+    /// Land `reads`, whole reads of the files at their paths, each made as it says, at the paths
+    /// that await one and take them ([`Awaited::taken_by`]): the read asked for last at the path,
+    /// or a proxy or transcode job's own copy of the file the stat names, at its stamp, opened
+    /// since. A read lands as the latest read at its path, where the stat's record is still that,
+    /// and as the record of each item on the path still recording the stat's, which lets go of the
+    /// source opened under it, as the watcher's reads do ([`Self::give_reads`]); the path then
+    /// awaits no read. An older read lands nowhere, and so does any read where a read made since
+    /// (the watcher's, an import's, a link's) took the stat's place.
+    pub(crate) fn land_reads(&mut self, reads: Vec<(String, FileRecord, Made)>) {
         // each path's landed read, with the stat's record it replaces
         let mut landed: HashMap<String, (FileRecord, FileRecord)> = HashMap::new();
-        for (path, read) in reads {
+        for (path, read, made) in reads {
             let Entry::Occupied(awaited) = self.pending_reads.awaited.entry(path) else { continue };
             if !awaited.get().taken_by(&read, made) {
                 continue;
