@@ -2156,6 +2156,35 @@ fn matroska_audio_selects_aac_flac_and_pcm() {
     }
 }
 
+/// The AAC priming is the track's codec delay, not a delay in the sound: the first audible sample
+/// must land where the MP4's does, not 21 ms (about 1,010 samples) later.
+#[test]
+fn matroska_aac_audio_starts_where_mp4_does() {
+    let (p, seq, m) = matte([0.2, 0.4, 0.8, 1.0], 320, 180, Some(-6.0));
+    let dir = Scratch::new("mkv-aac-start");
+    let range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(24)));
+    let mut starts = Vec::new();
+    for (mux, name) in [(Multiplexer::Mp4, "ref.mp4"), (Multiplexer::Mkv, "out.mkv")] {
+        let path = dir.path(name);
+        let audio = AudioSettings { codec: AudioCodec::Aac, ..Default::default() };
+        let s = ExportSettings { format: Format::H264, multiplexer: mux, audio, path: path.clone(), range, ..Default::default() };
+        export(&p, seq, &s, &m, &Progress::default()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let src = filmcraft_codecs::open_bytes(name, bytes.into()).unwrap();
+        let a = src.audio(0, 48_000, 48_000).unwrap();
+        let first = a.channels[0].iter().position(|v| v.abs() > 0.01).unwrap_or(usize::MAX);
+        starts.push(first);
+    }
+    assert!(starts[0] != usize::MAX && starts[1] != usize::MAX, "both tracks have sound: {starts:?}");
+    assert!(
+        starts[0].abs_diff(starts[1]) <= 64,
+        "the MKV's sound starts at sample {} and the MP4's at {}, a {} sample difference",
+        starts[1],
+        starts[0],
+        starts[0].abs_diff(starts[1])
+    );
+}
+
 /// What Matroska cannot carry is refused before any frame is rendered; every audio codec it can
 /// carry is accepted. MP3 has no Matroska mapping: it is refused by `validate`, before any file is
 /// created, not when the muxer is opened.

@@ -8,8 +8,6 @@
 //! [`PCM_BLOCK`] samples with exact timestamps). Encoded access units come from the export's audio
 //! encoder; each block's timestamp is its first sample.
 
-use std::io::{Seek, Write};
-
 use craft_media::matroska::{Color, LacingMode, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use filmcraft_time::FrameRate;
@@ -56,7 +54,13 @@ enum AudioTrack {
         written: u64,
     },
     /// Access units written by [`MkvMux::write_encoded_audio`].
-    Encoded { sr: u32, written: u64 },
+    Encoded {
+        sr: u32,
+        written: u64,
+        /// The encoder's priming samples: the timestamps passed to `write_frame` start at minus
+        /// this, because the writer adds it back as the track's codec delay.
+        priming: u32,
+    },
 }
 
 fn io(e: impl std::fmt::Display) -> ExportError {
@@ -122,7 +126,7 @@ fn audio_track_spec(settings: &ExportSettings, sr: u32, channels: u32, encoded: 
                 a.default_duration_ns = Some(block_duration_ns(enc.frame_size, sr)?);
             }
             a.codec_delay_ns = u64::try_from(ns(i128::from(enc.priming), i128::from(sr))?).unwrap_or(0);
-            Ok((a, AudioTrack::Encoded { sr, written: 0 }))
+            Ok((a, AudioTrack::Encoded { sr, written: 0, priming: enc.priming }))
         }
         AudioCodec::Auto => Err(ExportError::Unsupported("Matroska: the audio codec must be resolved before writing".into())),
         // `validate()` refuses MP3 in Matroska before any file is made; this stays a refusal rather
@@ -292,15 +296,18 @@ impl MkvMux {
             return Ok(());
         };
         let sr = (*sr).max(1);
-        let mut written = match self.audio.as_ref() {
-            Some(AudioTrack::Encoded { written, .. }) => *written,
-            _ => 0,
+        let (mut written, priming) = match self.audio.as_ref() {
+            Some(AudioTrack::Encoded { written, priming, .. }) => (*written, *priming),
+            _ => (0, 0),
         };
         for (au, samples) in aus {
             if au.is_empty() {
                 continue;
             }
-            let pts = ns(i128::from(written), i128::from(sr))?;
+            // The writer adds the track's codec delay (the priming) to every timestamp, so the
+            // samples passed in start at minus the priming: the first stored block is at 0 and
+            // decoders trim it without moving the sound 21 ms late.
+            let pts = ns(i128::from(written) - i128::from(priming), i128::from(sr))?;
             let duration = u64::try_from(ns(i128::from(*samples), i128::from(sr))?).unwrap_or(0);
             self.w.write_frame(at, pts, true, au, Some(duration)).map_err(io)?;
             written = written.saturating_add(u64::from(*samples));
@@ -316,12 +323,6 @@ impl MkvMux {
         Ok((out.finish(settings)?, Vec::new()))
     }
 }
-
-// Keep the `Seek` import exercised: `MkvWriter<Out>` needs `Out: Write + Seek`.
-const _: fn() = || {
-    fn assert_seek<T: Write + Seek>() {}
-    assert_seek::<Out>();
-};
 
 #[cfg(test)]
 mod tests {
