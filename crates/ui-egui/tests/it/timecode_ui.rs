@@ -150,7 +150,8 @@ fn reads(app: &FilmcraftApp, source: TcSource, mode: TcMode) -> String {
 
 /// The bars of [`bars_and_subclip`] with a start timecode, so a row that leaves it out reads another time, in an app.
 fn bars_with_timecode(restrict_trims: bool) -> (FilmcraftApp, ItemId, ItemId, FrameRate) {
-    let (mut session, bars, subclip) = bars_and_subclip((1920, 1080), (10, 90), restrict_trims);
+    // to the movie's last frame: see `a_subclip_source_rows_read_as_its_movie_marked_at_its_range`
+    let (mut session, bars, subclip) = bars_and_subclip((1920, 1080), (10, 100), restrict_trims);
     session.execute("clip.modifyTimecode", json!({"item": bars.0, "timecode": "01:00:00:00"})).unwrap();
     let rate = session.project.item_rate(bars);
     assert_ne!(rate, FrameRate::default(), "the movie carries a rate of its own");
@@ -158,9 +159,11 @@ fn bars_with_timecode(restrict_trims: bool) -> (FilmcraftApp, ItemId, ItemId, Fr
 }
 
 /// A subclip has no rate, timecode or marks of its own. Its Source rows read what the movie's read at the same media
-/// time, with the movie marked where the subclip's In and Out stand on the Source monitor's ruler: the ends of its
-/// range, which are the whole ruler when it restricts trims and the In and Out of the movie's ruler when it does not.
-/// Its Duration is its range at the movie's rate.
+/// time, with the movie given the marks the subclip shows on the Source monitor: its range as In and Out when it doesn't
+/// restrict trims. When it does, it shows no marks and its ruler is its range, so the movie's In goes where that ruler
+/// starts and its Out stays unset. The subclip runs to the movie's end, so both spans run to the end of their rulers,
+/// and the rows don't depend on how the panel counts an Out mark's own frame. Its Duration is its range at the movie's
+/// rate.
 #[test]
 fn a_subclip_source_rows_read_as_its_movie_marked_at_its_range() {
     for restrict_trims in [true, false] {
@@ -176,8 +179,9 @@ fn a_subclip_source_rows_read_as_its_movie_marked_at_its_range() {
         let range = app.session.project.item(subclip).unwrap().duration();
         assert_eq!(reads(&app, TcSource::Source, TcMode::Duration), format_time(range, rate, false, TimeDisplay::Timecode, 48000));
         let view = filmcraft_engine::clip_ops::source_view(&app.session, subclip).unwrap();
-        let (a, b) = (view.mark_in.unwrap_or(view.start), view.mark_out.unwrap_or(view.end));
-        app.session.execute("project.setMarks", json!({"item": bars.0, "in": a.0, "out": b.0})).unwrap();
+        assert_eq!(Some(view.end), filmcraft_engine::clip_ops::source_view(&app.session, bars).map(|v| v.end), "the subclip ends where the movie does");
+        let marks = json!({"item": bars.0, "in": view.mark_in.unwrap_or(view.start).0, "out": view.mark_out.map(|t| t.0)});
+        app.session.execute("project.setMarks", marks).unwrap();
         open_at(&mut app, bars);
         assert_eq!(shown, rows(&app), "restrict trims: {restrict_trims}");
     }

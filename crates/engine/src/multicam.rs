@@ -501,12 +501,7 @@ fn sync_items(s: &Session, items: &[ItemId], cmd: &str) -> Result<Vec<SyncClip>>
 
 fn settings_for(s: &Session, item: ItemId) -> SequenceSettings {
     // a subclip's picture and rate are those of the media its chain of subclips ends in
-    let media = s.project.resolve_media(item).map(|(_, m, _)| m);
-    let mut st = media.map(crate::commands::default_seq_settings_for).unwrap_or_default();
-    if let Some(r) = media.and_then(|m| m.interpret.frame_rate) {
-        st.frame_rate = r;
-    }
-    st
+    s.project.resolve_media(item).map(|(_, m, _)| crate::commands::default_seq_settings_for(m)).unwrap_or_default()
 }
 
 fn processed_bin(p: &mut Project) -> filmcraft_project::BinId {
