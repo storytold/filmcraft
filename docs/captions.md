@@ -28,9 +28,13 @@ version 2; version 1 projects open with no caption tracks).
 
 `File ▸ Import` (or dropping a file) recognises caption files by extension and content and adds a
 new caption track to the open sequence (a sequence is created when none is open). Cue times are
-snapped to the sequence's frames. `File ▸ Export ▸ Captions…` (and **Export captions…** in the Text
+snapped to the sequence's frames. `File ▸ Import ▸ Captions…` imports one caption file; when the import
+skipped or changed part of it (stray text, a cue that ends before it starts), a dialog lists
+`captions.import`'s `warnings` until Close. `File ▸ Export ▸ Captions…` (and **Export captions…** in the Text
 panel) opens Caption Export Settings: pick the File Format (SRT, WebVTT, SCC, MCC, EBU STL, TTML or
-DFXP; the last choice is offered next time), then the file name in a save panel that offers only
+DFXP; the last choice is offered next time) and, when the sequence has more than one caption track,
+the Caption Track to write (the Text panel's button offers the track shown there; the menu starts on
+the first track), then the file name in a save panel that offers only
 that format. A name typed with another caption format's extension (`subs.srt` with WebVTT chosen)
 is written in that format, since that is the file the save panel asked about; any other name gets
 the chosen format's extension (`subs` becomes `subs.vtt`). If a file with that new name already
@@ -38,9 +42,11 @@ exists, nothing is exported, because the save panel only asked about replacing t
 For example, with WebVTT chosen, typing `keep` when `keep.vtt` already exists leaves `keep.vtt`
 untouched and the status line says so; choosing `keep.vtt` itself in the save panel, which then asks
 before replacing it, replaces it. Given a `path` (agents, the CLI), `captions.export` takes the
-format from `format` or from the file extension.
+format from `format` or from the file extension. Its result's `warnings` names each character the file
+cannot carry: SCC and MCC drop the ones CEA-608 has no code for (such as …) or send a close one
+(’ as '), and the CEA-708 service in MCC sends `?` for the ones it has no code for (such as —).
 
-Details of each format and the SCC encoder are in [`crates/captions/README.md`](../crates/captions/README.md).
+Details of each format and the SCC encoder are in craft-libs' [`crates/captions/README.md`](https://github.com/storytold/craft-libs/blob/main/crates/captions/README.md); FilmCraft's side (track mapping, burn-in) is in [`crates/captions/README.md`](../crates/captions/README.md).
 
 ## Editing
 
@@ -63,12 +69,12 @@ Details of each format and the SCC encoder are in [`crates/captions/README.md`](
 | `captions.setTrack` | caption track header (eye, lock) | `track`, `name`, `format`, `language`, `enabled`, `locked`, `syncLock` |
 | `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `reset` |
 | `captions.deleteTrack` | | `track` |
-| `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`, `format`, `track`, `dropFrame` |
+| `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`; import: `name`, `language` (default: the file's TTML `xml:lang`, else `en`); export: `format`, `track`, `dropFrame`. TTML and DFXP exports write the track's language as `xml:lang` |
 | `captions.list` | (query) | `track` — tracks, styles and captions with timecodes (a `track` that names no caption track is an error) |
 
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
-captions and a one-frame minimum. Sync-locked caption tracks follow insert and extract edits on
-the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
+captions and a one-frame minimum. Sync-locked caption tracks follow insert, extract, ripple delete and ripple trim
+edits on the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
 also splits captions.
 
 ## Timeline and Text panel
@@ -80,8 +86,7 @@ also splits captions.
   `timeline.captionTrack.C1[.locked|.enabled]`.
 - **Text panel ▸ Captions**: search, track picker (also creates tracks of each format), add /
   split / merge / delete / export buttons, the list of segments with editable in/out timecodes
-  and text (committed when the field loses focus; Arabic and Hebrew show in reading order and are
-  edited in logical order while the field has focus), and the track style strip (font, font style, size, colour, box,
+  and text (committed when the field loses focus), and the track style strip (font, font style, size, colour, box,
   alignment, position). The list keeps the caption under the playhead in view (centred as the
   playhead reaches it, not while a field is being edited). Automation ids: `text.tab.Captions`, `text.captions.add|split|merge|delete|export|search|track`,
   `text.captions.<id>.in|out|text|goto|row`, `text.captions.style.*`.
@@ -94,3 +99,8 @@ Captions are set in the track's font and font style (Inter SemiBold by default, 
 kerning, bidi); italics/bold markup is not yet drawn differently. The captions of a nested sequence
 are part of the nest's picture: they are drawn wherever the nest is shown, in the Program monitor
 and in every export, whether or not the outer sequence shows or burns in its own.
+Without an Out point (and for Entire Sequence), an export ends with the last video or audio
+clip: captions that run past it are cut there instead of adding black frames, and a caption
+sidecar stops at the same point. Where no clip is left after the export's start (a sequence with
+only captions, or an In point placed in the captions past the last clip), it ends with the
+captions. An Out point or a custom range exports whatever it covers.

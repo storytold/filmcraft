@@ -86,6 +86,18 @@ fn a_failed_recording_save_keeps_the_take_for_retry() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A take started in a project that has since been replaced is not placed into the new one.
+#[test]
+fn a_take_of_a_replaced_project_is_not_placed() {
+    let (mut s, track, index) = demo();
+    s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
+    s.document_epoch = s.document_epoch.wrapping_add(1);
+    let error = s.execute("audio.voiceover.stop", json!({"time":sec(1.0)})).unwrap_err().to_string();
+    assert!(error.contains("replaced"), "{error}");
+    assert!(!s.voiceover.recording());
+    assert!(track_clips(&s, index).is_empty());
+}
+
 #[test]
 fn an_audio_input_error_stops_and_discards_the_failed_take() {
     let (mut s, track, index) = demo();
@@ -194,17 +206,19 @@ fn punch_in_records_between_in_and_out_only() {
     let dir = tmp("punch");
     s.execute("markers.markIn", json!({"time": sec(1.0)})).unwrap();
     s.execute("markers.markOut", json!({"time": sec(2.0)})).unwrap();
+    let fd = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+    let end = Tick(sec(2.0)) + fd; // the take keeps the Out frame, so it ends one frame past the mark
     // a ramp so every sample is identifiable: value = capture sample / 1e6
     let ramp: Vec<f32> = (0..400_000).map(|i| i as f32 * 1e-6).collect();
     s.voiceover.input = Some(Box::new(SyntheticInput::new(Synthetic::Buffer(vec![ramp]))));
     let r = s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(7.0), "preroll": 0.5})).unwrap();
     assert_eq!(r["recordStart"], sec(1.0), "punch-in at the In point");
-    assert_eq!(r["punchOut"], sec(2.0));
-    // playback ran on past the Out point (post-roll): the clip still ends at Out
+    assert_eq!(r["punchOut"], end.0);
+    // playback ran on past the Out point (post-roll): the clip still ends at the end of the Out frame
     let v = s.execute("audio.voiceover.stop", json!({"time": sec(4.0), "dir": dir})).unwrap();
-    assert_eq!(v["samples"], 48_000);
+    assert_eq!(v["samples"], end.to_units_floor(48_000) - Tick(sec(1.0)).to_units_floor(48_000));
     let c = track_clips(&s, ti).into_iter().find(|c| c.id.0 == v["clip"].as_u64().unwrap()).unwrap();
-    assert_eq!((c.start, c.end()), (Tick(sec(1.0)), Tick(sec(2.0))));
+    assert_eq!((c.start, c.end()), (Tick(sec(1.0)), end));
     // clip sample 0 = capture sample 24 000 (0.5 s pre-roll)
     let m = mix(&s, 48_000, 48_000);
     for (i, &x) in m[0].iter().enumerate().step_by(997) {
