@@ -22,8 +22,9 @@ use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 
 use super::{
-    Action, Arc, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, ScriptColor, ScriptDocument, ScriptLine, ScriptUi, candle_color_params, current_line, guide,
-    json, script_color, search_matches, select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
+    Action, Arc, CANDLE_DISTANCE, FilmcraftApp, ItemId, MAX_CANDLE_W, MAX_ROW_SPACING, MAX_THUMB_W, MIN_CANDLE_W, MIN_THUMB_W, ScriptColor, ScriptDocument,
+    ScriptLine, ScriptUi, candle_color_params, candle_distance, candle_width, current_line, guide, json, row_spacing, script_color, search_matches,
+    select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
 };
 
 /// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
@@ -180,6 +181,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let view = ScriptView::default();
     let mut size = f64::from(app.ui.script.font_size.unwrap_or(view.text_size));
     let mut width = f64::from(thumbnail_width(&app.ui.script));
+    let mut spacing = f64::from(row_spacing(&app.ui.script));
+    let mut candle = f64::from(candle_width(&app.ui.script));
+    let mut distance = f64::from(candle_distance(&app.ui.script));
     let mut stripes = app.ui.script.show_row_colors.unwrap_or(view.stripes);
     let mut numbers = app.ui.script.show_line_numbers.unwrap_or(view.numbers);
     let mut preroll = app.session.prefs.playback.lined_script_preroll_seconds;
@@ -193,6 +197,18 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     state.font_size = Some(size as f32);
                 }
             });
+            Field::new(tl!("Row spacing")).show(ui, |ui, _| {
+                let shown = tlf!("{points} pt", points = spacing.round());
+                let out = Slider::new(Bind::bound(&mut spacing), 0.0..=f64::from(MAX_ROW_SPACING))
+                    .label(tl!("Row spacing"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .automation_key("script.settings.rowSpacing")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.row_spacing = Some(spacing.round().clamp(0.0, f64::from(MAX_ROW_SPACING)) as u8);
+                }
+            });
             Field::new(tl!("Thumbnail size")).show(ui, |ui, _| {
                 let shown = tlf!("{width} px", width = width.round());
                 let out = Slider::new(Bind::bound(&mut width), f64::from(MIN_THUMB_W)..=f64::from(MAX_THUMB_W))
@@ -204,6 +220,32 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .show(ui);
                 if out.value().is_some() {
                     state.thumbnail_width = Some(width.round() as f32);
+                }
+            });
+            Field::new(tl!("Candle width")).show(ui, |ui, _| {
+                let shown = tlf!("{points} pt", points = candle.round());
+                let out = Slider::new(Bind::bound(&mut candle), f64::from(MIN_CANDLE_W)..=f64::from(MAX_CANDLE_W))
+                    .label(tl!("Candle width"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .automation_key("script.settings.candleWidth")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.candle_width = Some(candle.round() as f32);
+                }
+            });
+            Field::new(tl!("Candle distance")).show(ui, |ui, _| {
+                let (least, most) = (f64::from(*CANDLE_DISTANCE.start()), f64::from(*CANDLE_DISTANCE.end()));
+                let shown = tlf!("{points} pt", points = distance.round());
+                let out = Slider::new(Bind::bound(&mut distance), least..=most)
+                    .label(tl!("Candle distance"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .tooltip(tl!("Space between the outer edges of script marks on adjacent takes."))
+                    .automation_key("script.settings.candleDistance")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.candle_distance = Some(distance.round().clamp(least, most) as u8);
                 }
             });
             Field::new(tl!("Pre-Roll Playback")).show(ui, |ui, _| {
@@ -237,6 +279,10 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                 }
             }
+            let _ = Checkbox::new(Bind::bound(&mut state.keep_thumbnails_visible))
+                .label(tl!("Keep setup thumbnails visible while scrolling"))
+                .automation_key("script.settings.keepThumbnailsVisible")
+                .show(ui);
             if Checkbox::new(Bind::bound(&mut stripes)).label(tl!("Show row colors")).automation_key("script.settings.rowColors").show(ui).value().is_some() {
                 state.show_row_colors = Some(stripes);
             }

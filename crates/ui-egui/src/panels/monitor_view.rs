@@ -24,7 +24,7 @@ use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::frames::Rgba;
 use crate::panels::monitor::Which;
-use crate::state::{DisplayMode, Guide, MonitorView, PlaybackRes};
+use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorView, PlaybackRes};
 
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
@@ -46,6 +46,18 @@ const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
     ("audioWaveform", DisplayMode::AudioWaveform),
     ("comparison", DisplayMode::Comparison),
     ("videoAndWaveform", DisplayMode::VideoAndWaveform),
+];
+
+/// Golden-ratio section lines: 1 − φ and 1/φ (about 0.382 and 0.618).
+const GOLDEN_LOW: f32 = 0.381_966_02;
+const GOLDEN_HIGH: f32 = 0.618_034;
+
+/// The Centering Grid patterns in menu order: key, pattern.
+pub(crate) const CENTER_GRID_NAMES: [(&str, CenterGridPattern); 4] = [
+    ("thirds", CenterGridPattern::Thirds),
+    ("cross", CenterGridPattern::Cross),
+    ("goldenRatio", CenterGridPattern::GoldenRatio),
+    ("diagonals", CenterGridPattern::Diagonals),
 ];
 
 pub fn prefix(w: Which) -> &'static str {
@@ -77,7 +89,7 @@ pub(crate) fn app_guides(guides: &[craft::ui::canvas::Guide]) -> Vec<Guide> {
 }
 
 /// The monitor a `view.*` command acts on: `params.monitor`, else the focused monitor.
-fn which_of(app: &FilmcraftApp, params: &Value) -> Which {
+pub(crate) fn which_of(app: &FilmcraftApp, params: &Value) -> Which {
     match params.get("monitor").and_then(Value::as_str) {
         Some("source") => Which::Source,
         Some("program") => Which::Program,
@@ -94,14 +106,8 @@ fn toggled(cur: bool, params: &Value) -> bool {
 pub(crate) fn frame_size(app: &FilmcraftApp, w: Which) -> Option<(u32, u32)> {
     match w {
         Which::Program => app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)),
-        Which::Source => {
-            let pi = app.session.project.item(app.session.state.source_item?)?;
-            match &pi.kind {
-                filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
-                filmcraft_project::ItemKind::Sequence(s) => Some((s.settings.width, s.settings.height)),
-                _ => Some((1920, 1080)),
-            }
-        }
+        // a subclip shows the picture of the media its chain of subclips ends in
+        Which::Source => app.session.project.source_size(app.session.state.source_item?),
     }
 }
 
@@ -140,6 +146,13 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         v.zoom = zoom;
         v.pan = [0.0, 0.0];
         return Some(Ok(json!({"monitor": pfx, "zoom": zoom})));
+    }
+    if let Some(pattern) = rest.strip_prefix("centerGrid.") {
+        let (_, pattern) = CENTER_GRID_NAMES.iter().find(|(key, _)| *key == pattern)?;
+        let v = view_mut(app, w);
+        v.center_grid = true;
+        v.center_grid_pattern = *pattern;
+        return Some(Ok(json!({"monitor": pfx, "centerGrid": true, "pattern": pattern.label()})));
     }
     let r = match rest {
         "highQualityPlayback" => {
@@ -237,6 +250,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             } else {
                 app.session.set_prefs(next).map(|_| json!({"deleted": name})).map_err(|e| format!("saving preferences: {e}"))
             }
+        }
+        "centerGrid" => {
+            let v = view_mut(app, w);
+            v.center_grid = toggled(v.center_grid, params);
+            Ok(json!({"monitor": pfx, "centerGrid": v.center_grid}))
         }
         "compare.setReference" => {
             let t = params
@@ -427,9 +445,13 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     if let Some(z) = rest.strip_prefix("magnification.") {
         return Some(if z == "fit" { v.zoom.is_none() } else { ZOOMS.iter().find(|(n, _)| *n == z).is_some_and(|(_, f)| v.zoom == Some(*f)) });
     }
+    if let Some(pattern) = rest.strip_prefix("centerGrid.") {
+        return CENTER_GRID_NAMES.iter().find(|(key, _)| *key == pattern).map(|(_, pattern)| v.center_grid && v.center_grid_pattern == *pattern);
+    }
     match rest {
         "highQualityPlayback" => Some(v.high_quality),
         "safeMargins" => Some(v.safe_margins),
+        "centerGrid" => Some(v.center_grid),
         "transparencyGrid" => Some(v.transparency_grid),
         "showRulers" => Some(v.show_rulers),
         "showGuides" => Some(v.show_guides),
@@ -468,4 +490,98 @@ pub fn channel_view(img: &Rgba, mode: DisplayMode) -> Rgba {
         px.extend_from_slice(&[v, v, v, 255]);
     }
     Rgba { w: img.w, h: img.h, px }
+}
+
+/// The Centering Grid's lines over `pic` for `pattern`, the centre cross last. Empty when the
+/// picture has no area (an empty or infinite rect must not reach the painter).
+pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern) -> Vec<[egui::Pos2; 2]> {
+    if !pic.is_positive() || !pic.min.is_finite() || !pic.max.is_finite() {
+        return Vec::new();
+    }
+    let (x0, y0, w, h) = (pic.left(), pic.top(), pic.width(), pic.height());
+    let (x1, y1) = (pic.right(), pic.bottom());
+    let (cx, cy) = (pic.center().x, pic.center().y);
+    let mut lines = match pattern {
+        CenterGridPattern::Thirds => vec![
+            [egui::pos2(x0 + w / 3.0, y0), egui::pos2(x0 + w / 3.0, y1)],
+            [egui::pos2(x0 + 2.0 * w / 3.0, y0), egui::pos2(x0 + 2.0 * w / 3.0, y1)],
+            [egui::pos2(x0, y0 + h / 3.0), egui::pos2(x1, y0 + h / 3.0)],
+            [egui::pos2(x0, y0 + 2.0 * h / 3.0), egui::pos2(x1, y0 + 2.0 * h / 3.0)],
+        ],
+        CenterGridPattern::GoldenRatio => vec![
+            [egui::pos2(x0 + w * GOLDEN_LOW, y0), egui::pos2(x0 + w * GOLDEN_LOW, y1)],
+            [egui::pos2(x0 + w * GOLDEN_HIGH, y0), egui::pos2(x0 + w * GOLDEN_HIGH, y1)],
+            [egui::pos2(x0, y0 + h * GOLDEN_LOW), egui::pos2(x1, y0 + h * GOLDEN_LOW)],
+            [egui::pos2(x0, y0 + h * GOLDEN_HIGH), egui::pos2(x1, y0 + h * GOLDEN_HIGH)],
+        ],
+        CenterGridPattern::Diagonals => vec![[egui::pos2(x0, y0), egui::pos2(x1, y1)], [egui::pos2(x1, y0), egui::pos2(x0, y1)]],
+        CenterGridPattern::Cross => Vec::new(),
+    };
+    lines.push([egui::pos2(cx, y0), egui::pos2(cx, y1)]);
+    lines.push([egui::pos2(x0, cy), egui::pos2(x1, cy)]);
+    lines
+}
+
+/// Paint the Centering Grid `pattern` over the picture `pic`.
+pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPattern) {
+    let cp = p.with_clip_rect(pic);
+    for line in center_grid_lines(pic, pattern) {
+        cp.line_segment(line, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(100)));
+    }
+}
+
+/// Full Screen on Monitor's display chooser: the displays connected when the command was
+/// pressed, asked every time (choosing one floats the monitor and full screens it there).
+pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    use craft::ui::contract::{Props as _, Show as _};
+    let Some(d) = app.ui.monitor_fullscreen.clone() else { return };
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut chosen: Option<crate::state::MonitorChoice> = None;
+    egui::Window::new(tl!("Full Screen on Monitor"))
+        .id(egui::Id::unique("Full Screen on Monitor"))
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .show(ctx, |ui| {
+            ui.label(tl!("Choose the display for the full screen preview."));
+            if let Some(message) = &d.message {
+                let r = ui.label(egui::RichText::new(message).color(egui::Color32::from_rgb(0xe0, 0x80, 0x80)));
+                crate::automation::access_region(ui, "monitorFullScreen.message", r.rect, message);
+            }
+            for display in &d.displays {
+                let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
+                let label = if display.primary {
+                    tlf!("{name} — {width} × {height} (Primary)", name, width = display.width, height = display.height)
+                } else {
+                    tlf!("{name} — {width} × {height}", name, width = display.width, height = display.height)
+                };
+                let r = craft::ui::buttons::Button::new(label.clone()).automation_key(format!("monitorFullScreen.display.{}", display.index)).show(ui);
+                if r.clicked() {
+                    chosen = Some(display.clone());
+                }
+            }
+            ui.horizontal(|ui| {
+                let r = craft::ui::buttons::Button::new(tl!("Cancel")).automation_key("monitorFullScreen.cancel").show(ui);
+                close |= r.clicked();
+            });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+        });
+    if let Some(display) = chosen {
+        match crate::panels::keyboard::choose_monitor_fullscreen(app, ctx, d.source, &display) {
+            Ok(_) => app.ui.monitor_fullscreen = None,
+            Err(crate::panels::keyboard::ChooseError::Changed(displays)) => {
+                let message = tl!("The connected displays changed. Choose again.").to_string();
+                app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source: d.source, displays, message: Some(message) });
+            }
+            Err(crate::panels::keyboard::ChooseError::Failed(e)) => {
+                app.ui.status = e;
+                app.ui.monitor_fullscreen = None;
+            }
+        }
+    } else if close {
+        app.ui.monitor_fullscreen = None;
+    }
 }

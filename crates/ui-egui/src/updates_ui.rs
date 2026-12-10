@@ -39,14 +39,16 @@ pub(crate) struct Runtime {
 /// `{status: checking|upToDate|failed|rateLimited|installing|ready|managed|updated|installFailed, detail?}`
 /// shows that status in the check result dialog; `{available: {version, tag?, name?, url?}}`
 /// offers a release, which opens the startup prompt.
-pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &Value) -> Result<(), String> {
+///
+/// The request is checked here and applied by the returned step, so a `ui.set` that another key refuses changes nothing.
+pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let rt = &mut app.updates_rt;
         if v.is_null() {
-            rt.status_override = None;
-            rt.manual_window_open = false;
-            return Ok(());
+            return Ok(Box::new(|app: &mut crate::FilmcraftApp| {
+                app.updates_rt.status_override = None;
+                app.updates_rt.manual_window_open = false;
+            }));
         }
         let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
         if let Some(available) = v.get("available") {
@@ -58,8 +60,7 @@ pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &Value) -> Result<(),
                 html_url: text(available, "url").unwrap_or_default(),
                 ..Default::default()
             };
-            rt.updater.offer(release);
-            return Ok(());
+            return Ok(Box::new(move |app: &mut crate::FilmcraftApp| app.updates_rt.updater.offer(release)));
         }
         let detail = text(v, "detail").unwrap_or_default();
         let status = match text(v, "status").ok_or("`updater` needs `status` or `available`")?.as_str() {
@@ -74,12 +75,11 @@ pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &Value) -> Result<(),
             "installFailed" => Status::InstallFailed(detail),
             other => return Err(format!("unknown updater status `{other}`")),
         };
-        rt.status_override = Some(status);
-        Ok(())
+        Ok(Box::new(move |app: &mut crate::FilmcraftApp| app.updates_rt.status_override = Some(status)))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (app, v);
+        let _ = v;
         Err("the updater is not available in the web build".into())
     }
 }

@@ -124,7 +124,9 @@ fn importing_a_project_remaps_the_editable_relationships_between_sequences_and_a
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         Some(bin),
     );
@@ -392,7 +394,9 @@ fn file_media(path: &str) -> ItemKind {
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     }))
 }
 

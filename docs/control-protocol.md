@@ -145,7 +145,10 @@ Essential Sound: `essentialSound.inspect`, `essentialSound.setType {type: dialog
 `creative.reverbPreset`, `ducking.against`, `ducking.reduceDb`, `ducking.fadeS`, `pan.value`,
 `volume.levelDb`, `mute`, section switches `<section>.enabled`), `essentialSound.applyPreset {preset, type?}`,
 `essentialSound.savePreset {name}`, `essentialSound.deletePreset {name}`, `essentialSound.autoMatch {target?}`,
-`essentialSound.generateDucking`; all take `clips` (default: the selected audio clips). UI ids:
+`essentialSound.generateDucking` (replaces the clip's Volume level keyframes; each clip's result has
+`triggers`, `regions`, the new `keyframes` `{time, seconds, levelDb}`, and `replacedKeyframes`, always
+present: the `{mediaTime, levelDb}` keyframes the clip had before and lost, empty when it had none. With
+nothing to duck under, the clip is left with no keyframes); all take `clips` (default: the selected audio clips). UI ids:
 `essentialSound.tab.<Browse|Edit>`, `essentialSound.type.<Dialogue|Music|SFX|Ambience>`,
 `essentialSound.clearType`, `essentialSound.preset[.save|.delete|.name|.ok]`,
 `essentialSound.section.<Name>[.toggle]`, a row per setting key (`essentialSound.repair.noise.on`,
@@ -197,7 +200,8 @@ above their outer corners (ids `slipMonitor.previous`, `.in`, `.out`, `.next`, t
 labels, `slipMonitor.offsetTimecode` (`+00:00:05:20`) and `slipMonitor.offset` (`Slip: +25 frames`)). `timeline.slipPreview
 {clip, delta|deltaFrames}` returns what `timeline.slip` with the same params would do without
 editing anything: `previous` / `in` / `out` / `next` (null where no clip touches it; each with
-`mediaTime`, `mediaFrame`, `sourceTimecode`), `shown` (the linked picture when the dragged clip is
+`mediaTime`, `mediaFrame`, `sourceTimecode`; the frame and timecode are the media's own, a subclip's
+those of the media its chain of subclips ends in), `shown` (the linked picture when the dragged clip is
 sound), `delta` (the slip after clamping at the media's ends), `offsetFrames`, `atLimit` and `clips`
 (each slipped clip's new `sourceIn` / `sourceOut`). Linked partners are clamped together, as
 `timeline.slip` does them.

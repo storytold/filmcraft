@@ -69,7 +69,9 @@ fn placing_media_with_two_streams_expands_tracks_and_keeps_stream_indices() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -126,7 +128,9 @@ fn clip_peaks_measure_the_stream_the_clip_plays() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

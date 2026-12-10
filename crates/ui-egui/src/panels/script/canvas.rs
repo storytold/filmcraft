@@ -18,8 +18,8 @@ use craft::ui::runtime::env::Label;
 use egui::{Rect, pos2};
 
 use super::{
-    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptTake, Tick, json, recovery, script_color, select_line, selected_range,
-    selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
+    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptTake, Tick, candle_distance, candle_width, json, recovery, row_spacing,
+    script_color, select_line, selected_range, selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
 };
 
 enum ProjectDropTarget {
@@ -231,7 +231,11 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
         .thumbnail_width(thumbnail_width(state))
         .stripes(state.show_row_colors.unwrap_or(defaults.stripes))
         .numbers(state.show_line_numbers.unwrap_or(defaults.numbers))
-        .margins(ScriptMargins::new(state.text_inset, state.text_column_width));
+        .margins(ScriptMargins::new(state.text_inset, state.text_column_width))
+        .row_spacing(Some(f32::from(row_spacing(state))))
+        .candle_width(Some(candle_width(state)))
+        .candle_distance(Some(f32::from(candle_distance(state))))
+        .pin_setups(state.keep_thumbnails_visible);
     let reveal = state.scroll_to_line.and_then(|line| indices.get(&line).copied());
     let revision = state.shown_revision;
     let focus = state.focus_editor;

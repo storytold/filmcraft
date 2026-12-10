@@ -557,3 +557,34 @@ fn select_toggle_removes_a_selected_caption_and_keeps_the_rest() {
     s.execute("captions.select", json!({"captions": [a], "add": true, "toggle": true})).unwrap();
     assert_eq!(s.state.caption_selection, vec![ClipId(b), ClipId(a)], "and toggles back in");
 }
+
+/// An export's STL, SCC or MCC caption sidecar reports what the file could not hold as it is, the
+/// same warnings `captions.export` gives for the same captions; an SRT sidecar reports none.
+#[test]
+fn caption_sidecar_reports_what_the_file_could_not_hold() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = demo();
+    s.execute("sequence.settings", json!({"fps": 29.97})).unwrap();
+    s.execute("captions.add", json!({"text": "Привет, мир — ok", "seconds": 1.0, "durationSeconds": 2.0})).unwrap();
+    let rows = (1..=20).map(|i| format!("Row {i}")).collect::<Vec<_>>().join("\n");
+    s.execute("captions.add", json!({"text": rows, "seconds": 4.0, "durationSeconds": 2.0})).unwrap();
+    let drop_frame = s.active_sequence().unwrap().settings.drop_frame;
+    let export = |s: &mut Session, sidecar: &str| {
+        let out = dir.join(format!("{sidecar}.wav")).to_string_lossy().to_string();
+        let p =
+            json!({"format": "wav", "path": out, "wait": true, "range": "custom", "startTime": 0, "endTime": 7 * TICKS_PER_SECOND, "captionSidecar": sidecar});
+        s.execute("file.exportMedia", p).unwrap()
+    };
+    for format in ["stl", "scc", "mcc"] {
+        let direct = s.execute("captions.export", json!({"path": dir.join(format!("direct.{format}")).to_string_lossy(), "dropFrame": drop_frame})).unwrap();
+        let lost = direct["warnings"].as_array().unwrap();
+        assert!(!lost.is_empty(), "{format}: the captions lose something: {direct}");
+        let v = export(&mut s, format);
+        let sidecar = &v["captionSidecar"];
+        assert!(std::path::Path::new(sidecar["path"].as_str().unwrap_or_default()).exists(), "{format}: {v}");
+        assert_eq!(&sidecar["warnings"], &direct["warnings"], "{format}: the sidecar names what captions.export names");
+    }
+    let v = export(&mut s, "srt");
+    assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
+}

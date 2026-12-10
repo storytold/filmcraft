@@ -6,7 +6,7 @@
 use craft::menu::{LanguageChoice, ThemeChoice};
 use serde_json::{Value, json};
 
-use filmcraft_project::ClipId;
+use filmcraft_project::{ClipId, marked_end};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
@@ -42,8 +42,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("timeline.audioNames", "Show Audio Names", [], None),
     uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
-    // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
-    // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
+    // Alphabetical by the language's own name after English. Settings ▸ General ▸ Interface
+    // Language lists them in the same order (Latin, Cyrillic, Devanagari, then CJK).
     uic!("app.language.indonesian", "Bahasa Indonesia", ["Edit", "Language"], None),
     uic!("app.language.bosnian", "Bosanski", ["Edit", "Language"], None),
     uic!("app.language.czech", "Čeština", ["Edit", "Language"], None),
@@ -57,6 +57,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.turkish", "Türkçe", ["Edit", "Language"], None),
     uic!("app.language.russian", "Русский", ["Edit", "Language"], None),
     uic!("app.language.ukrainian", "Українська", ["Edit", "Language"], None),
+    uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
@@ -118,6 +119,11 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.magnification.800", "800%", ["View", "Magnification"], None),
     uic!("view.magnification.1600", "1600%", ["View", "Magnification"], None),
     uic!("view.showRulers", "Show Rulers", ["View"], None),
+    uic!("view.centerGrid", "Centering Grid", ["View"], None),
+    uic!("view.centerGrid.thirds", "Rule of Thirds", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.cross", "Centre Cross", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.goldenRatio", "Golden Ratio", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.diagonals", "Diagonals", ["View", "Centering Grid Pattern"], None),
     uic!("view.showGuides", "Show Guides", ["View"], None),
     uic!("view.lockGuides", "Lock Guides", ["View"], None),
     uic!("view.addGuide", "Add Guide…", ["View"], None),
@@ -181,6 +187,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("tool.zoom", "Zoom Tool", [], Some("Z")),
     uic!("tool.type", "Type Tool", [], Some("T")),
     uic!("tool.verticalType", "Vertical Type Tool", [], None),
+    uic!("mode.home", "Home", [], None),
     uic!("mode.import", "Import", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
@@ -213,7 +220,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 17] = [
+pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
@@ -227,6 +234,7 @@ pub(crate) const LANGUAGE_IDS: [(&str, &str); 17] = [
     ("app.language.italian", "it"),
     ("app.language.bosnian", "bs"),
     ("app.language.korean", "ko"),
+    ("app.language.hindi", "hi"),
     ("app.language.czech", "cs"),
     ("app.language.polish", "pl"),
     ("app.language.swedish", "sv"),
@@ -253,11 +261,17 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     }
 }
 
-/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
-/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
-/// always adds, so scripts and agents get the marker they ask for.
+/// Add Marker (or an Add Colored Marker command) from a key, a button or a menu, on a marker's
+/// frame, opens that marker's Edit Marker dialog instead of stacking a second marker there.
+/// `markers.add` sent through `engine.execute` always adds, so scripts and agents get the marker
+/// they ask for.
 fn open_marker_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Value> {
-    if id != "markers.add" {
+    let color_command = filmcraft_engine::marker_color_commands::color_of(id).is_some();
+    if id != "markers.add" && !color_command {
+        return None;
+    }
+    // a color command refuses a `color` of its own: let the engine say so
+    if color_command && params.get("color").is_some_and(|c| !c.is_null()) {
         return None;
     }
     let mut params = params.clone();
@@ -491,6 +505,9 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         _ => None,
     };
     let enabled = match id {
+        // With no project open, only what starts, opens or fills one runs (the empty project takes media dropped or
+        // imported onto Home), with the app's settings and help.
+        _ if !app.project_open() && !runs_without_project(id) => false,
         // the one source the Text panel's action, the menu and the control channel read
         "transcript.generate" => crate::panels::text::transcript::filmcraft_speech_available(app),
         // the clip the Color Grading panel shows, with its grade on: what Export .cube… exports
@@ -545,6 +562,11 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
     if !crate::appearance::covers_language(ctx, code) {
+        if code == "hi" {
+            let message =
+                tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
+            return Err(message.into());
+        }
         return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
     }
     // The preference is updated in memory before it is written, so a failed write (read-only
@@ -598,7 +620,71 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
 }
 
+/// The commands that run while no project is open (the launch screen): starting or opening a project, adding media
+/// (which makes the empty project a project), the recent and recovered projects, and the app's settings, appearance,
+/// shortcuts, queries and help. Every other command acts on a project.
+pub(crate) fn runs_without_project(id: &str) -> bool {
+    const FILE: [&str; 18] = [
+        "file.newProject",
+        "file.newProjectFromTemplate",
+        "file.templates",
+        "file.open",
+        "file.openDemoProject",
+        "file.recentProjects",
+        "file.removeRecent",
+        "file.clearRecent",
+        "file.recover",
+        "file.recoveryList",
+        "file.discardRecovery",
+        "file.listAutoSaves",
+        "file.autoSaveStatus",
+        "file.import",
+        "file.importFromMediaBrowser",
+        "file.importImageSequence",
+        "file.importDemoFootage",
+        "file.importAaf",
+    ];
+    const PREFIXES: [&str; 13] = [
+        "file.openRecent.",
+        "app.",
+        "help.",
+        "prefs.",
+        "shortcuts.",
+        "jobs.",
+        "perf.",
+        "events.",
+        "view.theme.",
+        "view.appearanceMode.",
+        "view.interfaceZoom",
+        "view.resetInterfaceZoom",
+        "labels.",
+    ];
+    FILE.contains(&id) || matches!(id, "mode.home" | "command.list" | "state.inspect" | "fonts.list") || PREFIXES.iter().any(|p| id.starts_with(p))
+}
+
 fn route(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    params: Value,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
+) -> Result<Value, String> {
+    // The menus show a project's commands disabled with no project open; a shortcut or a click that still names one
+    // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it, and the edit
+    // commands a focused text field takes (a Settings field) reach the field.
+    let for_text_field = ctx.text_edit_focused() && (text_field_chord(id).is_some() || matches!(id, "edit.selectAll" | "edit.paste"));
+    if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
+        return Err(tl!("Open or start a project first.").into());
+    }
+    let result = route_command(app, ctx, id, params, pasted);
+    // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
+    if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
+        app.show_home_without_project();
+    }
+    result
+}
+
+fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
     id: &str,
@@ -772,8 +858,10 @@ fn route(
                 set_language(app, ctx, code, "system")
             }
             LanguageChoice::Code(code) => {
-                let code = crate::i18n::code_lang(&code).map(crate::i18n::code).ok_or_else(|| format!("unknown language `{code}`"))?;
-                set_language(app, ctx, code, code)
+                if !crate::i18n::LANGUAGES.iter().any(|(known, _)| *known == code) {
+                    return Err(format!("unknown language `{code}`"));
+                }
+                set_language(app, ctx, &code, &code)
             }
             _ => Err("unknown language choice".into()),
         };
@@ -824,6 +912,10 @@ fn route(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    // Transcribe without the speech model asks to download it first (G19)
+    if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
+        return r;
+    }
     if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, menu) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
@@ -979,7 +1071,7 @@ fn route(
         "playback.inToOut" => {
             let seq = app.session.active_sequence();
             let marked_out = seq.and_then(|q| q.mark_out);
-            let out = seq.and_then(|q| q.mark_out.map(|o| o + q.settings.frame_rate.frame_duration()));
+            let out = seq.and_then(|q| marked_end(q.mark_out, q.settings.frame_rate));
             if let Some(i) = seq.and_then(|q| q.mark_in) {
                 app.session.set_playhead(i);
             }
@@ -1066,6 +1158,10 @@ fn route(
                 crate::panels::marker_properties::open_color(app, ctx);
             }
             return Ok(json!({"dialog": "markerProperties"}));
+        }
+        "mode.home" => {
+            app.ui.mode = Mode::Home;
+            return Ok(Value::Null);
         }
         "mode.import" => {
             app.ui.mode = Mode::Import;
@@ -1236,7 +1332,7 @@ fn route(
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
-    let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    let r = execute_engine(app, id, params).map_err(|e| e.to_string());
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {
@@ -1264,6 +1360,26 @@ fn route(
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+// Keep the write outcome for apply_language, which runs when the in-memory preference takes
+// effect in the UI. An unrelated status message is not necessarily about this write.
+fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
+    let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
+    let executed = app.session.execute(id, params);
+    if writes_language {
+        match &executed {
+            Ok(_) => app.hindi_pref_save_error = None,
+            Err(filmcraft_engine::EngineError::Other(error))
+                if app.session.prefs.general.interface_language == "hi"
+                    && app.applied_prefs.as_ref().is_none_or(|prefs| prefs.general.interface_language != "hi") =>
+            {
+                app.hindi_pref_save_error = Some(error.clone());
+            }
+            _ => {}
+        }
+    }
+    executed
 }
 
 /// Commands that move the playhead a frame or to an edit point: playback stops where they land,
