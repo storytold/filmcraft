@@ -389,8 +389,9 @@ pub(super) static CATEGORIES: &[Category] = &[
                 "Display Color Settings",
                 &[
                     b("color.displayColorManagement", "Display Color Management", false),
-                    b("color.extendedDynamicRange", "Extended Dynamic Range Monitoring", false),
-                    f("color.hdrGraphicsWhite", "HDR Graphics White (Nits)", Kind::Choice(HDR_WHITE), false),
+                    b("color.extendedDynamicRange", "Extended Dynamic Range Monitoring", true),
+                    Row::Note("Enabling Extended Dynamic Range Monitoring takes effect after restarting FilmCraft."),
+                    f("color.hdrGraphicsWhite", "HDR Graphics White (Nits)", Kind::Choice(HDR_WHITE), true),
                 ],
             ),
             Row::Note("For color management parameters, go to the Settings tab in the Color Grading panel."),

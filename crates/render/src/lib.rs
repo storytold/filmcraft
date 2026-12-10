@@ -79,13 +79,26 @@ pub struct RenderOptions {
     /// export). Never applies to nested sequences.
     pub captions: bool,
     /// Return the image in the sequence's working space (HDR exports, scopes) instead of
-    /// converting it for an SDR monitor. Only matters for HDR / wide-gamut sequences.
+    /// converting it for a monitor. Only matters for HDR / wide-gamut sequences.
     pub working_output: bool,
+    /// Target display dynamic range when `!working_output` (SDR monitor vs. HDR scRGB monitor).
+    pub display_target: filmcraft_color::DisplayTarget,
+    /// Linear white level (cd/m²) for graphics and color mattes in HDR working sequences
+    /// (Settings ▸ Color ▸ HDR Graphics White; `203.0` = reference white `1.0`).
+    pub hdr_graphics_white_nits: f32,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false }
+        Self {
+            scale: 1.0,
+            effects: true,
+            depth: 0,
+            captions: false,
+            working_output: false,
+            display_target: filmcraft_color::DisplayTarget::Sdr,
+            hdr_graphics_white_nits: filmcraft_color::REFERENCE_WHITE_NITS as f32,
+        }
     }
 }
 
@@ -324,14 +337,35 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             None => {}
         }
     }
-    if opts.depth == 0 && !opts.working_output && !colorman::display_is_identity(&seq.settings.color) {
-        colorman::to_display(canvas.get(), &seq.settings.color);
+    let hdr_display = opts.depth == 0 && !opts.working_output && opts.display_target.is_hdr();
+    if opts.depth == 0 && !opts.working_output {
+        if hdr_display {
+            if !canvas.is_empty() {
+                colorman::to_hdr_display(canvas.get(), &seq.settings.color, None);
+            }
+        } else if !colorman::display_is_identity(&seq.settings.color) {
+            colorman::to_display(canvas.get(), &seq.settings.color);
+        }
     }
     // (a nested sequence's captions are part of its picture: see `base_layer`)
     if opts.captions {
-        for o in caption_overlays(seq, t, w, h) {
+        let cap_scale = graphics::hdr_graphics_white_scale(seq.settings.color.working, opts.hdr_graphics_white_nits);
+        for mut o in caption_overlays(seq, t, w, h) {
+            if (cap_scale - 1.0).abs() >= 1e-6 {
+                for p in o.px.as_chunks_mut::<4>().0 {
+                    p[0] *= cap_scale;
+                    p[1] *= cap_scale;
+                    p[2] *= cap_scale;
+                }
+            }
             o.composite_onto(&mut canvas.get().px, w, h);
         }
+    }
+    if hdr_display
+        && let Some(headroom) = opts.display_target.roll_off_headroom()
+        && !canvas.is_empty()
+    {
+        canvas.get().map_rgb(|c, _, _| filmcraft_color::roll_off_hdr(c, headroom));
     }
     canvas
 }
@@ -570,6 +604,7 @@ pub(crate) fn item_layer_ex(
         let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
         let mut canvas = Image::new(w, h);
         graphic_clip::render_graphic(item, mt, src_size, &m, &mut canvas);
+        graphics::scale_linear_rgb(&mut canvas, graphics::hdr_graphics_white_scale(seq.settings.color.working, opts.hdr_graphics_white_nits));
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
@@ -595,7 +630,7 @@ pub(crate) fn item_layer_ex(
         fetched = Some((src, frame, n));
     }
     let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
+        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want, opts.hdr_graphics_white_nits),
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
@@ -688,21 +723,29 @@ struct MediaFrame<'a> {
     n: usize,
 }
 
+fn is_color_matte(project: &Project, item: ItemId) -> bool {
+    project
+        .resolve_media(item)
+        .is_some_and(|(_, media, _)| matches!(media.media, filmcraft_project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { .. })))
+}
+
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
 /// motion interpolated) with the next frame when the clip's speed asks for it.
-fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
+fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32, hdr_graphics_white_nits: f32) -> Image {
     let MediaFrame { src, frame, n } = mf;
-    let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
-    match media_interpolation(item, t, src, seq.settings.frame_rate) {
-        Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
-            Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
-                if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
-            }
-            _ => img,
-        },
-        None => img,
+    let mut img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
+    if let Some((next_time, wgt)) = media_interpolation(item, t, src, seq.settings.frame_rate)
+        && let Ok(f2) = src.video_frame(FrameRequest { time: next_time, scale: want })
+        && f2.width == frame.width
+        && f2.height == frame.height
+    {
+        let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
+        img = if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) };
     }
+    if seq.settings.color.working.is_hdr() && is_color_matte(project, item.item) {
+        graphics::scale_linear_rgb(&mut img, graphics::hdr_graphics_white_scale(seq.settings.color.working, hdr_graphics_white_nits));
+    }
+    img
 }
 
 /// A track item's picture at timeline `t` before any effect (decoded, colour managed, frame
@@ -724,10 +767,10 @@ pub(crate) fn base_layer(
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
             let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
+            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want, opts.hdr_graphics_white_nits)
         }
         ItemKind::Sequence(nested) => {
-            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
+            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true, ..opts };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {
@@ -749,6 +792,7 @@ pub(crate) fn base_layer(
             let (gw, gh) = (((src_size.0 as f32 * want).ceil() as usize).max(1), ((src_size.1 as f32 * want).ceil() as usize).max(1));
             let mut img = Image::new(gw, gh);
             graphic_clip::render_graphic(item, mt, src_size, &Affine::scale(want as f64, want as f64), &mut img);
+            graphics::scale_linear_rgb(&mut img, graphics::hdr_graphics_white_scale(seq.settings.color.working, opts.hdr_graphics_white_nits));
             img
         }
     })
@@ -835,6 +879,55 @@ pub fn render_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources
             let n = decimation(f.width as f32, full_w * scale);
             // the Source monitor shows media as SDR Rec. 709 (log/HDR tone mapped per its colour space)
             Some(colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709))
+        }
+    }
+}
+
+/// Render a single project item (e.g. for the Source monitor) at media time `t` for `target`.
+///
+/// When `target` is HDR (`DisplayTarget::HdrScRgb`) and the source colour space is HDR (PQ/HLG) or
+/// wide gamut (BT.2020/P3), decodes in its native HDR/wide-gamut pipeline and converts into linear
+/// scRGB via [`colorman::to_hdr_display`] (gamut-only when `headroom` is `None`, or plus CPU
+/// highlight roll-off when `Some(h)`). Sequence items honour `hdr_graphics_white_nits` in both HDR
+/// and SDR display modes.
+pub fn render_item_for_display(
+    project: &Project,
+    item: ItemId,
+    t: Tick,
+    scale: f32,
+    target: filmcraft_color::DisplayTarget,
+    hdr_graphics_white_nits: f32,
+    sources: &dyn SourceProvider,
+) -> Option<Image> {
+    let pi = project.item(item)?;
+    match &pi.kind {
+        ItemKind::Sequence(s) => {
+            Some(render_seq(project, s, t, RenderOptions { scale, display_target: target, hdr_graphics_white_nits, ..Default::default() }, sources))
+        }
+        _ if !target.is_hdr() => render_item(project, item, t, scale, sources),
+        _ => {
+            let src = sources.source(item)?;
+            let f = src.video_frame(FrameRequest { time: t, scale }).ok()?;
+            let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;
+            let n = decimation(f.width as f32, full_w * scale);
+            let cs = colorman::source_space(project, item, &f);
+            let roll_off = target.roll_off_headroom();
+            if matches!(
+                cs,
+                filmcraft_color::ColorSpace::Rec2100Pq
+                    | filmcraft_color::ColorSpace::Rec2100Hlg
+                    | filmcraft_color::ColorSpace::Rec2020
+                    | filmcraft_color::ColorSpace::P3D65
+            ) {
+                let pipe = colorman::hdr_source_pipeline(cs);
+                let mut img = colorman::decode(project, item, &f, n, &pipe);
+                colorman::to_hdr_display(&mut img, &pipe, roll_off);
+                Some(img)
+            } else {
+                let mut img = colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709);
+                colorman::to_hdr_display(&mut img, &filmcraft_color::ColorPipeline::REC709, roll_off);
+                Some(img)
+            }
         }
     }
 }

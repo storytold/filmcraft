@@ -1417,3 +1417,57 @@ fn a_failed_agent_settings_save_changes_nothing() {
     assert!(s.set_agent_settings(mine).is_err());
     assert_eq!(s.prefs.integrations, before);
 }
+
+#[test]
+fn hdr_display_enabled_honours_env_override_and_pref() {
+    for pref in [false, true] {
+        assert_eq!(settings::hdr_display_enabled(pref, None), pref);
+        assert_eq!(settings::hdr_display_enabled(pref, Some("")), pref);
+        assert_eq!(settings::hdr_display_enabled(pref, Some("auto")), pref);
+        for off in ["0", "false", "FALSE", "off", "Off", " 0 "] {
+            assert!(!settings::hdr_display_enabled(pref, Some(off)), "pref={pref} off={off:?}");
+        }
+        for on in ["1", "true", "TRUE", "on", "On", " 1 "] {
+            assert!(settings::hdr_display_enabled(pref, Some(on)), "pref={pref} on={on:?}");
+        }
+    }
+}
+
+#[test]
+fn read_extended_dynamic_range_handles_missing_invalid_and_saved_prefs() {
+    assert!(!settings::read_extended_dynamic_range(None));
+    let dir = tmp_dir("hdr-pref-read");
+    assert!(!settings::read_extended_dynamic_range(Some(&dir)), "missing preferences.json -> false");
+
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, b"{not valid json").unwrap();
+    assert!(!settings::read_extended_dynamic_range(Some(&dir)), "corrupt json -> false");
+
+    std::fs::write(&path, br#"{"version": 2}"#).unwrap();
+    assert!(!settings::read_extended_dynamic_range(Some(&dir)), "missing color section -> false");
+
+    let mut prefs = Preferences::default();
+    prefs.save(&path).unwrap();
+    assert!(!settings::read_extended_dynamic_range(Some(&dir)), "default false");
+
+    prefs.color.extended_dynamic_range = true;
+    prefs.save(&path).unwrap();
+    assert!(settings::read_extended_dynamic_range(Some(&dir)), "saved true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn color_prefs_hdr_graphics_white_and_schema_wired_flags() {
+    let mut c = settings::ColorPrefs::default();
+    assert_eq!(c.hdr_graphics_white_nits(), 203.0);
+    c.hdr_graphics_white = "100".into();
+    assert_eq!(c.hdr_graphics_white_nits(), 100.0);
+    c.hdr_graphics_white = "300".into();
+    assert_eq!(c.hdr_graphics_white_nits(), 300.0);
+    c.hdr_graphics_white = "bogus".into();
+    assert_eq!(c.hdr_graphics_white_nits(), 203.0);
+
+    assert!(settings::field("color.extendedDynamicRange").is_some_and(|f| f.wired));
+    assert!(settings::field("color.hdrGraphicsWhite").is_some_and(|f| f.wired));
+    assert!(settings::field("color.displayColorManagement").is_some_and(|f| !f.wired));
+}

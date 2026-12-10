@@ -1,12 +1,40 @@
 //! Text and vector graphics drawn with `filmcraft-text`: the Timecode / Clip Name burn-ins and
 //! (see below) graphic clips' text and shape layers.
 
-use filmcraft_color::srgb_to_linear;
+use filmcraft_color::{REFERENCE_WHITE_NITS, WorkingSpace, srgb_to_linear};
 use filmcraft_geom::Vec2;
 use filmcraft_text::{Align, Mask, ParagraphStyle, TextStyle, layout, render};
 use rayon::prelude::*;
 
 use crate::image::Image;
+
+/// Linear RGB multiplier for graphics and color mattes in a sequence working space.
+///
+/// SDR sequences always return `1.0`. HDR working sequences (`Rec2100Pq` / `Rec2100Hlg`) scale
+/// relative to BT.2408 HDR reference white (`203` cd/m²), clamping finite `nits` to `80.0..=1000.0`
+/// so the default `203.0` produces an exact `1.0`.
+pub fn hdr_graphics_white_scale(working: WorkingSpace, nits: f32) -> f32 {
+    if !working.is_hdr() || !nits.is_finite() {
+        return 1.0;
+    }
+    let clamped = nits.clamp(80.0, 1000.0);
+    let ref_white = REFERENCE_WHITE_NITS as f32;
+    if (clamped - ref_white).abs() < 1e-4 { 1.0 } else { clamped / ref_white }
+}
+
+/// Scale premultiplied linear RGB channels of `img` by `factor`, leaving alpha untouched.
+pub fn scale_linear_rgb(img: &mut Image, factor: f32) {
+    if !factor.is_finite() || (factor - 1.0).abs() < 1e-6 || img.w == 0 || img.h == 0 {
+        return;
+    }
+    img.px.par_chunks_mut(img.w * 4).for_each(|row| {
+        for p in row.as_chunks_mut::<4>().0 {
+            p[0] *= factor;
+            p[1] *= factor;
+            p[2] *= factor;
+        }
+    });
+}
 
 /// Effect text is metadata-controlled; do not let its measured bounds allocate an unbounded mask.
 const MAX_BURN_TEXT_PIXELS: usize = 16 << 20;
