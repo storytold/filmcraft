@@ -294,6 +294,10 @@ impl Exporter {
             (true, _) => ColorSignal::HLG,
             _ => ColorSignal::default(),
         };
+        // Re-validate the derived signal: an HDR AV1 export these settings send to the software
+        // encoder (non-square pixels, constant quality) fails here, before the pipeline and
+        // encoder are set up, naming the setting to change to keep HDR.
+        settings.validate()?;
         // bake the derived bitrate / keyframe values in for the encoder factories
         let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
         settings.bitrate_kbps = r.target_kbps;

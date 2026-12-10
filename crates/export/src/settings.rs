@@ -703,8 +703,36 @@ impl ExportSettings {
     /// AV1 paths write square pixels only, so a non-square pixel aspect is the software
     /// encoder's too. The summary and the encoder walk share this, so the summary names the
     /// encoder that runs.
-    pub(crate) fn av1_uses_hardware(&self) -> bool {
+    pub fn av1_uses_hardware(&self) -> bool {
         crate::hardware_available(Format::Av1) && self.bitrate_mode != BitrateMode::Crf && !self.pixel_aspect.is_some_and(|(n, d)| n != d)
+    }
+
+    /// Whether an AV1 export with these settings writes HDR: the machine has a hardware encoder
+    /// that writes HDR ([`crate::hdr_available`]) and these settings are ones it takes
+    /// ([`ExportSettings::av1_uses_hardware`]). Machine capability alone is not enough: a
+    /// non-square pixel aspect or constant quality sends the export to the software encoder,
+    /// which writes Main (8-bit) only.
+    pub fn av1_writes_hdr(&self) -> bool {
+        self.format == Format::Av1 && crate::hdr_available(Format::Av1) && self.av1_uses_hardware()
+    }
+
+    /// The error for an HDR AV1 export that would run on the software encoder, naming the
+    /// setting to change to keep HDR (or to export as SDR instead).
+    pub(crate) fn av1_hdr_software_error(&self) -> crate::ExportError {
+        let capable = crate::hdr_available(Format::Av1) && crate::hardware_available(Format::Av1);
+        let square_only = capable && self.pixel_aspect.is_some_and(|(n, d)| n != d);
+        let crf_only = capable && self.bitrate_mode == BitrateMode::Crf;
+        let message = match (square_only, crf_only) {
+            (true, true) => {
+                "HDR AV1 export requires the hardware encoder, which writes square pixels only and has no CRF mode: choose square pixels and CBR, VBR or CQP"
+            }
+            (true, false) => {
+                "HDR AV1 export requires the hardware encoder, which writes square pixels only: choose square pixels, or export as SDR with the software encoder"
+            }
+            (false, true) => "HDR AV1 export requires the hardware encoder, which has no CRF mode: choose CBR, VBR or CQP",
+            (false, false) => "HDR AV1 export requires a hardware encoder that writes HDR: export as SDR with the software encoder",
+        };
+        crate::ExportError::Unsupported(message.into())
     }
 
     /// Summary lines for a sequence of `seq_w`×`seq_h` at `seq_rate` / `seq_sr` exporting `duration`.
@@ -747,7 +775,7 @@ impl ExportSettings {
                 }
                 Format::Av1 => {
                     let hardware = self.av1_uses_hardware();
-                    let profile = if crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
+                    let profile = if self.av1_writes_hdr() { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
                     let encoder = if hardware { "hardware encoder" } else { "software encoder" };
                     v += &format!(", {profile} ({encoder}), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {

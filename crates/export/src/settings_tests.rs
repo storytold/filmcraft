@@ -1471,6 +1471,64 @@ fn av1_is_an_mp4_format_with_builtin_encoder() {
     assert!(decoded.iter().all(|picture| picture.frame.width == 160 && picture.frame.height == 96));
 }
 
+/// On a machine whose hardware AV1 encoder writes HDR, settings that send the export to the
+/// software encoder (non-square pixels, constant quality) must not be offered or accepted as
+/// HDR: validation rejects them before the export starts, naming the setting to change. The
+/// probes stand in for the machine, so no physical encoder is needed.
+#[test]
+fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HARDWARE: AtomicBool = AtomicBool::new(false);
+    static HDR: AtomicBool = AtomicBool::new(false);
+    fn hardware_probe() -> bool {
+        HARDWARE.load(Ordering::SeqCst)
+    }
+    fn hdr_probe() -> bool {
+        HDR.load(Ordering::SeqCst)
+    }
+    register_format_probe(Format::Av1, hardware_probe);
+    register_hdr_probe(Format::Av1, hdr_probe);
+    HARDWARE.store(true, Ordering::SeqCst);
+    HDR.store(true, Ordering::SeqCst);
+
+    // A PQ sequence with SDR not asked for, on the HDR-capable machine.
+    let base = ExportSettings { format: Format::Av1, signal: ColorSignal::PQ, sdr: false, ..Default::default() };
+    // 4:3 pixels are the software encoder's (the hardware paths write square pixels only):
+    // machine capability alone would offer Main 10, the effective encoder cannot write it.
+    let software = ExportSettings { pixel_aspect: Some((4, 3)), ..base.clone() };
+    assert!(!software.av1_uses_hardware());
+    assert!(!software.av1_writes_hdr());
+    let e = software.validate().unwrap_err();
+    assert!(e.to_string().contains("HDR AV1 export requires the hardware encoder"), "{e}");
+    assert!(e.to_string().contains("square pixels"), "{e}");
+    assert!(e.to_string().contains("export as SDR"), "{e}");
+    // Constant quality is the software encoder's too, with its own instruction. Exporting as
+    // SDR is not offered here: CRF is rejected on this machine whatever the signal.
+    let crf = ExportSettings { bitrate_mode: BitrateMode::Crf, ..base.clone() };
+    let e = crf.validate().unwrap_err();
+    assert!(e.to_string().contains("HDR AV1 export requires the hardware encoder"), "{e}");
+    assert!(e.to_string().contains("no CRF mode"), "{e}");
+    assert!(!e.to_string().contains("export as SDR"), "{e}");
+    // Both causes together name both settings, and likewise offer no SDR alternative.
+    let both = ExportSettings { pixel_aspect: Some((4, 3)), bitrate_mode: BitrateMode::Crf, ..base.clone() };
+    let e = both.validate().unwrap_err();
+    assert!(e.to_string().contains("square pixels"), "{e}");
+    assert!(e.to_string().contains("CRF"), "{e}");
+    assert!(!e.to_string().contains("export as SDR"), "{e}");
+
+    // Square pixels with a bitrate mode: the hardware encoder runs and HDR passes this gate.
+    let hardware = base.clone();
+    assert!(hardware.av1_uses_hardware());
+    assert!(hardware.av1_writes_hdr());
+    assert!(hardware.validate().is_ok(), "{:?}", hardware.validate().err());
+    // SDR asked for keeps the software path: no HDR is promised, so nothing is rejected.
+    let sdr = ExportSettings { sdr: true, ..software };
+    assert!(sdr.validate().is_ok(), "{:?}", sdr.validate().err());
+
+    HARDWARE.store(false, Ordering::SeqCst);
+    HDR.store(false, Ordering::SeqCst);
+}
+
 /// A software AV1 export is a real MP4 stream, not just muxed packets: every sample decodes
 /// with the AV1 decoder at the sequence size, and its luma matches the source matte's.
 #[test]

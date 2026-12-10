@@ -526,6 +526,13 @@ impl ExportSettings {
         Ok(())
     }
 
+    fn validate_av1_hdr(&self) -> Result<()> {
+        if self.format == Format::Av1 && self.signal.is_hdr() && !self.sdr && !self.av1_writes_hdr() {
+            return Err(self.av1_hdr_software_error());
+        }
+        Ok(())
+    }
+
     fn validate_bitrate_mode(&self) -> Result<()> {
         if self.format == Format::Hevc && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("H.265 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
@@ -591,6 +598,7 @@ impl ExportSettings {
         if self.effects.image_overlay.enabled && self.effects.image_overlay.path.trim().is_empty() {
             return Err(ExportError::Unsupported("image overlay: no image file chosen".into()));
         }
+        self.validate_av1_hdr()?;
         self.validate_bitrate_mode()?;
         Ok(())
     }

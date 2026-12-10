@@ -503,16 +503,11 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             let cqp_before = offers_hw_rate_control(s, seq_hdr);
             if hevc {
                 if f == Format::Av1 {
-                    let profile = if filmcraft_engine::export::hdr_available(Format::Av1) && seq_hdr && !s.sdr {
-                        tl!("Main 10 (10-bit, HDR)")
-                    } else {
-                        tl!("Main (8-bit)")
-                    };
+                    let profile = if s.av1_writes_hdr() && seq_hdr && !s.sdr { tl!("Main 10 (10-bit, HDR)") } else { tl!("Main (8-bit)") };
                     Field::new(tl!("Profile")).value(profile).show(ui, |ui, _| {
                         readout(ui, profile);
                     });
-                    let encoder_label =
-                        if filmcraft_engine::export::hardware_available(Format::Av1) { tl!("Hardware (software AV1 fallback)") } else { tl!("Software AV1") };
+                    let encoder_label = if s.av1_uses_hardware() { tl!("Hardware (software AV1 fallback)") } else { tl!("Software AV1") };
                     Field::new(tl!("Encoder"))
                         .value(encoder_label)
                         .tooltip(tl!("Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks."))
