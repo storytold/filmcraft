@@ -366,6 +366,7 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
 
 #[test]
 fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
+    use egui_kittest::kittest::{Queryable as _, by};
     let mut d = Driver::demo();
     let (dir, a, b, _) = projects(&mut d, "closeRow");
     d.home();
@@ -373,6 +374,15 @@ fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
     let [open_row, other_row] = [&b, &a].map(|path| format!("home.recent.{}", recent.iter().position(|p| p == path).unwrap()));
     assert!(d.row_cells("b.fcproj").iter().any(|c| c == "Open"), "the row says it is the open one: {:?}", d.row_cells("b.fcproj"));
     assert!(!d.row_cells("a.fcproj").iter().any(|c| c == "Open"));
+    // "Open" stands in the date's place, not over it, and the date is in its tip. The files' details are read off the UI
+    // thread, so they land a few passes after the names.
+    let size = filmcraft_engine::media_browser::format_size(std::fs::metadata(&a).unwrap().len());
+    d.wait_until("the files' details", |d| d.row_cells("a.fcproj").contains(&size));
+    assert_eq!(d.row_cells("b.fcproj").len(), d.row_cells("a.fcproj").len(), "one text to a column: {:?}", d.row_cells("b.fcproj"));
+    let dated = |tip: String| tip.strip_prefix("This project is open. Saved: ").is_some_and(|date| !date.is_empty());
+    let tips = d.harness.query_all(by().predicate(move |node| node.description().is_some_and(dated))).count();
+    assert_eq!(tips, 1, "the open row's tip has the date");
+    d.snapshot("open-row");
     // A click goes back into it without opening its file again.
     let epoch = d.app().session.document_epoch;
     d.click(&open_row);
