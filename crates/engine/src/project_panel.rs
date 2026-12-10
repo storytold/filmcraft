@@ -351,6 +351,11 @@ pub fn usage(p: &Project, id: ItemId) -> (usize, usize) {
     (v, a)
 }
 
+/// The Proxy column's words for a media item with no proxy, with one, and with a stale one
+/// ([`filmcraft_project::MediaClip::proxy_is_stale`]), in English: the Project panel translates
+/// them, and its proxy badge shows the stale words too, so the column and the badge agree.
+pub const PROXY_WORDS: [&str; 3] = ["None", "Attached", "Out of date"];
+
 /// The text and sort key of one List view cell.
 pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
     if let Some(key) = filmcraft_project::find::metadata_key(column) {
@@ -444,11 +449,15 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
             Some(_) => "Online".into(),
             None => String::new(),
         }),
-        "Proxy" => text(match media {
-            Some(m) if m.proxy.is_some() => "Attached".into(),
-            Some(_) => "None".into(),
-            None => String::new(),
-        }),
+        "Proxy" => {
+            let [none, attached, out_of_date] = PROXY_WORDS;
+            text(match media {
+                Some(m) if m.proxy_is_stale() => out_of_date.into(),
+                Some(m) if m.proxy.is_some() => attached.into(),
+                Some(_) => none.into(),
+                None => String::new(),
+            })
+        }
         "File Path" => text(match media.map(|m| &m.media) {
             Some(MediaRef::File { path }) => path.clone(),
             _ => String::new(),
