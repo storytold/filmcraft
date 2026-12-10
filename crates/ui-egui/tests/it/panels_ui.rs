@@ -892,3 +892,198 @@ fn a_dock_tab_widget_id_from_ui_elements_takes_focus() {
     assert_eq!(focus["widgetId"], json!(widget), "{focus}");
     assert_eq!(focus["elementIds"], json!(["panel.tab.Program"]));
 }
+
+/// Two connected displays, as the chooser lists them, whatever machine the test runs on.
+fn two_displays() -> Vec<filmcraft_ui_egui::state::MonitorChoice> {
+    let display = |index: usize, name: &str, x: i32, primary: bool| filmcraft_ui_egui::state::MonitorChoice {
+        index,
+        name: name.to_string(),
+        width: 1920,
+        height: 1080,
+        x,
+        y: 0,
+        primary,
+    };
+    vec![display(0, "Left", 0, true), display(1, "Right", 1920, false)]
+}
+
+fn list_displays(displays: Option<Result<Vec<filmcraft_ui_egui::state::MonitorChoice>, String>>) {
+    filmcraft_ui_egui::panels::keyboard::set_displays_for_test(displays);
+}
+
+#[test]
+fn view_full_screen_on_monitor_opens_the_display_chooser() {
+    // The View menu item asks which connected display to use; it must never be a silent no-op.
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    assert_eq!(r["dialog"], "monitorFullScreen");
+    assert_eq!(r["displays"].as_array().map(Vec::len), Some(2), "the chooser offers the displays that were connected");
+    assert!(d.app().ui.monitor_fullscreen.is_some());
+    d.frames(2);
+    assert_eq!(d.ids("monitorFullScreen.display.").len(), 2, "every display has a choice");
+    assert!(d.has("monitorFullScreen.cancel"));
+    d.click("monitorFullScreen.cancel");
+    assert!(d.app().ui.monitor_fullscreen.is_none(), "Cancel closes the chooser");
+    assert!(d.app().ui.dock.floating.is_empty(), "Cancel leaves the monitor docked");
+    list_displays(None);
+}
+
+#[test]
+fn full_screen_on_monitor_without_a_display_list_uses_the_windows_own_monitor() {
+    // The web build cannot list displays: the window's own monitor is used and the monitor floats.
+    list_displays(Some(Ok(Vec::new())));
+    let mut d = Driver::demo();
+    let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    assert_eq!(r["fullScreen"], true);
+    assert!(d.app().ui.monitor_fullscreen.is_none(), "no chooser without displays to choose from");
+    assert!(!d.app().ui.dock.floating.is_empty(), "the monitor floats for full screen");
+    assert!(d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"})).is_object());
+    assert!(d.app().ui.dock.floating.is_empty(), "Restore Program Monitor docks it again");
+    list_displays(None);
+}
+
+#[test]
+fn full_screen_on_monitor_reports_a_display_list_that_cannot_be_read() {
+    list_displays(Some(Err("permission denied".into())));
+    let mut d = Driver::demo();
+    for params in [json!({}), json!({"display": 0})] {
+        let v = d.call("ui.menu.invoke", json!({"id": "view.monitorFullScreen", "params": params}));
+        let text = v.to_string();
+        assert!(text.contains("could not list the connected displays") && text.contains("permission denied"), "{text}");
+        assert!(d.app().ui.dock.floating.is_empty(), "nothing floats");
+        assert!(d.app().ui.monitor_fullscreen.is_none());
+    }
+    list_displays(None);
+}
+
+#[test]
+fn full_screen_on_monitor_refuses_a_display_that_is_not_connected() {
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    let v = d.call("ui.menu.invoke", json!({"id": "view.monitorFullScreen", "params": {"display": 5}}));
+    assert!(v.to_string().contains("display 5 is not connected"), "{v}");
+    assert!(d.app().ui.dock.floating.is_empty(), "nothing floats");
+    // a connected one works
+    let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen", "params": {"display": 1}}));
+    assert_eq!(r["display"], 1);
+    assert!(!d.app().ui.dock.floating.is_empty());
+    list_displays(None);
+}
+
+#[test]
+fn the_chooser_follows_a_display_that_moved_and_asks_again_when_it_is_gone() {
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    d.frames(2);
+    // the displays are listed in another order by the time "Right" is picked: its index follows it
+    let mut swapped = two_displays();
+    swapped.reverse();
+    swapped[0].index = 0;
+    swapped[1].index = 1;
+    list_displays(Some(Ok(swapped)));
+    d.click("monitorFullScreen.display.1");
+    assert!(d.app().ui.monitor_fullscreen.is_none(), "the pick went through");
+    assert!(!d.app().ui.dock.floating.is_empty());
+    d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
+    // now "Right" is unplugged while the chooser is open: nothing floats, the chooser stays with what is connected
+    list_displays(Some(Ok(two_displays())));
+    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    d.frames(2);
+    list_displays(Some(Ok(vec![two_displays().remove(0)])));
+    d.click("monitorFullScreen.display.1");
+    let dialog = d.app().ui.monitor_fullscreen.clone().expect("the chooser stays open");
+    assert_eq!(dialog.displays.len(), 1, "with the displays as they are now");
+    assert!(dialog.message.is_some_and(|m| m.contains("changed")));
+    d.frames(2);
+    assert!(d.has("monitorFullScreen.message"), "and says why");
+    assert!(d.app().ui.dock.floating.is_empty(), "nothing floated for a display that is gone");
+    list_displays(None);
+}
+
+#[test]
+fn a_monitor_floating_with_other_panels_goes_full_screen_alone() {
+    use craft_behavior::dock::{Action, DockPlacement};
+    use filmcraft_ui_egui::dock::PanelKind;
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    // the Program monitor and the Source monitor share one floating window
+    let rect = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(500.0, 400.0));
+    d.app().apply_dock(Action::float(PanelKind::Source, rect)).unwrap();
+    d.app().apply_dock(Action::move_beside(PanelKind::Program, PanelKind::Source, DockPlacement::tab(None))).unwrap();
+    let shared = |d: &mut Driver| d.app().ui.dock.floating.iter().any(|w| w.contains(&PanelKind::Program) && w.panels().count() > 1);
+    assert!(shared(&mut d), "the setup put two panels in one window");
+    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen", "params": {"display": 0}}));
+    assert!(!shared(&mut d), "the monitor left the shared window");
+    let own = d.app().ui.dock.floating.iter().find(|w| w.contains(&PanelKind::Program)).map(|w| w.panels().count());
+    assert_eq!(own, Some(1), "and has a window of its own");
+    assert!(d.app().ui.dock.floating.iter().any(|w| w.contains(&PanelKind::Source)), "the Source monitor keeps its window");
+    list_displays(None);
+}
+
+#[test]
+fn full_screen_on_monitor_reopens_a_closed_monitor() {
+    // Full Screen on Monitor must work even when the Program panel was closed: it comes back,
+    // floats and can be restored, instead of failing with "could not be floated".
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    let startup = d.app().ui.dock.clone();
+    d.ok("ui.panel.close", json!({"panel": "Program"}));
+    assert!(!d.app().ui.dock.contains(&filmcraft_ui_egui::dock::PanelKind::Program));
+    let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen", "params": {"display": 1}}));
+    assert_eq!(r["fullScreen"], true);
+    assert_eq!(d.app().ui.dock.floating.len(), 1, "the reopened Program monitor floats");
+    d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
+    assert!(d.app().ui.dock.floating.is_empty(), "Restore docks the reopened monitor again");
+    assert_eq!(d.app().ui.dock, startup, "Restore puts the reopened monitor back top-right");
+    list_displays(None);
+}
+
+#[test]
+fn restore_program_monitor_returns_the_preview_top_right_like_startup() {
+    // Restore Program Monitor means the startup position (top right, beside the Source monitor),
+    // not whichever spot Full Screen on Monitor happened to float the preview from.
+    let mut d = Driver::demo();
+    let startup = d.app().ui.dock.clone();
+    // Closed: the View menu item brings it back at the startup position.
+    d.ok("ui.panel.close", json!({"panel": "Program"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
+    assert_eq!(r["restored"], "Program");
+    assert_eq!(d.app().ui.dock, startup, "a closed preview comes back top-right");
+    // Docked elsewhere: it moves back instead of staying at the bottom left.
+    d.ok(
+        "ui.menu.invoke",
+        json!({"id": "window.dockAction", "params": {"action": {"Move": {"panel": "Program", "anchor": "Project", "placement": {"Split": "Bottom"}}}}}),
+    );
+    assert_ne!(d.app().ui.dock, startup, "the preview moves away from the startup position");
+    d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
+    assert_eq!(d.app().ui.dock, startup, "a docked preview moves back top-right");
+}
+
+#[test]
+fn restore_program_monitor_rebuilds_each_workspace_startup_slot() {
+    // The preview does not always start merely right of the Source: in All Panels it shares a
+    // nested split with the Lumetri Color column, and the Color/Captions workspaces use their
+    // own split size. Restore must reproduce the workspace's startup frame, not a generic one.
+    use filmcraft_ui_egui::dock::{WORKSPACES, slug};
+    for name in WORKSPACES {
+        let mut d = Driver::demo();
+        d.ok("ui.menu.invoke", json!({"id": format!("window.workspace.{}", slug(name))}));
+        d.frames(2);
+        let startup = d.app().ui.dock.clone();
+        d.ok("ui.panel.close", json!({"panel": "Program"}));
+        d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
+        assert_eq!(d.app().ui.dock, startup, "{name}: a closed preview comes back where it starts");
+        d.ok(
+            "ui.menu.invoke",
+            json!({"id": "window.dockAction", "params": {"action": {"Move": {"panel": "Program", "anchor": "Project", "placement": {"Split": "Bottom"}}}}}),
+        );
+        d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
+        assert_eq!(d.app().ui.dock, startup, "{name}: a moved preview returns to its startup frame");
+        d.frames(3);
+        assert_eq!(d.app().ui.dock, startup, "{name}: the restored layout stays after the next frames");
+        let focused = d.app().ui.focused;
+        assert!(filmcraft_ui_egui::dock::LayoutExt::visible_panels(&d.app().ui.dock).contains(&focused), "{name}: the focused {focused:?} is on show");
+    }
+}
