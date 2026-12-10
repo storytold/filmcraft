@@ -20,6 +20,7 @@ use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
+use crate::media_pool::Identify;
 use crate::proxies::{Preset, preset, unique_path};
 use crate::{EngineError, Result, Session};
 
@@ -295,6 +296,15 @@ fn execute(
         if let Some(d) = Path::new(&w.out).parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
+        // A proxy made from a record goes with its original only while the records prove it was
+        // made from the file this job copies: what it reads of the file before copying it, and the
+        // copy, whose record it then takes. Its old record would describe the copy by identity
+        // alone, and an edit an identity can't see would make a stale proxy current there.
+        let origin = proj.item(w.item).and_then(|i| i.as_media()).and_then(|m| m.proxy_made_from.clone());
+        let copied_from = match (&w.proxy, w.range, &origin) {
+            (Some(_), None, Some(_)) => crate::media_pool::read_record(&w.src_path, services, Identify::IfReadable).ok(),
+            _ => None,
+        };
         match w.range {
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
@@ -317,21 +327,30 @@ fn execute(
                 }
             }
         }
-        if let Some((from, to)) = &w.proxy {
+        let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        let proxy = match (&w.proxy, w.range, origin) {
+            // a proxy of an older build records nothing it was made from, and goes as it is
+            (Some(proxy), None, None) => Some((proxy, None)),
+            (Some(proxy), None, Some(origin))
+                if copied_from.as_ref().is_some_and(|read| origin.describes(read)) && record.as_ref().is_some_and(|copy| origin.describes(copy)) =>
+            {
+                Some((proxy, record.clone()))
+            }
+            _ => None,
+        };
+        if let Some(((from, to), _)) = &proxy {
             bytes += std::fs::create_dir_all(Path::new(to).parent().unwrap_or(Path::new(".")))
                 .and_then(|_| std::fs::copy(from, to))
                 .map_err(|e| format!("copying {from}: {e}"))?;
         }
-        let record = crate::media_pool::read_record(&w.out, services).ok();
         if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
             mm.media = MediaRef::File { path: w.out.clone() };
             mm.offline = false;
             mm.identity = record.as_ref().and_then(|r| r.identity);
-            mm.last_read = record.map(|r| r.read);
-            match (&w.proxy, w.range) {
-                // the proxy's copy beside its original's: still made from what it was made from
-                (Some((_, to)), None) => mm.proxy = Some(MediaRef::File { path: to.clone() }),
-                _ => {
+            mm.last_read = record;
+            match proxy {
+                Some(((_, to), origin)) => mm.attach_proxy(MediaRef::File { path: to.clone() }, origin),
+                None => {
                     mm.detach_proxy();
                 }
             }

@@ -231,14 +231,16 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   flag), so relinking and undo take effect at once. Media that can't be opened renders the offline
   slate (`render::offline`) instead of failing. With proxies enabled, an item with a proxy reads
   it through `ProxySource`, which reports the original's size. The project holds two records of
-  a file (`FileRecord`: the file, its stamp and its identity): each item's record of its original
-  (`MediaClip::last_read` with its identity), its stamp taken from the open that reads the file
-  (import, the media watcher, a relink) or when the pool will open it anew (a project opened), and what
-  its proxy was made from (`MediaClip::proxy_made_from`). A proxy whose record describes another
-  file than the item's is stale (`MediaClip::proxy_is_stale`, decided from the project alone), and
-  the item reads the original, as it does when the proxy is missing or won't open. Undo and redo
-  keep each item's latest record of its original (`Session::keep_latest_reads`), which is a fact
-  about the file, not an edit. Export always uses `MediaPool::full_res_provider`. Background jobs open their own
+  a file (`FileRecord`: the file, its stamp and its identity, all from one read of it): each
+  item's record of its original (`MediaClip::last_read`), taken by the open that reads the file
+  (import, the media watcher, a relink, a project opened where the file changed since), and what
+  its proxy was made from (`MediaClip::proxy_made_from`). A proxy is current only where the two
+  prove it was made from the item's file, and stale otherwise (`MediaClip::proxy_is_stale`,
+  decided from the project alone): the item then reads the original, as it does when the proxy is
+  missing or won't open. Every read is also kept as the latest at the path its item names, beside
+  the watcher's stamp of that path (`Session::media_stamps`), and a history change gives each
+  item the latest read at its path (`Session::take_latest_reads`): what was read of a file is a
+  fact about the file, not an edit. Export always uses `MediaPool::full_res_provider`. Background jobs open their own
   copy of a file, so they never take turns with the monitors on one decoder. Exports and Render
   Previews open one of each file they can stream (`MediaPool::own_source`,
   `PoolProvider::own_sources`). Proxy and transcode jobs open one of every file, and each output

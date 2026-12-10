@@ -257,7 +257,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
     // source the item reads
-    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(path)?, input)));
+    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)));
     let input = match read {
         Ok((record, input)) => {
             if let (Some(want), Some(id)) = (m.identity, record.identity) {
@@ -371,16 +371,8 @@ fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentit
     s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(&users, identity) > 0)
 }
 
-/// Apply planned relinks as one undo step. `full_res_of_proxy`: the item whose new file is the
-/// full-resolution media of its proxy (Reconnect Full Resolution Media).
-fn apply(
-    s: &mut Session,
-    plans: Vec<Plan>,
-    align_timecode: bool,
-    confirmed_item: Option<ItemId>,
-    full_res_of_proxy: Option<ItemId>,
-    label: &str,
-) -> Result<Vec<Value>> {
+/// Apply planned relinks as one undo step.
+fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
     // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
     // before changing any media so both direct and nested references are checked together.
     let script_sources: Vec<_> = plans
@@ -401,13 +393,6 @@ fn apply(
             ),
         ));
     }
-    // Reconnect Full Resolution Media names the new file as the one the proxy was made from only
-    // when the project's records say the proxy was made from the original the item had: then it
-    // stays current on the new file. A stale proxy, or one whose match the records can't tell
-    // (an original never read by this build), keeps its record, so it is current again only on a
-    // file that record describes (a copy of the original it was made from).
-    let reconnected =
-        full_res_of_proxy.filter(|item| s.project.item(*item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy_made_from_original() == Some(true)));
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
@@ -419,10 +404,19 @@ fn apply(
             m.media = MediaRef::File { path: p.cand.path.clone() };
             m.offline = false;
             if let Some(record) = &p.cand.record {
-                m.record_read(record.clone());
-            }
-            if reconnected == Some(p.item) {
-                m.proxy_made_from = p.cand.record.clone();
+                // The proxy is made from the new file if the records prove it was made from the
+                // file this link read: its record then moves to that file, so a later change of the
+                // file at its own path shows by its stamp. Otherwise it keeps what it was made
+                // from, and is current again only on a file that record describes.
+                if let Some(origin) = m.proxy_made_from.as_mut()
+                    && origin.describes(record)
+                {
+                    *origin = record.clone();
+                }
+                if record.identity.is_some() {
+                    m.identity = record.identity;
+                }
+                m.last_read = Some(record.clone());
             }
             let mut shift = Tick::ZERO;
             if let Some(info) = &p.cand.info {
@@ -454,6 +448,7 @@ fn apply(
     for p in &plans {
         s.media.allow(&p.cand.path);
     }
+    s.note_reads(&plans.iter().map(|p| p.item).collect::<Vec<_>>());
     for (item, path, src) in sources {
         let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
         s.media.insert_reopened_file(item, &path, src, raw);
@@ -502,16 +497,6 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
 
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
 pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
-    relink_as(s, p, false)
-}
-
-/// `media.reconnectFullRes`: [`relink`] `item` to the full-resolution media of its proxy. A proxy
-/// the records say was made from the item's original then counts as made from the new file.
-pub(crate) fn relink_full_res(s: &mut Session, p: &Value) -> Result<Value> {
-    relink_as(s, p, true)
-}
-
-fn relink_as(s: &mut Session, p: &Value, full_res_of_proxy: bool) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.relink", "need `item`"))?;
     let path = str_p(p, "path").ok_or_else(|| bad("media.relink", "need `path`"))?.to_string();
     let force = bool_p(p, "force").unwrap_or(false);
@@ -528,7 +513,7 @@ fn relink_as(s: &mut Session, p: &Value, full_res_of_proxy: bool) -> Result<Valu
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
         // what that open read as its record.
-        let Ok((src, record)) = s.media.open_file_recorded(&path, &*s.services) else {
+        let Ok((src, record)) = s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable) else {
             return Err(EngineError::Other(format!("{path} can't be opened")));
         };
         c.info = Some(src.info().clone());
@@ -549,7 +534,7 @@ fn relink_as(s: &mut Session, p: &Value, full_res_of_proxy: bool) -> Result<Valu
         }
     }
     let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
-    let rows = apply(s, plans, o.align_timecode, confirmed_item, full_res_of_proxy.then_some(item), "Link Media")?;
+    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
     Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
@@ -598,7 +583,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             true
         }
     });
-    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, None, "Link Media")? };
+    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, "Link Media")? };
     refresh(s);
     Ok(json!({"relinked": rows, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }

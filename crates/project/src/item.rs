@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::HexColor;
 use super::ScriptDocument;
 use super::label::Label;
@@ -76,20 +78,20 @@ pub struct MediaClip {
     pub proxy: Option<MediaRef>,
     /// The original the proxy was made from ([`Self::attach_proxy`]): the item's record of its
     /// original ([`Self::original`]) when the proxy was attached by hand, what a proxy job's own
-    /// copy of the file read when a job made it. None for proxies attached by older builds, and to
-    /// an item with no record of its original; such a proxy is never stale.
+    /// copy of the file read when a job made it. None for proxies attached by older builds, which
+    /// are never stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_made_from: Option<FileRecord>,
     /// Size and content fingerprint of the file when it was imported (or last linked); relinking
     /// checks a candidate against it. None for generators and projects from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
-    /// The file FilmCraft last read for this item, and its stamp then: at import, a relink, the
-    /// media watcher reading a changed file again, and opening the project. With
-    /// [`Self::identity`], the item's record of its original ([`Self::original`]). None for
-    /// generators, and for projects from older builds until a read of this build.
+    /// The item's record of its original: the last read FilmCraft made of its file, whole (at
+    /// import, a relink, the media watcher reading a changed file again, and opening the project
+    /// where the file changed since). None for generators, and for projects from older builds
+    /// until a read of this build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_read: Option<FileRead>,
+    pub last_read: Option<FileRecord>,
 }
 
 /// What a media file looked like when it was linked: its size plus a fast content fingerprint
@@ -129,61 +131,44 @@ impl FileStamp {
     }
 }
 
-/// A file as FilmCraft read it: which file it was, and its stamp then.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileRead {
-    /// The file, in the one spelling the engine gives every file it reads (the path its open
-    /// followed, with symbolic links resolved, where the host has them), so a file named another
-    /// way later is still the same file, and a path through a link is the file the link led to.
-    pub file: String,
-    /// Its stamp then; None where the host keeps no modification time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stamp: Option<FileStamp>,
-}
-
-/// What FilmCraft knows of a media file from one read of it: the file and its stamp, and its
-/// identity. An item's record of its original ([`MediaClip::original`]) and the original its proxy
-/// was made from ([`MediaClip::proxy_made_from`]) are each one, and the proxy is stale when the two
-/// describe different files ([`Self::describes`]).
+/// What one read of a media file found: which file it was, its stamp and its identity, all three
+/// from that read. A part the read couldn't take is unknown, never one kept from another read. An
+/// item's record of its original ([`MediaClip::last_read`]) and the original its proxy was made
+/// from ([`MediaClip::proxy_made_from`]) are each one, and the proxy is current only when the
+/// first proves the second ([`Self::describes`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRecord {
-    pub read: FileRead,
-    /// Its identity; None where none was read (an item imported from an interchange file while its
-    /// media was missing, a project from an older build).
+    /// The file, in the one spelling the engine gives every file it reads (the path to its final
+    /// file, symbolic links resolved, which is what the read opened, where the host has them), so a
+    /// file named another way later is still the same file, and a path through a link is the file
+    /// the link led to.
+    pub file: String,
+    /// Its stamp; None where the host keeps no modification time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<FileStamp>,
+    /// Its identity; None where the read couldn't take one (the bytes were still loading, or the
+    /// file wouldn't open).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
 }
 
 impl FileRecord {
-    /// Whether `now` is the file this record describes, from the two records alone:
-    /// - **the same stamp** is the same file as far as anything short of reading it all can tell,
-    ///   at the same path or another (a moved project, a copy that kept its time);
+    /// Whether the two records prove that `now` is the file this record describes: both
+    /// identities are known and equal, and no known stamp shows a change of the one file. Anything
+    /// short of that is no proof:
+    /// - **another identity**, whatever the stamps say (another file may have the same size and
+    ///   time);
     /// - **the same file with another stamp** was written over, even at its size with its first
     ///   and last MiB kept, which is all an identity reads;
-    /// - **otherwise the identities decide**: a copy needn't keep its modification time (`cp`
-    ///   without `-p`; FAT and exFAT store times coarsely), so another file with another stamp is
-    ///   the same if its identity is. A record without an identity is of its own file alone.
+    /// - **an identity unknown** on either side.
     ///
-    /// None when the records can't tell: `now` has no identity and the stamps don't settle it.
-    pub fn describes(&self, now: &FileRecord) -> Option<bool> {
-        self.describes_read(&now.read, now.identity)
-    }
-
-    fn describes_read(&self, read: &FileRead, identity: Option<MediaIdentity>) -> Option<bool> {
-        let same_file = self.read.file == read.file;
-        if let (Some(then), Some(now)) = (self.read.stamp, read.stamp) {
-            if then == now {
-                return Some(true);
-            }
-            if same_file {
-                return Some(false);
-            }
-        }
-        match (self.identity, identity) {
-            (Some(then), Some(now)) => Some(then == now),
-            (None, Some(_)) if !same_file => Some(false),
-            _ => None,
-        }
+    /// Another file with the same identity is a copy: it needn't keep its modification time (`cp`
+    /// without `-p`; FAT and exFAT store times coarsely), so stamps are compared only within one
+    /// file.
+    pub fn describes(&self, now: &FileRecord) -> bool {
+        let same_identity = matches!((self.identity, now.identity), (Some(then), Some(now)) if then == now);
+        let written_over = self.file == now.file && matches!((self.stamp, now.stamp), (Some(then), Some(now)) if then != now);
+        same_identity && !written_over
     }
 }
 
@@ -238,33 +223,25 @@ impl MediaClip {
     pub fn duration(&self) -> Tick {
         self.info.duration
     }
-    /// The item's record of its original: the file FilmCraft last read for it ([`Self::last_read`])
-    /// with its identity. None until this build read it.
-    pub fn original(&self) -> Option<FileRecord> {
-        Some(FileRecord { read: self.last_read.clone()?, identity: self.identity })
-    }
-    /// Take `record`, what a read of the item's file found, as the item's record of its original.
-    /// A read that took no identity keeps the one recorded before.
-    pub fn record_read(&mut self, record: FileRecord) {
-        self.last_read = Some(record.read);
-        if record.identity.is_some() {
-            self.identity = record.identity;
+    /// The item's record of its original: its last read ([`Self::last_read`]). Before any read of
+    /// this build reached it (its file missing since an older build saved the project), what the
+    /// project saved of the file instead: the path the item names and the identity import or a
+    /// link took, its stamp unknown. None for an item that names no file.
+    pub fn original(&self) -> Option<Cow<'_, FileRecord>> {
+        if let Some(read) = &self.last_read {
+            return Some(Cow::Borrowed(read));
         }
+        let MediaRef::File { path } = &self.media else { return None };
+        Some(Cow::Owned(FileRecord { file: path.clone(), stamp: None, identity: self.identity }))
     }
-    /// Whether the attached proxy was made from the original the item records now
-    /// ([`FileRecord::describes`]). None without a proxy, without a record of either (a proxy
-    /// attached by an older build, an item no read of this build reached), or when the records
-    /// can't tell.
-    pub fn proxy_made_from_original(&self) -> Option<bool> {
-        self.proxy.as_ref()?;
-        self.proxy_made_from.as_ref()?.describes_read(self.last_read.as_ref()?, self.identity)
-    }
-    /// Whether the attached proxy is stale: made from another file than the one the item records,
-    /// or from that file before it was written over, so its pictures are not the ones export
-    /// renders. Decided from the project alone; nothing is read. Where the records can't tell, the
-    /// proxy is current: it stands in for the original, as for a missing file.
+    /// Whether the attached proxy is stale: the records don't prove it was made from the file the
+    /// item records now ([`FileRecord::describes`]), so its pictures may not be the ones export
+    /// renders. Decided from the project alone; nothing is read. A proxy attached by an older
+    /// build records nothing it was made from, and is never stale: it plays as it did in the build
+    /// that attached it.
     pub fn proxy_is_stale(&self) -> bool {
-        self.proxy_made_from_original() == Some(false)
+        let (Some(_), Some(origin)) = (&self.proxy, &self.proxy_made_from) else { return false };
+        !self.original().is_some_and(|now| origin.describes(&now))
     }
     /// Attach `proxy`, made from `origin` (None: not known).
     pub fn attach_proxy(&mut self, proxy: MediaRef, origin: Option<FileRecord>) {

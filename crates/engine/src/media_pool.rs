@@ -37,7 +37,7 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
-use filmcraft_project::{FileRead, FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
+use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
@@ -68,46 +68,64 @@ struct CachedSource {
 }
 
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
-/// read whole (a host without readers). One open gives both the source and the record of what it
-/// reads ([`Self::record`]), so the two always describe the same bytes.
-pub(crate) enum Input {
+/// read whole (a host without readers). It is opened by the path to its final file
+/// ([`crate::doc_path::final_file`]), the file its record names, so a symbolic link on the path
+/// retargeted around the open never puts another file's name on what was read. One open gives
+/// both the source and the record of what it reads ([`Self::record`]), so the two always describe
+/// the same bytes.
+#[derive(Clone)]
+pub(crate) struct Input {
+    file: String,
+    bytes: Bytes,
+}
+
+#[derive(Clone)]
+enum Bytes {
     Reader(SharedReader),
-    Bytes(Arc<[u8]>),
+    Whole(Arc<[u8]>),
+}
+
+/// Whether a read must take the file's identity ([`Input::record`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Identify {
+    /// The read fails without it: what it opens has to be known by it (an import, a relink's
+    /// check of its candidate, a job's copy).
+    Required,
+    /// An identity that can't be read (bytes still on their way) is unknown in the record, and
+    /// the read goes on.
+    IfReadable,
 }
 
 impl Input {
-    pub(crate) fn open(file: &str, services: &dyn Services) -> Result<Self, MediaError> {
-        match services.reader(file) {
-            Some(r) => r.map(Self::Reader).map_err(io_error),
-            None => services.read_file(file).map(|b| Self::Bytes(b.into())).map_err(io_error),
-        }
+    pub(crate) fn open(path: &str, services: &dyn Services) -> Result<Self, MediaError> {
+        let resolved = crate::doc_path::final_file(path);
+        let opened = resolved.as_deref().unwrap_or(path);
+        let bytes = match services.reader(opened) {
+            Some(r) => Bytes::Reader(r.map_err(io_error)?),
+            None => Bytes::Whole(services.read_file(opened).map_err(io_error)?.into()),
+        };
+        Ok(Self { file: resolved.unwrap_or_else(|| crate::doc_path::spelled_out(path)), bytes })
     }
 
-    /// Which file this input is, as a record of a read: `file`, the file it was opened as, and the
-    /// stamp of the file held open (not a look at its path, which may name another file by now).
-    /// Bytes handed over whole have no stamp.
-    pub(crate) fn read(&self, file: &str) -> FileRead {
-        let stamp = match self {
-            Self::Reader(r) => r.modified().map(|t| FileStamp::new(r.len(), t)),
-            Self::Bytes(_) => None,
+    /// The record of this read: the file opened, the stamp of the file held open (not a look at
+    /// its path, which may name another file by now; bytes handed over whole have none), and the
+    /// identity of these bytes, read through this input and nothing else.
+    pub(crate) fn record(&self, identify: Identify) -> Result<FileRecord, MediaError> {
+        let (stamp, identity) = match &self.bytes {
+            Bytes::Reader(r) => (r.modified().map(|t| FileStamp::new(r.len(), t)), crate::relink::identity_of_reader(&**r)),
+            Bytes::Whole(b) => (None, Ok(crate::relink::identity_of_bytes(b))),
         };
-        FileRead { file: crate::doc_path::spelled_out(file), stamp }
-    }
-
-    /// [`Self::read`], with the identity of these bytes, read through this input and nothing else.
-    /// Bytes the host is still fetching (the browser) are an error, as for any read of them.
-    pub(crate) fn record(&self, file: &str) -> Result<FileRecord, MediaError> {
-        let identity = match self {
-            Self::Reader(r) => crate::relink::identity_of_reader(&**r).map_err(io_error)?,
-            Self::Bytes(b) => crate::relink::identity_of_bytes(b),
+        let identity = match identify {
+            Identify::Required => Some(identity.map_err(io_error)?),
+            Identify::IfReadable => identity.ok(),
         };
-        Ok(FileRecord { read: self.read(file), identity: Some(identity) })
+        Ok(FileRecord { file: self.file.clone(), stamp, identity })
     }
 }
 
-/// What `file` is now, from one open of it ([`Input::record`]).
-pub(crate) fn read_record(file: &str, services: &dyn Services) -> Result<FileRecord, MediaError> {
-    Input::open(file, services)?.record(file)
+/// What the file at `path` is now, from one open of it ([`Input::record`]).
+pub(crate) fn read_record(path: &str, services: &dyn Services, identify: Identify) -> Result<FileRecord, MediaError> {
+    Input::open(path, services)?.record(identify)
 }
 
 /// A file read error as a media error: a missing file is offline, anything else an I/O error.
@@ -557,29 +575,23 @@ impl MediaPool {
     }
 
     /// [`Self::open_file`], and what the source reads ([`Input::record`]): the record of a file the
-    /// app reads anew (an import, a relink, a job's copy) comes from the very open the source reads,
-    /// never from another look at its path.
-    pub(crate) fn open_file_recorded(&self, path: &str, services: &dyn Services) -> Result<(SharedSource, FileRecord), MediaError> {
+    /// app reads anew (an import, the watcher, a relink, a job's copy) comes from the very open the
+    /// source reads, never from another look at its path. The source is opened first, so a file
+    /// that opens is never refused for its identity alone where `identify` lets it be unknown.
+    pub(crate) fn open_file_recorded(&self, path: &str, services: &dyn Services, identify: Identify) -> Result<(SharedSource, FileRecord), MediaError> {
         let input = Input::open(path, services)?;
-        let record = input.record(path)?;
-        Ok((self.open_input(path, input)?, record))
-    }
-
-    /// [`Self::open_file`], and which file the source reads with its stamp then ([`Input::read`]).
-    pub(crate) fn open_file_read(&self, path: &str, services: &dyn Services) -> Result<(SharedSource, FileRead), MediaError> {
-        let input = Input::open(path, services)?;
-        let read = input.read(path);
-        Ok((self.open_input(path, input)?, read))
+        let src = self.open_input(path, input.clone())?;
+        Ok((src, input.record(identify)?))
     }
 
     /// Open `input`, the file `path` as the host gives it.
     pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
-        match input {
-            Input::Reader(r) => {
+        match input.bytes {
+            Bytes::Reader(r) => {
                 let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
                 filmcraft_media::reader::open_reader(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers)
             }
-            Input::Bytes(bytes) => self.open_bytes(&file_name(path), bytes),
+            Bytes::Whole(bytes) => self.open_bytes(&file_name(path), bytes),
         }
     }
 
@@ -747,10 +759,10 @@ impl MediaPool {
     /// frame now, the file its item names.
     fn open_recorded(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<(SharedSource, FileRecord), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-            let record = read_record(file, services)?;
+            let record = read_record(file, services, Identify::Required)?;
             return Ok((self.open_media_file(m, file, name, services)?, record));
         }
-        self.open_file_recorded(file, services)
+        self.open_file_recorded(file, services, Identify::Required)
     }
 
     /// A copy of `item`'s file for a job that makes a file from it (a proxy, a transcode), and

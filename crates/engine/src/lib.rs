@@ -643,9 +643,10 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
-    /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
-    /// Automatically refresh growing files, [`media_watch`]).
-    pub media_stamps: std::collections::HashMap<String, media_watch::Stamp>,
+    /// What was last seen of each media file, by the path its items name: its size and
+    /// modification time when the watcher last looked (Settings ▸ Media ▸ Automatically refresh
+    /// growing files, [`media_watch`]), and the latest read of it ([`media_watch::Seen`]).
+    pub media_stamps: std::collections::HashMap<String, media_watch::Seen>,
     /// The stamps being taken on a worker thread ([`Session::start_media_scan`]).
     pub media_scan: Option<media_watch::MediaScan>,
 }
@@ -1284,8 +1285,8 @@ impl Session {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
         self.history.merge_key = None;
-        let cur = std::mem::replace(&mut self.project, to.project);
-        self.keep_latest_reads(&cur);
+        self.project = to.project;
+        self.take_latest_reads();
         self.state = to.state;
         self.bump();
     }
@@ -1312,8 +1313,8 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
-            let cur = std::mem::replace(&mut self.project, prev);
-            self.keep_latest_reads(&cur);
+            self.project = prev;
+            self.take_latest_reads();
             self.history.merge_key = None;
             self.fix_state();
             self.bump();
@@ -1376,7 +1377,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
-        self.keep_latest_reads(&cur);
+        self.take_latest_reads();
         self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
@@ -1389,39 +1390,12 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
-        self.keep_latest_reads(&cur);
+        self.take_latest_reads();
         self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
-    }
-
-    /// An item's record of its original ([`filmcraft_project::MediaClip::original`]: what FilmCraft
-    /// last read of its file, and the identity read with it) is a fact about the file, not an edit:
-    /// the media watcher and an import of files that came back take it without an undo step. So the
-    /// project an undo, a redo, a revert or a roll-back brings back keeps the latest record of every
-    /// item that still names the same file in `previous`, the project it replaced, and a proxy made
-    /// from that file before it changed stays stale.
-    fn keep_latest_reads(&mut self, previous: &Project) {
-        let newer: Vec<(ItemId, filmcraft_project::FileRecord)> = previous
-            .items
-            .values()
-            .filter_map(|it| {
-                let was = it.as_media()?;
-                let now = self.project.item(it.id)?.as_media()?;
-                (now.media == was.media && now.last_read != was.last_read).then(|| was.original()).flatten().map(|record| (it.id, record))
-            })
-            .collect();
-        if newer.is_empty() {
-            return;
-        }
-        let p = Arc::make_mut(&mut self.project);
-        for (id, record) in newer {
-            if let Some(m) = p.item_mut(id).and_then(|it| it.as_media_mut()) {
-                m.record_read(record);
-            }
-        }
     }
 
     fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {

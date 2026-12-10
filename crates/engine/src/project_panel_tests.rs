@@ -318,12 +318,12 @@ fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     let file = dir.path().join("a.mov");
     std::fs::write(&file, b"the file the proxy is made from").unwrap();
     let path = file.to_string_lossy().into_owned();
-    let record = crate::media_pool::read_record(&path, &*s.services).unwrap();
+    let record = crate::media_pool::read_record(&path, &*s.services, crate::media_pool::Identify::Required).unwrap();
     let m = clip(&mut s, id);
     m.media = MediaRef::File { path };
-    m.record_read(record);
-    let origin = m.original();
-    m.attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, origin);
+    m.identity = record.identity;
+    m.last_read = Some(record.clone());
+    m.attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, Some(record));
     s.execute("media.refreshChanged", json!({})).unwrap();
     let [_, attached, out_of_date] = project_panel::PROXY_WORDS;
     assert_eq!(proxy_cell(&s), attached, "made from the file as it is");

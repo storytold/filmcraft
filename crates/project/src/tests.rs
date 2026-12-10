@@ -216,9 +216,10 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     let (mut p, clip, _) = demo_project();
     let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
     m.media = MediaRef::File { path: "a.mov".into() };
-    m.last_read = Some(FileRead { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }) });
-    m.identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
-    let origin = m.original();
+    let identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
+    m.last_read = Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity });
+    m.identity = identity;
+    let origin = m.last_read.clone();
     m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);
     let mut old: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
     let media = old["items"].as_object_mut().unwrap().values_mut().find_map(|it| it["kind"].get_mut("Media")).unwrap();
