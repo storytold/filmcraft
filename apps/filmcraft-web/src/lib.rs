@@ -20,6 +20,7 @@
 
 pub mod api;
 pub mod audio;
+pub mod diag;
 pub mod fs;
 pub mod host;
 pub mod hostmode;
