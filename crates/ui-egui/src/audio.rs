@@ -46,7 +46,7 @@ fn playback_mix_with_sources(
     update_sources: bool,
 ) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
     let project = session.project.clone();
-    let provider = session.media.provider(project.clone(), session.services.clone());
+    let mut provider = session.media.provider(project.clone(), session.services.clone());
     let previews = session.previews.clone();
     // Settings ▸ Audio Hardware ▸ Output Mapping
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
@@ -62,16 +62,18 @@ fn playback_mix_with_sources(
             buf.fill(0.0);
             return;
         };
+        // New pulls use the same snapshot as the sequence, with any samples
+        // retained for interpolation still owned by the resampler.
+        if update_sources && !std::sync::Arc::ptr_eq(&project, &provider.project) {
+            provider.project = project.clone();
+        }
         let n = buf.len() / ch.max(1);
         let seq_sr = seq.settings.sample_rate;
         // a 5.1 Mix plays as six channels (L, R, C, LFE, Ls, Rs) on a device with at least six
         use filmcraft_audio_dsp::channels::Layout;
         let layout = if ch >= 6 && seq.settings.audio_master == filmcraft_project::AudioChannels::Surround51 { Layout::Surround51 } else { Layout::Stereo };
         let mix = if seq_sr == sr {
-            let current_provider = (update_sources && !std::sync::Arc::ptr_eq(&project, &provider.project))
-                .then(|| provider.pool.provider(project.clone(), provider.services.clone()));
-            let provider = current_provider.as_ref().unwrap_or(&provider);
-            previews.mix_layout(&project, seq_id, cursor, n, provider, filmcraft_engine::previews::MixOutput { layout, mixdown })
+            previews.mix_layout(&project, seq_id, cursor, n, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown })
         } else {
             // Mix at the sequence rate as one continuous stream, interpolated to the device rate
             // (started afresh when the rate or the channel layout changes while playing).
