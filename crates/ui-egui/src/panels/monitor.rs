@@ -56,6 +56,8 @@ struct FrameRequest {
 struct PreparedPicture {
     shown: Option<egui::TextureId>,
     reference: Option<egui::TextureId>,
+    /// What the shown frame's badge says while it waits for a Warp Stabilizer analysis.
+    analysing: Option<String>,
 }
 
 /// Request the frame and update playback state before painting the picture.
@@ -148,6 +150,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             clock.meter.refresh(frame, exact);
         }
     }
+    let analysing = analysing_label(app, ctx, on_screen);
     let reference = if pc.compare {
         let rf = rate.frame_at(Tick(mv.compare_ref.unwrap_or(time.0)));
         let rtarget = match cpu_target {
@@ -165,7 +168,21 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     } else {
         None
     };
-    PreparedPicture { shown, reference }
+    PreparedPicture { shown, reference, analysing }
+}
+
+/// When the frame on screen shows a Warp Stabilizer clip unstabilised (its analysis runs), what
+/// its badge says.
+fn analysing_label(app: &FilmcraftApp, ctx: &egui::Context, on_screen: Option<FrameKey>) -> Option<String> {
+    if !on_screen.is_some_and(|k| app.frames.waits_for_shown_analysis(&k)) {
+        return None;
+    }
+    // the percentage moves on, and the stabilised frame replaces this one when it is done
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    Some(match filmcraft_render::vfx::stabilizer_progress() {
+        Some(p) => tlf!("Analyzing in background ({percent}%)", percent = (p * 100.0).floor() as u32),
+        None => tl!("Analyzing in background").to_string(),
+    })
 }
 
 /// Show a prepared frame and the controls that act on its canvas.
@@ -178,10 +195,11 @@ struct PicturePass<'a> {
     reference: bool,
     cinema: bool,
     name: &'a str,
+    analysing: Option<&'a str>,
 }
 
 fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePass<'_>) {
-    let PicturePass { area, which, mv, frame, texture, reference, cinema, name } = picture;
+    let PicturePass { area, which, mv, frame, texture, reference, cinema, name, analysing } = picture;
     use craft::behavior::{
         Axis, PixelSize, ZoomScheme,
         geometry::{SnapOptions, SnapTargets},
@@ -376,6 +394,22 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                         Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
                     });
                 });
+            }
+            if let Some(label) = analysing.filter(|_| !reference) {
+                use craft::ui::contract::Gap;
+                use craft::ui::display::Badge;
+                use craft::ui::layout_components::Row;
+                use craft::ui::style::Variant;
+                // in the picture area's bottom start corner, clear of the playing badge
+                Stack::new()
+                    .fill()
+                    .pad(Pad::Control)
+                    .footer(|ui, _| {
+                        Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                            Badge::new(label.to_owned()).variant(Variant::look(Emphasis::Soft, Tone::Info)).show(ui);
+                        });
+                    })
+                    .show_at(ui, body.rect, |_, _| {});
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
@@ -726,7 +760,9 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 Row::new().fill().gap(Gap::Tight).show_at(ui, body.rect, |ui, _| {
                     for (texture, reference) in [(prepared.reference, true), (prepared.shown, false)] {
                         Stack::new().fill().show(ui, |ui, body| {
-                            let pass = PicturePass { area: body.rect, which, mv: &current, frame: frame_size, texture, reference, cinema: false, name };
+                            let analysing = prepared.analysing.as_deref();
+                            let pass =
+                                PicturePass { area: body.rect, which, mv: &current, frame: frame_size, texture, reference, cinema: false, name, analysing };
                             picture_canvas(&mut app.borrow_mut(), ui, pass);
                         });
                     }
@@ -735,7 +771,12 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
     } else {
         let request = FrameRequest { target, rate, time, duration, prefix, compare: false };
         let prepared = prepare_picture(app, &ctx, which, &mv, &request);
-        picture_canvas(app, ui, PicturePass { area: video_area, which, mv: &mv, frame: frame_size, texture: prepared.shown, reference: false, cinema, name });
+        let analysing = prepared.analysing.as_deref();
+        picture_canvas(
+            app,
+            ui,
+            PicturePass { area: video_area, which, mv: &mv, frame: frame_size, texture: prepared.shown, reference: false, cinema, name, analysing },
+        );
     }
 }
 

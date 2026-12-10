@@ -33,7 +33,7 @@ pub use labels::{
     DEFAULT_LABEL_PRESET, LABEL_PRESETS_DIR, LabelColor, LabelDefaults, LabelPrefs, LabelPreset, LabelPresetNameError, PresetLabel, hex,
     is_builtin_label_preset, is_shipped_label_name, label_id, label_preset_name_error, parse_hex,
 };
-pub use media_cache::{CUSTOM_CACHE_FOLDER, cache_usage, clean, enforce_policy, media_cache_dir, previews_root};
+pub use media_cache::{CUSTOM_CACHE_FOLDER, cache_usage, clean, enforce_policy, media_cache_dir, previews_root, stabilizer_root};
 pub use prefs::{
     AppearancePrefs, AudioHardwarePrefs, ColorPrefs, DEFAULT_HIGHLIGHT, GeneralPrefs, GraphicsPrefs, LAST_SUITE_KEY, MediaAnalysisPrefs, MediaCachePrefs,
     MemoryPrefs, PluginPrefs, TimelinePrefs, is_last_suite_key, timebase_rate,
