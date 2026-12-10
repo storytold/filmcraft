@@ -397,15 +397,20 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
         }
         // the wrap width as a percentage of the frame width, to one decimal so a saved 90.5 % shows as itself
         let stored_wrap = (f64::from(st.max_width) * 1000.0).round() / 10.0;
-        Text::new(tl!("Wrap")).show(ui);
-        let wrap = craft::ui::text::NumberField::new(tl!("Caption wrap width"), Bind::given(Some(stored_wrap)))
-            .range(5.0..=100.0)
-            .scrub_step(0.5)
-            .fixed_decimals(1)
-            .unit("%")
-            .automation_key("text.captions.style.maxWidth")
-            .show(ui);
-        for event in &wrap.events {
+        // a captioned field: the bar keeps the caption with its field when it wraps
+        let wrap = craft::ui::form::Field::new(tl!("Wrap"))
+            .show(ui, |ui, _| {
+                craft::ui::text::NumberField::new(tl!("Caption wrap width"), Bind::given(Some(stored_wrap)))
+                    .range(5.0..=100.0)
+                    .scrub_step(0.5)
+                    .fixed_decimals(1)
+                    .unit("%")
+                    .automation_key("text.captions.style.maxWidth")
+                    .show(ui)
+            })
+            .inner;
+        // no output when the bar has not shown the field this frame
+        for event in wrap.iter().flat_map(|out| &out.events) {
             // a drag back to where it started is no edit
             if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
                 && after.is_finite()
