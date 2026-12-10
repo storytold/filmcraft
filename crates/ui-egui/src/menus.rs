@@ -6,7 +6,7 @@
 use craft::menu::{LanguageChoice, ThemeChoice};
 use serde_json::{Value, json};
 
-use filmcraft_project::ClipId;
+use filmcraft_project::{ClipId, marked_end};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
@@ -119,6 +119,11 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.magnification.800", "800%", ["View", "Magnification"], None),
     uic!("view.magnification.1600", "1600%", ["View", "Magnification"], None),
     uic!("view.showRulers", "Show Rulers", ["View"], None),
+    uic!("view.centerGrid", "Centering Grid", ["View"], None),
+    uic!("view.centerGrid.thirds", "Rule of Thirds", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.cross", "Centre Cross", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.goldenRatio", "Golden Ratio", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.diagonals", "Diagonals", ["View", "Centering Grid Pattern"], None),
     uic!("view.showGuides", "Show Guides", ["View"], None),
     uic!("view.lockGuides", "Lock Guides", ["View"], None),
     uic!("view.addGuide", "Add Guide…", ["View"], None),
@@ -256,11 +261,17 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     }
 }
 
-/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
-/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
-/// always adds, so scripts and agents get the marker they ask for.
+/// Add Marker (or an Add Colored Marker command) from a key, a button or a menu, on a marker's
+/// frame, opens that marker's Edit Marker dialog instead of stacking a second marker there.
+/// `markers.add` sent through `engine.execute` always adds, so scripts and agents get the marker
+/// they ask for.
 fn open_marker_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Value> {
-    if id != "markers.add" {
+    let color_command = filmcraft_engine::marker_color_commands::color_of(id).is_some();
+    if id != "markers.add" && !color_command {
+        return None;
+    }
+    // a color command refuses a `color` of its own: let the engine say so
+    if color_command && params.get("color").is_some_and(|c| !c.is_null()) {
         return None;
     }
     let mut params = params.clone();
@@ -901,6 +912,10 @@ fn route_command(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    // Transcribe without the speech model asks to download it first (G19)
+    if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
+        return r;
+    }
     if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, menu) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
@@ -1056,7 +1071,7 @@ fn route_command(
         "playback.inToOut" => {
             let seq = app.session.active_sequence();
             let marked_out = seq.and_then(|q| q.mark_out);
-            let out = seq.and_then(|q| q.mark_out.map(|o| o + q.settings.frame_rate.frame_duration()));
+            let out = seq.and_then(|q| marked_end(q.mark_out, q.settings.frame_rate));
             if let Some(i) = seq.and_then(|q| q.mark_in) {
                 app.session.set_playhead(i);
             }

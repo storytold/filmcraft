@@ -4,6 +4,7 @@ use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, json, panels, shut
 use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
+use filmcraft_project::marked_end;
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
@@ -350,7 +351,7 @@ impl FilmcraftApp {
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
                 .unwrap_or((Tick::ZERO, dur))
         } else if looping {
-            (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), seq.and_then(|q| q.mark_out).map(|o| o + rate.frame_duration()).unwrap_or(dur))
+            (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), marked_end(seq.and_then(|q| q.mark_out), rate).unwrap_or(dur))
         } else {
             (Tick::ZERO, dur)
         };

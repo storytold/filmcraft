@@ -5,19 +5,11 @@
 //! FilmCraft's themes, so there is nothing to pin; the behaviour, one surface from the dock frame
 //! to the body, is what this guards.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver};
-use egui::{Color32, Rect, Shape};
+use crate::support::{Drive, Launch, builder, demo_session, driver, painted_rects};
+use egui::{Color32, Rect};
 use serde_json::json;
 
 driver!(Driver);
-
-fn rectangles<'a>(shape: &'a Shape, clip: Rect, out: &mut Vec<(&'a egui::epaint::RectShape, Rect)>) {
-    match shape {
-        Shape::Rect(rect) => out.push((rect, clip)),
-        Shape::Vec(shapes) => shapes.iter().for_each(|shape| rectangles(shape, clip, out)),
-        _ => {}
-    }
-}
 
 /// The fill of the dock frame behind the Info panel (the smallest filled rectangle that holds the
 /// body and reaches the header above it) and of the innermost filled rectangle painted behind the
@@ -26,10 +18,7 @@ fn painted_surfaces(d: &mut Driver) -> (Color32, Color32) {
     let group = d.element("panel.Info").expect("the group showing the Info panel");
     let group = Rect::from_min_size(egui::pos2(group[0], group[1]), egui::vec2(group[2], group[3]));
     let body = Rect::from_min_max(egui::pos2(group.min.x + 4.0, group.center().y), group.max - egui::vec2(4.0, 4.0));
-    let mut rects = Vec::new();
-    for shape in &d.harness.output().shapes {
-        rectangles(&shape.shape, shape.clip_rect, &mut rects);
-    }
+    let rects = painted_rects(&d.harness);
     let behind = |r: &egui::epaint::RectShape, clip: &Rect| {
         r.fill != Color32::TRANSPARENT && r.rect.expand(0.5).contains_rect(body) && clip.expand(0.5).contains(body.center())
     };

@@ -339,3 +339,61 @@ fn image_sequence_survives_save_and_reopen() {
     assert!(v.media.offline_status(id).is_some(), "missing first frame: offline");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// With Import as Image Sequence on, a timeline document or caption file still goes to its own
+/// reader, not the still reader; one chosen with a frame is not dropped.
+#[test]
+fn documents_import_as_themselves_when_image_sequences_are_asked_for() {
+    let dir = tmp_dir("imgseq-documents");
+    let mut docs = Vec::new();
+    let mut source = demo();
+    for format in ["edl", "xml", "fcpxml", "otio"] {
+        let path = dir.join(format!("cut.{format}")).to_string_lossy().to_string();
+        source.execute("file.exportInterchange", json!({"format": format, "path": path})).unwrap();
+        docs.push(path);
+    }
+    let premiere = dir.join("cut.prproj").to_string_lossy().to_string();
+    std::fs::write(&premiere, crate::prproj_import_tests::linked_av_project("/nowhere/example.mov")).unwrap();
+    docs.push(premiere.clone());
+    let captions = dir.join("cut1.srt").to_string_lossy().to_string();
+    std::fs::write(&captions, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
+    docs.push(captions);
+    for path in &docs {
+        let mut s = Session::default();
+        s.execute("mediaBrowser.settings", json!({"importAsImageSequence": true})).unwrap();
+        let r = s.execute("mediaBrowser.import", json!({"paths": [path]})).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(r["errors"], json!([]), "{path}");
+        assert!(s.project.sequences().next().is_some(), "{path}: {r}");
+    }
+    let frames = write_frames(&dir, "shot_", &[1, 2], "png");
+    let mut s = Session::default();
+    let r = s.execute("mediaBrowser.import", json!({"paths": [frames[0], premiere, frames[1]], "imageSequence": true})).unwrap();
+    assert_eq!(r["errors"], json!([]));
+    assert_eq!(r["imageSequences"].as_array().map(Vec::len), Some(1), "one sequence, from the first frame: {r}");
+    assert_eq!(r["sequences"].as_array().map(Vec::len), Some(1), "and the project: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder imported as an image sequence gives its frames: an unnumbered image that sorts before
+/// them doesn't start the sequence, a document beside them doesn't import, and the Premiere projects
+/// left out are reported.
+#[test]
+fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
+    let dir = tmp_dir("imgseq-folder");
+    let folder = dir.to_string_lossy().to_string();
+    for name in ["a.prproj", "b.PRPROJ", "a.edl", "a.mov"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    image::RgbaImage::new(4, 4).save(dir.join("cover.png")).unwrap();
+    let mut s = Session::default();
+    let import = |s: &mut Session| s.execute("mediaBrowser.import", json!({"paths": [folder], "imageSequence": true}));
+    let e = import(&mut s).unwrap_err().to_string();
+    assert!(e.contains("2 Premiere projects") && e.contains("no numbered images"), "{e}");
+    write_frames(&dir, "shot_", &[1, 2, 3], "png");
+    let r = import(&mut s).unwrap();
+    assert_eq!(r["imageSequences"][0]["frames"], 3, "{r}");
+    assert!(r.get("sequences").is_none(), "no document imported: {r}");
+    let errors = r["errors"].as_array().unwrap();
+    assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("2 Premiere projects"), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
