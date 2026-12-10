@@ -383,19 +383,47 @@ fn ducking_reports_the_volume_keyframes_it_replaces() {
     assert_eq!(r["clips"][0]["replacedKeyframes"], json!(ducked), "{r}");
 }
 
-/// A Music clip with nothing to duck under keeps its Volume level keyframes: Generate Ducking has
-/// no keyframes to write there, so it replaces none.
+/// Ducking again once there is nothing left to duck under removes the earlier ducking, and the
+/// result lists the keyframes it removed.
 #[test]
-fn ducking_keeps_the_volume_keyframes_of_a_clip_with_nothing_to_duck_under() {
-    let (mut s, c) = session_with(&[(tone(10.0, 220.0, 0.2), 0.0)]);
-    s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "music"})).unwrap();
-    fade_out(&mut s, c[0]);
-    let fade = level_keys(&s, c[0]);
-    assert_eq!(fade.len(), 2);
-    let r = s.execute("essentialSound.generateDucking", json!({"clips": [c[0].0]})).unwrap();
-    assert_eq!(level_keys(&s, c[0]), fade, "the fade is kept: {r}");
+fn ducking_again_with_nothing_to_duck_under_removes_the_earlier_duck() {
+    let dlg = speech(10.0, 0.4, |t| (2.0..4.0).contains(&t));
+    let (mut s, c) = session_with(&[(dlg, 0.0), (tone(10.0, 220.0, 0.2), 0.0)]);
+    s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "dialogue"})).unwrap();
+    s.execute("essentialSound.setType", json!({"clips": [c[1].0], "type": "music"})).unwrap();
+    s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
+    let ducked = level_keys(&s, c[1]);
+    assert!(!ducked.is_empty());
+    // the dialogue becomes SFX, so nothing is left to duck under
+    s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "sfx"})).unwrap();
+    let r = s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
     assert_eq!(r["clips"][0]["keyframes"], json!([]), "{r}");
-    assert_eq!(r["clips"][0]["replacedKeyframes"], json!([]), "{r}");
+    assert_eq!(level_keys(&s, c[1]), Vec::<Value>::new(), "the earlier duck is gone: {r}");
+    assert_eq!(r["clips"][0]["replacedKeyframes"], json!(ducked), "{r}");
+}
+
+/// Ducking several clips in one call lists, for each clip, the keyframes that clip had.
+#[test]
+fn ducking_several_clips_lists_each_clips_own_replaced_keyframes() {
+    let dlg = speech(10.0, 0.4, |t| (2.0..4.0).contains(&t));
+    let music = |hz| (tone(10.0, hz, 0.2), 0.0);
+    let (mut s, c) = session_with(&[(dlg, 0.0), music(220.0), music(330.0), music(440.0)]);
+    let (faded, dipped, plain) = (c[1], c[2], c[3]);
+    s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "dialogue"})).unwrap();
+    s.execute("essentialSound.setType", json!({"clips": [faded.0, dipped.0, plain.0], "type": "music"})).unwrap();
+    fade_out(&mut s, faded);
+    // a dip at 6-7 s: three keyframes
+    for (seconds, db) in [(6.0, 0.0), (6.5, -9.0), (7.0, 0.0)] {
+        s.execute("clipMixer.set", json!({"clip": dipped.0, "effect": "volume", "param": "level", "value": db, "keyframe": true, "seconds": seconds})).unwrap();
+    }
+    let before: Vec<Vec<Value>> = [faded, dipped, plain].iter().map(|c| level_keys(&s, *c)).collect();
+    assert_eq!(before.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3, 0]);
+    let r = s.execute("essentialSound.generateDucking", json!({"clips": [faded.0, dipped.0, plain.0]})).unwrap();
+    let entry = |c: ClipId| r["clips"].as_array().unwrap().iter().find(|x| x["clip"] == c.0).cloned().unwrap();
+    for (clip, had) in [faded, dipped, plain].into_iter().zip(&before) {
+        assert_eq!(entry(clip)["replacedKeyframes"], json!(had), "clip {}: {r}", clip.0);
+        assert_eq!(level_keys(&s, clip).len(), entry(clip)["keyframes"].as_array().unwrap().len(), "clip {}: only the ducking keyframes", clip.0);
+    }
 }
 
 /// Run `sig` through one Dialogue repair setting and return (input, output) over 1…len−0.5 s.

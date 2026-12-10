@@ -147,8 +147,8 @@ Essential Sound: `essentialSound.inspect`, `essentialSound.setType {type: dialog
 `essentialSound.savePreset {name}`, `essentialSound.deletePreset {name}`, `essentialSound.autoMatch {target?}`,
 `essentialSound.generateDucking` (replaces the clip's Volume level keyframes; each clip's result has
 `triggers`, `regions`, the new `keyframes` `{time, seconds, levelDb}`, and `replacedKeyframes`, always
-present: the `{mediaTime, levelDb}` keyframes the clip had before and lost, empty when it had none. A
-clip with nothing to duck under keeps its keyframes); all take `clips` (default: the selected audio clips). UI ids:
+present: the `{mediaTime, levelDb}` keyframes the clip had before and lost, empty when it had none. With
+nothing to duck under, the clip is left with no keyframes); all take `clips` (default: the selected audio clips). UI ids:
 `essentialSound.tab.<Browse|Edit>`, `essentialSound.type.<Dialogue|Music|SFX|Ambience>`,
 `essentialSound.clearType`, `essentialSound.preset[.save|.delete|.name|.ok]`,
 `essentialSound.section.<Name>[.toggle]`, a row per setting key (`essentialSound.repair.noise.on`,
