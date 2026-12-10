@@ -633,13 +633,13 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
     };
     let mut c = GpuCompositor::new(&dev, &q);
     // every code in red, green and blue ramps against each other, saturated primaries, and a
-    // half-transparent band (8 rows each)
-    let (w, h) = (256u32, 48u32);
+    // half-transparent band (16 rows each)
+    let (w, h) = (256u32, 96u32);
     let px: Vec<u8> = (0..h)
         .flat_map(|y| {
             (0..w).flat_map(move |x| {
                 let x = x as u8;
-                match y / 8 {
+                match y / 16 {
                     0 => [x, x, x, 255],
                     1 => [x, 255 - x, 40, 255],
                     2 => [255, x, 0, 255],
@@ -682,7 +682,8 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
         assert!(error <= 2, "{name}: GPU differs from the CPU by up to {error} codes");
         assert!(apart > 20, "{name}: colour management changed nothing ({apart})");
         // through the effect stage (a working image decimated by 2, drawn back at full size) and
-        // minified (supersampled taps, each through the stages after the table; the CPU filters first)
+        // minified (supersampled taps, each through the stages after the table; the CPU runs them
+        // per source pixel and resamples after)
         let fx = PlanLayer {
             input: Some(t.clone()),
             fx: Some(Arc::new(filmcraft_render::plan::LayerFx { size: (w / 2, h / 2), decimation: 2, turns: 0, ops: Vec::new() })),
@@ -701,7 +702,7 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
                 .map(|i| {
                     let (x, y) = (i % ow, i / ow);
                     let sy = (y as f32 + 0.5) / scale;
-                    let band_edge = (sy - 8.0 * (sy / 8.0).round()).abs();
+                    let band_edge = (sy - 16.0 * (sy / 16.0).round()).abs();
                     (2..ow - 2).contains(&x) && (2..oh - 2).contains(&y) && band_edge >= 2.5
                 })
                 .collect();
