@@ -248,7 +248,7 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
             EngineError::NoSequence => "no_sequence",
             EngineError::Edit(_) => "edit",
             EngineError::Media(_) => "media",
-            EngineError::Other(_) => "other",
+            _ => "other",
         };
         log::warn!("{cmd}: relabel clips failed: {category}");
     }
