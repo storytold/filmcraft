@@ -611,13 +611,12 @@ impl MediaPool {
                     // already let go of the source and moved the generation ([`Self::let_go`]).
                     // The slate reads no file, so no change of the item since can make it stale:
                     // it is cached keeping the generation, and the views' first slate render
-                    // keeps the key it was asked under.
-                    self.store(
-                        &mut self.sources.write().unwrap_or_else(PoisonError::into_inner),
-                        item,
-                        Some(CachedSource { key, source: slate.clone(), reopened_for: None }),
-                        OfflineChange::Set(made_offline),
-                    );
+                    // keeps the key it was asked under. Like every open here the commit guards
+                    // on the generation read above: a request that overlaps the media coming
+                    // back (an undo's `let_go` moves the generation, and the file the brought-
+                    // back media opens is cached next) caches nothing over that newer source and
+                    // simply serves its slate.
+                    self.commit(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
