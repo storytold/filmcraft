@@ -2186,3 +2186,21 @@ fn opus_audio_is_refused_outside_the_webm_export() {
     assert_eq!(webm.audio_codec(), AudioCodec::Opus);
     assert!(ExportSettings { format: Format::ProRes, ..Default::default() }.validate().is_ok(), "QuickTime's PCM audio is unaffected");
 }
+
+/// An audio-only format dispatches to its audio writer by format, so clearing `include_audio`
+/// does not make a WAV export silent: an Opus codec setting there would still be written as PCM.
+/// Refuse it with or without audio requested, unlike a silent video export.
+#[test]
+fn opus_audio_is_refused_for_an_audio_only_format_without_audio() {
+    let wav = |include_audio| ExportSettings {
+        format: Format::Wav,
+        path: "unused.wav".into(),
+        include_audio,
+        audio: AudioSettings { codec: AudioCodec::Opus, ..Default::default() },
+        ..Default::default()
+    };
+    let e = wav(false).validate().unwrap_err().to_string();
+    assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+    let e = wav(true).validate().unwrap_err().to_string();
+    assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+}
