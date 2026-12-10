@@ -273,10 +273,7 @@ fn toggle_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, params
     // A `display` that is supplied but not a whole number is refused; only an omitted (or null)
     // field means "ask with the chooser".
     if let Some(value) = params.get("display").filter(|v| !v.is_null()) {
-        let index = value
-            .as_u64()
-            .and_then(|i| usize::try_from(i).ok())
-            .ok_or_else(|| "display must be a whole number".to_string())?;
+        let index = value.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| "display must be a whole number".to_string())?;
         let displays = listed?;
         if !displays.is_empty() && index >= displays.len() {
             return Err(format!("display {index} is not connected"));
