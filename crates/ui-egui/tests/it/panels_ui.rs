@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use egui_kittest::kittest::{By, Queryable};
 use filmcraft_engine::Session;
 use serde_json::{Value, json};
@@ -911,6 +911,30 @@ fn list_displays(displays: Option<Result<Vec<filmcraft_ui_egui::state::MonitorCh
     filmcraft_ui_egui::panels::keyboard::set_displays_for_test(displays);
 }
 
+fn chooser_is_open(d: &mut Driver) -> bool {
+    d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|open| open.iter().any(|dialog| dialog["key"] == "monitorFullScreen"))
+}
+
+fn open_chooser(d: &mut Driver) {
+    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    d.frames(3);
+    assert!(chooser_is_open(d));
+}
+
+/// The chooser's choice, if it is one of the displays it shows.
+fn picked_display(d: &mut Driver) -> Option<String> {
+    let open = d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().clone();
+    let dialog = open.iter().find(|dialog| dialog["key"] == "monitorFullScreen").expect("the chooser is open");
+    let id = format!("monitorFullScreen.display.{}", dialog["fields"]["display"].as_str().expect("a choice"));
+    d.has(&id).then_some(id)
+}
+
+fn says(d: &mut Driver, text: &str) -> bool {
+    let tree = d.ok("ui.accessTree", json!({}));
+    let holds = |node: &serde_json::Value| ["name", "value", "description"].iter().any(|key| node[key].as_str().is_some_and(|shown| shown.contains(text)));
+    tree["nodes"].as_array().unwrap().iter().any(holds)
+}
+
 #[test]
 fn view_full_screen_on_monitor_opens_the_display_chooser() {
     // The View menu item asks which connected display to use; it must never be a silent no-op.
@@ -919,13 +943,40 @@ fn view_full_screen_on_monitor_opens_the_display_chooser() {
     let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
     assert_eq!(r["dialog"], "monitorFullScreen");
     assert_eq!(r["displays"].as_array().map(Vec::len), Some(2), "the chooser offers the displays that were connected");
-    assert!(d.app().ui.monitor_fullscreen.is_some());
-    d.frames(2);
+    d.frames(3);
+    assert!(chooser_is_open(&mut d));
     assert_eq!(d.ids("monitorFullScreen.display.").len(), 2, "every display has a choice");
-    assert!(d.has("monitorFullScreen.cancel"));
+    assert_eq!(picked_display(&mut d).as_deref(), Some("monitorFullScreen.display.0"), "the primary display is picked");
+    save_snapshot(&mut d, 2, "panels-full-screen-display.png");
     d.click("monitorFullScreen.cancel");
-    assert!(d.app().ui.monitor_fullscreen.is_none(), "Cancel closes the chooser");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "Cancel closes the chooser");
     assert!(d.app().ui.dock.floating.is_empty(), "Cancel leaves the monitor docked");
+    list_displays(None);
+}
+
+#[test]
+fn the_display_chooser_answers_to_the_keyboard_alone() {
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    open_chooser(&mut d);
+    // It is modal: the editor behind it takes no shortcuts.
+    d.ok("ui.key", json!({"key": "L"}));
+    d.frames(3);
+    assert!(!d.app().playback.playing, "the sequence behind doesn't play");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "Esc closes the chooser");
+    assert!(d.app().ui.dock.floating.is_empty(), "Esc leaves the monitor docked");
+    d.ok("ui.key", json!({"key": "L"}));
+    d.frames(3);
+    assert!(d.app().playback.playing, "L plays once the chooser is closed");
+    d.ok("ui.key", json!({"key": "K"}));
+    open_chooser(&mut d);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "Enter goes full screen");
+    assert!(!d.app().ui.dock.floating.is_empty());
     list_displays(None);
 }
 
@@ -936,7 +987,8 @@ fn full_screen_on_monitor_without_a_display_list_uses_the_windows_own_monitor() 
     let mut d = Driver::demo();
     let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
     assert_eq!(r["fullScreen"], true);
-    assert!(d.app().ui.monitor_fullscreen.is_none(), "no chooser without displays to choose from");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "no chooser without displays to choose from");
     assert!(!d.app().ui.dock.floating.is_empty(), "the monitor floats for full screen");
     assert!(d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"})).is_object());
     assert!(d.app().ui.dock.floating.is_empty(), "Restore Program Monitor docks it again");
@@ -952,7 +1004,8 @@ fn full_screen_on_monitor_reports_a_display_list_that_cannot_be_read() {
         let text = v.to_string();
         assert!(text.contains("could not list the connected displays") && text.contains("permission denied"), "{text}");
         assert!(d.app().ui.dock.floating.is_empty(), "nothing floats");
-        assert!(d.app().ui.monitor_fullscreen.is_none());
+        d.frames(3);
+        assert!(!chooser_is_open(&mut d));
     }
     list_displays(None);
 }
@@ -975,30 +1028,59 @@ fn full_screen_on_monitor_refuses_a_display_that_is_not_connected() {
 fn the_chooser_follows_a_display_that_moved_and_asks_again_when_it_is_gone() {
     list_displays(Some(Ok(two_displays())));
     let mut d = Driver::demo();
-    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    open_chooser(&mut d);
+    d.click("monitorFullScreen.display.1");
     d.frames(2);
-    // the displays are listed in another order by the time "Right" is picked: its index follows it
+    assert_eq!(picked_display(&mut d).as_deref(), Some("monitorFullScreen.display.1"));
+    assert!(d.app().ui.dock.floating.is_empty(), "picking a display waits for Full Screen");
+    // the displays are listed in another order by the time "Right" is chosen: its index follows it
     let mut swapped = two_displays();
     swapped.reverse();
     swapped[0].index = 0;
     swapped[1].index = 1;
     list_displays(Some(Ok(swapped)));
-    d.click("monitorFullScreen.display.1");
-    assert!(d.app().ui.monitor_fullscreen.is_none(), "the pick went through");
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "the pick went through");
     assert!(!d.app().ui.dock.floating.is_empty());
     d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
     // now "Right" is unplugged while the chooser is open: nothing floats, the chooser stays with what is connected
     list_displays(Some(Ok(two_displays())));
-    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
-    d.frames(2);
-    list_displays(Some(Ok(vec![two_displays().remove(0)])));
+    open_chooser(&mut d);
     d.click("monitorFullScreen.display.1");
-    let dialog = d.app().ui.monitor_fullscreen.clone().expect("the chooser stays open");
-    assert_eq!(dialog.displays.len(), 1, "with the displays as they are now");
-    assert!(dialog.message.is_some_and(|m| m.contains("changed")));
+    list_displays(Some(Ok(vec![two_displays().remove(0)])));
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(chooser_is_open(&mut d), "the chooser stays open");
+    assert!(says(&mut d, "The connected displays changed. Choose again."), "and says why");
+    assert_eq!(d.ids("monitorFullScreen.display.").len(), 1, "with the displays as they are now");
+    assert_eq!(picked_display(&mut d), None, "and none is picked");
+    save_snapshot(&mut d, 2, "panels-full-screen-display-changed.png");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(chooser_is_open(&mut d) && d.app().ui.dock.floating.is_empty(), "nothing floated for a display that is gone");
+    let left = d.ids("monitorFullScreen.display.").remove(0);
+    d.click(&left);
     d.frames(2);
-    assert!(d.has("monitorFullScreen.message"), "and says why");
-    assert!(d.app().ui.dock.floating.is_empty(), "nothing floated for a display that is gone");
+    assert!(!says(&mut d, "The connected displays changed"), "a new pick clears the message");
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d));
+    assert!(!d.app().ui.dock.floating.is_empty(), "the display that is left goes full screen");
+    list_displays(None);
+}
+
+#[test]
+fn the_chooser_says_why_full_screen_failed() {
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    open_chooser(&mut d);
+    list_displays(Some(Err("permission denied".into())));
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(chooser_is_open(&mut d));
+    assert!(says(&mut d, "permission denied"));
+    assert!(d.app().ui.dock.floating.is_empty(), "nothing floats");
     list_displays(None);
 }
 
