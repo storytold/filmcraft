@@ -846,6 +846,93 @@ fn fades_follow_a_non_ripple_speed_change() {
     fx.seq.check().unwrap();
 }
 
+#[test]
+fn shortening_edits_fit_fades_on_each_affected_track() {
+    #[derive(Clone, Copy, Debug)]
+    enum Edit {
+        Ripple,
+        Roll,
+        Slide,
+        Stretch(Edge),
+        RippleSpeed,
+    }
+
+    for (edit, expected) in [
+        (Edit::Ripple, [(0, 10), (10, 3), (13, 8)]),
+        (Edit::Roll, [(0, 15), (15, 3), (18, 8)]),
+        (Edit::Slide, [(0, 15), (15, 8), (23, 3)]),
+        (Edit::Stretch(Edge::In), [(0, 10), (15, 3), (18, 8)]),
+        (Edit::Stretch(Edge::Out), [(0, 10), (10, 3), (18, 8)]),
+        (Edit::RippleSpeed, [(0, 10), (10, 3), (13, 8)]),
+    ] {
+        for linked in [false, true] {
+            let mut fx = Fx::new();
+            let tracks = [fx.v(0), fx.a(0)];
+            let tracks = if linked { &tracks[..] } else { &tracks[..1] };
+            let mut items = Vec::new();
+            for &track in tracks {
+                let clips = [fx.put(track, 0, 10, 10), fx.put(track, 10, 8, 10), fx.put(track, 18, 8, 10)];
+                let effect = filmcraft_project::find_effect(if track == fx.a(0) { "constant_power" } else { "cross_dissolve" }).unwrap();
+                for (clip, start) in [(clips[1], 10), (clips[2], 18)] {
+                    for (start, from, to) in [(start, None, Some(clip)), (start + 2, Some(clip), None)] {
+                        fx.next += 1;
+                        fx.seq.track_mut(track).unwrap().transitions.push(Transition {
+                            id: TransitionId(fx.next),
+                            effect: effect.instance(),
+                            start: f(start),
+                            duration: f(6),
+                            from,
+                            to,
+                            align: Default::default(),
+                            reverse: false,
+                        });
+                    }
+                }
+                items.push(clips);
+            }
+            if linked {
+                for (video, audio) in items[0].into_iter().zip(items[1]) {
+                    for clip in [video, audio] {
+                        fx.seq.find_item_mut(clip).unwrap().1.link = Some(video.0);
+                    }
+                }
+            }
+            let middle: Vec<_> = items.iter().map(|clips| clips[1]).collect();
+            let ctx = &mut Fx::ctx(&mut fx.next);
+            match edit {
+                Edit::Ripple if linked => assert_eq!(ripple_trim_group(&mut fx.seq, &middle, Edge::Out, -f(5), ctx).unwrap(), -f(5)),
+                Edit::Ripple => assert_eq!(trim(&mut fx.seq, middle[0], Edge::Out, TrimMode::Ripple, -f(5), ctx).unwrap(), -f(5)),
+                Edit::Roll => {
+                    for &[left, right, _] in &items {
+                        assert_eq!(roll(&mut fx.seq, left, right, f(5), ctx).unwrap(), f(5));
+                    }
+                }
+                Edit::Slide => assert_eq!(slide_items(&mut fx.seq, &middle, f(5), ctx).unwrap(), f(5)),
+                Edit::Stretch(edge) => {
+                    let delta = if edge == Edge::In { f(5) } else { -f(5) };
+                    rate_stretch_items(&mut fx.seq, &middle, edge, delta, ctx).unwrap();
+                }
+                Edit::RippleSpeed => set_speed_group(&mut fx.seq, &middle, 8.0 / 3.0, false, true, ctx).unwrap(),
+            }
+
+            for (&track, &[_, middle, next]) in tracks.iter().zip(&items) {
+                assert_eq!(fx.spans(track), expected, "{edit:?}, linked={linked}");
+                let track = fx.seq.track(track).unwrap();
+                assert_eq!(track.transitions.len(), 4, "{edit:?}, linked={linked}");
+                for clip in [middle, next] {
+                    let item = track.item(clip).unwrap();
+                    let fade_in = track.transitions.iter().find(|t| t.to == Some(clip)).unwrap();
+                    let fade_out = track.transitions.iter().find(|t| t.from == Some(clip)).unwrap();
+                    let duration = item.duration.min(f(6));
+                    assert_eq!((fade_in.start, fade_in.duration), (item.start, duration), "fade in after {edit:?}, linked={linked}");
+                    assert_eq!((fade_out.end(), fade_out.duration), (item.end(), duration), "fade out after {edit:?}, linked={linked}");
+                }
+            }
+            fx.seq.check().unwrap();
+        }
+    }
+}
+
 /// A regular trim or a non-ripple speed change that shortens one of the two clips of a transition
 /// keeps the transition within them, and its stored alignment follows where it now sits on the cut.
 #[test]
