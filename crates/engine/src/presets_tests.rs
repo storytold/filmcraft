@@ -591,3 +591,29 @@ fn applying_a_preset_does_not_reuse_a_missing_pin_target_of_an_untouched_layer()
     let added = it.effects.iter().find(|e| e.effect == "brightness_contrast").unwrap();
     assert_ne!(added.layer.as_ref().unwrap().uid, 1, "the added layer reuses the missing parent's UID");
 }
+
+/// A preset that omits `layer` keeps the clicked layer's UID, so pins and template controls that
+/// target it still resolve.
+#[test]
+fn applying_a_preset_without_layer_keeps_the_clicked_uid() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "tint").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "plain tint", "keyframes": "none", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
+    {
+        let sid = s.state.active_sequence.unwrap();
+        let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1;
+        it.effects[bi].layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra { uid: 2, ..Default::default() }));
+    }
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "plain tint"})).unwrap();
+
+    let it = item(&s, b);
+    let tint = it.effects.iter().find(|e| e.effect == "tint").unwrap();
+    assert_eq!(tint.layer.as_ref().map(|layer| layer.uid), Some(2), "the clicked layer's UID is lost");
+}

@@ -27,7 +27,7 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, clip_p, has_seq, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, clip_p, has_seq, str_p};
 use crate::{EngineError, Result, Session};
 
 pub const FILE_FORMAT: &str = "filmcraft.effect-presets";
@@ -1082,15 +1082,25 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let mut remap = BTreeMap::new();
-        if let Some(layer) = batch.first_mut().and_then(|e| e.layer.as_mut()) {
-            let old = layer.uid;
-            let keep = keep_uid.unwrap_or(old);
-            if keep != 0 {
-                layer.uid = keep;
-                used.insert(keep);
-            }
-            if old != 0 && old != keep {
-                remap.insert(old, keep);
+        if let Some(replacement) = batch.first_mut() {
+            // A preset that omits `layer` must still keep the clicked layer's UID: default layer
+            // metadata is created for it, so pins and template controls keep their target.
+            if let Some(keep) = keep_uid.filter(|keep| *keep != 0) {
+                if replacement.layer.is_none() {
+                    replacement.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra::default()));
+                }
+                if let Some(layer) = replacement.layer.as_mut() {
+                    let old = layer.uid;
+                    layer.uid = keep;
+                    used.insert(keep);
+                    if old != 0 && old != keep {
+                        remap.insert(old, keep);
+                    }
+                }
+            } else if let Some(layer) = replacement.layer.as_mut()
+                && layer.uid != 0
+            {
+                used.insert(layer.uid);
             }
         }
         for e in batch.iter_mut().skip(1) {
@@ -1107,11 +1117,11 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
             };
             layer.uid = uid;
             used.insert(uid);
-            next = uid.checked_add(1).unwrap_or(u64::MAX);
             if old != 0 {
                 remap.insert(old, uid);
             }
-            next = next.saturating_add(1);
+            // Only one step past the assigned UID: a second increment would skip a free one.
+            next = uid.saturating_add(1);
         }
         for e in &mut batch {
             if let Some(pin) = e.layer.as_mut().and_then(|layer| layer.pin.as_mut())
