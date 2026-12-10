@@ -299,6 +299,28 @@ fn new_sequence_from_subclip_uses_its_source_span() {
     }
 }
 
+/// A sequence made from a subclip takes the settings a sequence made from its master clip takes:
+/// here a portrait frame with 4:3 pixels and 44.1 kHz sound, none of them the defaults.
+#[test]
+fn new_sequence_from_subclip_matches_its_master_clip_settings() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Subclip test","fps":24})).unwrap();
+    let parent =
+        s.execute("file.newOfflineFile", json!({"name":"Portrait","fps":24,"seconds":10,"width":1080,"height":1920,"sampleRate":44100})).unwrap()["item"]
+            .as_u64()
+            .unwrap();
+    s.execute("clip.interpretFootage", json!({"items":[parent],"pixelAspect":[4,3]})).unwrap();
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({"item":parent,"startFrame":10,"endFrame":60})).unwrap()["item"].as_u64().unwrap());
+
+    s.execute("file.newSequence", json!({"fromItem": parent})).unwrap();
+    let master = s.active_sequence().unwrap().settings.clone();
+    assert_eq!((master.width, master.height, master.par, master.sample_rate), (1080, 1920, (4, 3), 44100));
+
+    s.execute("file.newSequence", json!({"fromItem": sub.0})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings, master);
+    assert_subclip_placement(&s, sub, (1, 1));
+}
+
 #[test]
 fn subclip_audio_can_be_placed_on_an_audio_track() {
     for video in [false, true] {
