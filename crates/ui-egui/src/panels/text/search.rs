@@ -352,7 +352,7 @@ mod tests {
         s.undo();
         finish(&mut cache, &s.project, "hello");
         assert_eq!(cache.answer.as_ref().unwrap().as_ref().as_ref().unwrap().matches.len(), 1);
-        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.openDemoProject", json!({"force": true})).unwrap();
         finish(&mut cache, &s.project, "hello");
         assert!(cache.answer.as_ref().unwrap().as_ref().as_ref().unwrap().matches.is_empty());
     }
