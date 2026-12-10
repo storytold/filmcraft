@@ -3744,5 +3744,3 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1패스, 목표 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1패스, 목표 35 Mbps, AAC 320 kbps
-	Deleting these items will also delete {clips} clip(s) in {sequences} sequence(s).	이 항목을 지우면 시퀀스 {sequences}개에 있는 클립 {clips}개도 함께 지워집니다.
-	Delete clips from sequences?	시퀀스의 클립도 지울까요?

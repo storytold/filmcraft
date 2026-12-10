@@ -78,7 +78,8 @@ pub enum ProjectDialog {
     /// Freeform ▸ Save Arrangement…, with the canvas width (unscaled) its unplaced cards wrap at.
     SaveArrangement { name: String, bin: Option<u64>, width: Option<f64> },
     /// Confirm deleting project items that are currently used by sequence clips.
-    DeleteInUse { params: serde_json::Value, clips: usize, sequences: usize },
+    /// `epoch` is the project the plan was made for; Delete re-plans and stops if either changed.
+    DeleteInUse { params: serde_json::Value, clips: usize, sequences: usize, epoch: u64 },
 }
 
 /// Frontend state of the Project panel (`UiState::project_panel`).

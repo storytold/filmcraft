@@ -111,6 +111,63 @@ fn clearing_used_project_item_confirms_and_cancel_keeps_it() {
     );
 }
 
+fn item_count(d: &mut Driver) -> usize {
+    let mut all = Vec::new();
+    d.app().session.project.root.all_items(&mut all);
+    all.len()
+}
+
+fn clips_using(d: &mut Driver, item: u64) -> usize {
+    d.app().session.project.sequences().map(|seq| seq.as_sequence().unwrap().all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).count()).sum()
+}
+
+/// The Clear confirmation deletes what it showed: a clip of the item added while it is open is
+/// counted and shown before anything goes.
+#[test]
+fn clear_confirmation_shows_clips_added_while_it_was_open() {
+    let mut d = project_driver();
+    let (item, clip) = {
+        let c = &d.app().session.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items[0];
+        (c.item.0, c.id.0)
+    };
+    d.exec("project.select", json!({"items": [item]}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    let shown = clips_using(&mut d, item);
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("edit.copy", json!({}));
+    d.exec("edit.paste", json!({}));
+    assert!(clips_using(&mut d, item) > shown, "the paste adds a clip of the item");
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(item)).is_some(), "Delete first shows the new count");
+    assert!(d.has("projectDelete.confirm"), "the dialog stays open with the new count");
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(item)).is_none());
+    assert_eq!(clips_using(&mut d, item), 0);
+}
+
+/// A project opened while the Clear confirmation is open is not touched by its Delete.
+#[test]
+fn clear_confirmation_leaves_a_project_opened_since_alone() {
+    let mut d = project_driver();
+    let item = d.app().session.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items[0].item.0;
+    d.exec("project.select", json!({"items": [item]}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    d.exec("file.openDemoProject", json!({}));
+    d.frames(1);
+    let items_before = item_count(&mut d);
+    let clips_before = clips_using(&mut d, item);
+    if d.has("projectDelete.confirm") {
+        d.click("projectDelete.confirm");
+    }
+    assert_eq!(item_count(&mut d), items_before, "nothing deleted from the new project");
+    assert_eq!(clips_using(&mut d, item), clips_before);
+    assert!(d.app().ui.project_panel.dialog.is_none(), "the stale confirmation is gone");
+}
+
 #[test]
 fn clearing_a_bin_with_used_items_deletes_the_bin_after_confirmation() {
     let mut d = project_driver();

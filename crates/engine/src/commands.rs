@@ -4142,7 +4142,7 @@ fn build() -> Vec<CommandSpec> {
                 p.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect()).unwrap_or_default();
             Ok(Value::Null)
         }),
-        cmd!("project.deletePlan", "Plan Clear", [], None, r#"{"items":[id]?}"#, always, |s, p| {
+        query!("project.deletePlan", "Plan Clear", r#"{"items":[id]?}"#, |s, p| {
             // What Clear with `"clips": "delete"` would take from the sequences, so a person can be asked first.
             let asked = project_delete_asked(s, p);
             let (items, bins) = project_delete_targets(&s.project, &asked, true);
