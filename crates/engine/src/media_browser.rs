@@ -78,7 +78,7 @@ pub const DEFAULT_COLUMNS: [&str; 5] = ["Name", "Frame Rate", "Media Duration", 
 /// interchange document `file.import` reads ([`crate::interchange::EXTENSIONS`], AAF and OMF
 /// included). Avid Log Exchange (`.ale`) is left out: FilmCraft writes it (File ▸ Export) but,
 /// like Premiere, does not read it (#1292).
-const PROJECT_EXTENSIONS: [&str; 8] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
+const PROJECT_EXTENSIONS: [&str; 9] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj"];
 const CAPTION_EXTENSIONS: [&str; 3] = ["srt", "vtt", "scc"];
 const RECENT_MAX: usize = 10;
 
@@ -115,10 +115,19 @@ impl Default for MediaBrowserPrefs {
             column_widths: BTreeMap::new(),
             import_as_image_sequence: false,
             hover_scrub: true,
-            thumbnail_size: 120.0,
+            thumbnail_size: THUMBNAIL_SIZE_DEFAULT,
         }
     }
 }
+
+/// The least Thumbnails view tile size (`thumbnailSize`, points).
+pub const THUMBNAIL_SIZE_MIN: f32 = 60.0;
+/// The largest Thumbnails view tile size.
+pub const THUMBNAIL_SIZE_MAX: f32 = 320.0;
+/// The default tile size: the size the UI shows at zoom 1, the card side.
+pub const THUMBNAIL_SIZE_DEFAULT: f32 = 120.0;
+/// The tile size change per key press on the size slider.
+pub const THUMBNAIL_SIZE_STEP: f32 = 1.0;
 
 /// Session state of the Media Browser.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -174,6 +183,12 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether a name is a project, timeline document or caption file, which is never a frame of an image
+/// sequence.
+pub(crate) fn is_document(name: &str) -> bool {
+    matches!(kind_of(name), Some("project" | "caption"))
 }
 
 /// Does a file of `kind` and extension pass the file-type filter?
@@ -390,12 +405,14 @@ fn favorite(s: &mut Session, p: &Value) -> Result<Value> {
 fn settings(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs.clone();
     let mb = &mut prefs.media_browser;
+    let mut filter = None;
     if let Some(v) = str_p(p, "fileTypes") {
         let v = v.trim().trim_start_matches('.').to_ascii_lowercase();
         if !FILE_TYPES.iter().any(|f| f.0 == v) && !extensions().contains(&v.as_str()) {
             return Err(bad("mediaBrowser.settings", format!("unknown file type `{v}`")));
         }
-        mb.file_types = v;
+        mb.file_types.clone_from(&v);
+        filter = Some(v);
     }
     if let Some(v) = str_p(p, "view") {
         mb.view = match v.to_ascii_lowercase().as_str() {
@@ -414,6 +431,9 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         }
         mb.columns = cols;
     }
+    if bool_p(p, "resetColumnWidths").unwrap_or(false) {
+        mb.column_widths.clear();
+    }
     if let Some(o) = p.get("columnWidths").and_then(Value::as_object) {
         for (c, w) in o {
             let c = ALL_COLUMNS.iter().find(|x| x.eq_ignore_ascii_case(c)).ok_or_else(|| bad("mediaBrowser.settings", format!("unknown column `{c}`")))?;
@@ -428,9 +448,17 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         mb.hover_scrub = v;
     }
     if let Some(v) = f64_p(p, "thumbnailSize") {
-        mb.thumbnail_size = (v as f32).clamp(60.0, 320.0);
+        mb.thumbnail_size = (v as f32).clamp(THUMBNAIL_SIZE_MIN, THUMBNAIL_SIZE_MAX);
     }
     save_prefs(s, prefs)?;
+    // Files the new filter hides leave the selection, so Import and Open In Source act only on files the listing shows
+    // (folders always show).
+    if let Some(filter) = filter {
+        s.browser.selection.retain(|path| {
+            let name = base_name(path);
+            kind_of(&name).is_none_or(|kind| passes(&filter, kind, &name))
+        });
+    }
     Ok(serde_json::to_value(&s.prefs.media_browser).unwrap_or_default())
 }
 
@@ -453,10 +481,32 @@ struct Folder {
     subs: Vec<Folder>,
 }
 
+/// Whether a folder import leaves `path` out: a Premiere project, which brings in all of its
+/// sequences. A job's folder holds the project and dozens of its auto-saves beside the media, so a
+/// folder import takes the media; a project chosen by itself imports.
+fn skipped_in_folder(path: &str) -> bool {
+    ext_of(path) == "prproj"
+}
+
+/// The message for a folder import that left `n` files out ([`skipped_in_folder`]).
+fn skipped_message(dir: &str, n: usize) -> String {
+    let projects = if n == 1 { "1 Premiere project".into() } else { format!("{n} Premiere projects") };
+    format!("{dir}: {projects} in the folder not imported (choose a project file to import it)")
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
-/// to `errors` rather than silently left out of the import.
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>) -> Option<Folder> {
+/// to `errors` rather than silently left out of the import, and `skipped` counts the files left
+/// out ([`skipped_in_folder`]).
+fn walk_folder(
+    services: &dyn Services,
+    dir: &str,
+    depth: usize,
+    budget: &mut usize,
+    errors: &mut Vec<String>,
+    skipped: &mut usize,
+    include_projects: bool,
+) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
@@ -468,9 +518,13 @@ fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut us
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
-            folder.files.push(e.path);
+            if skipped_in_folder(&e.path) {
+                *skipped += 1;
+            } else if include_projects || !crate::project_import::is_project_file(&e.path) {
+                folder.files.push(e.path);
+            }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
         {
             folder.subs.push(sub);
         }
@@ -523,15 +577,19 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
-/// Premiere; the result then also lists the new `bins`. Import as Image Sequence takes the first
-/// file instead.
+/// Premiere; the result then also lists the new `bins`. Premiere projects in a folder are left out
+/// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
+/// image instead, and any project, timeline document or caption file given with it imports as
+/// itself. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
     if paths.is_empty() {
         return Err(bad("mediaBrowser.import", "select files in the Media Browser"));
     }
+    let label = crate::commands::import_label(&paths);
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
+    let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
@@ -540,23 +598,42 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     for path in paths {
         let is_dir = matches!(s.services.list_entries(&path), Some(Ok(_))) && kind_of(&path).is_none();
         if !is_dir {
-            files.push(path);
+            if include_projects || !crate::project_import::is_project_file(&path) {
+                files.push(path);
+            }
         } else if seq {
-            // an image sequence: the folder's frames
+            // an image sequence: the folder's frames, not a document or an unnumbered image beside them
             match list(&*s.services, &path, "all") {
-                Ok(entries) => files.extend(entries.into_iter().filter(|e| !e.is_dir).map(|e| e.path)),
+                Ok(entries) => {
+                    let skipped = entries.iter().filter(|e| !e.is_dir && skipped_in_folder(&e.path)).count();
+                    if skipped > 0 {
+                        walk_errors.push(skipped_message(&path, skipped));
+                    }
+                    let numbered = |e: &Entry| !e.is_dir && filmcraft_media::sequence::Numbered::parse(&e.path).is_some();
+                    let frames: Vec<String> = entries.into_iter().filter(numbered).map(|e| e.path).collect();
+                    if frames.is_empty() {
+                        walk_errors.push(format!("{path}: no numbered images"));
+                    }
+                    files.extend(frames);
+                }
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors) {
+            let mut skipped = 0;
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
                 Some(f) => folders.push(f),
-                None => empty.push(path),
+                None => empty.push(path.clone()),
+            }
+            if skipped > 0 {
+                walk_errors.push(skipped_message(&path, skipped));
             }
         }
     }
-    // an image sequence imports from its first selected frame only
+    // an image sequence imports from its first selected frame only; the documents selected with it
+    // import as they are
     if seq {
-        files.truncate(1);
+        let mut framed = false;
+        files.retain(|f| is_document(f) || !std::mem::replace(&mut framed, true));
     }
     // folders without media, or with sub-folders that could not be listed: reported alongside
     // whatever did import, not silently skipped
@@ -569,7 +646,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
-        return match s.execute("file.import", q) {
+        // named after what was chosen: for an image sequence, `files` holds a frame of the folder
+        return match s.one_undo_step(&label, |s| s.execute("file.import", q)) {
             Ok(r) if folder_errors.is_empty() => Ok(r),
             // `file.import`'s result keeps its shape (an Ingest result stays an object); the folder
             // errors are added to its `errors`
@@ -590,13 +668,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut out = serde_json::Map::new();
     merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
-    if !files.is_empty() {
-        import_into(s, &files, bin, &mut out);
-    }
-    for f in &folders {
-        import_folder(s, f, bin, &mut out)?;
-    }
-    Ok(Value::Object(out))
+    s.one_undo_step(&label, |s| {
+        if !files.is_empty() {
+            import_into(s, &files, bin, &mut out);
+        }
+        for f in &folders {
+            import_folder(s, f, bin, &mut out)?;
+        }
+        Ok(Value::Object(out))
+    })
 }
 
 /// The project item that already references a file. Items loaded from a project file carry stored
@@ -717,7 +797,8 @@ pub fn column_text(e: &Entry, column: &str, probe: Option<&MediaInfo>) -> String
     }
 }
 
-fn format_size(b: u64) -> String {
+/// A byte count as the file lists show it (`2.4 MB`).
+pub fn format_size(b: u64) -> String {
     match b {
         b if b >= 1 << 30 => format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
@@ -799,10 +880,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c(
             "mediaBrowser.settings",
             "Media Browser Settings",
-            r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
+            r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"resetColumnWidths":bool?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
             settings,
         ),
-        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?}"#, import),
+        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true}"#, import),
         CommandSpec {
             id: "mediaBrowser.openInSource",
             label: "Open In Source Monitor",
@@ -838,6 +919,18 @@ pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
             }
         })
         .collect())
+}
+
+/// One file's entry through `std::fs` (the desktop host), following links as a listing does.
+pub fn std_file_entry(path: &str) -> std::io::Result<DirEntry> {
+    let md = std::fs::metadata(path)?;
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(DirEntry {
+        name,
+        is_dir: md.is_dir(),
+        size: md.is_file().then_some(md.len()),
+        modified: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+    })
 }
 
 /// Drives and network locations of the desktop host.

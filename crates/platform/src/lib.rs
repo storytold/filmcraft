@@ -7,7 +7,7 @@
 //! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264 and HEVC; on other systems (and on
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
-//! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see [`hardware_encode`]; on
+//! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
 //! macOS and on Windows (NVENC, [`nvenc`]) it also makes the H.265 export format available, and on Windows
 //! (Main 10) lets HDR sequences export as HDR H.265.
 //!
@@ -30,16 +30,19 @@
 
 // Used by the Windows (and, for `biplanar`, Linux) decoders; compiled everywhere so their tests run
 // on every system.
+#[cfg(target_os = "windows")]
+pub mod amf;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
-pub mod cursor;
+pub mod display_color;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;
 #[cfg(target_os = "windows")]
 pub mod media_foundation;
+pub mod memory;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
@@ -57,6 +60,7 @@ pub mod videotoolbox;
 pub mod videotoolbox_encode;
 
 pub use hybrid::HybridDecoder;
+pub use memory::total_physical_memory;
 
 /// What [`register`] made available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,12 +71,24 @@ pub enum Availability {
     Unavailable(&'static str),
 }
 
-/// Register the platform's hardware video decoders (call once at startup; repeated calls are
-/// harmless). Streams they do not take, and every stream while hardware decoding is Off, keep
-/// using FilmCraft's own decoders.
+/// Register the platform's hardware video decoders and scale the default GOP frame budget
+/// with physical RAM (call once at startup; repeated calls are harmless). Streams they do not
+/// take, and every stream while hardware decoding is Off, keep using FilmCraft's own decoders.
 pub fn register() -> Availability {
+    static MEM_BUDGET_INIT: std::sync::Once = std::sync::Once::new();
+    MEM_BUDGET_INIT.call_once(|| {
+        if let Some(total_bytes) = memory::total_physical_memory() {
+            let budget = memory::default_frame_budget_for_ram(total_bytes);
+            let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+            log::info!("System RAM: {:.1} GiB, configured GOP frame budget: {} MB", gib, budget >> 20);
+            filmcraft_codecs::set_frame_budget(budget);
+        }
+    });
+
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    filmcraft_export::register_encoder(nvenc::export::factory);
+    {
+        filmcraft_export::register_encoder(nvenc::export::factory);
+    }
     #[cfg(target_os = "macos")]
     {
         filmcraft_codecs::register_video_decoder(videotoolbox_factory);
@@ -90,23 +106,35 @@ pub fn register() -> Availability {
         filmcraft_codecs::hw::set_hw_backend("VideoToolbox");
         Availability::Available("VideoToolbox")
     }
-    // Export ▸ H.265: NVENC is FilmCraft's only HEVC encoder on Windows, so the format is available
-    // when a small HEVC session opens. That takes about half a second, so it is asked on a thread of
-    // its own now rather than by the first draw of the format list.
+    // Export ▸ H.265: NVENC and AMD AMF are FilmCraft's hardware encoders on Windows
+    // (AMD AMF AV1 export is deferred to a follow-up pending RDNA 3/4 hardware verification).
     #[cfg(target_os = "windows")]
     {
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
-        // HDR sequences export as HEVC Main 10 (PQ / HLG) only where NVENC has a 10-bit encoder; elsewhere
-        // (and on macOS, whose VideoToolbox path is 8-bit) they are tone-mapped to SDR, as before
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, amf::hevc_available);
+        // HDR sequences export as HEVC Main 10 (PQ / HLG) only where an encoder has a 10-bit encoder
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         nvenc::warm_hevc_probe();
+        amf::warm_hevc_probe();
+        nvenc::warm_av1_probe();
     }
     #[cfg(target_os = "windows")]
     {
         static ENCODERS: std::sync::Once = std::sync::Once::new();
-        // Export ▸ Hardware encoding (NVENC H.264): in front of the software encoder, taking an
-        // export only when asked for and when NVENC can do it
-        ENCODERS.call_once(|| filmcraft_export::register_encoder(nvenc::export::factory));
+        // Hardware encoders in front of the software encoder. Each registration goes in front of
+        // the ones before it, so AMF is asked first; it steps aside for H.264 and H.265 where NVENC
+        // is present (`amf::export::factory`), so a machine with an AMD iGPU as its default adapter
+        // and an NVIDIA card encodes on the card. Asking NVENC first instead would count its
+        // "no NVIDIA GPU" answer as a declined hardware export on every AMD machine.
+        ENCODERS.call_once(|| {
+            filmcraft_export::register_encoder(nvenc::export::factory);
+            filmcraft_export::register_encoder(amf::export::factory);
+        });
         filmcraft_codecs::register_video_decoder(media_foundation_factory);
         filmcraft_codecs::hw::set_hw_backend("Media Foundation");
         Availability::Available("Media Foundation")

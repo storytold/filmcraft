@@ -189,18 +189,69 @@ fn a_transition_shown_in_effect_controls_keeps_the_timelines_cut_and_copy() {
     assert_ne!(d.harness.state_mut().ui.status, "select an effect in Effect Controls first");
 }
 
-/// effects.copy sent as a command (not through Edit ▸ Copy) also marks media lingering on the OS
-/// clipboard as stale, so Cmd+V on the Timeline pastes the effect rather than importing a file.
+/// effects.copy sent as a command (not through Edit ▸ Copy) also takes ownership of the OS
+/// clipboard over files lingering there, so Cmd+V on the Timeline pastes the effect rather than
+/// importing a file.
 #[test]
 fn a_direct_effects_copy_wins_over_files_lingering_on_the_os_clipboard() {
-    let mut d = Driver::demo();
-    let (_, layer) = d.graded_clip_and_layer();
+    use std::sync::{Arc, Mutex, mpsc::channel};
+
+    use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, MemoryClipboard, URI_LIST};
+    use craft::window::system::NoWindows;
+    use filmcraft_ui_egui::{
+        FilmcraftApp,
+        framework::{HostServices, install_headless_with},
+    };
+
+    struct SharedClipboard(Arc<Mutex<MemoryClipboard>>);
+    impl ClipboardBackend for SharedClipboard {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            self.0.lock().unwrap().write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.0.lock().unwrap().read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            self.0.lock().unwrap().read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
+            self.0.lock().unwrap().read_files(limit)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.0.lock().unwrap().has(mimes)
+        }
+        fn formats(&mut self) -> Vec<String> {
+            self.0.lock().unwrap().formats()
+        }
+    }
+
     let dir = std::env::temp_dir().join(format!("filmcraft-fx-linger-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let png = dir.join("stale.png");
     image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 200, 255])).save(&png).unwrap();
-    let path = png.to_string_lossy().into_owned();
-    d.app().hooks.clipboard_media = Some(Box::new(move || Some(filmcraft_ui_egui::ClipboardMedia::Files(vec![path.clone()]))));
+    let clipboard = Arc::new(Mutex::new(MemoryClipboard::default()));
+    let text = png.to_string_lossy().replace('\\', "/");
+    let text = if text.starts_with('/') { text } else { format!("/{text}") };
+    let mut uri = String::from("file://");
+    for &byte in text.as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("\r\n");
+    clipboard.lock().unwrap().write(&[Flavor::new(URI_LIST, uri.into_bytes())]).unwrap();
+
+    let session = crate::support::demo_session();
+    let (tx, rx) = channel();
+    let services = HostServices { clipboard: Clipboard::new(SharedClipboard(clipboard)), ..HostServices::headless() };
+    let harness = crate::support::builder().build_eframe(move |cc| {
+        install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), services);
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+    });
+    let mut d = crate::support::start(Driver { harness, tx });
+    let (_, layer) = d.graded_clip_and_layer();
     let clips = d.all_clips();
     d.ok("ui.menu.invoke", json!({"id": "effects.copy"}));
     d.exec("timeline.select", json!({"clips": [layer.0]}));

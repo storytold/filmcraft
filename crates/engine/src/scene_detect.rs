@@ -10,7 +10,7 @@
 //! - **Apply a cut at each detected cut point**: the clip (and its linked audio) is cut at the
 //!   first frame of each new shot;
 //! - **Create a bin of subclips from each detected cut point**: one subclip per shot, in a new
-//!   bin "<clip> Scenes";
+//!   bin "`<clip>` Scenes";
 //! - **Create a clip marker at each detected cut point**: a marker on the clip's master clip
 //!   (media time) at each cut.
 
@@ -187,9 +187,9 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("none of the selected clips is a video clip with media to analyse".into()));
     }
     let total: usize = work.iter().map(|w| w.frames.len()).sum();
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let id = s.next_job_id();
     let label = format!("Scene Edit Detection ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
-    let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, label, crate::JobKind::Other);
     job.progress.total.store(total as u64, std::sync::atomic::Ordering::Relaxed);
     let results: Arc<Mutex<Option<Vec<ClipScenes>>>> = Arc::default();
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), results.clone());
