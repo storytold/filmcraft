@@ -2040,6 +2040,36 @@ fn webm_summary_names_the_software_av1_encoder_and_opus_audio() {
 }
 
 #[test]
+fn webm_av1_validate_rejects_51_channels() {
+    // WebM Opus is mono/stereo only: reject a resolved 5.1 choice (6+ channels; 3-5 fold to
+    // stereo in resolve()) in validate(), not late in set_up.
+    for channels in [1, 2, 3] {
+        let s = ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels, ..Default::default() }, ..Default::default() };
+        assert!(s.validate().is_ok(), "{channels}: {}", s.validate().unwrap_err());
+    }
+    let s = ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels: 6, ..Default::default() }, ..Default::default() };
+    let e = s.validate().unwrap_err().to_string();
+    assert!(e.contains("mono or stereo"), "{e}");
+    // No audio track: the channel choice is unused, so there is nothing to refuse.
+    let s = ExportSettings { format: Format::WebmAv1, include_audio: false, audio: AudioSettings { channels: 6, ..Default::default() }, ..Default::default() };
+    assert!(s.validate().is_ok());
+}
+
+#[test]
+fn webm_summary_shows_average_target_not_max_bitrate() {
+    let s = ExportSettings {
+        format: Format::WebmAv1,
+        bitrate_mode: BitrateMode::Vbr1Pass,
+        bitrate_kbps: 8_000,
+        max_bitrate_kbps: Some(9_000),
+        ..Default::default()
+    };
+    let summary = s.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(summary.video.contains("average target 8.00 Mbps"), "{}", summary.video);
+    assert!(!summary.video.contains("9.00 Mbps"), "{}", summary.video);
+}
+
+#[test]
 fn sample_format_settings_round_trip_summary_and_estimate() {
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "wav", "audio": {"bits": 32, "float": true}})).unwrap();
     assert_eq!(s.audio.sample_format(), SampleFormat::Float32);

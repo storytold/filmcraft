@@ -860,14 +860,21 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
-        let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
-        let cur = match s.audio.channels {
+        // WebM Opus is mono/stereo only (validate rejects more): a saved 5.1 choice is shown as the
+        // stereo it would fold to, without rewriting it until the user picks a channel count.
+        let webm = s.format == Format::WebmAv1;
+        let shown_channels = if webm && s.audio.channels > 1 { 2 } else { s.audio.channels };
+        let names: &[&str] = if webm { &[tl!("Mono"), tl!("Stereo")] } else { &[tl!("Mono"), tl!("Stereo"), "5.1"] };
+        let cur = match shown_channels {
             1 => names[0],
             6 => names[2],
             _ => names[1],
         };
-        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names), |_| None) {
-            s.audio.channels = [1, 2, 6][i.min(2)];
+        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(names), |_| None) {
+            let choices: &[u32] = if webm { &[1, 2] } else { &[1, 2, 6] };
+            if let Some(&channels) = choices.get(i) {
+                s.audio.channels = channels;
+            }
         }
     });
     if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus) {

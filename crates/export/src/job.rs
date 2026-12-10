@@ -349,9 +349,6 @@ impl Exporter {
         }
         let brand = if settings.format.is_mp4_with(settings.multiplexer) { Brand::Mp4 } else { Brand::Mov };
         let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
-        if settings.format == Format::WebmAv1 && audio.as_ref().is_some_and(|a| a.channels > 2) {
-            return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
-        }
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
                 let found =
