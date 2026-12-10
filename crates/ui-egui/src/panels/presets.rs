@@ -7,14 +7,13 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Align2, Rect, Sense, pos2, vec2};
+use craft::host::{PickRequest, Picked};
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::open::{OpenRequest, request_open};
 use serde_json::json;
 
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::native_dialogs::FileDialog;
-use crate::state::SavePresetDraft;
-use crate::theme::Tokens;
 use filmcraft_engine::presets::EffectPreset;
 
 /// One node of the Presets bin: sub-folders and preset indices, built from the `" ▸ "` separator
@@ -47,164 +46,39 @@ fn preset_tree(presets: &[EffectPreset], filter: &str) -> PresetNode {
     root
 }
 
-/// A small action row at the top of the Presets folder (Import, Scan).
-fn action_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: &str, icon: Icon, label: &str) -> bool {
-    let t = app.tokens;
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
-    }
-    let x = r.min.x + crate::panels::effects::tree_x(1) + 18.0;
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(x, r.center().y), vec2(13.0, 13.0)), icon, t.text_dim);
-    ui.painter().text(pos2(x + 12.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.0), t.text_dim);
-    app.auto.add(id, r, label);
-    resp.clicked()
-}
-
-fn preset_folder_row(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    key: &str,
-    label: &str,
-    depth: usize,
-    filter: &str,
-    action: &mut Option<(String, String)>,
-) -> bool {
-    let t = app.tokens;
-    let open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == key);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
-    }
-    let x = r.min.x + crate::panels::effects::tree_x(depth + 1);
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(x + 4.0, r.center().y), vec2(10.0, 10.0)),
-        if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        t.text_dim,
-    );
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 18.0, r.center().y), vec2(13.0, 13.0)), Icon::Folder, t.text_dim);
-    ui.painter().text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.0), t.text);
-    app.auto.add(&format!("effects.presetFolder.{key}"), r, label);
-
-    resp.context_menu(|ui| {
-        if ui.button(tl!("Import Presets…")).clicked() {
-            *action = Some(("presets.import".to_string(), String::new()));
-            ui.close();
+/// Visible rows below the Presets folder, in tree order.
+pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effects::Row> {
+    use super::effects::{Row, RowKind};
+    fn append(rows: &mut Vec<Row>, node: &PresetNode, presets: &[EffectPreset], app: &FilmcraftApp, filter: &str, prefix: &str, depth: usize) {
+        for (name, child) in &node.folders {
+            let path = if prefix.is_empty() { name.clone() } else { format!("{prefix} ▸ {name}") };
+            let key = format!("Presets/{path}");
+            let open = super::effects::is_open(app, &key, filter);
+            rows.push(Row::folder(key, name.clone(), depth, open, true));
+            if open {
+                append(rows, child, presets, app, filter, &path, depth + 1);
+            }
         }
-        if ui.button(tl!("Open Presets Folder")).clicked() {
-            *action = Some(("presets.revealFolder".to_string(), String::new()));
-            ui.close();
-        }
-        if ui.button(tl!("Scan Presets Folder")).clicked() {
-            *action = Some(("presets.scan".to_string(), String::new()));
-            ui.close();
-        }
-    });
-
-    if resp.clicked() {
-        if open {
-            app.ui.expanded_fx.retain(|k| k != key);
-        } else {
-            app.ui.expanded_fx.push(key.to_string());
-        }
-    }
-    open
-}
-
-fn preset_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: &EffectPreset, depth: usize, action: &mut Option<(String, String)>) {
-    let t = app.tokens;
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
-    }
-    // inside the Presets folder (or sub-folder): icon and label one level deeper than it (#2329)
-    let x = r.min.x + crate::panels::effects::tree_x(depth + 1) + 18.0;
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(x, r.center().y), vec2(13.0, 13.0)), Icon::Sparkle, if p.builtin { t.text_dim } else { t.accent });
-    ui.painter().text(pos2(x + 12.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(&p.name), Tokens::ui(12.0), t.text);
-    app.auto.add(&format!("effects.preset.{}", p.name), r, &p.name);
-    let tip = crate::i18n::t(if p.description.is_empty() { &p.name } else { &p.description }).to_string();
-    let resp = resp.on_hover_text(tip);
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        crate::panels::start_drag_effect(ui, &format!("preset:{}", p.name));
-    }
-    if resp.double_clicked() {
-        *action = Some(("presets.apply".to_string(), p.name.clone()));
-    }
-    let source = app.session.presets.source_of(&p.name).map(str::to_string);
-    resp.context_menu(|ui| {
-        if ui.button(tl!("Apply to Selected Clips")).clicked() {
-            *action = Some(("presets.apply".to_string(), p.name.clone()));
-            ui.close();
-        }
-        if let Some(path) = &source {
-            ui.separator();
-            ui.label(format!("{} {path}", tl!("From preset file:")));
-        }
-        if !p.builtin && source.is_none() && ui.button(tl!("Delete Preset")).clicked() {
-            *action = Some(("presets.delete".to_string(), p.name.clone()));
-            ui.close();
-        }
-        if ui.button(tl!("Export Preset…")).clicked() {
-            *action = Some(("presets.export".to_string(), p.name.clone()));
-            ui.close();
-        }
-        if ui.button(tl!("Open Presets Folder")).clicked() {
-            *action = Some(("presets.revealFolder".to_string(), String::new()));
-            ui.close();
-        }
-        if ui.button(tl!("Import Presets…")).clicked() {
-            *action = Some(("presets.import".to_string(), String::new()));
-            ui.close();
-        }
-        if ui.button(tl!("Scan Presets Folder")).clicked() {
-            *action = Some(("presets.scan".to_string(), String::new()));
-            ui.close();
-        }
-    });
-}
-
-fn render_presets(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    node: &PresetNode,
-    presets: &[EffectPreset],
-    (prefix, depth): (&str, usize),
-    filter: &str,
-    action: &mut Option<(String, String)>,
-) {
-    for (name, child) in &node.folders {
-        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix} ▸ {name}") };
-        let key = format!("Presets/{path}");
-        if preset_folder_row(app, ui, &key, name, depth, filter, action) {
-            render_presets(app, ui, child, presets, (&path, depth + 1), filter, action);
-        }
-    }
-    for &i in &node.presets {
-        if let Some(p) = presets.get(i) {
-            preset_row(app, ui, p, depth, action);
-        }
-    }
-}
-
-/// The rows of the Presets folder (inside the Effects panel's scroll area). Presets whose names
-/// carry a `" ▸ "` bin path are shown as a nested folder tree, as in Premiere's Effects panel.
-pub fn folder_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Option<(String, String)> {
-    let mut action = None;
-    if filter.is_empty() {
-        let import = action_row(app, ui, "effects.presets.import", Icon::Import, tl!("Import Presets…"));
-        if import {
-            action = Some(("presets.import".to_string(), String::new()));
-        }
-        let scan = action_row(app, ui, "effects.presets.scan", Icon::Reset, tl!("Scan Presets Folder"));
-        if scan {
-            action = Some(("presets.scan".to_string(), String::new()));
+        for &index in &node.presets {
+            if let Some(preset) = presets.get(index) {
+                // inside its folder a preset shows the last part of its `Folder ▸ Name` path; the tooltip keeps it whole
+                let shown = preset.name.rsplit(" ▸ ").next().map(str::trim).filter(|leaf| !leaf.is_empty()).unwrap_or(&preset.name);
+                let mut row = Row::leaf(RowKind::Preset(preset.name.clone()), shown.to_owned(), depth);
+                row.tip = Some(if preset.description.is_empty() { preset.name.clone() } else { preset.description.clone() });
+                row.accent = !preset.builtin;
+                rows.push(row);
+            }
         }
     }
     let presets = app.session.presets.all();
     let tree = preset_tree(&presets, filter);
-    render_presets(app, ui, &tree, &presets, ("", 0), filter, &mut action);
-    action
+    let mut rows = Vec::new();
+    if filter.is_empty() {
+        rows.push(Row::leaf(RowKind::Action("presets.import".into()), tl!("Import Presets…").into(), 1));
+        rows.push(Row::leaf(RowKind::Action("presets.scan".into()), tl!("Scan Presets Folder").into(), 1));
+    }
+    append(&mut rows, &tree, &presets, app, filter, "", 1);
+    rows
 }
 
 /// Run a Presets-bin action.
@@ -222,29 +96,30 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
         }
         "presets.revealFolder" => match app.session.presets.library_dir() {
             Some(dir) => {
-                if let Err(e) = crate::panels::menu_dialogs::open_path(app, ctx, &dir.to_string_lossy(), false) {
-                    app.ui.status = e;
-                }
+                request_open(ctx, OpenRequest::File(dir));
             }
             None => app.ui.status = tl!("No presets folder: the app has no data directory").to_string(),
         },
         "presets.export" => {
             let name = name.to_string();
-            app.pick_ui(FileDialog::save_as(tl!("Effect presets"), &["json"], &format!("{name}.json")), move |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return };
-                if let Err(e) = app.session.execute("presets.export", json!({"path": path, "names": [name]})) {
+            let request = PickRequest::save("effectPresets").filter(tl!("Effect presets"), &["json"]).file_name(format!("{name}.json"));
+            app.pick_ui(request, move |app, picked| {
+                let Picked::Saved { path, .. } = picked else { return };
+                if let Err(e) = app.session.execute("presets.export", json!({"path": path.to_string_lossy(), "names": [name]})) {
                     app.ui.status = e.to_string();
                 }
             });
         }
         "presets.import" => {
-            app.pick_ui(FileDialog::open_files(&["prfpset", "json"]), |app, paths| {
+            let request = PickRequest::open_many("effectPresets").filter(tl!("Effect presets"), &["prfpset", "json"]);
+            app.pick_ui(request, |app, picked| {
+                let Picked::Paths(paths) = picked else { return };
                 let mut imported = 0usize;
                 let mut skipped = 0usize;
                 let mut warnings = 0usize;
                 let mut errors = Vec::new();
                 for path in paths {
-                    match app.session.execute("presets.import", json!({"path": path})) {
+                    match app.session.execute("presets.import", json!({"path": path.to_string_lossy()})) {
                         Ok(v) => {
                             imported += v["imported"].as_array().map_or(0, Vec::len);
                             skipped += v["skipped"].as_array().map_or(0, Vec::len);
@@ -296,61 +171,58 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
 }
 
 /// Open the Save Preset dialog for effects of a clip.
-pub fn open_save(app: &mut FilmcraftApp, clip: u64, effects: Vec<usize>, name: &str) {
-    app.ui.save_preset = Some(SavePresetDraft { clip, effects, name: name.to_string(), description: String::new(), keyframes: "scale".into() });
+pub fn open_save(app: &mut FilmcraftApp, ctx: &egui::Context, clip: u64, effects: Vec<usize>, name: &str) {
+    let fields = DialogFields::from_pairs([("name", name), ("keyframes", "scale"), ("description", "")]);
+    let form = HostedParamDialog::command(ctx, "savePreset", fields, |fields| {
+        let enabled = fields.text("name").is_some_and(|name| !name.trim().is_empty());
+        let params = vec![
+            Param::new("name", tl!("Name"), ParamKind::text("")),
+            Param::new(
+                "keyframes",
+                tl!("Type"),
+                ParamKind::radio(
+                    vec![
+                        ("scale".into(), tl!("Scale").into()),
+                        ("anchorIn".into(), tl!("Anchor to In Point").into()),
+                        ("anchorOut".into(), tl!("Anchor to Out Point").into()),
+                        ("none".into(), tl!("Without keyframes").into()),
+                    ],
+                    Some("scale".into()),
+                ),
+            ),
+            Param::new("description", tl!("Description"), ParamKind::text("")).multiline(4),
+        ];
+        ParamDialog::command("savePreset", tl!("Save Preset"), params).ok_enabled(enabled).values(Bind::bound(fields))
+    });
+    if let Err(error) = super::command_forms::open(app, ctx, form, Box::new(SaveOwner { clip, effects })) {
+        app.ui.status = error;
+    }
 }
 
-pub fn save_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut d) = app.ui.save_preset.clone() else { return };
-    let mut open = true;
-    let mut close = false;
-    let mut apply = false;
-    egui::Window::new(tl!("Save Preset")).id(egui::Id::unique("Save Preset")).open(&mut open).collapsible(false).resizable(false).default_width(340.0).show(
-        ctx,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.label(tl!("Name:"));
-                let r = crate::widgets::accessible_name(ui.text_edit_singleline(&mut d.name), tl!("Name"));
-                app.auto.add("savePreset.name", r.rect, "Name");
-            });
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(tl!("Type")).strong());
-            for (key, label) in [
-                ("scale", tl!("Scale")),
-                ("anchorIn", tl!("Anchor to In Point")),
-                ("anchorOut", tl!("Anchor to Out Point")),
-                ("none", tl!("Without keyframes")),
-            ] {
-                let r = ui.radio(d.keyframes == key, label);
-                app.auto.add(&format!("savePreset.keyframes.{key}"), r.rect, label);
-                if r.clicked() {
-                    d.keyframes = key.into();
-                }
-            }
-            ui.add_space(4.0);
-            ui.label(tl!("Description:"));
-            let r = crate::widgets::accessible_name(ui.text_edit_multiline(&mut d.description), tl!("Description"));
-            app.auto.add("savePreset.description", r.rect, "Description");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let c = ui.button(tl!("Cancel"));
-                app.auto.add("savePreset.cancel", c.rect, "Cancel");
-                let o = ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new(tl!("OK")));
-                app.auto.add("savePreset.ok", o.rect, "OK");
-                apply = o.clicked();
-                close = apply || c.clicked();
-            });
-        },
-    );
-    app.ui.save_preset = if close || !open { None } else { Some(d.clone()) };
-    if apply {
-        let r = app.session.execute(
+struct SaveOwner {
+    clip: u64,
+    effects: Vec<usize>,
+}
+
+impl super::command_forms::FormOwner for SaveOwner {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
+        let fields = &result.fields;
+        let name = fields.text("name").unwrap_or_default().trim();
+        match app.session.execute(
             "presets.save",
-            json!({"clip": d.clip, "effects": d.effects, "name": d.name.trim(), "description": d.description, "keyframes": d.keyframes}),
-        );
-        match r {
-            Ok(_) => app.ui.status = tlf!("Saved preset “{name}”", name = d.name.trim()),
-            Err(e) => app.ui.status = e.to_string(),
+            json!({
+                "clip": self.clip,
+                "effects": self.effects,
+                "name": name,
+                "description": fields.text("description").unwrap_or_default(),
+                "keyframes": fields.text("keyframes").unwrap_or("scale"),
+            }),
+        ) {
+            Ok(_) => {
+                app.ui.status = tlf!("Saved preset “{name}”", name = name);
+                super::command_forms::Accepted::Close
+            }
+            Err(error) => super::command_forms::Accepted::Refused(error.to_string()),
         }
     }
 }

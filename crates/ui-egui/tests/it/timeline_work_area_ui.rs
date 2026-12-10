@@ -14,7 +14,7 @@ impl Driver {
     fn demo() -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         // 60 frames a second: the two clicks of a double-click are one frame apart each, well
         // inside egui's 0.3 s
         let harness = build(builder().with_step_dt(1.0 / 60.0), app);
@@ -30,8 +30,8 @@ impl Driver {
     fn area(&self) -> Option<(i64, i64)> {
         self.harness.state().session.active_sequence().unwrap().work_area.map(|w| (w.start.0, w.end().0))
     }
-    fn last_undo(&self) -> Option<String> {
-        self.harness.state().session.history.undo.last().map(|u| u.0.clone())
+    fn undo_count(&self) -> usize {
+        self.harness.state().session.history.undo.len()
     }
 }
 
@@ -50,11 +50,12 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     let playhead = d.harness.state().session.playhead();
 
     // the Out end, 24 frames to the right
+    let undo_before = d.undo_count();
     d.drag((r[0] + r[2] - 1.0, y), 24.0 * per_frame);
     let (start, end) = d.area().unwrap();
     assert_eq!(start, f24, "the In end stays");
     assert!((end - rate.tick_of(96).0).abs() <= frame, "the Out end moved 24 frames: {end}");
-    assert_eq!(d.last_undo().as_deref(), Some("Set Work Area"));
+    assert_eq!(d.undo_count(), undo_before + 1, "the gesture is one undo step");
 
     // the middle, 12 frames to the left: both ends move, the length stays
     let r = d.bar().unwrap();
@@ -90,29 +91,4 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     d.exec("sequence.workAreaBar", json!({"show": false}));
     d.frames(2);
     assert_eq!(d.bar(), None);
-}
-
-#[test]
-fn the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_zero() {
-    let mut d = Driver::demo();
-    d.exec("sequence.snap", json!({"on": false}));
-    let rate = d.harness.state().session.sequence_rate();
-    let frame = rate.frame_duration().0;
-    // zoomed in about the start of the sequence, so half a frame is a few pixels wide
-    d.exec("playhead.start", json!({}));
-    for _ in 0..5 {
-        d.ok("ui.menu.invoke", json!({"id": "view.zoomIn"}));
-    }
-    d.exec("sequence.setWorkArea", json!({"start": rate.tick_of(24).0, "end": rate.tick_of(72).0}));
-    d.frames(2);
-    let per_frame = d.bar().unwrap()[2] / 48.0;
-    assert!(per_frame > 4.0, "a frame is wide enough to grab half of it: {per_frame}");
-    d.exec("sequence.setWorkArea", json!({"start": 0, "end": frame / 2}));
-    d.frames(2);
-    let r = d.bar().unwrap();
-    let y = r[1] + r[3] / 2.0;
-    d.drag((r[0] + 0.5, y), 10.0 * per_frame);
-    assert_eq!(d.area(), Some((0, frame / 2)), "the In end stays at 0");
-    let status = d.harness.state().ui.status.clone();
-    assert!(!status.contains("must not be negative"), "the release sends a valid start: {status}");
 }

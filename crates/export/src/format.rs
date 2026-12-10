@@ -12,10 +12,10 @@ pub enum Format {
     #[serde(rename = "h264", alias = "H264")]
     H264,
     /// MPEG-4 (or QuickTime, see [`Multiplexer`]), H.265 / HEVC Main (8-bit) video + AAC audio. There is no
-    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`]) and says so
-    /// with [`register_format_probe`]; [`available`] is false without it. HDR sequences export as HDR
-    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`]
-    /// ([`hdr_available`]); elsewhere they are tone-mapped to SDR.
+    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`](crate::register_encoder)) and says so
+    /// with [`register_format_probe`](crate::register_format_probe); [`available`](crate::available) is false without it. HDR sequences export as HDR
+    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`](crate::register_hdr_probe)
+    /// ([`hdr_available`](crate::hdr_available)); elsewhere they are tone-mapped to SDR.
     #[serde(rename = "hevc", alias = "Hevc")]
     Hevc,
     /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Like H.265 it has no built-in encoder: offered
@@ -35,7 +35,7 @@ pub enum Format {
     /// QuickTime, Motion-JPEG + PCM.
     #[serde(rename = "mjpeg", alias = "Mjpeg")]
     Mjpeg,
-    /// Numbered PNG stills ([`image_sequence_path`]).
+    /// Numbered PNG stills ([`image_sequence_path`](crate::image_sequence_path)).
     #[serde(rename = "png", alias = "PngSequence")]
     PngSequence,
     /// Numbered TIFF stills.
@@ -77,7 +77,7 @@ pub enum Format {
     #[serde(rename = "mxf-op1a", alias = "MxfOp1a")]
     MxfOp1a,
     /// MXF OP-Atom (SMPTE ST 390, Avid style): the picture in one file, one mono PCM file per
-    /// audio channel ([`opatom_audio_paths`]).
+    /// audio channel ([`opatom_audio_paths`](crate::opatom_audio_paths)).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
 }
@@ -184,7 +184,7 @@ impl Format {
             Format::MxfOpAtom => "MXF OP-Atom",
         }
     }
-    /// Numbered stills, one per frame ([`image_sequence_path`]).
+    /// Numbered stills, one per frame ([`image_sequence_path`](crate::image_sequence_path)).
     pub fn is_image_sequence(self) -> bool {
         matches!(
             self,
@@ -202,7 +202,7 @@ impl Format {
         matches!(self, Format::MxfOp1a | Format::MxfOpAtom)
     }
     /// Whether the crate carries an encoder for the format; the others need one registered at runtime
-    /// ([`register_format_probe`]).
+    /// ([`register_format_probe`](crate::register_format_probe)).
     pub fn has_builtin_encoder(self) -> bool {
         !matches!(self, Format::Hevc | Format::Av1)
     }
@@ -377,7 +377,7 @@ pub struct ExportSettings {
     /// Two-pass state (set by the exporter).
     #[serde(skip)]
     pub h264_pass: H264Pass,
-    /// Colour signalling chosen by [`export`] for the encoders (not set by callers).
+    /// Colour signalling chosen by [`export`](crate::export) for the encoders (not set by callers).
     #[serde(skip)]
     pub signal: ColorSignal,
     /// Encode into memory and hand each finished file (path, bytes) to this sink instead of

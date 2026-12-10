@@ -1,3 +1,4 @@
+@id	language.name	Bahasa Indonesia
 # Indonesian (id) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -585,6 +586,7 @@
 	Create a caption track or import a caption file.	Buat trek takarir atau impor berkas takarir.
 	Create new caption track	Buat trek takarir baru
 	Import captions file…	Impor berkas takarir…
+	Import Captions…	Impor berkas takarir…
 	New {format} track	Trek {format} baru
 	Add caption at playhead	Tambah takarir di kepala putar
 	Split caption at playhead	Pisahkan takarir di kepala putar

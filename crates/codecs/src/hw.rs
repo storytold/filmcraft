@@ -239,7 +239,7 @@ fn read_sets(rec: &[u8], pos: &mut usize, count: usize, out: &mut Vec<Vec<u8>>) 
 impl NalStreamInfo {
     /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs), with
     /// `hint_color` the colour the whole entry describes (its `colr` box wins over the
-    /// bitstream's VUI).
+    /// bitstream's VUI, except a full-range VUI over a limited-range box, #4476).
     pub fn from_entry(e: &SampleEntry) -> Option<Result<Self>> {
         match &e.codec {
             CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes()).map(|i| i.with_hint_color(e))),

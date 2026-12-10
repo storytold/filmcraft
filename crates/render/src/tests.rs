@@ -365,6 +365,21 @@ fn audio_fx_chain_is_continuous_and_random_access_matches() {
 }
 
 #[test]
+fn audio_effect_history_does_not_cross_sources_with_matching_clip_ids() {
+    let effects = &[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)][..])];
+    let (a, seq_a, source_a) = tone_with(effects);
+    let (b, seq_b, mut source_b) = tone_with(effects);
+    let id = *source_b.0.keys().next().unwrap();
+    let silent = GeneratorSource::new(Generator::Tone { hz: 1000.0, db: -96.0 }, 64, 36, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    source_b.0.insert(id, Arc::new(silent));
+    let expected = mix(&a, seq_a, &source_a, 0, 96_000);
+    let _ = mix(&b, seq_b, &source_b, 0, 48_000);
+    let actual = mix(&a, seq_a, &source_a, 48_000, 48_000);
+    let difference = expected[48_000..].iter().zip(actual).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(difference < 1e-4, "another source changed the effect tail by {difference}");
+}
+
+#[test]
 fn offline_slate_is_deterministic_and_marked() {
     use crate::offline::{FIELD, OfflineReason, slate_rgba8};
     let a = slate_rgba8(640, 360, "A001_C002.mov", OfflineReason::Missing);
