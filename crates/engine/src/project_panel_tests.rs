@@ -2,7 +2,9 @@
 //! sorting, view presets, Freeform positions / stacks / arrangements (undoable, saved with the
 //! project) and bin renames.
 
-use filmcraft_project::{BinEntry, ItemId, ItemKind};
+use std::sync::Arc;
+
+use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaRef};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -106,6 +108,20 @@ fn sorting_by_a_column_and_reversing() {
         rows["rows"].as_array().unwrap().iter().filter_map(|r| r["item"].as_u64()).map(|i| s.project.item(ItemId(i)).unwrap().duration().0).collect();
     assert!(durs.windows(2).all(|w| w[0] <= w[1]), "{durs:?}");
     assert!(s.execute("project.sort", json!({"column": "Nope"})).is_err());
+}
+
+#[test]
+fn configured_metadata_column_can_sort_before_any_item_has_the_key() {
+    let mut s = demo();
+    assert!(s.project.items.values().all(|it| !it.metadata.contains_key("Mood")));
+    s.execute("project.columns.set", json!({"columns": ["Name", "metadata:Mood", "Unused"]})).unwrap();
+    s.execute("project.sort", json!({"column": "metadata:Mood"})).unwrap();
+    assert_eq!(s.prefs.project_panel.view.sort.column, "metadata:Mood");
+    s.execute("project.view.set", json!({"iconSort": "metadata:Mood"})).unwrap();
+    assert_eq!(s.prefs.project_panel.view.icon_sort.column, "metadata:Mood");
+    s.execute("project.sort", json!({"column": "Unused"})).unwrap();
+    assert!(s.execute("project.sort", json!({"column": "metadata:Unknown"})).is_err());
+    assert!(s.execute("project.sort", json!({"column": "Unknown"})).is_err());
 }
 
 #[test]
@@ -287,6 +303,35 @@ fn usage_counts_sequence_uses() {
     assert!(!matches!(it.kind, ItemKind::Graphic { .. }));
 }
 
+/// The List view's Proxy column follows the stale rule the proxy badge shows: once the file its
+/// proxy was made from is written over and read again, the column no longer says the proxy is
+/// attached but that it is out of date, in the badge's words.
+#[test]
+fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
+    fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
+        Arc::make_mut(&mut s.project).item_mut(id).and_then(|i| i.as_media_mut()).unwrap()
+    }
+    let mut s = demo();
+    let id = media(&s)[0];
+    let proxy_cell = |s: &Session| project_panel::cell(&s.project, s.project.item(id).unwrap(), "Proxy").0;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.mov");
+    std::fs::write(&file, b"the file the proxy is made from").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let record = crate::media_pool::read_record(&path, &*s.services, crate::media_pool::Identify::Required).unwrap();
+    let m = clip(&mut s, id);
+    m.media = MediaRef::File { path };
+    m.identity = record.identity;
+    m.last_read = Some(record.clone());
+    m.attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, Some(record));
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let [_, attached, out_of_date] = project_panel::PROXY_WORDS;
+    assert_eq!(proxy_cell(&s), attached, "made from the file as it is");
+    std::fs::write(&file, b"another file, written over the one the proxy is made from").unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(proxy_cell(&s), out_of_date, "the column and the proxy badge say the same of a stale proxy");
+}
+
 #[test]
 fn select_all_selects_every_project_item() {
     let mut s = demo();
@@ -378,6 +423,95 @@ fn select_all_rejects_bad_bins_without_touching_the_selection() {
     assert_eq!(r["selected"].as_u64(), Some(s.project.items.len() as u64));
 }
 
+#[test]
+fn metadata_identity_survives_columns_sort_edit_and_reload() {
+    use filmcraft_project::find::{FindOp, FindQuery, metadata_id};
+    let mut s = demo();
+    let ids = media(&s);
+    let a = ids[0];
+    let b = ids[1];
+    let name = s.project.item(a).unwrap().name.clone();
+    s.execute(
+        "metadata.set",
+        json!({"item": a.0, "fields": {
+            "metadata:Scene": "upper", "metadata:scene": "lower", "metadata:Name": "z custom",
+            "metadata:Label": "not a label", "metadata:File Path": "original path",
+            "metadata:Mood": "z", "metadata:mood": "a", "metadata:Blank": "",
+            "metadata:metadata:Name": "literal prefix", "metadata:Name (metadata)": "literal suffix", "metadata:résumé": "unicode"
+        }}),
+    )
+    .unwrap();
+    s.execute("metadata.set", json!({"item": b.0, "field": "metadata:Name", "value": "a custom"})).unwrap();
+    let columns = project_panel::all_columns(&s.project);
+    for key in ["metadata:Name", "metadata:Label", "metadata:File Path", "metadata:scene", "Mood", "mood", "metadata:metadata:Name", "Name (metadata)"] {
+        assert!(columns.iter().any(|c| c == key), "missing {key}");
+    }
+    s.execute("project.columns.set", json!({"columns": ["Name", "metadata:Name", "Scene", "metadata:scene", "Mood", "mood"]})).unwrap();
+    s.execute("project.columns.resize", json!({"column": "mood", "width": 171})).unwrap();
+    let cols = &s.prefs.project_panel.view.columns;
+    assert_eq!(cols.iter().find(|c| c.name == "mood").unwrap().width, 171.0);
+    assert_ne!(cols.iter().find(|c| c.name == "Mood").unwrap().width, 171.0);
+    s.execute("project.sort", json!({"column": "metadata:Name", "descending": false})).unwrap();
+    let mut order = vec![a, b];
+    project_panel::sort_items(&s.project, &mut order, &s.prefs.project_panel.view.sort);
+    assert_eq!(order, vec![b, a]);
+    let it = s.project.item(a).unwrap();
+    for (key, expected) in
+        [("Name", name.as_str()), ("metadata:Name", "z custom"), ("Scene", "upper"), ("metadata:scene", "lower"), ("Mood", "z"), ("mood", "a")]
+    {
+        assert_eq!(project_panel::cell(&s.project, it, key).0, expected);
+    }
+    assert_eq!(project_panel::cell(&s.project, it, "Name (metadata)").0, "literal suffix");
+    assert_eq!(project_panel::cell(&s.project, it, "metadata:metadata:Name").0, "literal prefix");
+    assert_eq!(FindQuery::simple(&metadata_id("Name"), FindOp::Matches, "z custom").find(&s.project), vec![a]);
+    assert_eq!(FindQuery::simple("scene", FindOp::Matches, "lower").find(&s.project), vec![a]);
+    assert_eq!(FindQuery::simple("SCENE", FindOp::Matches, "upper").find(&s.project), vec![]);
+    let fields = crate::panels::metadata_fields(&s.project, a);
+    assert_eq!(fields.iter().filter(|f| f.name == "Name").count(), 2);
+    assert!(fields.iter().any(|f| f.id == "metadata:Label" && f.editable && f.value == "not a label"));
+    let n = s.history.undo.len();
+    s.execute("metadata.set", json!({"item": a.0, "field": "metadata:Name", "value": "edited"})).unwrap();
+    assert_eq!(s.project.item(a).unwrap().name, name);
+    assert_eq!(s.history.undo.len(), n + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(a).unwrap().metadata["Name"], "z custom");
+    s.execute("edit.redo", json!({})).unwrap();
+    let back = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap().project;
+    assert_eq!(back.item(a).unwrap().metadata, s.project.item(a).unwrap().metadata);
+    assert_eq!(back.item(a).unwrap().metadata.get("Blank").map(String::as_str), Some(""));
+    assert!(!back.item(b).unwrap().metadata.contains_key("Blank"));
+    let prefs: crate::autosave::Preferences = serde_json::from_str(&serde_json::to_string(&s.prefs).unwrap()).unwrap();
+    assert_eq!(prefs.project_panel, s.prefs.project_panel);
+}
+
+#[test]
+fn metadata_clear_removes_a_stored_empty_value_once() {
+    let mut s = demo();
+    let id = media(&s)[0];
+    s.execute("metadata.set", json!({"item": id.0, "field": "metadata:Mood", "value": ""})).unwrap();
+    assert_eq!(s.project.item(id).unwrap().metadata["Mood"], "");
+
+    let clear = json!({"item": id.0, "field": "Mood", "value": ""});
+    assert_eq!(s.execute("metadata.set", clear.clone()).unwrap()["changed"], true);
+    assert!(!s.project.item(id).unwrap().metadata.contains_key("Mood"));
+    assert_eq!(s.execute("metadata.set", clear).unwrap()["changed"], false);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(id).unwrap().metadata["Mood"], "");
+}
+
+#[test]
+fn explicit_metadata_rejects_invalid_keys_atomically() {
+    let mut s = demo();
+    let id = media(&s)[0];
+    for key in ["metadata:", "metadata:   "] {
+        let before = filmcraft_format::encode(&s.project, false);
+        assert!(s.execute("metadata.set", json!({"item": id.0, "fields": {key: "x", "metadata:valid": "y"}})).is_err());
+        assert_eq!(filmcraft_format::encode(&s.project, false), before);
+    }
+    assert!(s.execute("metadata.set", json!({"item": id.0, "field": format!("metadata:{FREEFORM_POS}"), "value": "x"})).is_err());
+    assert!(s.execute("metadata.set", json!({"item": u64::MAX, "field": "metadata:Name", "value": "x"})).is_err());
+}
+
 /// New Item / File ▸ New take an optional `bin` and make the item there (#4093).
 #[test]
 fn new_items_land_in_the_given_bin() {
@@ -414,4 +548,18 @@ fn new_items_land_in_the_given_bin() {
         assert!(s.execute(command, params).is_err(), "{command} refuses an unknown bin");
     }
     assert_eq!((s.project.items.len(), s.history.undo.len()), (items, undo));
+}
+
+/// The Project panel cells of a subclip chain read its media: the streams from the media, Frame
+/// Rate and Media Duration at its rate.
+#[test]
+fn a_subclip_of_a_subclip_shows_its_media_cells_in_the_project_panel() {
+    // the whole four seconds, so the subclips' Media Duration is the media's
+    let (s, media, direct, nested) = crate::media_test_util::subclip_chain(0, 100);
+    let cell = |id: ItemId, column: &str| project_panel::cell(&s.project, s.project.item(id).unwrap(), column).0;
+    assert!(!cell(media, "Video Info").is_empty(), "the bars carry picture");
+    for column in ["Frame Rate", "Media Duration", "Video Info"] {
+        assert_eq!(cell(nested, column), cell(direct, column), "{column} of a subclip of a subclip");
+        assert_eq!(cell(nested, column), cell(media, column), "{column} follows the chain to the media");
+    }
 }

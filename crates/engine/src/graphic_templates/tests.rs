@@ -41,6 +41,42 @@ fn clip_of(v: &Value) -> ClipId {
 }
 
 #[test]
+fn the_library_is_read_again_after_install_remove_and_export() {
+    fn snapshot(s: &mut Session) -> (u64, std::collections::HashSet<String>) {
+        let (revision, entries) = super::shared_library(s);
+        (revision, entries.iter().map(|entry| entry.template.id.clone()).collect())
+    }
+
+    let mut source = demo("gt-cache-source");
+    let clip = clip_of(&source.execute("graphics.newText", json!({"text": "Headline"})).unwrap());
+    let exported = source.execute("graphics.template.export", json!({"clip": clip.0, "name": "Cache Source"})).unwrap();
+    let source_path = exported["path"].as_str().unwrap();
+    let mut s = demo("gt-cache-library");
+    let before = snapshot(&mut s);
+    let installed = s.execute("graphics.template.install", json!({"path": source_path})).unwrap();
+    let after_install = snapshot(&mut s);
+    assert_ne!(before.0, after_install.0);
+    assert_ne!(before.1, after_install.1);
+    s.execute("graphics.template.remove", json!({"template": installed["id"]})).unwrap();
+    let after_remove = snapshot(&mut s);
+    assert_ne!(after_install.0, after_remove.0);
+    assert_ne!(after_install.1, after_remove.1);
+    let clip = clip_of(&s.execute("graphics.newText", json!({"text": "Title"})).unwrap());
+    s.execute("graphics.template.export", json!({"clip": clip.0, "name": "Cache Export"})).unwrap();
+    let after_export = snapshot(&mut s);
+    assert_ne!(after_remove.0, after_export.0);
+    assert_ne!(after_remove.1, after_export.1);
+    let copied_id = installed["id"].as_str().unwrap();
+    assert!(!after_export.1.contains(copied_id));
+    let destination = super::user_templates_dir(&s).unwrap().join("copied.fcgt");
+    std::fs::copy(source_path, destination).unwrap();
+    super::library_changed(&mut s);
+    let after_copy = snapshot(&mut s);
+    assert_ne!(after_export.0, after_copy.0);
+    assert!(after_copy.1.contains(copied_id));
+}
+
+#[test]
 fn template_exports_keep_distinct_non_ascii_names() {
     let mut s = demo("gt-unicode-export");
     let c = clip_of(&s.execute("graphics.newText", json!({"text": "Headline"})).unwrap());
@@ -733,4 +769,76 @@ fn gradient_stop_keeps_its_alpha() {
     let start = col("gradient_start").unwrap();
     assert!((start[3] - 128.0 / 255.0).abs() < 1e-3, "{start:?}");
     assert_eq!(col("gradient_end").unwrap()[3], 1.0);
+}
+
+/// Remove works on library entries only, and a key that names two of them removes neither.
+#[test]
+fn remove_picks_one_library_file_and_never_a_path_outside_it() {
+    let mut s = demo("gt-remove");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Headline", "position": [200, 900]})).unwrap());
+    let r =
+        s.execute("graphics.template.export", json!({"clip": c.0, "name": "Dup", "controls": [{"layer": 0, "param": "text", "name": "Headline"}]})).unwrap();
+    let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
+    let twin = path.with_file_name("twin.fcgt");
+    std::fs::copy(&path, &twin).unwrap();
+    // two files claim the id: the id removes neither
+    let e = s.execute("graphics.template.remove", json!({"template": "user:dup"})).unwrap_err().to_string();
+    assert!(e.contains("more than one"), "{e}");
+    assert!(path.exists() && twin.exists());
+    // a path outside the library is not a library template
+    let outside = tmp_dir("gt-remove-outside").join("elsewhere.fcgt");
+    std::fs::copy(&path, &outside).unwrap();
+    assert!(s.execute("graphics.template.remove", json!({"template": outside.to_string_lossy()})).is_err());
+    assert!(outside.exists());
+    // a library file is removed by its own path
+    s.execute("graphics.template.remove", json!({"template": twin.to_string_lossy()})).unwrap();
+    assert!(!twin.exists() && path.exists());
+    s.execute("graphics.template.remove", json!({"template": "user:dup"})).unwrap();
+    assert!(!path.exists());
+}
+
+/// A drag's values (`merge` with the gesture's key, `begin` on its first) fold into one undo step for the template
+/// properties, the responsive time and the roll options; one undo restores the value before the drag. A change
+/// without `merge` stays its own step.
+#[test]
+fn gesture_edits_of_template_time_and_roll_are_one_undo_step() {
+    let mut s = demo("gt-gesture");
+    let id = s.execute("graphics.template.list", json!({"source": "builtin"})).unwrap()[0]["id"].as_str().unwrap().to_string();
+    let c = clip_of(&s.execute("graphics.template.apply", json!({"template": id})).unwrap());
+    let control = s.execute("graphics.template.controls", json!({"clip": c.0})).unwrap()["controls"][0].clone();
+    let value = |s: &mut Session| s.execute("graphics.template.controls", json!({"clip": c.0})).unwrap()["controls"][0]["value"].clone();
+    let original = value(&mut s);
+    let undo = s.history.undo.len();
+    for (n, text) in ["A", "AB", "ABC"].into_iter().enumerate() {
+        s.execute("graphics.template.set", json!({"clip": c.0, "control": control["id"], "value": text, "merge": "drag", "begin": n == 0})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), undo + 1, "the template drag is one step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(value(&mut s), original, "one undo restores the value before the drag");
+
+    let intro = |s: &Session| item(s, c).graphic.as_ref().map_or(Tick::ZERO, |m| m.intro);
+    let before = intro(&s);
+    let undo = s.history.undo.len();
+    for (n, frames) in [3, 6, 9].into_iter().enumerate() {
+        s.execute("graphics.setResponsiveTime", json!({"clip": c.0, "introFrames": frames, "merge": "drag", "begin": n == 0})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), undo + 1, "the Intro Duration drag is one step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(intro(&s), before);
+
+    let ease = |s: &Session| item(s, c).graphic.as_ref().map_or(Tick::ZERO, |m| m.roll.ease_in);
+    let before = ease(&s);
+    let undo = s.history.undo.len();
+    for (n, frames) in [2, 4, 8].into_iter().enumerate() {
+        s.execute("graphics.setRoll", json!({"clip": c.0, "easeInFrames": frames, "merge": "drag", "begin": n == 0})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), undo + 1, "the roll drag is one step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(ease(&s), before);
+
+    // without `merge`, each change is its own step
+    let undo = s.history.undo.len();
+    s.execute("graphics.setRoll", json!({"clip": c.0, "easeInFrames": 2})).unwrap();
+    s.execute("graphics.setRoll", json!({"clip": c.0, "easeInFrames": 4})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 2);
 }
