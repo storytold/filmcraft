@@ -449,6 +449,9 @@ fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn
     out.try_reserve_exact(usize::try_from(end - first).unwrap_or(0)).map_err(|e| RangeError::Read(format!("{name}: not enough memory for its audio ({e})")))?;
     let mut start = first;
     while start < end {
+        if stop() {
+            return Err(RangeError::Stopped);
+        }
         let frames = usize::try_from(chunk.min(end - start)).unwrap_or(0);
         if frames == 0 {
             break;
@@ -456,6 +459,9 @@ fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn
         let buf = src.audio(start, frames, sr).map_err(|e| RangeError::Read(format!("{name}: cannot read its audio: {e}")))?;
         out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| RangeError::Read(no_such_channel(name, buf.channels.len())))?);
         start = start.saturating_add(chunk);
+    }
+    if stop() {
+        return Err(RangeError::Stopped);
     }
     // A read made while the host was still fetching the bytes may be incomplete.
     if still_loading() {
@@ -1789,7 +1795,11 @@ pub fn commands() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames, audio_chunk_frames_with_usize_limit};
+    use super::{
+        AudioSource, Basis, Channel, MAX_AUDIO_CHUNK_BYTES, RangeWork, TranscribeWork, audio_chunk_frames, audio_chunk_frames_with_usize_limit,
+        run_transcription,
+    };
+    use crate::transcript_long::Mode;
     use filmcraft_media::MediaSource as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1872,5 +1882,78 @@ mod tests {
         let decoded = source.audio(0, frames, 16_000).unwrap();
         assert_eq!(decoded.channels.len(), 8);
         assert_eq!(decoded.channels[0].len(), frames);
+    }
+
+    /// Counts its reads, and presses Cancel during the first.
+    struct CancelledWhileReading {
+        info: filmcraft_media::MediaInfo,
+        progress: std::sync::Arc<filmcraft_export::Progress>,
+        reads: AtomicUsize,
+    }
+
+    impl filmcraft_media::MediaSource for CancelledWhileReading {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.progress.cancel.store(true, Ordering::SeqCst);
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 1, frames))
+        }
+    }
+
+    struct CountsCalls(AtomicUsize);
+
+    impl craft_asr::transcribe::Transcriber for CountsCalls {
+        fn id(&self) -> String {
+            "counts-calls".into()
+        }
+
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: &craft_asr::transcribe::Options,
+            _: craft_asr::transcribe::ProgressFn<'_>,
+        ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(craft_asr::transcribe::Transcript::default())
+        }
+    }
+
+    /// Cancel while a long recording is read stops after the read in hand: the rest isn't read and the recogniser isn't run,
+    /// in one pass or in parts. One read is the whole audio when it is short, and then too.
+    #[test]
+    fn cancel_while_the_audio_is_read_stops_reading() {
+        for mode in [Mode::Whole, Mode::Segmented] {
+            for seconds in [1, 3] {
+                let progress = std::sync::Arc::new(filmcraft_export::Progress::default());
+                let src = std::sync::Arc::new(CancelledWhileReading { info: audio_info(48_000, 1), progress: progress.clone(), reads: AtomicUsize::new(0) });
+                let recogniser = CountsCalls(AtomicUsize::new(0));
+                let work = TranscribeWork {
+                    item: filmcraft_project::ItemId(1),
+                    source: AudioSource { name: "long".into(), src: src.clone(), chunk: 16_000, identity: "long".into() },
+                    ranges: vec![RangeWork {
+                        range: filmcraft_time::TimeRange::from_bounds(filmcraft_time::Tick::ZERO, filmcraft_time::Tick::from_seconds_f64(f64::from(seconds))),
+                        mode,
+                        part_seconds: 600,
+                        store: None,
+                    }],
+                    channel: Channel::Mix,
+                    whole: true,
+                    base: None,
+                    basis: Basis { media: None, revision: 0, transcript: None, transcript_revision: 0 },
+                    key: None,
+                };
+                let r = run_transcription(&[work], &recogniser, &craft_asr::transcribe::Options::default(), &progress);
+                assert!(r.is_err_and(|e| e.to_string().contains("stopped")), "{mode:?}, {seconds} s");
+                assert_eq!(src.reads.load(Ordering::SeqCst), 1, "no further read ({mode:?}, {seconds} s)");
+                assert_eq!(recogniser.0.load(Ordering::SeqCst), 0, "no recognition ({mode:?}, {seconds} s)");
+            }
+        }
     }
 }

@@ -804,7 +804,7 @@ fn a_background_segmented_run_keeps_its_parts_until_they_are_stored() {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
-    let mut run = |s: &mut Session, fail_at: Option<usize>| {
+    let run = |s: &mut Session, fail_at: Option<usize>| {
         let t = Arc::new(CountingTranscriber { calls: AtomicUsize::new(0), fail_at });
         s.transcriber = Some(t.clone());
         let r = s.execute("transcript.generate", json!({"items": [item], "mode": "segmented", "partSeconds": 600, "wait": false})).unwrap();
