@@ -79,6 +79,9 @@ pub(crate) struct HwEncodeWalk {
     outer_pending: u64,
     /// The last decline reason from an enclosing walk, restored when this one ends.
     outer_reason: Option<String>,
+    /// Whether an enclosing walk was active at [`Self::begin`]: only then is there an enclosing
+    /// reason to restore, so a stale reason taken at the start of a walk of its own is discarded.
+    nested: bool,
     /// Whether [`Self::took_hardware`] or [`Self::finish`] decided the outcome.
     decided: bool,
 }
@@ -87,9 +90,9 @@ impl HwEncodeWalk {
     pub(crate) fn begin() -> Self {
         let nested = HW_WALKS.with(|w| w.get() > 0);
         let outer_pending = HW_DECLINE_PENDING.with(|c| c.replace(0));
-        let outer_reason = if nested { HW_DECLINE.take() } else { take_hw_encode_decline() };
+        let outer_reason = take_hw_encode_decline();
         HW_WALKS.with(|w| w.set(w.get().saturating_add(1)));
-        Self { outer_pending, outer_reason, decided: false }
+        Self { outer_pending, outer_reason, nested, decided: false }
     }
 
     /// A hardware encoder registered later in the walk took the export: the declines before it
@@ -124,7 +127,9 @@ impl Drop for HwEncodeWalk {
             HW_DECLINE.with(|d| d.set(None));
         }
         HW_DECLINE_PENDING.with(|c| c.set(self.outer_pending));
-        HW_DECLINE.set(self.outer_reason.take());
+        if self.nested {
+            HW_DECLINE.set(self.outer_reason.take());
+        }
         HW_WALKS.with(|w| w.set(w.get().saturating_sub(1)));
     }
 }
