@@ -50,7 +50,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             has_clips_or_edit_points,
             apply_default_transitions,
         ),
-        spec("sequence.normalizeMixTrack", "Normalize Mix Track…", &["Sequence"], None, r#"{"db":f64=0}"#, has_audio_clips, normalize_mix),
+        spec("sequence.normalizeMixTrack", "Normalize Mix Track…", &["Sequence"], None, r#"{"db":f64=0}"#, has_audio_clips, |s, p| {
+            s.one_undo_step("Normalize Mix Track", |s| normalize_mix(s, p))
+        }),
         spec(
             "sequence.transcribe",
             "Transcribe Sequence…",
@@ -247,7 +249,6 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
     if !first.is_finite() {
         return Err(EngineError::Other("the mix is silent: nothing to normalize".into()));
     }
-    let n0 = s.history.undo.len();
     let mut peak = first;
     for _ in 0..3 {
         let delta = target - peak;
@@ -260,7 +261,6 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         peak = mix_peak_db(s)?;
     }
-    crate::clip_ops::collapse_history(s, n0, "Normalize Mix Track");
     let after = s.active_sequence().map(|q| q.master_volume_db).unwrap_or(0.0);
     Ok(json!({"peakBeforeDb": first, "peakDb": peak, "gainDb": after - before, "masterVolumeDb": after}))
 }
