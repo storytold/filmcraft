@@ -693,21 +693,8 @@ fn route_command(
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
-    if !app.engine_call && app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !ctx.text_edit_focused() {
-        if id == "edit.selectAll" {
-            let count = app.transcript_cache.content(&app.session).words.len();
-            if count > 0 {
-                app.ui.transcript_sel = Some((0, count - 1));
-                app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
-                return Ok(Value::Null);
-            }
-        }
-        if id == "edit.copy" {
-            if let Some(text) = crate::panels::text::transcript::selected_text(app) {
-                ctx.copy_text(text);
-                return Ok(Value::Null);
-            }
-        }
+    if let Some(result) = crate::panels::text::transcript::route(app, ctx, id) {
+        return result;
     }
     if let Some(result) = route_script_transport(app, ctx, id, &mut params) {
         return result;

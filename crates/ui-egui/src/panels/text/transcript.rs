@@ -56,6 +56,29 @@ pub(crate) fn selected_text(app: &mut FilmcraftApp) -> Option<String> {
     Some(text)
 }
 
+/// Route the Edit commands owned by the Transcript tab; otherwise the engine handles them.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Option<Result<serde_json::Value, String>> {
+    if app.engine_call || app.ui.focused != PanelKind::Text || app.ui.text_tab != "Transcript" || ctx.text_edit_focused() {
+        return None;
+    }
+    match id {
+        "edit.selectAll" => {
+            let count = app.transcript_cache.content(&app.session).words.len();
+            if count == 0 {
+                return None;
+            }
+            app.ui.transcript_sel = Some((0, count - 1));
+            app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+            Some(Ok(serde_json::Value::Null))
+        }
+        "edit.copy" => selected_text(app).map(|text| {
+            ctx.copy_text(text);
+            Ok(serde_json::Value::Null)
+        }),
+        _ => None,
+    }
+}
+
 fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, word_count: usize) {
     let response = ui.interact(rect, ui.scope_id().with("transcript-context-menu"), egui::Sense::click());
     if ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
