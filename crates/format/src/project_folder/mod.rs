@@ -18,11 +18,13 @@ mod moves;
 mod overlay;
 mod paths;
 mod recovery;
+mod retention;
 mod revisions;
 
 pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSave};
 pub use moves::{BinCopy, MoveBackup};
 pub use recovery::{history, move_backups, rescue, restore_copy};
+pub use retention::{RetentionPolicy, clean_up, keep_version, retention_policy, set_retention_policy};
 pub use revisions::{checkout, publish, save, save_records, save_with};
 
 /// The manifest file inside a project folder. Publishing it commits a conversion or revision.
@@ -50,6 +52,10 @@ impl Manifest {
     /// The digest of every record.
     fn hashes(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.envelope).chain(self.bins.iter().chain(&self.items).map(|(_, hash)| hash))
+    }
+
+    fn number(&self) -> u64 {
+        self.revision.as_ref().map_or(0, |revision| revision.number)
     }
 
     fn same_records(&self, other: &Self) -> bool {

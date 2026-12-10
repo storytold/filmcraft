@@ -16,7 +16,7 @@ fn open(folder: &Path) -> (FolderSnapshot, Loaded) {
     FolderSnapshot::open(&folder.join(ROOT)).unwrap()
 }
 
-fn opened(folder: &Path) -> Project {
+pub(super) fn opened(folder: &Path) -> Project {
     open(folder).1.project
 }
 
@@ -348,7 +348,7 @@ fn the_cut_a_move_keeps_has_its_media_fallbacks() {
         let mut after = before.clone();
         after.notes = format!("Save {n}");
         let departure = Departure { sequence: cut, source: BinId(0), destination: BinId(1), saved_source: &revision, cut: DepartureCut::Working(&left) };
-        let transfers = TransferSave { copies: Vec::new(), departures: vec![departure] };
+        let transfers = TransferSave { departures: vec![departure], ..Default::default() };
         let snapshot = session.save_transfers(&before, &view, &after, &view, &transfers).unwrap().move_backups.remove(0).snapshot;
         let out = tmp.path().join(format!("rescued-{n}.fcproj"));
         rescue(&folder, &snapshot, cut.0, &out).unwrap();
@@ -375,7 +375,7 @@ fn a_cut_whose_media_was_found_elsewhere_is_kept_with_the_new_fallback() {
         after.notes = format!("Save {n}");
         let live = session.revision().to_owned();
         let departure = Departure { sequence: cut, source: BinId(0), destination: BinId(1), saved_source: &revision, cut: DepartureCut::Working(&left) };
-        let transfers = TransferSave { copies: Vec::new(), departures: vec![departure] };
+        let transfers = TransferSave { departures: vec![departure], ..Default::default() };
         let snapshot = session.save_transfers(&project, &view, &after, &view, &transfers).unwrap().move_backups.remove(0).snapshot;
         assert_eq!(snapshot != live, plays);
         let out = tmp.path().join(format!("rescued-{n}.fcproj"));
@@ -418,19 +418,19 @@ fn an_edit_that_replaces_a_legacy_field_keeps_the_media_path_as_stored() {
 }
 
 /// Cut is in the bin Cuts and Select in Selects; Master, beside the bins, plays Cut.
-struct Feature {
+pub(super) struct Feature {
     _tmp: TempDir,
-    folder: PathBuf,
-    session: FolderSnapshot,
-    saved: Project,
-    cuts: BinId,
-    selects: BinId,
-    cut: ItemId,
-    master: ItemId,
+    pub(super) folder: PathBuf,
+    pub(super) session: FolderSnapshot,
+    pub(super) saved: Project,
+    pub(super) cuts: BinId,
+    pub(super) selects: BinId,
+    pub(super) cut: ItemId,
+    pub(super) master: ItemId,
 }
 
 impl Feature {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut p = Project::new("Feature");
         let cuts = p.add_bin("Cuts", None);
         let selects = p.add_bin("Selects", None);
@@ -454,7 +454,7 @@ impl Feature {
         Ok(result)
     }
 
-    fn save(&mut self, after: &Project, transfers: &TransferSave<'_>) -> SaveResult {
+    pub(super) fn save(&mut self, after: &Project, transfers: &TransferSave<'_>) -> SaveResult {
         self.try_save(after, transfers).unwrap()
     }
 
@@ -481,7 +481,7 @@ fn copied(p: &mut Project, sequence: ItemId) -> ItemId {
     copy
 }
 
-fn trim(p: &mut Project, sequence: ItemId, frame: i64) {
+pub(super) fn trim(p: &mut Project, sequence: ItemId, frame: i64) {
     p.sequence_mut(sequence).unwrap().start_timecode = frame;
 }
 
@@ -490,11 +490,11 @@ fn frame(p: &Project, sequence: ItemId) -> i64 {
 }
 
 fn copies(copies: &[BinCopy]) -> TransferSave<'_> {
-    TransferSave { copies: copies.to_vec(), departures: Vec::new() }
+    TransferSave { copies: copies.to_vec(), ..Default::default() }
 }
 
 /// `sequence` deleted from the project, its bin entry with it.
-fn without(p: &Project, sequence: ItemId) -> Project {
+pub(super) fn without(p: &Project, sequence: ItemId) -> Project {
     let mut p = p.clone();
     p.root.remove_item(sequence);
     p.items.remove(&sequence);
@@ -653,11 +653,11 @@ fn a_departure_that_could_not_be_rescued_is_refused() {
         Departure { saved_source: "older", ..departure() },
         Departure { cut: DepartureCut::Archived(&nowhere), ..departure() },
     ] {
-        let transfers = TransferSave { copies: Vec::new(), departures: vec![bad] };
+        let transfers = TransferSave { departures: vec![bad], ..Default::default() };
         assert!(f.try_save(&removed, &transfers).is_err());
         assert_eq!(manifest(&f.folder), live);
     }
-    f.save(&removed, &TransferSave { copies: Vec::new(), departures: vec![departure()] });
+    f.save(&removed, &TransferSave { departures: vec![departure()], ..Default::default() });
 }
 
 #[test]
@@ -689,7 +689,7 @@ fn saving_a_moves_source_alone_keeps_the_cut_that_left() {
     let mut removed = f.saved.clone();
     removed.root.remove_item(f.cut);
     let departure = |cut| Departure { sequence: f.cut, source: f.cuts, destination: f.selects, saved_source: &original, cut };
-    let departed = |cut| TransferSave { copies: Vec::new(), departures: vec![departure(cut)] };
+    let departed = |cut| TransferSave { departures: vec![departure(cut)], ..Default::default() };
     let (cut, folder) = (f.cut, f.folder.clone());
     let transfers = departed(DepartureCut::Working(&left));
     let view = ProjectView::default();
@@ -762,7 +762,7 @@ fn a_cut_that_left_as_it_was_saved_is_the_revision_that_has_it() {
         let root = removed.root.id;
         let departures =
             vec![Departure { sequence: f.master, source: root, destination: f.selects, saved_source: &revision, cut: DepartureCut::Working(&before) }];
-        let result = f.save(&removed, &TransferSave { copies: Vec::new(), departures });
+        let result = f.save(&removed, &TransferSave { departures, ..Default::default() });
         assert_eq!(result.move_backups[0].snapshot, revision);
 
         // Edited since, it's written out, whether or not all it plays is there.
@@ -772,7 +772,7 @@ fn a_cut_that_left_as_it_was_saved_is_the_revision_that_has_it() {
         named.notes = "Again".into();
         let departures =
             vec![Departure { sequence: f.master, source: root, destination: f.selects, saved_source: &revision, cut: DepartureCut::Working(&left) }];
-        let snapshot = f.save(&named, &TransferSave { copies: Vec::new(), departures }).move_backups.remove(0).snapshot;
+        let snapshot = f.save(&named, &TransferSave { departures, ..Default::default() }).move_backups.remove(0).snapshot;
         assert_ne!(snapshot, revision);
         let out = f.folder.with_file_name("rescued.fcproj");
         rescue(&f.folder, &snapshot, f.master.0, &out).unwrap();

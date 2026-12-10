@@ -3,7 +3,7 @@
 use super::moves::{self, BinCopy, MoveBackup, Side};
 use super::{
     FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, decode_at, digest, invalid, load_payload, materialize,
-    overlay, read_member, read_records, recovery, revisions,
+    overlay, read_member, read_records, recovery, retention, revisions,
 };
 use crate::{FORMAT_ID, Loaded, MAX_PROJECT_BYTES, SCHEMA_VERSION};
 use craft_fcproj_format::{EnvelopeOut, records::ProjectRecords};
@@ -100,6 +100,9 @@ pub struct TransferSave<'a> {
     pub copies: Vec<BinCopy>,
     /// For a source bin saved: the sequences that left it.
     pub departures: Vec<Departure<'a>>,
+    /// For each sequence moved out of a bin that isn't saved yet, the revision that last saved it
+    /// there ([`Departure::saved_source`]). [`super::clean_up`] keeps those of the latest save.
+    pub pending_sources: BTreeSet<String>,
 }
 
 impl FolderSnapshot {
@@ -206,7 +209,12 @@ impl FolderSnapshot {
         }
         writer.check_size(&next)?;
         let mut bytes = writer.bytes;
-        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, backups.clone(), |path, data| {
+        let changes = revisions::Changes {
+            moves: backups.clone(),
+            bins: retention::changed_bins(before, &base, &next),
+            pending_sources: transfers.pending_sources.clone(),
+        };
+        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, changes, |path, data| {
             revisions::publish(path, data)?;
             bytes += data.len() as u64;
             Ok(())

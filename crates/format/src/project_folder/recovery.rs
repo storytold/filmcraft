@@ -2,7 +2,7 @@
 //! envelope and the selected sequence's transitive project-item dependencies.
 use super::{
     MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records,
-    revisions,
+    retention::Catalog, revisions,
 };
 use crate::{MAX_PROJECT_BYTES, atomic_write_new};
 use craft_fcproj_format::records::ProjectRecords;
@@ -14,14 +14,20 @@ use std::{io, path::Path};
 
 const SIDECARS: [&str; 3] = ["transcripts", "source_graphics", "narrations"];
 
-fn walk(folder: &Path, mut visit: impl FnMut(&str, &Manifest) -> io::Result<bool>) -> io::Result<Option<Manifest>> {
-    let mut bytes = read_member(&folder.join(ROOT), MANIFEST_LIMIT)?;
+/// Visit each revision reachable from the live one, newest first, until `visit` returns true.
+/// Returns the one it stopped at.
+pub(super) fn walk(folder: &Path, visit: impl FnMut(&str, &Manifest) -> io::Result<bool>) -> io::Result<Option<Manifest>> {
+    walk_from(folder, read_member(&folder.join(ROOT), MANIFEST_LIMIT)?, visit)
+}
+
+/// [`walk`] from the revision whose manifest is `bytes`.
+pub(super) fn walk_from(folder: &Path, mut bytes: Vec<u8>, mut visit: impl FnMut(&str, &Manifest) -> io::Result<bool>) -> io::Result<Option<Manifest>> {
     let mut hash = digest(&bytes);
     let mut expected_number = None;
     loop {
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         check_manifest(&manifest)?;
-        let number = manifest.revision.as_ref().map_or(0, |r| r.number);
+        let number = manifest.number();
         if expected_number.is_some_and(|n| number != n) {
             return Err(invalid("broken project revision numbering"));
         }
@@ -40,12 +46,22 @@ fn walk(folder: &Path, mut visit: impl FnMut(&str, &Manifest) -> io::Result<bool
 }
 
 /// Visit each revision reachable from the current manifest, newest first, as its number and digest.
+/// Those that [`super::clean_up`] retired are left out.
 pub fn history(folder: &Path, mut visit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
+    let catalog = catalog(folder);
     walk(folder, |hash, m| {
-        visit(m.revision.as_ref().map_or(0, |r| r.number), hash)?;
+        if catalog.has(m.number(), hash) {
+            visit(m.number(), hash)?;
+        }
         Ok(false)
     })?;
     Ok(())
+}
+
+/// Which versions are retired. Without a readable catalog it's unknown, and a version that is has
+/// records missing: recovery from the others goes on.
+fn catalog(folder: &Path) -> Catalog {
+    Catalog::read(folder).unwrap_or_default()
 }
 
 /// Visit the cut each sequence move in the history left to recover, newest first, with the number
@@ -63,17 +79,20 @@ pub fn move_backups(folder: &Path, mut visit: impl FnMut(u64, &MoveBackup) -> io
 /// The revision `requested` in the folder's history, or the cut a move kept under that digest.
 pub(super) fn at(folder: &Path, requested: &str) -> io::Result<Manifest> {
     check_hash(requested)?;
+    let catalog = catalog(folder);
     let mut is_backup = false;
     let found = walk(folder, |hash, manifest| {
         is_backup = manifest.revision.as_ref().is_some_and(|r| r.moves.iter().any(|backup| backup.snapshot == requested));
-        Ok(is_backup || requested == hash)
+        Ok(is_backup || requested == hash && catalog.has(manifest.number(), hash))
     })?
     .ok_or_else(|| invalid("selected revision is outside the current project history"))?;
-    if !is_backup {
-        return Ok(found);
-    }
-    let bytes = read_member(&folder.join(requested), MANIFEST_LIMIT)?;
-    if digest(&bytes) != requested {
+    if is_backup { move_backup(folder, requested) } else { Ok(found) }
+}
+
+/// The cut a move kept under the digest `snapshot`.
+pub(super) fn move_backup(folder: &Path, snapshot: &str) -> io::Result<Manifest> {
+    let bytes = read_member(&folder.join(snapshot), MANIFEST_LIMIT)?;
+    if digest(&bytes) != snapshot {
         return Err(invalid("damaged sequence move backup"));
     }
     let backup = serde_json::from_slice(&bytes)?;
