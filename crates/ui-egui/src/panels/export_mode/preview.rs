@@ -151,8 +151,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     // The export the button cancels: the click acts on the job its label was drawn for, not one looked up again.
     let running = crate::jobs::running_export(app).map(|job| std::sync::Arc::clone(&job.progress));
     let active = running.is_some();
+    let cancelling = running.as_ref().is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Relaxed));
     let label = if queue_active {
         tl!("Exporting")
+    } else if cancelling {
+        tl!("Cancelling…")
     } else if active {
         tl!("Cancel")
     } else {
@@ -184,7 +187,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                         &Button::new(label)
                             .variant(if active { Variant::DANGER } else { craft::ui::buttons::PILL_ACCEPT })
                             .least_width(LeastWidth::Points(104))
-                            .enabled(!queue_active)
+                            .enabled(!queue_active && !cancelling)
                             .automation_key("export.button")
                             .show(ui),
                     ));
@@ -200,6 +203,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             // Cancel of an export that has finished meanwhile does nothing; it never starts another one.
             if !progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
                 progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                ui.ctx().request_repaint();
             }
         } else {
             match app.session.execute("file.exportMedia", export_params(app)) {

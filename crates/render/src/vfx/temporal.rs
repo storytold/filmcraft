@@ -9,12 +9,14 @@
 //! similarity model (no per-region warping).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use filmcraft_project::{EffectInstance, TrackMethod};
 use rayon::prelude::*;
 
 use super::{Affine, FxCtx, FxEnv, Image, Vec2, affine_warp, bv, chv, fv, luma, offv, over};
+use crate::analysis::{AnalysisProgress, ProgressSink};
 use crate::track::{Gray, Prepared, track_step};
 
 /// Posterize Time: the clip shows a new frame only at the effect's frame rate.
@@ -228,13 +230,47 @@ pub struct StabilizerPath {
     pub fps: f64,
 }
 
-type PathCache = Mutex<HashMap<u64, Arc<StabilizerPath>>>;
+/// One clip's analysis: finished, running on some thread, or stopped part way (its steps so far
+/// are kept, so the next request carries on from there instead of starting again).
+struct Analysis {
+    /// Frames in the clip.
+    frames: usize,
+    /// Frames read so far (only grows), for the progress of whoever waits.
+    read: AtomicUsize,
+    slot: Mutex<Slot>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Slot {
+    running: bool,
+    done: Option<Arc<StabilizerPath>>,
+    partial: Partial,
+}
+
+impl Analysis {
+    fn fraction(&self) -> f32 {
+        (self.read.load(Ordering::Relaxed) as f32 / self.frames.max(1) as f32).min(0.999)
+    }
+}
+
+type PathCache = Mutex<HashMap<u64, Arc<Analysis>>>;
 fn path_cache() -> &'static PathCache {
     static C: OnceLock<PathCache> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 
-/// Forget every cached stabilizer analysis (e.g. after the media changed).
+/// Analyses started (not joined, not served from the cache) since the process started.
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// How many stabilizer analyses have started work (a run that carries on from where a cancelled
+/// one stopped counts again). Requests that join a running analysis or find a finished one don't.
+pub fn stabilizer_analyses_started() -> u64 {
+    STARTED.load(Ordering::Relaxed)
+}
+
+/// Forget every cached stabilizer analysis (e.g. after the media changed). Analyses running now
+/// finish for whoever waits on them but are not kept.
 pub fn clear_stabilizer_cache() {
     if let Ok(mut c) = path_cache().lock() {
         c.clear();
@@ -245,12 +281,19 @@ pub fn clear_stabilizer_cache() {
 /// over from the block before) at a time, whatever the clip's length.
 pub(super) const ANALYSIS_BLOCK: usize = 64;
 
-/// The step between each pair of consecutive frames of `n`, and the size of the frames. `decode`
-/// makes frame `k` (`None` when it can't be read: its steps are the identity), `size` is a frame's
-/// (width, height), `step` the motion from one frame to the next given the size of the first frame
-/// that could be read. Frames are made `block` at a time, in parallel, and dropped once the steps
-/// they take part in are known; only the last frame of a block stays for the next one. `None` when
+/// How often a request waiting for another thread's analysis looks at its own cancellation flag.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// The steps of a clip worked out so far, and the size of its frames once one could be read.
+#[derive(Default)]
+pub(super) struct Partial {
+    pub(super) steps: Vec<Affine>,
+    pub(super) dims: Option<(usize, usize)>,
+}
+
+/// [`chunked_steps_from`] from the first frame: the steps and the size of the frames, `None` when
 /// cancelled or when no frame could be read.
+#[cfg(test)]
 pub(super) fn chunked_steps<T: Send + Sync>(
     n: usize,
     block: usize,
@@ -259,55 +302,178 @@ pub(super) fn chunked_steps<T: Send + Sync>(
     step: impl Fn(&T, &T, (usize, usize)) -> Affine + Sync,
     cancelled: impl Fn() -> bool + Sync,
 ) -> Option<(Vec<Affine>, (usize, usize))> {
+    let mut partial = Partial::default();
+    if !chunked_steps_from(&mut partial, n, block, decode, size, step, cancelled, |_| {}) {
+        return None;
+    }
+    Some((partial.steps, partial.dims?))
+}
+
+/// The step between each pair of consecutive frames of `n`, and the size of the frames, carrying on
+/// from `partial` (the steps of the frames before `partial.steps.len()`, from a run that was
+/// cancelled), which it extends a block at a time. `decode` makes frame `k` (`None` when it can't
+/// be read: its steps are the identity), `size` is a frame's (width, height), `step` the motion
+/// from one frame to the next given the size of the first frame that could be read. Frames are
+/// read `block` at a time, in order, and tracked in parallel; they are dropped once the steps they
+/// take part in are known, only the last frame of a block staying for the next one. `read` is told
+/// how many frames have been read so far. True once every step is known; false when cancelled
+/// (`partial` then holds every complete block). `cancelled` is asked before every frame, and the
+/// thread's cancellation flag and hints reach the threads that track the frames.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chunked_steps_from<T: Send + Sync>(
+    partial: &mut Partial,
+    n: usize,
+    block: usize,
+    decode: impl Fn(usize) -> Option<T> + Sync,
+    size: impl Fn(&T) -> (usize, usize) + Sync,
+    step: impl Fn(&T, &T, (usize, usize)) -> Affine + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+    read: impl Fn(usize) + Sync,
+) -> bool {
     let block = block.max(1);
-    let mut steps = Vec::with_capacity(n.saturating_sub(1));
-    let mut dims = None;
+    let ctx = filmcraft_media::cancel::Context::current();
+    // the steps of complete blocks only: a cancelled block is read again
+    partial.steps.truncate(n.saturating_sub(1));
     let mut carried: Option<Option<T>> = None;
-    let mut next = 0;
+    let mut next = partial.steps.len();
     while next < n {
         if cancelled() {
-            return None;
+            return false;
         }
         let end = (next + block).min(n);
-        let fresh: Vec<Option<T>> = (next..end).into_par_iter().map(|k| if cancelled() { None } else { decode(k) }).collect();
+        let done = AtomicUsize::new(next);
+        // In order, on this thread: a long-GOP decoder then carries on from frame to frame. Read
+        // in parallel, every request sought back to its keyframe and decoded forward (a 9.5 s 4K
+        // HEVC clip: 4,309 pictures decoded for 285 frames, 48 s; in order: 300, 7.4 s).
+        let fresh: Vec<Option<T>> = (next..end)
+            .map(|k| {
+                if cancelled() {
+                    return None;
+                }
+                let f = decode(k);
+                read(done.fetch_add(1, Ordering::Relaxed) + 1);
+                f
+            })
+            .collect();
         if cancelled() {
-            return None;
+            return false;
         }
         let mut frames: Vec<Option<T>> = Vec::with_capacity(fresh.len() + 1);
         frames.extend(carried.take());
         frames.extend(fresh);
-        if dims.is_none() {
-            dims = frames.iter().flatten().next().map(&size);
+        if partial.dims.is_none() {
+            partial.dims = frames.iter().flatten().next().map(&size);
         }
+        let dims = partial.dims;
         let pairs: Vec<Affine> = (0..frames.len().saturating_sub(1))
             .into_par_iter()
-            .map(|i| match (&frames[i], &frames[i + 1], dims) {
-                (Some(a), Some(b), Some(d)) if size(a).0 == size(b).0 => step(a, b, d),
-                _ => Affine::IDENTITY,
+            .map(|i| {
+                ctx.clone().run(|| match (frames.get(i), frames.get(i + 1), dims) {
+                    (Some(Some(a)), Some(Some(b)), Some(d)) if !cancelled() && size(a).0 == size(b).0 => step(a, b, d),
+                    _ => Affine::IDENTITY,
+                })
             })
             .collect();
-        steps.extend(pairs);
+        if cancelled() {
+            return false;
+        }
+        partial.steps.extend(pairs);
         carried = frames.pop();
         next = end;
     }
-    Some((steps, dims?))
+    true
+}
+
+/// Releases a run of an [`Analysis`] however it ends (a panic too), so the requests waiting on it
+/// don't wait forever: one of them takes over.
+struct Running<'a> {
+    analysis: &'a Analysis,
+    partial: Option<Partial>,
+    done: Option<Arc<StabilizerPath>>,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut slot = self.analysis.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.running = false;
+        if let Some(p) = self.done.take() {
+            slot.done = Some(p);
+        } else if let Some(p) = self.partial.take() {
+            slot.partial = p;
+        }
+        drop(slot);
+        self.analysis.changed.notify_all();
+    }
+}
+
+fn report(sink: &Option<ProgressSink>, fraction: f32) {
+    if let Some(s) = sink {
+        s(AnalysisProgress { effect: "warp_stabilizer", fraction });
+    }
 }
 
 /// Analyse (or fetch the cached analysis of) the clip `env` describes.
+///
+/// One analysis runs per clip at a time: a request for a clip whose analysis is running on another
+/// thread waits for it (reporting its progress) instead of analysing the clip again, unless it is
+/// on a rayon worker thread. Blocking one of those could deadlock the pool (the running analysis
+/// needs the pool, and its own thread may have picked up the waiting request while it waits for
+/// its frames), so a request there analyses the clip itself; an export analyses its clips before
+/// it renders frames in parallel ([`crate::prepare_analyses`]), so its frames find them done. A
+/// request that is cancelled stops waiting, or stops its analysis, at once; what that analysis
+/// worked out is kept for the next request. Progress goes to the thread's [`crate::analysis`] sink.
 pub fn stabilizer_path(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed: bool) -> Option<Arc<StabilizerPath>> {
+    stabilizer_path_with(env, now, method, detailed, rayon::current_thread_index().is_none())
+}
+
+/// [`stabilizer_path`], waiting for an analysis running elsewhere only when `may_wait`.
+pub(crate) fn stabilizer_path_with(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed: bool, may_wait: bool) -> Option<Arc<StabilizerPath>> {
     let key = env.clip_key() ^ (method as u64).wrapping_mul(0x9E37) ^ (detailed as u64).wrapping_mul(0x51_7CC1);
-    if let Some(p) = path_cache().lock().ok().and_then(|c| c.get(&key).cloned()) {
-        return Some(p);
-    }
     let fps = env.frame_rate().max(1.0);
     let n = ((env.clip_seconds() * fps).round() as usize).clamp(1, 20_000);
+    let analysis = {
+        let mut c = path_cache().lock().unwrap_or_else(PoisonError::into_inner);
+        if c.len() > 64 && !c.contains_key(&key) {
+            c.retain(|_, a| a.slot.lock().map(|s| s.running).unwrap_or(false));
+        }
+        c.entry(key).or_insert_with(|| Arc::new(Analysis { frames: n, read: AtomicUsize::new(0), slot: Mutex::default(), changed: Condvar::new() })).clone()
+    };
+    let sink = crate::analysis::current();
+    // what this request analyses: the clip's run (carrying on from a stopped one), or, when it may
+    // not wait for the run in progress, a run of its own
+    let (own, partial) = {
+        let mut slot = analysis.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(p) = &slot.done {
+                return Some(p.clone());
+            }
+            if !slot.running {
+                slot.running = true;
+                break (false, std::mem::take(&mut slot.partial));
+            }
+            if !may_wait {
+                break (true, Partial::default());
+            }
+            report(&sink, analysis.fraction());
+            if filmcraft_media::cancel::cancelled() {
+                return None;
+            }
+            slot = analysis.changed.wait_timeout(slot, WAIT_POLL).map(|(s, _)| s).unwrap_or_else(|e| e.into_inner().0);
+        }
+    };
+    STARTED.fetch_add(1, Ordering::Relaxed);
+    let mut run = (!own).then(|| Running { analysis: &analysis, partial: None, done: None });
+    let mut partial = partial;
     let src_w = env.source_size().0.max(1) as f32;
     let target_w = if detailed { 960.0 } else { 480.0 };
     let scale = (target_w / src_w).min(1.0);
+    report(&sink, analysis.fraction());
+    let read_local = AtomicUsize::new(0);
     // A few frames at a time: holding the pyramid of every frame of a long clip (a 10-minute clip
     // at 30 fps is 18,000 of them) took tens of gigabytes and ended the process (#1381).
-    let (steps, (w, h)) = chunked_steps(
-        n,
+    let complete = chunked_steps_from(
+        &mut partial,
+        analysis.frames,
         ANALYSIS_BLOCK,
         |k| env.source_frame(k as f64 / fps - now, scale).map(|f| Prepared::new(gray_of(&f))),
         |p: &Prepared| (p.base().w, p.base().h),
@@ -317,15 +483,38 @@ pub fn stabilizer_path(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed:
             track_step(a, b, &region, method).map(|s| s.transform).unwrap_or(Affine::IDENTITY)
         },
         filmcraft_media::cancel::cancelled,
-    )?;
-    let path = Arc::new(StabilizerPath { w, h, steps, fps });
-    if let Ok(mut c) = path_cache().lock() {
-        if c.len() > 64 {
-            c.clear();
+        |read| {
+            // a run of its own reports its own progress; the clip's run, the clip's
+            let counter = if own { &read_local } else { &analysis.read };
+            if read > counter.fetch_max(read, Ordering::Relaxed) {
+                let f = (counter.load(Ordering::Relaxed) as f32 / analysis.frames.max(1) as f32).min(0.999);
+                report(&sink, f);
+            }
+        },
+    );
+    match (complete, partial.dims) {
+        (true, Some((w, h))) => {
+            let path = Arc::new(StabilizerPath { w, h, steps: partial.steps, fps });
+            match run.as_mut() {
+                Some(r) => r.done = Some(path.clone()),
+                None => {
+                    // a run of its own: keep it unless the clip's run finished first
+                    let mut slot = analysis.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                    slot.done.get_or_insert_with(|| path.clone());
+                }
+            }
+            drop(run);
+            report(&sink, 1.0);
+            Some(path)
         }
-        c.insert(key, path.clone());
+        _ => {
+            // cancelled (kept for the next request), or no frame could be read
+            if let Some(r) = run.as_mut() {
+                r.partial = Some(partial);
+            }
+            None
+        }
     }
-    Some(path)
 }
 
 /// Similarity parameters (tx, ty, angle, log-scale) of an affine.
@@ -484,11 +673,17 @@ pub(crate) fn cover_scale(corr: &Affine, w: f64, h: f64, max: f64) -> f64 {
     hi
 }
 
+/// The analysis a Warp Stabilizer instance needs: its tracking method and whether it is detailed.
+pub(crate) fn stabilizer_analysis(e: &EffectInstance) -> (TrackMethod, bool) {
+    let method = if chv(e, "method") == 0 { TrackMethod::Position } else { TrackMethod::PositionScaleRotation };
+    (method, bv(e, "detailed"))
+}
+
 /// Warp Stabilizer: see the module docs.
 pub fn warp_stabilizer(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let Some(env) = cx.env else { return };
-    let method = if chv(e, "method") == 0 { TrackMethod::Position } else { TrackMethod::PositionScaleRotation };
-    let Some(path) = stabilizer_path(env, cx.seconds, method, bv(e, "detailed")) else { return };
+    let (method, detailed) = stabilizer_analysis(e);
+    let Some(path) = stabilizer_path(env, cx.seconds, method, detailed) else { return };
     let n = path.steps.len() + 1;
     let k = ((cx.seconds * path.fps).round().max(0.0) as usize).min(n - 1);
     let smooth = fv(e, "smoothness", cx) as f64 / 100.0 * path.fps;

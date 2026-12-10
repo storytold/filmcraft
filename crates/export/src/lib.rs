@@ -105,7 +105,12 @@ pub type Result<T> = std::result::Result<T, ExportError>;
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
-    pub cancel: AtomicBool,
+    /// Set to stop the job. Shared with the render ([`Progress::run_render`]), so the work inside a
+    /// frame (decoders, effect analyses) stops too, not just the job between batches.
+    pub cancel: Arc<AtomicBool>,
+    /// The analysis the job is waiting for before its next frames (Warp Stabilizer), and how far
+    /// it has got; `None` while frames are being exported.
+    pub analysis: Arc<Mutex<Option<filmcraft_render::analysis::AnalysisProgress>>>,
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
@@ -118,9 +123,35 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// How far the job is: the analysis it is waiting for while there is one (see
+    /// [`Progress::analysis`]), else the frames done.
     pub fn fraction(&self) -> f32 {
+        if let Some(a) = self.analysing() {
+            return a.fraction;
+        }
         let t = self.total.load(Ordering::Relaxed).max(1);
         self.done.load(Ordering::Relaxed) as f32 / t as f32
+    }
+
+    /// The analysis the job is waiting for, if any.
+    pub fn analysing(&self) -> Option<filmcraft_render::analysis::AnalysisProgress> {
+        *self.analysis.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run `f` (rendering for this job) with the job's cancellation flag and analysis progress
+    /// reaching the work inside the frame ([`filmcraft_media::cancel`], [`filmcraft_render::analysis`]).
+    pub fn run_render<R>(&self, f: impl FnOnce() -> R) -> R {
+        let slot = self.analysis.clone();
+        let sink: filmcraft_render::analysis::ProgressSink = Arc::new(move |p: filmcraft_render::analysis::AnalysisProgress| {
+            let mut a = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            *a = match *a {
+                _ if p.fraction >= 1.0 => None,
+                // the same analysis never goes back (a request joining a run reports where it is)
+                Some(prev) if prev.effect == p.effect && prev.fraction > p.fraction => Some(prev),
+                _ => Some(p),
+            };
+        });
+        filmcraft_media::cancel::with_cancel(&self.cancel, || filmcraft_render::analysis::with_progress(&sink, f))
     }
 
     /// The estimated time left, from the job's speed over the last 15 seconds or a capture hold.
@@ -178,6 +209,9 @@ pub struct Report {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod analysis_tests;
 
 #[cfg(test)]
 mod settings_tests;

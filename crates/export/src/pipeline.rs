@@ -272,6 +272,12 @@ impl Pipeline {
 
     /// Output frame `f` as straight sRGB RGBA8 at the output size, or for HDR exports the encoded
     /// R'G'B' floats (3 per pixel).
+    /// Run the analyses the clips of frames `f0..f1` need ([`filmcraft_render::prepare_analyses`]);
+    /// false when cancelled.
+    pub fn prepare_analyses(&self, f0: i64, f1: i64, sources: &dyn SourceProvider) -> bool {
+        filmcraft_render::prepare_analyses(&self.project, self.seq, self.rate.tick_of(f0), self.rate.tick_of(f1), self.opts, sources)
+    }
+
     pub fn frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
         let t = self.rate.tick_of(f);
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot

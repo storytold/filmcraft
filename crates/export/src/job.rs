@@ -116,12 +116,21 @@ struct Ahead {
 /// must be rendered again.
 /// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame, numbered
 /// from `f0` like [`EncoderFrame::index`].
-fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider, prepare: Option<&PrepareAhead>, f0: i64) -> Option<Vec<Frame>> {
+/// Each frame renders inside [`Progress::run_render`], so a Cancel reaches the work inside it.
+fn render_batch(
+    pipe: &Pipeline,
+    f: i64,
+    end: i64,
+    sources: &dyn SourceProvider,
+    prepare: Option<&PrepareAhead>,
+    f0: i64,
+    progress: &Progress,
+) -> Option<Vec<Frame>> {
     let pending = AtomicBool::new(false);
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
-            let frame = pipe.frame(fi, sources);
+            let frame = progress.run_render(|| pipe.frame(fi, sources));
             if filmcraft_media::pending::take() {
                 pending.store(true, Ordering::Relaxed);
             }
@@ -133,6 +142,27 @@ fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider,
         })
         .collect();
     (!pending.load(Ordering::Relaxed)).then_some(frames)
+}
+
+/// Run the analyses that the clips of frames `f0..f1` need before their first frame (Warp
+/// Stabilizer) on this thread, before frames render in parallel: a frame rendering on the pool
+/// would not wait for another frame's analysis of the same clip and would run its own (see
+/// `filmcraft_render::vfx::stabilizer_path`). The status says so while they run; the progress
+/// bar follows them ([`Progress::analysis`]). Not on the web: no threads, so no frame runs a
+/// second analysis there, and its media may still be loading.
+pub(crate) fn analyse(pipe: &Pipeline, f0: i64, f1: i64, sources: &dyn SourceProvider, progress: &Progress, settings: &ExportSettings) -> Result<()> {
+    if cfg!(target_arch = "wasm32") {
+        return Ok(());
+    }
+    if !settings.part_of_batch {
+        progress.set_status("Analyzing effects");
+    }
+    let done = timed(Stage::Render, || progress.run_render(|| pipe.prepare_analyses(f0, f1, sources)));
+    *progress.analysis.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    if !done || progress.cancel.load(Ordering::Relaxed) {
+        return Err(ExportError::Cancelled);
+    }
+    Ok(())
 }
 
 /// What encoding a batch came to.
@@ -176,6 +206,8 @@ pub struct Exporter {
     audio: Option<AudioOut>,
     /// The loudness pass ran (or is not needed).
     measured: bool,
+    /// The effects' analyses ran ([`analyse`]).
+    analysed: bool,
     /// The first pass of a two-pass encode is running.
     first_pass: bool,
     /// For the report: the software encoder ran where a hardware one was asked for ([`software_fallback`]).
@@ -338,6 +370,7 @@ impl Exporter {
             aenc,
             audio,
             measured,
+            analysed: false,
             first_pass: two_pass,
             warnings,
             queued: Vec::new(),
@@ -556,6 +589,14 @@ impl Exporter {
             }
             return Ok(Step::Progress);
         }
+        // part of the step that renders the first batch (the steps a host counts don't change)
+        if !self.analysed {
+            analyse(&self.pipe, self.f0, self.f1, sources, progress, &self.settings)?;
+            self.analysed = true;
+            if !self.settings.part_of_batch {
+                progress.set_status(format!("Exporting {} frames ({})", self.frames(), self.settings.format.label()));
+            }
+        }
         if self.next < self.f1 {
             return self.step_batch(sources, progress);
         }
@@ -639,12 +680,16 @@ impl Exporter {
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0)) {
+                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, progress)) {
                     Some(frames) => (f, frames),
                     None => return Ok(Step::Pending),
                 }
             }
         };
+        // a Cancel during the render stops the frames' work part way: never encode them
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
         if end <= f {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
@@ -667,7 +712,7 @@ impl Exporter {
         let mut encode_done: Option<web_time::Instant> = None;
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
-                slot = Some(catch_unwind(AssertUnwindSafe(|| timed(Stage::Render, || render_batch(&pipe, a, b, sources, prepare.as_ref(), f0)))));
+                slot = Some(catch_unwind(AssertUnwindSafe(|| timed(Stage::Render, || render_batch(&pipe, a, b, sources, prepare.as_ref(), f0, progress)))));
             });
             let r = self.encode_batch(f, frames, sources);
             encode_done = Some(web_time::Instant::now());

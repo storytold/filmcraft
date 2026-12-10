@@ -1254,6 +1254,78 @@ mod stabilizer_analysis {
         assert!(all > 250, "{all}");
     }
 
+    /// A cancelled analysis keeps the steps of its complete blocks, and the next run carries on
+    /// from there: same steps as one run, and only the block in flight is read again.
+    #[test]
+    fn a_cancelled_analysis_carries_on_where_it_stopped() {
+        use super::super::temporal::{Partial, chunked_steps_from};
+        let step = |a: &usize, b: &usize, _| Affine::translate((a * 1000 + b) as f64, 0.0);
+        let (whole, _) = chunked_steps(100, 8, Some, |_: &usize| (4, 4), step, || false).unwrap();
+        let reads = AtomicUsize::new(0);
+        let decode = |k: usize| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Some(k)
+        };
+        let mut partial = Partial::default();
+        // stop once 30 frames have been read: in the fourth block
+        let stop = || reads.load(Ordering::SeqCst) >= 30;
+        assert!(!chunked_steps_from(&mut partial, 100, 8, decode, |_: &usize| (4, 4), step, stop, |_| {}));
+        let kept = partial.steps.len();
+        assert!(kept > 0 && kept < 30 && kept % 8 == 7, "{kept} steps kept");
+        let mut seen = Vec::new();
+        let seen_cell = std::sync::Mutex::new(&mut seen);
+        assert!(chunked_steps_from(&mut partial, 100, 8, decode, |_: &usize| (4, 4), step, || false, |r| seen_cell.lock().unwrap().push(r)));
+        assert_eq!(partial.steps.len(), whole.len());
+        assert!(partial.steps.iter().zip(&whole).all(|(a, b)| a.e == b.e), "the same steps as one run");
+        assert!(reads.load(Ordering::SeqCst) <= 100 + 8 + 1, "{} reads", reads.load(Ordering::SeqCst));
+        // reads are counted from the frame it carried on from, up to the whole clip
+        let most = seen.iter().copied().max().unwrap();
+        assert_eq!(most, 100);
+        assert!(seen.iter().all(|&r| r > kept));
+    }
+
+    /// Frames are read in order (a long-GOP decoder carries on instead of seeking back for each
+    /// one, which made a 4K HEVC clip's analysis decode 15 pictures a frame), and a cancel of the
+    /// thread's job stops the reading at the next frame.
+    #[test]
+    fn frames_are_read_in_order_and_a_cancel_stops_the_reading_at_once() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let order = Mutex::new(Vec::new());
+        let r = chunked_steps(
+            200,
+            64,
+            |k| {
+                order.lock().unwrap().push(k);
+                Some(k)
+            },
+            |_: &usize| (1, 1),
+            |_: &usize, _: &usize, _| Affine::IDENTITY,
+            || false,
+        );
+        assert!(r.is_some());
+        assert_eq!(*order.lock().unwrap(), (0..200).collect::<Vec<_>>());
+        let flag = Arc::new(AtomicBool::new(false));
+        let reads = AtomicUsize::new(0);
+        let r = filmcraft_media::cancel::with_cancel(&flag, || {
+            chunked_steps(
+                10_000,
+                10_000,
+                |k| {
+                    if reads.fetch_add(1, Ordering::SeqCst) == 20 {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    Some(k)
+                },
+                |_: &usize| (1, 1),
+                |_: &usize, _: &usize, _| Affine::IDENTITY,
+                filmcraft_media::cancel::cancelled,
+            )
+        });
+        assert!(r.is_none());
+        assert_eq!(reads.load(Ordering::SeqCst), 21, "no frame is read after the cancel");
+    }
+
     #[test]
     fn cancelling_stops_the_analysis() {
         let calls = AtomicUsize::new(0);
