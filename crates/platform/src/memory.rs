@@ -22,20 +22,13 @@ pub fn total_physical_memory() -> Option<u64> {
 }
 
 /// Query physical memory available for new work in bytes, when the host can report it.
-/// Linux reads `MemAvailable`; other targets avoid adding platform FFI here.
-#[cfg(target_os = "linux")]
+///
+/// Every desktop OS reports it through craft-libs' `craft_platform::usage` (`MemAvailable` on
+/// Linux, `sysinfo` on Windows and macOS), so no OS FFI is added here (ADR 0001). The sample
+/// counts this process's own memory as available to it; work it is about to start can only take
+/// what the system has left, so that part is taken off again.
 pub fn available_physical_memory() -> Option<u64> {
-    let content = std::fs::read_to_string("/proc/meminfo").ok()?;
-    content
-        .lines()
-        .find_map(|line| line.strip_prefix("MemAvailable:"))
-        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
-        .map(|kb| kb.saturating_mul(1024))
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn available_physical_memory() -> Option<u64> {
-    None
+    craft_platform::usage::sample().map(|m| m.available.saturating_sub(m.used)).filter(|&free| free > 0)
 }
 
 /// Compute a recommended GOP frame cache budget (in bytes) scaled to total physical RAM.
@@ -65,6 +58,14 @@ pub fn default_frame_budget_for_ram(total_bytes: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Transcription sizes its parts to free memory (`Session::memory_probe`): every desktop OS
+    /// must report it, not only Linux, or Windows and macOS fall back to ten-minute parts.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn free_memory_is_reported_on_every_desktop_os() {
+        assert!(available_physical_memory().is_some_and(|free| free > 0));
+    }
 
     #[test]
     fn ram_scaled_budget_calculations() {

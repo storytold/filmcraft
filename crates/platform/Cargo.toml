@@ -24,6 +24,7 @@ undocumented_unsafe_blocks = "deny"
 
 [dependencies]
 filmcraft-bitstream = { workspace = true }
+craft-platform = { workspace = true }
 craft-video = { workspace = true }
 filmcraft-codecs = { workspace = true }
 filmcraft-color = { workspace = true }
