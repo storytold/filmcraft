@@ -855,7 +855,9 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     // the offsets at whole-unit grid points, in grid order, each with how many points in a row hold it
     let mut whole: Vec<(i128, i128)> = t.samples.iter().zip(&placed).filter(|(_, p)| !p.2).map(|(s, &(n, at, _))| (n, i128::from(s.pts) - at)).collect();
     whole.sort_unstable();
-    let runs: Vec<(i128, usize)> = whole.chunk_by(|a, b| a.1 == b.1).flat_map(|c| c.iter().map(move |w| (w.0, c.len()))).collect();
+    // whole-unit grid points are every `period`th grid index; a missing one (a dropped frame) ends a run
+    let period = step_den / gcd_i128(step_num, step_den);
+    let runs: Vec<(i128, usize)> = whole.chunk_by(|a, b| a.1 == b.1 && b.0 - a.0 == period).flat_map(|c| c.iter().map(move |w| (w.0, c.len()))).collect();
     let held = |n: i128| runs.binary_search_by_key(&n, |r| r.0).ok().and_then(|i| runs.get(i)).is_some_and(|r| r.1 >= MIN_SLIP_RUN);
     let snapped: Option<Vec<(i128, i64)>> = t
         .samples
@@ -880,6 +882,14 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     for (s, (_, p)) in t.samples.iter_mut().zip(snapped) {
         s.pts = p;
     }
+}
+
+/// Greatest common divisor of two positive numbers.
+fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.max(1)
 }
 
 /// Start the file at its first picture when its video track has no edit list (#714). Without an

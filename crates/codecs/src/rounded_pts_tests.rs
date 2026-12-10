@@ -468,3 +468,28 @@ fn mp4_one_unit_offset_snaps_only_when_held_over_a_run() {
     }
     assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
 }
+
+/// A one-unit offset held over [`crate::mp4::MIN_SLIP_RUN`] frames that skip every other grid
+/// point (dropped frames, at 30 fps over 600) is not a run: the points aren't in a row, so the
+/// pictures keep their times and each shows from its own start.
+#[test]
+fn mp4_one_unit_offset_across_dropped_frames_keeps_its_times() {
+    let min = crate::mp4::MIN_SLIP_RUN;
+    // frames 0-49 on the grid, then `min` frames two grid points apart and a unit late, then back
+    let mut durations = vec![20u32; 50];
+    durations[49] = 21;
+    durations.extend(std::iter::repeat_n(40u32, min - 1));
+    durations.push(39);
+    durations.extend(std::iter::repeat_n(20u32, 100));
+    let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+    let starts: Vec<i64> = durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect();
+    let mut failures = Vec::new();
+    for t in starts.iter().flat_map(|&s| [s - 1, s]).filter(|&t| t >= 0) {
+        let want = starts.iter().rposition(|&s| s <= t).unwrap();
+        let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 600))).unwrap());
+        if got != want {
+            failures.push(format!("at {t}/600 s wanted frame {want}, got {got}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
