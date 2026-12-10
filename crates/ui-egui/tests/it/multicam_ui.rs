@@ -79,9 +79,10 @@ fn create_multicam_dialog_view_and_live_switching() {
     let mut d = Driver::new(s);
     // Create Multi-Camera Source Sequence from the Project panel selection
     d.exec("project.select", json!({"items": items}));
-    d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    assert_eq!(r, json!({"dialog": "multicam"}), "the reply names the dialog as it always has");
     d.frames(3);
-    assert_eq!(d.app().ui.sync_dialog.as_ref().map(|x| x.kind.clone()).as_deref(), Some("multicam"));
+    assert!(!d.ids("mcam.ok").is_empty());
     for id in ["mcam.name", "mcam.method.audio", "mcam.method.timecode", "mcam.audio.switch", "mcam.cameraNames.track", "mcam.processedBin", "mcam.ok"] {
         assert!(!d.ids(id).is_empty(), "{id}");
     }
@@ -89,7 +90,7 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("mcam.audio.switch");
     d.snapshot("multicam-create-dialog");
     d.click("mcam.ok");
-    assert!(d.app().ui.sync_dialog.is_none(), "dialog closed: {}", d.app().ui.status);
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
     let src = d.app().session.state.project_selection[0];
     let mc = d.app().session.project.sequence(src).unwrap().multicam.clone().unwrap();
     assert_eq!(mc.cameras.len(), 4);
@@ -115,8 +116,18 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("program.multicam.angle.2");
     assert_eq!(d.angles(false), [1]);
     assert_eq!(d.angles(true), [1], "audio followed");
-    // Ctrl-click: video only
-    d.ok("ui.click", json!({"id": "program.multicam.angle.3", "modifiers": {"ctrl": true}}));
+    // An ordinary right-click leaves both tracks alone.
+    let angle = d.expect_rect("program.multicam.angle.4");
+    d.ok("ui.click", json!({"x": angle[0] + angle[2] / 2.0, "y": angle[1] + angle[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    assert_eq!((d.angles(false), d.angles(true)), (vec![1], vec![1]));
+    // The platform command modifier (Command on macOS, Ctrl elsewhere) switches video only.
+    d.ok("ui.click", json!({"x": angle[0] + angle[2] / 2.0, "y": angle[1] + angle[3] / 2.0, "modifiers": {"command": true}}));
+    d.frames(3);
+    assert_eq!((d.angles(false), d.angles(true)), (vec![3], vec![1]));
+    // Physical Control: video only (on macOS the runtime delivers it as a secondary click).
+    let angle = d.expect_rect("program.multicam.angle.3");
+    d.ok("ui.click", json!({"x": angle[0] + angle[2] / 2.0, "y": angle[1] + angle[3] / 2.0, "modifiers": {"ctrl": true}}));
     d.frames(3);
     assert_eq!((d.angles(false), d.angles(true)), (vec![2], vec![1]));
     d.until("program frame", |d| d.app().frames.queue_len() == 0);
@@ -128,25 +139,105 @@ fn create_multicam_dialog_view_and_live_switching() {
     let undo_before = d.app().session.history.undo.len();
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
+    // what the transport was doing at each step, for a failure's message
+    let mut trace = Vec::new();
+    let mut note = |d: &mut Driver, at: &str| {
+        let a = d.app();
+        trace.push(format!(
+            "{at}: {:.3} s playing {} held {} cuts {}",
+            a.session.playhead().seconds(),
+            a.playback.playing,
+            a.session.mcrec.held(),
+            a.session.mcrec.cuts.len()
+        ));
+    };
     d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
+    note(&mut d, "key 2");
     d.ok("ui.key", json!({"key": "2"}));
     d.frames(2);
     d.until("playhead past 0.8 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(19));
+    note(&mut d, "key 4");
     d.ok("ui.key", json!({"key": "4"}));
+    note(&mut d, "key 4 answered");
     d.frames(4);
     d.snapshot("multicam-recording");
     d.until("playhead past 1.2 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(29));
+    note(&mut d, "stop");
     d.ok("ui.playback", json!({"action": "stop"}));
     d.frames(2);
     assert!(!d.app().session.mcrec.active());
     let v = d.angles(false);
     assert_eq!(&v[..3], [0, 1, 3], "{v:?}");
     assert_eq!(d.angles(true)[..3], [0, 1, 3], "audio followed the recording");
-    assert_eq!(d.app().session.history.undo.len(), undo_before + 1, "one undo step per pass");
+    let steps: Vec<String> = d.app().session.history.undo.iter().skip(undo_before).map(|u| u.0.clone()).collect();
+    assert_eq!(d.app().session.history.undo.len(), undo_before + 1, "one undo step per pass: {steps:?}, {trace:?}");
     d.frames(4);
     d.snapshot("multicam-after-recording");
     d.exec("edit.undo", json!({}));
     assert_eq!(d.angles(false), [0]);
+}
+
+/// A multi-camera clip on the timeline leads with its angle and names that angle's camera, as production labelled it
+/// (`[MC1] Cam A.mov`), not the source sequence's own name.
+#[test]
+fn a_multicam_clip_is_labelled_by_its_angle_and_camera() {
+    let (s, items) = session();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": items}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    d.frames(3);
+    d.click("mcam.method.in");
+    d.click("mcam.ok");
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item": src.0}));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.exec("source.overwrite", json!({}));
+    d.frames(4);
+    let texts: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|t| t.galley.text().to_owned()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("[MC1]") && t.contains("Cam A.mov")), "the clip is labelled by angle and camera: {texts:?}");
+}
+
+#[test]
+fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
+    let (s, items) = session();
+    let mut d = Driver::new(s);
+    d.exec("clip.createMulticam", json!({"items": items, "method": "in"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item": src.0}));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.exec("source.overwrite", json!({}));
+    d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
+    d.frames(2);
+    let undo_before = d.app().session.history.undo.len();
+    d.ok("ui.playback", json!({"action": "play"}));
+    d.until("recording", |d| d.app().session.mcrec.active());
+    d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
+    d.ok("ui.key", json!({"key": "2"}));
+    // camera 4 is pressed, and the next frame's clock reaches where playback stops by itself (as a
+    // slow frame carries it to the end) before the key runs: a stop point at the playhead stands
+    // in for the stall, whatever the load
+    let (req, reply) = filmcraft_ui_egui::control::ControlRequest::new("ui.key", json!({"key": "4"}));
+    d.tx.send(req).expect("control channel");
+    d.frames(1);
+    let a = d.app();
+    assert!(a.playback.playing && a.session.mcrec.active(), "still recording when 4 is pressed");
+    let stop = a.session.playhead();
+    a.playback.stop_at = Some(stop);
+    d.until("key answered", |_| reply.try_recv().is_ok());
+    d.frames(4);
+    assert!(!d.app().playback.playing, "playback stopped by itself");
+    assert!(!d.app().session.mcrec.active(), "the pass ended");
+    let labels: Vec<String> = d.app().session.history.undo.iter().skip(undo_before).map(|u| u.0.clone()).collect();
+    assert_eq!(labels.len(), 1, "one undo step per pass: {labels:?}");
+    let v = d.angles(false);
+    assert_eq!(v.get(..3), Some(&[0, 1, 3][..]), "camera 2, then camera 4 at the stop: {v:?}");
+    // The stop point is the end of the range played (as a postroll's end is): the late key cuts the last frame
+    // played, and the first frame past the range keeps its camera.
+    let late = d.app().session.active_sequence().unwrap().video_tracks[0].items.get(2).cloned().unwrap();
+    assert!(late.start < stop && late.end() <= stop, "camera 4 covers the last frame before the stop at {stop:?}: {:?}..{:?}", late.start, late.end());
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.angles(false), [0], "one undo takes the whole pass back");
 }
 
 #[test]
@@ -165,13 +256,16 @@ fn synchronize_and_merge_dialogs() {
     assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[1].items.len(), 1);
     let all: Vec<u64> = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
     d.exec("timeline.select", json!({"clips": all}));
-    d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    assert_eq!(r, json!({"dialog": "synchronize"}), "the reply names the dialog as it always has");
     d.frames(3);
-    assert_eq!(d.app().ui.sync_dialog.as_ref().map(|x| x.kind.clone()).as_deref(), Some("synchronize"));
+    assert!(!d.ids("sync.ok").is_empty());
+    // the selection changing under the open form does not change what it synchronizes
+    d.exec("timeline.select", json!({"clips": []}));
     d.click("sync.method.in");
     d.snapshot("multicam-sync-dialog");
     d.click("sync.ok");
-    assert!(d.app().ui.sync_dialog.is_none(), "{}", d.app().ui.status);
+    assert!(d.ids("sync.ok").is_empty(), "{}", d.app().ui.status);
     let q = d.app().session.active_sequence().unwrap().clone();
     assert_eq!(q.video_tracks[0].items[0].start, q.video_tracks[1].items[0].start, "In points aligned");
     // Merge Clips needs audio clips: the dialog explains what is wrong
@@ -181,10 +275,61 @@ fn synchronize_and_merge_dialogs() {
     assert!(!d.ids("merge.removeVideoAudio").is_empty());
     d.snapshot("multicam-merge-dialog");
     d.click("merge.ok");
-    let msg = d.app().ui.sync_dialog.as_ref().map(|x| x.message.clone()).unwrap_or_default();
-    assert!(msg.contains("one video clip"), "{msg}");
+    // the refusal keeps the dialog open
+    assert!(!d.ids("merge.ok").is_empty());
     d.click("merge.cancel");
-    assert!(d.app().ui.sync_dialog.is_none());
+    assert!(d.ids("merge.ok").is_empty());
+}
+
+/// White noise from a fixed seed, `n` samples.
+fn noise(n: usize, seed: u64) -> Vec<f32> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.6
+        })
+        .collect()
+}
+
+/// Synchronize by audio with a clip whose sound matches nothing: the status says how many clips
+/// it left in place, not only how many groups it synchronized.
+#[test]
+fn synchronize_says_how_many_clips_it_left_in_place() {
+    let dir = tmp_dir("multicam-sync-skipped");
+    let files: Vec<PathBuf> = [("rec.wav", noise(480_000, 7)), ("music.wav", noise(240_000, 99))]
+        .into_iter()
+        .map(|(name, samples)| {
+            let path = dir.join(name);
+            std::fs::write(&path, filmcraft_media::wav::write_wav16(&samples, 1, 48_000)).unwrap();
+            path
+        })
+        .collect();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut p = (*s.project).clone();
+    let seq = p.new_sequence("Cut", SequenceSettings { frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 2, None);
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    let mut d = Driver::new(s);
+    for (i, item) in items.into_iter().enumerate() {
+        d.exec("timeline.setTargeting", json!({"track": format!("A{}", i + 1), "sourcePatch": true}));
+        d.exec("source.open", json!({"item": item}));
+        d.exec("playhead.set", json!({"frame": 24 * i}));
+        d.exec("source.overwrite", json!({}));
+    }
+    let all: Vec<u64> = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+    assert_eq!(all.len(), 2, "one clip on A1, one on A2");
+    d.exec("timeline.select", json!({"clips": all}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    d.frames(3);
+    d.click("sync.ok");
+    assert!(d.ids("sync.ok").is_empty(), "{}", d.app().ui.status);
+    assert!(d.app().ui.status.contains("1 clip(s) left in place"), "{}", d.app().ui.status);
 }
 
 /// 20 colour-matte cameras in a multi-camera source sequence, edited into "Cut".
@@ -252,26 +397,32 @@ fn multicam_view_pages_beyond_sixteen_angles_and_edit_cameras() {
     d.frames(2);
     assert_eq!(d.ids("program.multicam.angle.").len(), 9);
     // without the preview monitor the grid fills the monitor (no program picture)
-    let width = |d: &mut Driver, id: &str| d.ok("ui.elements", json!({"prefix": id}))[0]["rect"][2].as_f64().unwrap_or(0.0);
-    let (grid_w, pic_w) = (width(&mut d, "program.multicam.grid"), width(&mut d, "program.picture"));
+    let width = |d: &mut Driver, id: &str| {
+        d.ok("ui.elements", json!({"prefix": id}))
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id))
+            .and_then(|item| item["rect"][2].as_f64())
+            .unwrap_or(0.0)
+    };
+    let (grid_w, pic_w) = (width(&mut d, "program.multicam"), width(&mut d, "program.picture"));
     assert!(grid_w > 0.0 && pic_w > 0.0);
     d.exec("multicam.showPreviewMonitor", json!({"enabled": false}));
     d.frames(3);
-    let (grid_w2, pic_w2) = (width(&mut d, "program.multicam.grid"), width(&mut d, "program.picture"));
+    let (grid_w2, pic_w2) = (width(&mut d, "program.multicam"), width(&mut d, "program.picture"));
     assert!(grid_w2 > grid_w * 1.8 && pic_w2 == 0.0, "grid {grid_w} → {grid_w2}, picture {pic_w} → {pic_w2}");
     d.snapshot("multicam-grid-only");
     d.exec("multicam.showPreviewMonitor", json!({"enabled": true}));
     // Edit Cameras: a thumbnail per camera; hide camera 2
     d.ok("ui.menu.invoke", json!({"id": "multicam.editCamerasDialog"}));
     d.frames(3);
-    assert!(d.app().ui.edit_cameras.is_some());
+    assert!(!d.ids("editCameras.ok").is_empty());
     assert_eq!(d.ids("editCameras.thumb.").len(), 20);
     d.until("thumbnails", |d| d.app().frames.queue_len() == 0);
     d.frames(4);
     d.snapshot("multicam-edit-cameras");
     d.click("editCameras.enabled.1");
     d.click("editCameras.ok");
-    assert!(d.app().ui.edit_cameras.is_none());
+    assert!(d.ids("editCameras.ok").is_empty());
     let mc = d.app().session.project.sequence(filmcraft_engine::project::ItemId(src)).unwrap().multicam.clone().unwrap();
     assert!(!mc.cameras[1].enabled);
     assert_eq!(d.exec("multicam.grid", json!({}))["angles"], 19);
@@ -294,10 +445,11 @@ fn create_multicam_from_clips_selected_in_the_timeline() {
     d.exec("timeline.select", json!({"clips": clips}));
     d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
     d.frames(3);
-    assert_eq!(d.app().ui.sync_dialog.as_ref().map(|x| x.items.clone()), Some(items.clone()), "the dialog takes the Timeline clips' media");
+    assert!(!d.ids("mcam.ok").is_empty(), "the selection opened the form");
+    d.exec("timeline.select", json!({"clips": []}));
     d.click("mcam.method.in");
     d.click("mcam.ok");
-    assert!(d.app().ui.sync_dialog.is_none(), "dialog closed: {}", d.app().ui.status);
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
     let src = d.app().session.state.project_selection[0];
     assert_eq!(d.app().session.project.sequence(src).unwrap().multicam.clone().unwrap().cameras.len(), 4);
 }

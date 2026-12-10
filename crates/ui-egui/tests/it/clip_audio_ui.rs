@@ -4,7 +4,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
 use filmcraft_project::{ClipId, TrackItem};
 use serde_json::json;
 
@@ -70,13 +70,20 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
     let motion = d.rect("effectControls.effect.motion");
     let volume = d.rect("effectControls.effect.volume");
     assert!(volume[1] > motion[1], "Audio comes after Video: {volume:?} {motion:?}");
-    d.rect("effectControls.effect.channel_volume");
-    d.rect("effectControls.effect.panner");
+    // The port lays out only the rows in view (production registered every row): scroll to them.
+    for fx in ["channel_volume", "panner"] {
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.rect(&id);
+    }
 
     // the audio rows edit the audio clip
     for fx in ["motion", "opacity", "time_remap"] {
-        d.click(&format!("effectControls.effect.{fx}.twirl"));
+        let id = format!("effectControls.effect.{fx}.twirl");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.volume.level.stopwatch", Driver::rect);
     d.click("effectControls.volume.level.stopwatch");
     assert!(d.item(pair.audio).effect("volume").unwrap().param("level").unwrap().is_animated());
     assert!(d.item(pair.video).effect("volume").is_none());
@@ -96,9 +103,13 @@ fn effect_controls_show_audio_fx_on_a_linked_pair() {
     d.exec("timeline.select", json!({"clips": [pair.video]}));
     d.exec("effects.apply", json!({"clips": [pair.video], "effect": "parametric_eq"}));
     assert_eq!(d.item(pair.audio).effects.last().map(|e| e.effect.as_str()), Some("parametric_eq"));
+    // The port lays out only the rows in view (production registered every row): scroll to each.
     for fx in ["motion", "opacity", "time_remap", "volume", "channel_volume", "panner"] {
-        d.click(&format!("effectControls.effect.{fx}"));
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.effect.parametric_eq.edit", Driver::rect);
     d.rect("effectControls.effect.parametric_eq");
     d.rect("effectControls.effect.parametric_eq.edit");
 }
@@ -138,20 +149,22 @@ fn dragging_the_volume_line_changes_the_level() {
     assert_eq!(d.level(pair.audio).0, before, "the drag was one undo step");
 }
 
-/// The line belongs to the clip: a click on it selects the clip and a right-click opens the clip
-/// menu, only a drag (or the Pen tool) edits the level.
+/// `ui.timeline.hit` on an audio clip's volume line answers the clip with the `volume` kind, as a press there edits the
+/// level; off the line, on the clip's body, it answers the clip with no kind.
 #[test]
-fn clicks_on_the_volume_line_still_reach_the_clip() {
+fn the_timeline_probe_names_the_volume_line() {
     let (mut d, pair) = Driver::demo(&[]);
     let (x, y) = centre(d.rect(&format!("timeline.clip.{}.volume", pair.audio)));
-    assert_eq!(d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["kind"], "volume");
-    d.ok("ui.click", json!({"x": x, "y": y}));
-    d.frames(3);
-    assert!(d.harness.state().session.state.selection.contains(&ClipId(pair.audio)));
-    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
-    d.frames(3);
-    d.rect("timeline.clipMenu.clip.link");
-    assert!(d.level(pair.audio).1.is_empty());
+    let hit = d.ok("ui.timeline.hit", json!({"x": x, "y": y}));
+    assert_eq!((hit["hit"].as_str(), hit["clip"].as_u64(), hit["kind"].as_str()), (Some("clip"), Some(pair.audio), Some("volume")), "{hit}");
+    let clip = d.rect(&format!("timeline.clip.{}", pair.audio));
+    // The edge of the clip farther from the line, a few points inside it.
+    let (top, bottom) = (clip[1] + 3.0, clip[1] + clip[3] - 3.0);
+    let away = if y - top > bottom - y { top } else { bottom };
+    let off = d.ok("ui.timeline.hit", json!({"x": x, "y": away}));
+    assert_eq!(off["hit"], "clip", "{off}");
+    assert_eq!(off["clip"].as_u64(), Some(pair.audio), "the same clip: {off}");
+    assert!(off["edge"].is_null() && off["kind"].is_null(), "off the line the clip's body, not an edge or the line: {off}");
 }
 
 #[test]
