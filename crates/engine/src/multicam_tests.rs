@@ -384,6 +384,21 @@ fn multicam_from_clips_selected_in_the_timeline() {
     assert!(r["item"].as_u64().is_some(), "{r}");
 }
 
+/// Merge Clips of sound alone runs at the rate its reference plays at: an Interpret Footage rate
+/// stored on sound alone, which a loaded project or an interchange import can hold, places the
+/// sync as it does on a clip with picture.
+#[test]
+fn merging_sound_alone_runs_at_the_rate_its_reference_plays_at() {
+    let mut s = Session::default();
+    let sound = |s: &mut Session| ItemId(s.execute("file.newOfflineFile", json!({"video": false, "audio": true})).unwrap()["item"].as_u64().unwrap());
+    let (reference, other) = (sound(&mut s), sound(&mut s));
+    std::sync::Arc::make_mut(&mut s.project).item_mut(reference).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
+    assert_ne!(s.project.item_rate(reference), FrameRate::default(), "the reference plays at a rate of its own");
+    let r = on_items(&mut s, "clip.mergeClips", &[reference, other], json!({"method": "in"})).unwrap();
+    let merged = s.project.sequence(ItemId(r["item"].as_u64().unwrap())).unwrap();
+    assert_eq!(merged.settings.frame_rate, s.project.item_rate(reference));
+}
+
 fn mc_session(audio: &str) -> (Session, Vec<ItemId>, ItemId, ItemId) {
     let dir = tmp_dir("mc-edit");
     let files: Vec<PathBuf> = ["a.mov", "b.mov", "c.mov"].iter().map(|f| dir.join(f)).collect();
@@ -565,6 +580,52 @@ fn live_switch_recording_from_playback_clock() {
     // stopped: a key press switches the clip at the playhead instead of cutting
     s.execute("multicam.cut", json!({"camera": 2, "frame": 10})).unwrap();
     assert_eq!(v1(&s), vec![(0, 1)]);
+}
+
+/// Playback that stops by itself holds the pass open: a camera key pressed before the stop showed
+/// cuts at the stop, in the same undo step, and any other edit ends the pass before it runs.
+#[test]
+fn a_held_pass_takes_late_keys_and_ends_before_another_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let undo_before = s.history.undo.len();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    let r = s.execute("multicam.recordStop", json!({"frame": 95, "hold": true})).unwrap();
+    assert_eq!(r["recording"], true, "held, not ended");
+    // the late key: the playhead has moved on, the cut lands at the stop and shows on its frame
+    s.set_playhead(Tick::ZERO);
+    s.execute("multicam.selectCamera3", json!({})).unwrap();
+    assert!(s.mcrec.held());
+    assert_eq!(v1(&s), vec![(0, 0), (24, 1), (95, 2)]);
+    assert_eq!(s.history.undo.len(), undo_before + 1, "one undo step for the pass and its late key");
+    // an undo ends the pass first, then takes all of it back
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.mcrec.active(), "the undo ended the pass");
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert_eq!(s.history.undo.len(), undo_before);
+}
+
+/// The History panel undoes and redoes through `Session::undo` / `redo`, not the command: that ends a
+/// held pass first too, so its cuts are never replayed over the state chosen there, and redo keeps
+/// the pass.
+#[test]
+fn a_direct_undo_ends_a_held_pass_and_keeps_redo() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let undo_before = s.history.undo.len();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 95, "hold": true})).unwrap();
+    assert!(s.mcrec.held());
+    assert!(s.undo().is_some());
+    assert!(!s.mcrec.active(), "the undo ended the pass");
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert_eq!(s.history.undo.len(), undo_before);
+    // nothing replays the pass later: another command leaves the undone state and the redo alone
+    s.execute("multicam.recordStop", json!({})).unwrap();
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert!(s.history.can_redo(), "the pass can be redone");
+    assert!(s.redo().is_some());
+    assert!(v1(&s).contains(&(24, 1)), "the redone pass has its cut: {:?}", v1(&s));
 }
 
 #[test]
@@ -804,14 +865,18 @@ fn camera_keys_cut_and_select() {
     s.execute("multicam.selectCamera2", json!({})).unwrap();
     assert_eq!(v1(&s), [(0, 1), (30, 2)]);
     // the keys are bound by default
-    let keys: Vec<(String, String)> =
-        s.shortcuts.bindings.iter().filter(|b| b.command.starts_with("multicam.")).map(|b| (b.command.clone(), b.keys.clone())).collect();
-    assert!(keys.contains(&("multicam.selectCamera1".into(), "1".into())), "{keys:?}");
-    assert!(keys.contains(&("multicam.cutToCamera2".into(), "Ctrl+2".into())), "{keys:?}");
+    let platform = craft::keymap::Platform::current();
+    let bound = |id: &str, keys: &str| {
+        let want = craft::keymap::Trigger::parse(keys).unwrap().effective(platform).portable();
+        s.shortcuts.for_command(id).iter().any(|b| craft::keymap::Trigger::parse(&b.0).is_ok_and(|t| t.effective(platform).portable() == want))
+    };
+    assert!(bound("multicam.selectCamera1", "1"));
+    assert!(bound("multicam.cutToCamera2", "Ctrl+2"));
     // ⌃9 is Premiere's macOS key; off macOS Ctrl+9 is Toggle All Audio Targets (⌘9 there), which
     // wins, so Cut to Camera 9 has no default key on Windows, Linux and FreeBSD
-    let nine = keys.contains(&("multicam.cutToCamera9".into(), "Ctrl+9".into()));
-    assert_eq!(nine, cfg!(target_os = "macos"), "{keys:?}");
+    assert_eq!(bound("multicam.cutToCamera9", "Ctrl+9"), cfg!(target_os = "macos"));
+    assert!(bound("timeline.toggleAllAudioTargets", "Cmd+9"));
+    assert_eq!(s.shortcuts.for_command("multicam.cutToCamera9").is_empty(), !cfg!(target_os = "macos"));
 }
 
 /// Colour of camera `k` (0-based) in the many-angle tests: distinct reds and greens.

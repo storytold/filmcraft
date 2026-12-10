@@ -1,16 +1,15 @@
 use super::*;
+use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, MediaSource};
 
-fn demo_project() -> (Project, ItemId, ItemId) {
-    let mut p = Project::new("Test");
-    let src = filmcraft_media::generators::GeneratorSource::demo(DemoScene::OceanSunset);
-    let info = src.info().clone();
-    let clip = p.add_item(
-        "Ocean_Sunset.mp4",
+/// Adds a media item of what `src` generates, as a project holds a generated clip.
+pub(crate) fn add_generator_clip(p: &mut Project, name: &str, src: &GeneratorSource) -> ItemId {
+    p.add_item(
+        name,
         Label::Iris,
         ItemKind::Media(Box::new(MediaClip {
-            media: MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset)),
-            info,
+            media: MediaRef::Generator(src.generator.clone()),
+            info: src.info().clone(),
             interpret: Default::default(),
             mark_in: None,
             mark_out: None,
@@ -20,7 +19,12 @@ fn demo_project() -> (Project, ItemId, ItemId) {
             identity: None,
         })),
         None,
-    );
+    )
+}
+
+fn demo_project() -> (Project, ItemId, ItemId) {
+    let mut p = Project::new("Test");
+    let clip = add_generator_clip(&mut p, "Ocean_Sunset.mp4", &GeneratorSource::demo(DemoScene::OceanSunset));
     let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 3, 3, None);
     (p, clip, seq)
 }
@@ -84,6 +88,14 @@ fn point_params_keep_auto_through_json_and_no_other_point_reads_null() {
     let both = serde_json::from_str::<ParamValue>(r#"{"Vec2":{"x":null,"y":null}}"#).unwrap().as_vec2().unwrap();
     assert!(both.x.is_nan() && both.y.is_nan());
     assert_eq!(serde_json::from_str::<ParamValue>(r#"{"Vec2":{"x":1.5,"y":-2}}"#).unwrap(), ParamValue::Vec2(Vec2::new(1.5, -2.0)));
+    // "auto" equals itself, on either axis, and nothing else
+    let point = |x, y| ParamValue::Vec2(Vec2::new(x, y));
+    assert_eq!(serde_json::from_str::<ParamValue>(&json).unwrap(), point(f64::NAN, 540.0));
+    assert_eq!(point(f64::NAN, f64::NAN), point(f64::NAN, f64::NAN));
+    assert_ne!(point(f64::NAN, 540.0), point(960.0, 540.0));
+    assert_ne!(point(f64::NAN, 540.0), point(f64::NAN, 541.0));
+    assert_ne!(point(f64::NAN, 540.0), point(540.0, f64::NAN));
+    assert_ne!(ParamValue::Float(1.0), ParamValue::Choice(1));
     // anything else is still an error, and so is a missing coordinate
     for bad in [r#"{"Vec2":{"x":"a","y":0}}"#, r#"{"Vec2":{"x":0}}"#, r#"{"Vec2":null}"#, r#"{"Float":null}"#] {
         assert!(serde_json::from_str::<ParamValue>(bad).is_err(), "{bad}");
@@ -408,4 +420,122 @@ fn sequence_display_format_round_trips_and_old_files_load_as_timecode() {
     assert!(v.as_object_mut().unwrap().remove("display").is_some());
     let old: SequenceSettings = serde_json::from_value(v).unwrap();
     assert_eq!(old.display, TimeDisplay::Timecode);
+}
+
+#[test]
+fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
+    let (mut p, clip, seq) = demo_project();
+    let rate = FrameRate::FPS_24;
+    let marker = |id: u64| Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(id),
+        start: Tick(0),
+        duration: Tick(0),
+        name: String::new(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Iris,
+    };
+    let mut v = Vec::new();
+    for at in [0, 48] {
+        let mut it = p.make_track_item(clip, TrackKind::Video, rate.tick_of(at), TimeRange::new(Tick(0), rate.tick_of(48)), rate).unwrap();
+        it.markers.push(marker(p.alloc_id()));
+        v.push(it);
+    }
+    let mut a = p.make_track_item(clip, TrackKind::Audio, Tick(0), TimeRange::new(Tick(0), rate.tick_of(48)), rate).unwrap();
+    let (link, group) = (p.alloc_id(), p.alloc_id());
+    (v[0].link, a.link) = (Some(link), Some(link));
+    (v[0].group, v[1].group) = (Some(group), Some(group));
+    let transition = Transition {
+        id: TransitionId(p.alloc_id()),
+        effect: effect::find_effect("opacity").unwrap().instance(),
+        start: rate.tick_of(36),
+        duration: rate.tick_of(24),
+        from: Some(v[0].id),
+        to: Some(v[1].id),
+        align: TransitionAlign::CenterAtCut,
+        reverse: false,
+    };
+    let submix = Track::new(TrackId(p.alloc_id()), TrackKind::Audio, "Submix 1".into());
+    let mut captions = CaptionTrack::new(TrackId(p.alloc_id()), "Subtitle".into(), CaptionFormat::Cea608);
+    captions.captions.push(Caption {
+        id: ClipId(p.alloc_id()),
+        start: Tick(0),
+        duration: Tick(TICKS_PER_SECOND),
+        text: "Hello".into(),
+        speaker: None,
+        cue_id: None,
+        settings: String::new(),
+    });
+    let seq_marker = marker(p.alloc_id());
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].items = v;
+    q.video_tracks[0].transitions.push(transition);
+    q.audio_tracks[0].items.push(a);
+    q.audio_tracks[0].mixer.sends.push(TrackSend::new(submix.id));
+    q.audio_tracks[0].mixer.output = Some(submix.id);
+    q.submix_tracks.push(submix);
+    q.caption_tracks.push(captions);
+    q.markers.push(seq_marker);
+    let (v1, a1) = (q.video_tracks[0].id, q.audio_tracks[0].id);
+    q.multicam = Some(MulticamSource {
+        cameras: vec![Camera { name: "Camera 1".into(), video_track: Some(v1), audio_tracks: vec![a1], enabled: true, source: Some(clip) }],
+        audio: MulticamAudio::default(),
+        sync: String::new(),
+    });
+
+    let original = p.sequence(seq).unwrap().clone();
+    let mut copy = original.clone();
+    let mut replaced = Vec::new();
+    copy.reassign_ids(&mut || {
+        replaced.push(p.alloc_id());
+        replaced[replaced.len() - 1]
+    });
+
+    // every id the sequence owns, of any kind
+    fn owned(q: &Sequence) -> Vec<u64> {
+        let mut ids = Vec::new();
+        q.visit_ids(|id| ids.push(id));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+    let (old, new) = (owned(&original), owned(&copy));
+    assert_eq!(old.len(), new.len(), "the copy owns as many ids as its source");
+    assert!(new.iter().all(|id| !old.contains(id)), "the copy shares no id with its source");
+    replaced.sort_unstable();
+    assert_eq!(new, replaced, "the ids visited are those reassigned");
+
+    let (cv, ca) = (&copy.video_tracks[0], &copy.audio_tracks[0]);
+    let tr = &cv.transitions[0];
+    assert_eq!((tr.from, tr.to), (Some(cv.items[0].id), Some(cv.items[1].id)), "the transition joins the copy's own clips");
+    assert!(cv.items[0].link.is_some() && cv.items[0].link == ca.items[0].link, "linked partners stay linked");
+    assert!(cv.items[0].group.is_some() && cv.items[0].group == cv.items[1].group, "grouped clips stay grouped");
+    let submix = copy.submix_tracks[0].id;
+    assert_eq!((ca.mixer.sends[0].target, ca.mixer.output), (submix, Some(submix)), "sends and outputs reach the copy's submix");
+    let cam = &copy.multicam.as_ref().unwrap().cameras[0];
+    assert_eq!((cam.video_track, cam.audio_tracks.as_slice()), (Some(cv.id), [ca.id].as_slice()), "cameras name the copy's tracks");
+    assert!(copy.all_tracks().flat_map(|t| &t.items).all(|c| c.item == clip), "clips still play their source item");
+    assert_eq!(cam.source, Some(clip), "a camera still names the item it came from");
+}
+
+#[test]
+fn source_items_are_those_an_item_names() {
+    let (mut p, clip, seq) = demo_project();
+    let sources = |p: &Project, id| {
+        let mut sources = Vec::new();
+        p.item(id).unwrap().visit_source_items(|source| sources.push(source.0));
+        sources
+    };
+    assert!(sources(&p, clip).is_empty() && sources(&p, seq).is_empty());
+    let sub = p.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: clip, range: TimeRange::new(Tick(0), Tick(1)), restrict_trims: false }, None);
+    assert_eq!(sources(&p, sub), [clip.0]);
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let used = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(10)), rate).unwrap();
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].items = vec![used];
+    q.merged = Some(MergedClip { video: Some(ItemId(901)), audio: vec![ItemId(902)], ..Default::default() });
+    assert_eq!(sources(&p, seq), [clip.0, 901, 902], "one the project doesn't have included");
 }

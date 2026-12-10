@@ -16,7 +16,7 @@ use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_key_p, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -204,6 +204,7 @@ fn param_id(k: &str) -> &str {
         "gradientStart" => "gradient_start",
         "gradientEnd" => "gradient_end",
         "gradientAngle" => "gradient_angle",
+        "gradientOffset" => "gradient_offset",
         "strokeColor" => "stroke_color",
         "strokeWidth" => "stroke_width",
         "backgroundColor" => "background_color",
@@ -891,21 +892,7 @@ fn menu_commands() -> Vec<CommandSpec> {
                 if q.get("size").is_none() {
                     q["size"] = json!([300, 300]);
                 }
-                let r = new_shape_cmd(s, &q, "polygon")?;
-                if let Some(n) = f64_p(p, "sides") {
-                    // fold the side count into the same undo step
-                    let clip = ClipId(r["clip"].as_u64().unwrap_or(0));
-                    let (_, ei) = layer_effect_index(s, clip, &json!({"layer": r["layer"]}))?;
-                    let mut props = serde_json::Map::new();
-                    props.insert("sides".into(), json!(n));
-                    let ph = s.playhead();
-                    let before = s.history.undo.len();
-                    set_props(s, clip, ei, &props, ph, "Change Graphic Property", None)?;
-                    if s.history.undo.len() > before {
-                        s.history.undo.pop();
-                    }
-                }
-                Ok(r)
+                new_shape_cmd(s, &q, "polygon")
             },
         ),
         spec(
@@ -917,6 +904,9 @@ fn menu_commands() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 let path = str_p(p, "path").ok_or_else(|| bad("graphics.newFromFile", "need `path`"))?.to_string();
+                if crate::project_import::is_project_file(&path) {
+                    return Err(bad("graphics.newFromFile", format!("{path}: choose an image or video file")));
+                }
                 let r = s.execute("file.import", json!({"paths": [path]}))?;
                 let item = r["items"].as_array().and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId).ok_or_else(|| {
                     bad(
@@ -1076,7 +1066,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Shape",
             &[],
             None,
-            r#"{"shape":"rectangle|ellipse|polygon|path","position":[x,y]? (the shape's centre),"size":[w,h]=[400,200],"points":[[x,y],…]?,"clip":id? (add the shape to this graphic),"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"shape":"rectangle|ellipse|polygon|path","position":[x,y]? (the shape's centre),"size":[w,h]=[400,200],"points":[[x,y],…]?,"sides":n=6 (of a polygon),"clip":id? (add the shape to this graphic),"seconds":f64=5,"track":index?,"time":ticks?}"#,
             has_seq,
             |s, p| {
                 let shape = str_p(p, "shape").unwrap_or("rectangle").to_ascii_lowercase();
@@ -1095,7 +1085,12 @@ pub fn commands() -> Vec<CommandSpec> {
                 if k == 3 && points.len() < 3 {
                     return Err(bad("graphics.newShape", "a path needs at least 3 points"));
                 }
-                let layer = new_shape_layer(k, pos, size, points);
+                let mut layer = new_shape_layer(k, pos, size, points);
+                if shape == "polygon"
+                    && let Some(n) = f64_p(p, "sides")
+                {
+                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, false)?;
+                }
                 let into = u64_p(p, "clip").map(ClipId).filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {
                     Some(c) => (c, add_layer(s, c, layer)?),
@@ -1104,29 +1099,25 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"clip": clip.0, "layer": layer_i}))
             },
         ),
-        spec(
-            "graphics.setText",
-            "Edit Text",
-            &[],
-            None,
-            r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool? (coalesce with the previous Edit Text undo step)}"#,
-            has_graphic,
-            |s, p| {
-                let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
-                let (_, ei) = layer_effect_index(s, clip, p)?;
-                let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
-                let merge = p.get("merge").and_then(Value::as_bool).unwrap_or(false) && s.history.undo.last().is_some_and(|h| h.0 == "Edit Text");
-                let mut props = serde_json::Map::new();
-                props.insert("text".into(), Value::String(text));
-                let ph = s.playhead();
-                set_props(s, clip, ei, &props, ph, "Edit Text", None)?;
-                if merge && s.history.undo.len() >= 2 {
-                    // keep the snapshot from before the typing session
-                    s.history.undo.pop();
-                }
-                Ok(Value::Null)
-            },
-        ),
+        spec("graphics.setText", "Edit Text", &[], None, r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool|key?,"begin":bool?}"#, has_graphic, |s, p| {
+            let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
+            let (layer, ei) = layer_effect_index(s, clip, p)?;
+            let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
+            // A key names one gesture. Without one, a typing session is a change with `merge: false`
+            // (or none) followed by changes with `merge: true`: all of it is one undo step.
+            let merge = match p.get("merge") {
+                Some(Value::String(key)) => format!("graphics.setText:{}:{key}", clip.0),
+                _ => format!("graphics.setText:{}:{layer}", clip.0),
+            };
+            if bool_p(p, "begin").unwrap_or(false) || !matches!(p.get("merge"), Some(Value::String(_) | Value::Bool(true))) {
+                s.history.merge_key = None;
+            }
+            let mut props = serde_json::Map::new();
+            props.insert("text".into(), Value::String(text));
+            let ph = s.playhead();
+            set_props(s, clip, ei, &props, ph, "Edit Text", Some(merge.as_str()))?;
+            Ok(Value::Null)
+        }),
         spec(
             "graphics.set",
             "Set Graphic Properties",
@@ -1153,7 +1144,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
-                let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.set:{key}"));
+                let merge = merge_key_p(p, || format!("graphics.set:{key}"));
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }

@@ -2,20 +2,32 @@
 //! is either ganged to the Program monitor (follows the playhead) or parked on its own frame,
 //! and shows the picture (Composite Video) or Video Scopes of that frame.
 //!
-//! Automation ids: `reference.picture` (once a picture is shown), `reference.timecode`, `reference.stepBack`,
+//! Automation ids: `reference.picture`, `reference.timecode`, `reference.stepBack`,
 //! `reference.stepForward`, `reference.matchPlayhead`, `reference.gang`, `reference.display`,
 //! `reference.display.<composite|scopes>`, `reference.scope.<kind>` (right-click menu in Scopes
 //! mode), `reference.scopes.view.<kind>`. State: `ui.panels.reference`.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
+use craft::theme::Variant;
+use craft::theme::variant::Tone;
+use craft::timeline::ui::transport::TransportButton;
+use craft::timeline::ui::{FramePreview, OutlineAround};
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::buttons::{ActiveLook, Button, IconButton, ToggleButton};
+use craft::ui::contract::{Bind, Entry, Pad, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::Text;
+use craft::ui::layout_components::Stack;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
+use craft::ui::style::TypeRole;
+use egui::{Pos2, Rect, vec2};
 use filmcraft_scopes::ScopeKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
-use crate::icons::{self, Icon};
+use crate::panels::monitor::{fit, quantize_scale};
 use crate::panels::panel_state::RefDisplay;
-use crate::theme::Tokens;
+use crate::panels::scopes::{ScopesView, frame_signal, show_scopes};
 
 /// The frame the Reference Monitor shows (None without a sequence).
 pub fn frame(app: &FilmcraftApp) -> Option<i64> {
@@ -28,126 +40,111 @@ pub fn frame(app: &FilmcraftApp) -> Option<i64> {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let ctx = ui.ctx().clone();
     let Some(seq_id) = app.session.state.active_sequence else {
-        crate::dock::placeholder(ui, rect, &t, tl!("(no sequences)"));
+        FramePreview::new(tl!("Reference"), None).status(tl!("(no sequences)")).show_at(ui, rect);
         return;
     };
     let Some(frame) = frame(app) else { return };
     let Some(q) = app.session.active_sequence().cloned() else { return };
     let rate = q.settings.frame_rate;
-    let bar_h = 34.0;
-    let area = Rect::from_min_max(rect.min + vec2(4.0, 4.0), pos2(rect.max.x - 4.0, rect.max.y - bar_h));
     let st = app.ui.panels.reference.clone();
-    let mut elems: Vec<(String, Rect, String)> = Vec::new();
-    match st.display {
-        RefDisplay::Composite => {
-            let (w, h) = (q.settings.width.max(1) as f32, q.settings.height.max(1) as f32);
-            let pic = crate::panels::monitor::fit(area, w, h);
-            ui.painter().rect_filled(pic, 0.0, t.monitor_bg);
-            let ppp = ctx.pixels_per_point();
-            let scale = crate::panels::monitor::quantize_scale((pic.width() * ppp / w).clamp(1.0 / 32.0, 1.0));
-            let key = FrameKey { target: Target::Sequence(seq_id), frame, size: (scale * 1000.0) as u32, revision: app.session.revision, draft: false };
-            let project = app.session.project.clone();
-            app.frames.request(key, rate.tick_of(frame), scale, &project, 3);
-            let tex = match app.frames.get(&key) {
-                Some(img) => Some(app.texture_for(&ctx, "reference-monitor", key, &img)),
-                None => app.texture_existing("reference-monitor").map(|x| x.0),
-            };
-            if let Some(tex) = tex {
-                ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                elems.push(("reference.picture".into(), pic, "reference frame".into()));
-            }
-        }
-        RefDisplay::Scopes => {
-            ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-            let sst = app.ui.panels.scopes.clone();
-            match crate::panels::scopes::frame_signal(app, &ctx, "reference", frame, &sst, 3) {
-                Some(sf) => crate::panels::scopes::draw(app, ui, area, &st.scopes, &sf, &sst, "reference.scopes"),
-                None => crate::dock::placeholder(ui, area, &t, "…"),
-            }
-            elems.push(("reference.picture".into(), area, "reference scopes".into()));
-            let resp = ui.interact(area, egui::Id::unique("reference-area"), Sense::click());
-            egui::Popup::context_menu(&resp).show(|ui| {
-                for k in ScopeKind::ALL {
-                    let on = st.scopes.contains(&k);
-                    let r = ui.selectable_label(on, k.label());
-                    elems.push((format!("reference.scope.{}", k.name()), r.rect, k.label().into()));
-                    if r.clicked() {
-                        let v = &mut app.ui.panels.reference.scopes;
-                        if on {
-                            if v.len() > 1 {
-                                v.retain(|x| *x != k);
-                            }
-                        } else {
-                            v.push(k);
-                            v.sort_by_key(|x| ScopeKind::ALL.iter().position(|a| a == x));
-                        }
-                    }
-                }
-            });
-        }
-    }
-    // ---- control bar: timecode · ◀ ▶ · Match Playhead · Gang · [Composite Video ▾]
-    let bar = Rect::from_min_max(pos2(rect.min.x, area.max.y + 4.0), rect.max);
-    let tc = format_time(rate.tick_of(frame), rate, q.settings.drop_frame, TimeDisplay::Timecode, 48000);
-    let tr = ui.painter().text(pos2(bar.min.x + 10.0, bar.center().y), Align2::LEFT_CENTER, &tc, Tokens::timecode(), t.timecode);
-    elems.push(("reference.timecode".into(), tr, tc.clone()));
+    let sst = app.ui.panels.scopes.clone();
+    let ctx = ui.ctx().clone();
+    let sf = if st.display == RefDisplay::Scopes { frame_signal(app, &ctx, "reference", frame, &sst, 3) } else { None };
+    let (w, h) = (q.settings.width.max(1) as f32, q.settings.height.max(1) as f32);
+    let (tick, revision, ppp) = (rate.tick_of(frame), app.session.revision, ctx.pixels_per_point());
+    let tc = format_time(tick, rate, q.settings.drop_frame, TimeDisplay::Timecode, 48000);
     let mut step = 0i64;
-    let mut x = tr.max.x + 16.0;
-    let mut button = |ui: &mut egui::Ui, id: &str, label: &str, icon: Option<Icon>, on: bool, elems: &mut Vec<(String, Rect, String)>| -> bool {
-        let galley_w = if icon.is_some() { 0.0 } else { ui.painter().layout_no_wrap(label.into(), Tokens::ui(11.5), t.text).size().x };
-        let w = if icon.is_some() { 24.0 } else { galley_w + 16.0 };
-        let r = Rect::from_min_size(pos2(x, bar.center().y - 11.0), vec2(w, 22.0));
-        x = r.max.x + 4.0;
-        let resp = ui.interact(r, egui::Id::unique(("reference-btn", id.to_string())), Sense::click());
-        if on {
-            ui.painter().rect_filled(r, 4.0, t.pressed);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(r, 4.0, t.hover);
-        }
-        match icon {
-            Some(i) => icons::paint(ui.painter(), r.shrink(4.0), i, if on { t.icon_active } else { t.icon }),
-            None => {
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.5), if on { t.tab_text_active } else { t.text });
-            }
-        }
-        elems.push((id.to_string(), r, label.to_string()));
-        resp.on_hover_text(label).clicked()
-    };
-    if button(ui, "reference.stepBack", tl!("Step Back 1 Frame"), Some(Icon::StepBack), false, &mut elems) {
-        step = -1;
-    }
-    if button(ui, "reference.stepForward", tl!("Step Forward 1 Frame"), Some(Icon::StepFwd), false, &mut elems) {
-        step = 1;
-    }
-    let matched = button(ui, "reference.matchPlayhead", tl!("Match Playhead"), None, false, &mut elems);
-    let gang = button(ui, "reference.gang", tl!("Gang to Program"), None, st.ganged, &mut elems);
-    // display dropdown at the right
-    let dr = Rect::from_min_size(pos2(bar.max.x - 150.0, bar.center().y - 11.0), vec2(142.0, 22.0));
+    let mut matched = false;
+    let mut ganged = st.ganged;
     let mut display = st.display;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dr));
-    let label = |d: RefDisplay| if d == RefDisplay::Composite { tl!("Composite Video") } else { tl!("Video Scopes") };
-    let cb = crate::legacy_dropdown::Dropdown::from_id_salt("reference-display").selected_text(label(display)).width(134.0).show_ui(&mut child, |ui| {
-        for d in [RefDisplay::Composite, RefDisplay::Scopes] {
-            let r = ui.selectable_value(&mut display, d, label(d));
-            elems.push((format!("reference.display.{}", if d == RefDisplay::Composite { "composite" } else { "scopes" }), r.rect, label(d).into()));
-        }
-    });
-    elems.push(("reference.display".into(), cb.response.rect, label(display).into()));
-    if st.ganged {
-        ui.painter().rect_stroke(area, 0.0, Stroke::new(1.0, t.focus.gamma_multiply(0.5)), egui::StrokeKind::Inside);
-    }
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
+    let entries =
+        [Entry::new(RefDisplay::Composite, tl!("Composite Video")).key("composite"), Entry::new(RefDisplay::Scopes, tl!("Video Scopes")).key("scopes")];
+    let body = Stack::new()
+        .fill()
+        // The view stands in from the panel's edges, as production's area did, so a ganged view's outline shows whole.
+        .pad(Pad::Tight)
+        // ---- control bar: timecode · ◀ ▶ · Match Playhead · Gang · [Composite Video ▾]
+        .footer(|ui, _| {
+            Bar::new(tl!("Reference"), BarKind::Options)
+                .trailing(|ui, _| {
+                    Select::new(tl!("Display"), Bind::bound(&mut display), &entries).automation_key("reference.display").show(ui);
+                })
+                .show(ui, |ui, _| {
+                    // The current time as the other monitors write theirs: large, in the accent.
+                    Text::new(tc.clone()).role(TypeRole::BodyLarge).tone(Tone::Accent).automation_key("reference.timecode").show(ui);
+                    // The step buttons draw the Program transport's step glyphs, as production's bar did.
+                    let back = IconButton::new(TransportButton::StepBack.icon_in(craft::timeline::ui::TransportLook::Media, false))
+                        .label(tl!("Step Back 1 Frame"))
+                        .tooltip(tl!("Step Back 1 Frame"))
+                        .automation_key("reference.stepBack")
+                        .show(ui)
+                        .clicked();
+                    let forward = IconButton::new(TransportButton::StepForward.icon_in(craft::timeline::ui::TransportLook::Media, false))
+                        .label(tl!("Step Forward 1 Frame"))
+                        .tooltip(tl!("Step Forward 1 Frame"))
+                        .automation_key("reference.stepForward")
+                        .show(ui)
+                        .clicked();
+                    step = if back { -1 } else { i64::from(forward) };
+                    // production's bar buttons are flat until hovered; Gang shows on in the pressed fill, as
+                    // production's bar painted its on button (`t.pressed`), not the labelled toggles' accent tile
+                    matched = Button::new(tl!("Match Playhead")).variant(Variant::GHOST).automation_key("reference.matchPlayhead").show(ui).clicked();
+                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged))
+                        .variant(Variant::GHOST)
+                        .active_look(ActiveLook::Pressed)
+                        .automation_key("reference.gang")
+                        .show(ui);
+                });
+        })
+        .show_at(ui, rect, |ui, _| match st.display {
+            RefDisplay::Composite => {
+                // the picture is requested at the scale bucket of the size the preview lays it out at
+                let mut preview = FramePreview::new(tl!("Reference"), None)
+                    .frame_provider(|size| {
+                        let pic = fit(Rect::from_min_size(Pos2::ZERO, size), w, h);
+                        let scale = quantize_scale((pic.width() * ppp / w).clamp(1.0 / 32.0, 1.0));
+                        let key = FrameKey { target: Target::Sequence(seq_id), frame, size: (scale * 1000.0) as u32, revision, draft: false };
+                        let project = app.session.project.clone();
+                        app.frames.request_shown(key, tick, scale, &project, 3);
+                        match app.frames.get(&key) {
+                            Some(img) => Some((app.texture_for(&ctx, "reference-monitor", key, &img), vec2(w, h))),
+                            None => app.texture_existing("reference-monitor"),
+                        }
+                    })
+                    .automation_key("reference.picture");
+                // Ganged, the whole view is outlined, as the scopes view is, not only the picture.
+                if st.ganged {
+                    preview = preview.outline(Tone::Accent).outline_around(OutlineAround::View);
+                }
+                preview.show(ui);
+                None
+            }
+            RefDisplay::Scopes => {
+                let view = ScopesView { slot: "reference", key: "reference.scopes", outline: st.ganged.then_some(Tone::Accent) };
+                let scopes = show_scopes(app, ui, view, &st.scopes, sf.as_ref(), &sst);
+                // the whole scope area is the panel's picture, as in Composite, before the first signal too
+                crate::automation::access_region(ui, "reference.picture", scopes.rect, "reference scopes");
+                Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| scope_checks(ui, &st.scopes)).inner.flatten()
+            }
+        });
     let r = &mut app.ui.panels.reference;
+    if let Some(k) = body.inner.flatten() {
+        if r.scopes.contains(&k) {
+            // at least one scope stays: another kind than `k` (a restored list may hold one kind twice)
+            if r.scopes.iter().any(|x| *x != k) {
+                r.scopes.retain(|x| *x != k);
+            }
+        } else {
+            r.scopes.push(k);
+            r.scopes.sort_by_key(|x| ScopeKind::ALL.iter().position(|a| a == x));
+        }
+    }
     r.display = display;
-    if gang {
+    if ganged != st.ganged {
         r.ganged = !r.ganged;
         if !r.ganged {
-            r.time = rate.tick_of(frame).0;
+            r.time = tick.0;
         }
     }
     if matched {
@@ -158,4 +155,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         r.ganged = false;
         r.time = rate.tick_of((frame + step).max(0)).0;
     }
+}
+
+/// The scope checks of the Scopes view's right-click menu: the scope picked in this pass.
+fn scope_checks(ui: &mut egui::Ui, shown: &[ScopeKind]) -> Option<ScopeKind> {
+    let mut picked = None;
+    for k in ScopeKind::ALL {
+        let row = MenuItem::new(crate::i18n::t(k.label())).check(shown.contains(&k)).automation_key(format!("reference.scope.{}", k.name())).show(ui);
+        if row.ran {
+            picked = Some(k);
+        }
+    }
+    picked
 }

@@ -110,6 +110,64 @@ fn demo() -> Session {
 }
 
 #[test]
+fn each_job_reports_the_kind_that_started_it() {
+    use filmcraft_media::{Generator, generators::GeneratorSource};
+    use filmcraft_project::{Label, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    use std::sync::Arc;
+
+    let dir = Scratch::new("job-kinds");
+    let mut s = Session::default();
+    s.previews.set_dir(Some(dir.0.join("previews")));
+    let rate = FrameRate::FPS_24;
+    let mut project = (*s.project).clone();
+    let video = crate::demo::add_generator(
+        &mut project,
+        &s.media,
+        GeneratorSource::new(Generator::ColorMatte { color: [0.2, 0.5, 0.8, 1.0] }, 64, 36, rate, rate.tick_of(2)),
+        "Matte",
+        Label::Iris,
+        None,
+    );
+    let audio = crate::demo::add_generator(
+        &mut project,
+        &s.media,
+        GeneratorSource::new(Generator::Tone { hz: 440.0, db: -12.0 }, 0, 0, rate, rate.tick_of(2)),
+        "Tone",
+        Label::Iris,
+        None,
+    );
+    let seq = project.new_sequence("Seq", SequenceSettings { width: 64, height: 36, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let range = TimeRange::new(Tick::ZERO, rate.tick_of(2));
+    let video_item = project.make_track_item(video, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    let audio_item = project.make_track_item(audio, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+    let sequence = project.sequence_mut(seq).unwrap();
+    sequence.video_tracks[0].items.push(video_item);
+    sequence.audio_tracks[0].items.push(audio_item);
+    s.project = Arc::new(project);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+
+    let export = s.execute("file.exportMedia", json!({"path": dir.path("export.wav"), "format": "wav", "wait": true})).unwrap()["job"].as_u64().unwrap();
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("quick.wav"), "wait": true})).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let item =
+        s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("queue.wav")})).unwrap()["added"][0].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let queued = queue(&mut s).iter().find(|entry| entry["id"] == item).unwrap()["job"].as_u64().unwrap();
+    let preview = s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();
+    let audio_preview = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();
+    let other = s.jobs.iter().map(|j| j.id).max().unwrap() + 1;
+    s.jobs.push(crate::Job::new(other, "Other".into(), crate::JobKind::Other));
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    for (id, kind) in [(export, "export"), (quick, "quickExport"), (queued, "queue"), (preview, "preview"), (audio_preview, "audioPreview"), (other, "other")] {
+        let job = jobs.as_array().unwrap().iter().find(|job| job["id"] == id).unwrap();
+        assert_eq!(job["kind"], kind, "job {id}");
+    }
+}
+
+#[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();
     for rate in [filmcraft_time::FrameRate::FPS_25, filmcraft_time::FrameRate::FPS_23_976] {
@@ -774,7 +832,7 @@ fn jobs_and_queue_items_report_the_time_they_have_left() {
     use crate::export_tools::QueueStatus;
     let mut s = demo();
     let dir = Scratch::new("eta");
-    let job = crate::Job { id: 77, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
     job.progress.total.store(1000, Ordering::Relaxed);
     assert!(job.to_json()["etaSeconds"].is_null(), "no speed measured yet");
     // 50 units a second for 5 s, read from the near future (the JSON reads the real clock, which is then behind them)
@@ -989,6 +1047,43 @@ fn ranges_resolve_and_sidecar_captions_are_written() {
     assert!(s.execute("file.exportMedia", json!({"preset": "Nope", "path": out})).is_err());
 }
 
+/// #1543: a caption that runs past the last clip used to stretch the export range, so the export
+/// ended on black frames showing only that caption.
+#[test]
+fn captions_past_the_media_do_not_extend_the_export_range() {
+    let mut s = demo();
+    let frames = |s: &mut Session, p: Value| s.execute("export.resolve", p).unwrap()["frames"].as_i64().unwrap();
+    let media_frames = frames(&mut s, json!({"preset": "PNG Sequence", "range": "entire"}));
+    let media_end = s.active_sequence().unwrap().duration();
+    s.execute("captions.add", json!({"seconds": media_end.seconds() - 0.5, "durationSeconds": 2.0, "text": "Past the end"})).unwrap();
+    assert!(s.active_sequence().unwrap().duration() > media_end, "the caption runs past the last clip");
+    assert_eq!(frames(&mut s, json!({"preset": "PNG Sequence"})), media_frames, "default range");
+    assert_eq!(frames(&mut s, json!({"preset": "PNG Sequence", "range": "entire"})), media_frames, "Entire Sequence");
+    let inspect = s.execute("sequence.inspect", json!({})).unwrap();
+    assert_eq!(inspect["durationFrames"], media_frames, "durationFrames is the frames export renders");
+}
+
+/// Where no media is left after the export's start, the captions still export to their end: an In
+/// point placed in captions that run past the last clip, and a sequence holding only captions.
+#[test]
+fn an_export_that_starts_past_the_media_runs_to_the_captions_end() {
+    let frames = |s: &mut Session, p: Value| s.execute("export.resolve", p).unwrap()["frames"].as_i64().unwrap();
+    let mut s = demo();
+    let media_end = s.active_sequence().unwrap().duration();
+    s.execute("captions.add", json!({"seconds": media_end.seconds() - 0.5, "durationSeconds": 2.0, "text": "Past the end"})).unwrap();
+    let in_frame = s.active_sequence().unwrap().settings.frame_rate.frame_at(media_end) + 10;
+    s.execute("markers.markIn", json!({"frame": in_frame})).unwrap();
+    let resolved = s.execute("export.resolve", json!({"preset": "PNG Sequence"})).unwrap();
+    assert!(resolved["frames"].as_i64().unwrap() > 1, "the In point exports the captions after it, not one frame: {resolved}");
+    let end = resolved["range"]["start"].as_i64().unwrap() + resolved["range"]["duration"].as_i64().unwrap();
+    assert_eq!(end, s.active_sequence().unwrap().duration().0, "to the captions' end");
+
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Titles", "video": 1, "audio": 1})).unwrap();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 2.0, "text": "Only captions"})).unwrap();
+    assert!(frames(&mut s, json!({"preset": "PNG Sequence"})) > 1, "a sequence of only captions exports them");
+}
+
 /// Export mode asks for a default folder as soon as it opens. With no saved project and no
 /// HOME (the web build) this used to reach `std::env::temp_dir()`, which panics on wasm32 and
 /// killed the web app whenever the Export tab was clicked.
@@ -1137,4 +1232,32 @@ fn max_threads_reaches_the_export_settings() {
     assert_eq!(settings_of(json!({"format": "mjpeg", "path": "out.mov"})).unwrap().max_threads, 0, "all cores unless asked");
     assert!(settings_of(json!({"format": "mjpeg", "path": "out.mov", "maxThreads": -1})).is_err(), "a negative count is refused");
     assert!(settings_of(json!({"format": "mjpeg", "path": "out.mov", "settings": {"maxThread": 2}})).is_err(), "a misspelt setting is refused, not ignored");
+}
+
+#[test]
+fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
+    filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, || true);
+    let session = Session::default();
+    let settings_of = |params: Value| crate::export_tools::settings_from_params(&session, &params, "file.exportMedia").map(|(_, s)| s);
+
+    let cqp = settings_of(json!({"format": "hevc", "path": "out.mp4", "bitrateMode": "cqp", "qp": 21})).unwrap();
+    assert_eq!(cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
+    assert_eq!(cqp.qp, Some(21));
+
+    let vbr = settings_of(json!({
+        "format": "hevc",
+        "path": "out.mp4",
+        "bitrateMode": "vbr1Pass",
+        "multipass": true,
+        "spatialAq": true,
+        "lookahead": 12
+    }))
+    .unwrap();
+    assert!(vbr.multipass);
+    assert!(vbr.spatial_aq);
+    assert_eq!(vbr.lookahead, Some(12));
+
+    let implied_cqp = settings_of(json!({"format": "hevc", "path": "out.mp4", "qp": 28})).unwrap();
+    assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
+    assert_eq!(implied_cqp.qp, Some(28));
 }

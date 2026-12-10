@@ -124,3 +124,8 @@ display_name = "Terra854"
 
 [people.gmrmad1]
 real_name = "Madhav Agarwal"
+
+[people.AnarchByte0]
+real_name = "Maksym Sukhanov"
+display_name = "AnarchByte"
+sync_github_name = true
