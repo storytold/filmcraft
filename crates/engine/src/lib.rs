@@ -744,7 +744,13 @@ impl Session {
         self.prefs = autosave::Preferences::load(&prefs_path);
         // a restart restores the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
-        self.prefs.apply_hardware_decoding();
+        {
+            // tests that assert on the process-wide decoder switch hold this lock, so a parallel
+            // test's startup cannot flip the switch between their write and their read
+            #[cfg(test)]
+            let _hw = HW_SWITCH_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.prefs.apply_hardware_decoding();
+        }
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
@@ -1470,6 +1476,11 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
 
 /// Subclips of subclips followed before giving up (real projects nest one or two deep).
 const MAX_SUBCLIP_CHAIN: usize = 16;
+
+/// Serialises tests that write or read the process-wide hardware-decoding switch
+/// (`filmcraft_codecs::hw`), including every test's `start_autosave`.
+#[cfg(test)]
+static HW_SWITCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod aaf_omf_tests;
