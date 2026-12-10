@@ -822,12 +822,8 @@ fn freeform_stack(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
             let step = opts.card_size + 24.0;
             let positions: serde_json::Map<String, Value> =
                 all.iter().enumerate().map(|(k, i)| (i.0.to_string(), json!([base.0 + k as f32 * step, base.1]))).collect();
-            // part of the same gesture: fold into the unstack undo step
-            let before = s.history.undo.len();
+            // part of the same gesture, and the same undo step
             freeform_move(s, &json!({"positions": positions, "snap": false, "width": width}))?;
-            if s.history.undo.len() > before {
-                s.history.undo.pop();
-            }
         }
     }
     Ok(layout_json(s, bin, width))
@@ -1328,7 +1324,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?,"width":f32?}"#, always, freeform_align),
         c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?}"#, always, freeform_reset),
         c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
-        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, false)),
+        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| {
+            s.one_undo_step("Unstack Clips", |s| freeform_stack(s, p, false))
+        }),
         c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_save),
         c("project.freeform.restoreArrangement", "Restore Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_restore),
         c("project.freeform.deleteArrangement", "Delete Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_delete),

@@ -755,9 +755,13 @@ fn a_proxy_of_a_file_replaced_by_one_that_wont_open_is_stale() {
     let gone = file_width(&p.s, &media_file(&p.s, p.item));
     std::fs::write(&p.a, b"not a movie, and not the file the proxy was made from").unwrap();
     let revision = p.s.revision;
+    let key = |s: &Session| s.media.picture_key(&s.project, p.item, &*s.services);
+    let read_from_the_proxy = key(&p.s);
     let r = p.s.execute("media.refreshChanged", json!({})).unwrap();
     assert_eq!(r["refreshed"], json!([]), "nothing refreshes: the file won't open as media");
     assert_ne!(p.s.revision, revision, "the pictures cached from the proxy are made again");
+    // no source was swapped for this file, so only the proxy going stale can move the key
+    assert_ne!(key(&p.s), read_from_the_proxy, "no picture cached from the proxy stands for the pictures read now");
     let s = &mut p.s;
     // The way the app reads monitors: once the file behind the source stops decoding, the slate
     // in the item's own size shows. A stale proxy's pictures are smaller than that; a read proxy's

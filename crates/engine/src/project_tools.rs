@@ -1257,6 +1257,10 @@ fn generate_waveform(s: &mut Session, p: &Value) -> Result<Value> {
 /// (taken from the outgoing clip's tail) and get the default transitions over the overlap. One
 /// undo step.
 fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step_or_none("Automate to Sequence", |s| place_selection(s, p))
+}
+
+fn place_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "clip.automateToSequence";
     let ordering = str_p(p, "ordering").unwrap_or("sort");
     let placement = str_p(p, "placement").unwrap_or("sequentially");
@@ -1328,7 +1332,6 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v
     };
-    let n0 = s.history.undo.len();
     // insert: open room first (sync-locked / destination tracks ripple), then overwrite into it
     if method == "insert" && placement == "sequentially" {
         let first = starts[0];
@@ -1346,27 +1349,13 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     let mut placed = Vec::new();
-    let mut result: Result<()> = Ok(());
     for (k, ((id, r), at)) in plan.iter().zip(&starts).enumerate() {
         let insert = method == "insert" && placement == "unnumberedMarkers";
-        match crate::commands::place_item(
+        let ids = crate::commands::place_item(
             s,
             crate::commands::ItemPlacement { item: *id, range: *r, at: *at, vdest, adest, insert, label: "Automate to Sequence", audio_split: None },
-        ) {
-            Ok(ids) => placed.push((k, ids)),
-            Err(e) => {
-                result = Err(e);
-                break;
-            }
-        }
-    }
-    if let Err(e) = result {
-        // undo everything this command did
-        while s.history.undo.len() > n0 {
-            s.undo();
-        }
-        s.history.redo.clear();
-        return Err(e);
+        )?;
+        placed.push((k, ids));
     }
     // default transitions over the overlaps (and at the cuts when there is no overlap)
     let vt = bool_p(p, "videoTransition").unwrap_or(true);
@@ -1395,7 +1384,6 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    crate::clip_ops::collapse_history(s, n0, "Automate to Sequence");
     let clips: Vec<u64> = placed.iter().flat_map(|(_, ids)| ids.iter().map(|c| c.0)).collect();
     s.state.selection = clips.iter().map(|c| filmcraft_project::ClipId(*c)).collect();
     Ok(json!({"placed": placed.len(), "clips": clips, "transitions": transitions, "starts": starts.iter().map(|t| t.0).collect::<Vec<_>>()}))

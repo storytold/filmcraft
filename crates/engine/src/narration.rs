@@ -249,8 +249,8 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     n.speech_duration = dur;
     let range = TimeRange::new(at, dur);
     let track = placement(s, p, range)?;
-    let n0 = s.history.undo.len();
-    let result = (|| -> Result<Value> {
+    // it may fail after the track is added or the file imported
+    s.one_undo_step_or_none("New Narration", |s| {
         let track = match track {
             Some(t) => t,
             None => {
@@ -290,14 +290,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
             "path": path,
             "sampleRate": rate,
         }))
-    })();
-    crate::clip_ops::collapse_history(s, n0, "New Narration");
-    if result.is_err() && s.history.undo.len() > n0 {
-        // a step failed after the track was added or the file imported: roll back to before
-        let _ = s.undo();
-        s.history.redo.clear();
-    }
-    result
+    })
 }
 
 /// Samples of media a clip of `duration` at `speed` plays, rounded up (exact for 100 %).
@@ -341,8 +334,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         samples.resize(needed, 0.0);
     }
     let file_len = samples.len();
-    let n0 = s.history.undo.len();
-    let result = (|| -> Result<Value> {
+    s.one_undo_step_or_none("Edit Narration", |s| {
         let (item, path) = write_and_import(s, p, &samples, rate, Some(old_item))?;
         let name = s.project.items.get(&item).map(|i| i.name.clone()).unwrap_or_default();
         let narration = n.clone();
@@ -366,13 +358,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             "path": path,
             "sampleRate": rate,
         }))
-    })();
-    crate::clip_ops::collapse_history(s, n0, "Edit Narration");
-    if result.is_err() && s.history.undo.len() > n0 {
-        let _ = s.undo();
-        s.history.redo.clear();
-    }
-    result
+    })
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
