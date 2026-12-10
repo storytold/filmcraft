@@ -340,8 +340,12 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted
             let mut path_keys: Vec<(Rect, String)> = Vec::new();
+            // The picture's rectangle on screen, captured from the same quad that paints it: the
+            // grid follows the letterbox, zoom and pan instead of marking the viewport's thirds.
+            let mut picture_rect = None;
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
+                picture_rect = Some(rect);
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
@@ -378,7 +382,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
             }
             if mv.center_grid && !reference && !cinema {
-                crate::panels::monitor_view::center_grid(ui.painter(), body.rect, mv.center_grid_pattern);
+                let rect = picture_rect.unwrap_or(body.rect);
+                crate::panels::monitor_view::center_grid(ui.painter(), rect, mv.center_grid_pattern);
             }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {
