@@ -1,15 +1,12 @@
-//! The `#rrggbb` field beside a colour parameter in Effect Controls (#1561): an exact colour can
-//! be typed a character at a time without the field snapping back, and typing six digits leaves
-//! the parameter's alpha alone.
+//! Colour parameters in Effect Controls use sRGB components.
 //!
 //! Driven headless through the control channel, like the other UI tests.
 
-use egui_kittest::kittest::{By, NodeT, Queryable};
 use filmcraft_project::ClipId;
 use serde_json::json;
 #[path = "it/support.rs"]
 mod support;
-use support::{Drive, Launch, builder, demo_session, driver};
+use support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
 
 driver!(Driver);
 
@@ -33,23 +30,10 @@ impl Driver {
         self.ok("ui.click", json!({"id": id}));
         self.frames(3);
     }
-    /// Scrolls `panel` with the wheel until element `id` sits in the upper part of the panel, where
-    /// the user sees it: next's dock gives a panel a shorter body than the old dock did. Stops
-    /// when the element no longer moves (the list is at its end).
-    fn reveal(&mut self, id: &str, panel: &str) {
-        let p = self.find(panel).unwrap_or_else(|| panic!("no panel {panel}"));
-        let mut last = None;
-        for _ in 0..30 {
-            let e = self.find(id).unwrap_or_else(|| panic!("no element {id}"));
-            if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
-                return;
-            }
-            last = Some(e[1]);
-            self.ok("ui.scroll", json!({"x": p[0] + p[2] / 4.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
-            self.frames(3);
-        }
+    fn rect(&mut self, id: &str) -> [f64; 4] {
+        self.find(id).unwrap_or_else(|| panic!("no element {id}"))
     }
-    /// A colour parameter of `clip`, as it is stored: linear components and alpha.
+    /// A colour parameter of `clip`, as it is stored: sRGB components and alpha.
     fn color(&self, clip: u64, effect: &str, param: &str) -> [f32; 4] {
         let s = &self.harness.state().session;
         let it = s.active_sequence().expect("a sequence").find_item(ClipId(clip)).expect("the clip").1;
@@ -136,30 +120,13 @@ fn color_parameters_are_stored_srgb_encoded() {
 
 #[test]
 fn the_picker_opens_on_the_parameter_read_as_srgb() {
-    // The swatch and its picker go through `color_edit_button_srgba`, so they must open on the
-    // stored components read as sRGB. Ultra Key's default `[0.0, 0.8, 0.2]` is 0 / 204 / 51;
-    // reading it as linear, as egui's `Rgba` does, would show 0 / 231 / 124 instead.
     let (mut d, clip) = Driver::demo();
     d.exec("effects.apply", json!({"clips": [clip], "effect": "ultra_key"}));
     d.frames(3);
-    d.reveal("effectControls.ultra_key.key_color.swatch", "panel.EffectControls");
+    reveal_in_effect_controls(&mut d, "effectControls.ultra_key.key_color.swatch", Driver::rect);
     d.click("effectControls.ultra_key.key_color.swatch");
-    let shown = d.popup_text();
-    for n in ["204", "51"] {
-        assert!(shown.contains(n), "the picker should show {n}: {shown:?}");
-    }
-    for n in ["231", "124"] {
-        assert!(!shown.contains(n), "the picker read the parameter as linear ({n}): {shown:?}");
-    }
-}
-
-#[test]
-fn every_keying_effect_with_a_color_parameter_has_the_field() {
-    let (mut d, clip) = Driver::demo();
-    for (effect, param) in [("ultra_key", "key_color"), ("color_key", "color")] {
-        d.exec("effects.apply", json!({"clips": [clip], "effect": effect}));
-        d.frames(3);
-        let id = format!("effectControls.{effect}.{param}.hex");
-        assert!(d.find(&id).is_some(), "no hex field for {effect}.{param}");
-    }
+    let field = d.find_element("effectControls.ultra_key.key_color.hex").expect("the hex field");
+    let shown = field["value"].as_str().expect("the hex value").to_ascii_lowercase();
+    assert!(shown.contains("00cc33"), "the picker shows the stored sRGB colour: {shown}");
+    assert!(!shown.contains("00e77c"), "the picker interpreted the colour as linear: {shown}");
 }

@@ -1,75 +1,9 @@
-use super::{FilmcraftApp, ThemeKind, Tokens, dock, i18n, state, theme};
+use craft::theme::MotionChoice;
+use craft::theme_store::SelectionChange;
+
+use super::{FilmcraftApp, dock, i18n, state};
 
 impl FilmcraftApp {
-    /// Persist an explicit control-channel view request before acknowledging it, even before the
-    /// sequence's automatic first fit has run.
-    pub(crate) fn explicit_timeline_view_edit(&mut self, keep_pending_fit: bool) {
-        let Some(active) = self.session.state.active_sequence else { return };
-        if keep_pending_fit {
-            self.tl.track_anim = None;
-            self.session.state.timeline_pending_fits.insert(active);
-            let shown = filmcraft_engine::project::SequenceView {
-                pps: 40.0,
-                scroll: 0.0,
-                v_scroll: self.ui.timeline.v_scroll,
-                a_scroll: self.ui.timeline.a_scroll,
-                video_track_h: self.ui.timeline.video_track_h,
-                audio_track_h: self.ui.timeline.audio_track_h,
-            };
-            let previous = self.session.state.timeline_views.insert(active, shown);
-            self.timeline_view_of = Some(active);
-            self.timeline_view_last = None;
-            if previous != Some(shown) {
-                self.session.view_changed();
-                self.session.sync_persistence();
-            }
-            return;
-        }
-        self.session.state.timeline_pending_fits.remove(&active);
-        if !keep_pending_fit {
-            self.ui.timeline.fit_pending = false;
-        }
-        self.ui.timeline.fit_empty = None;
-        let shown = filmcraft_engine::project::SequenceView {
-            pps: self.ui.timeline.target_pps,
-            scroll: self.ui.timeline.target_scroll,
-            v_scroll: self.ui.timeline.v_scroll,
-            a_scroll: self.ui.timeline.a_scroll,
-            video_track_h: self.ui.timeline.video_track_h,
-            audio_track_h: self.ui.timeline.audio_track_h,
-        };
-        let Some(shown) = shown.checked() else { return };
-        let previous = self.session.state.timeline_views.insert(active, shown).and_then(|view| view.checked());
-        self.timeline_view_of = Some(active);
-        self.timeline_view_last = Some(shown);
-        if previous != Some(shown) {
-            self.session.view_changed();
-            self.session.sync_persistence();
-        }
-    }
-
-    /// Show theme `k` with the Settings ▸ Appearance highlight colour and contrast.
-    pub fn set_theme(&mut self, ctx: &egui::Context, k: ThemeKind) {
-        let a = &self.session.prefs.appearance;
-        let highlight = filmcraft_engine::settings::parse_hex(&a.highlight_color);
-        self.tokens = Tokens::for_kind(k).with_appearance(highlight, a.accessible_contrast);
-        theme::apply_visuals(ctx, &self.tokens);
-        self.apply_tooltips(ctx);
-        self.ui.dark = k != ThemeKind::Light;
-    }
-
-    /// The system appearance: the host's reading, else what the windowing toolkit reports.
-    pub fn system_theme(&self, ctx: &egui::Context) -> Option<egui::Theme> {
-        self.hooks.system_theme.as_ref().and_then(|read| read(ctx)).or_else(|| ctx.system_theme())
-    }
-
-    /// The theme Settings ▸ Appearance selects: the light or dark theme of the Appearance Mode,
-    /// Auto following the system (dark when it gives no answer).
-    pub fn appearance_kind(&self, ctx: &egui::Context) -> ThemeKind {
-        let light = self.system_theme(ctx).map(|t| t == egui::Theme::Light);
-        ThemeKind::from_pref(self.session.prefs.appearance.shown_theme(light))
-    }
-
     fn apply_tooltips(&self, ctx: &egui::Context) {
         // Settings ▸ General ▸ Show Tool Tips
         let delay = if self.session.prefs.general.show_tool_tips { 0.5 } else { 1.0e9 };
@@ -134,19 +68,7 @@ impl FilmcraftApp {
     /// play after rendering, audio device).
     pub fn apply_prefs(&mut self, ctx: &egui::Context) {
         self.apply_ui_scale(ctx);
-        // Appearance Mode ▸ Sync with system: follow the system while running. The host reports
-        // changes as they happen (no polling) and wakes the UI only when the value changes.
-        if self.applied_prefs.is_some() {
-            let k = self.appearance_kind(ctx);
-            if k != self.tokens.kind {
-                self.set_theme(ctx, k);
-            }
-        }
-        // checked every frame: a theme or font change installs the style again
-        let animation = if self.session.prefs.appearance.animations { theme::ANIMATION_TIME } else { 0.0 };
-        if ctx.global_style().animation_time != animation {
-            ctx.global_style_mut(|s| s.animation_time = animation);
-        }
+
         if self.applied_prefs.as_ref() == Some(&self.session.prefs) {
             // A sequence can ask the device for another sample rate without touching the
             // preferences: Settings ▸ Sequence, opening another project, switching sequences.
@@ -155,32 +77,22 @@ impl FilmcraftApp {
         }
         let p = self.session.prefs.clone();
         let prev = self.applied_prefs.take();
-        if prev.as_ref().is_none_or(|q| q.appearance != p.appearance || q.general.show_tool_tips != p.general.show_tool_tips) {
-            let k = self.appearance_kind(ctx);
-            self.set_theme(ctx, k);
+        if prev.as_ref().is_none_or(|q| q.general.show_tool_tips != p.general.show_tool_tips) {
+            self.apply_tooltips(ctx);
+        }
+        // The suite holds the motion choice (it seeds from this preference once); a later write of the preference
+        // (`prefs.set`, the CLI, an agent) sets the suite's motion, as production's applied it to the running UI.
+        if let Some(q) = prev.as_ref()
+            && q.appearance.animations != p.appearance.animations
+        {
+            let motion = if p.appearance.animations { MotionChoice::System } else { MotionChoice::Reduced };
+            self.theme.change(SelectionChange::motion(motion));
+            ctx.request_repaint();
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
-            let language = match i18n::Language::parse(&p.general.interface_language) {
-                Some(l) => l,
-                None if p.general.interface_language == "system" => {
-                    i18n::Language::from_locales(&self.hooks.system_languages.as_ref().map(|f| f()).unwrap_or_default())
-                }
-                None => i18n::Language::default(),
-            };
-            if language == i18n::Language::Ja && !i18n::install_japanese_font(ctx) {
-                self.ui.language = i18n::Language::En;
-                self.ui.status = tl!("no Japanese font is installed on this system; the interface stays in English").into();
-            } else if language == i18n::Language::ZhCn && !i18n::chinese_font_available() {
-                self.ui.language = i18n::Language::En;
-                self.ui.status = tl!("no Chinese font is installed on this system; the interface stays in English").into();
-            } else if language == i18n::Language::Ko && !i18n::korean_font_available() {
-                self.ui.language = i18n::Language::En;
-                self.ui.status = tl!("no Korean font is installed on this system; the interface stays in English").into();
-            } else {
-                self.ui.language = language;
-            }
-            i18n::set_current(self.ui.language);
-            ctx.set_language(Some(self.ui.language.bcp47().to_owned()));
+            // `apply_language` maps the code, installs fonts,
+            // falls back to English with the status text when the script is not covered, then `set_lang`.
+            i18n::apply_language(self, ctx, &p.general.interface_language);
         }
         self.frames.set_cache_budget(p.memory.frame_cache_mb as usize * (1 << 20));
         self.ui.play_after_render = p.timeline.play_after_rendering;
@@ -224,6 +136,8 @@ impl FilmcraftApp {
                     self.set_workspace(&w);
                 }
                 self.restore_remembered_layout(&w);
+            } else if self.unrestored_layout.is_none() {
+                self.workspace_restored = true;
             }
         }
         self.applied_prefs = Some(p);
@@ -243,19 +157,20 @@ impl FilmcraftApp {
             return;
         };
         let stored = self.session.state.timeline_views.get(&active).copied();
+
         let v = &mut self.ui.timeline;
         let shown = filmcraft_engine::project::SequenceView {
-            pps: v.target_pps,
-            scroll: v.target_scroll,
+            pps: v.time.points_per_second,
+            scroll: v.time.start.seconds(),
             v_scroll: v.v_scroll,
             a_scroll: v.a_scroll,
             video_track_h: v.video_track_h,
             audio_track_h: v.audio_track_h,
         };
         let show = |v: &mut state::TimelineView, s: filmcraft_engine::project::SequenceView| {
-            (v.pps, v.target_pps, v.scroll, v.target_scroll) = (s.pps, s.pps, s.scroll, s.scroll);
+            v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(s.scroll), s.pps);
             (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
-            (v.fit_pending, v.fit_empty) = (false, None);
+            (v.fit_requested, v.fit_empty) = (false, None);
         };
         if self.timeline_view_of != Some(active) {
             self.tl.track_anim = None;
@@ -276,14 +191,11 @@ impl FilmcraftApp {
                 None => {
                     let d = state::TimelineView::default();
                     (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, d.video_track_h, d.audio_track_h);
-                    (v.fit_pending, v.fit_empty) = (true, None);
+                    (v.fit_requested, v.fit_empty) = (true, None);
                     self.timeline_view_last = None;
                 }
             }
-        } else if !v.fit_pending && self.session.state.timeline_pending_fits.remove(&active) {
-            self.session.state.timeline_views.insert(active, shown);
-            self.timeline_view_last = Some(shown);
-        } else if v.fit_pending {
+        } else if v.fit_requested {
             // the panel has not fitted the sequence yet: nothing to keep
         } else if self.timeline_view_last != Some(shown) {
             let previous = self.timeline_view_last;
@@ -316,85 +228,23 @@ impl FilmcraftApp {
 }
 
 #[cfg(test)]
-mod playback_view_dirty_tests {
-    use super::*;
-    use filmcraft_engine::Session;
+mod tests {
+    use craft::theme::MotionChoice;
+    use serde_json::json;
 
+    use crate::FilmcraftApp;
+
+    /// Writing `appearance.animations` after the suite was seeded sets the suite's motion, so the running UI follows.
     #[test]
-    fn startup_restores_the_remembered_layout_for_a_valid_workspace() {
-        let mut app = FilmcraftApp::new(Session::default());
-        let expected = dock::saved_workspace(&dock::WorkspacePrefs::default(), "Color").layout().clone();
-        app.workspaces.current = "Editing".into();
-        app.workspaces.last = Some(dock::SavedWorkspace::new("Editing", &expected).unwrap());
-
-        app.apply_prefs(&egui::Context::default());
-
-        assert!(app.workspace_restored);
-        assert_eq!(app.ui.dock, expected);
-    }
-
-    #[test]
-    fn playback_follow_scroll_is_saved_without_marking_the_view_user_dirty() {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let active = session.state.active_sequence.unwrap();
-        let mut app = FilmcraftApp::new(session);
-        app.ui.timeline.fit_pending = false;
-        let view = filmcraft_engine::project::SequenceView {
-            pps: app.ui.timeline.target_pps,
-            scroll: app.ui.timeline.target_scroll,
-            v_scroll: app.ui.timeline.v_scroll,
-            a_scroll: app.ui.timeline.a_scroll,
-            video_track_h: app.ui.timeline.video_track_h,
-            audio_track_h: app.ui.timeline.audio_track_h,
-        };
-        app.timeline_view_of = Some(active);
-        app.timeline_view_last = Some(view);
-        app.session.state.timeline_views.insert(active, view);
-        app.session.saved_view_epoch = app.session.view_epoch;
-        app.playback.playing = true;
-        app.ui.timeline.target_scroll = view.scroll + 5.0;
-        app.tl.playback_auto_scroll = Some((active, app.ui.timeline.target_scroll));
-
-        app.sync_timeline_view();
-        assert_eq!(app.session.view_epoch, app.session.saved_view_epoch, "automatic follow does not prompt to save");
-        assert_eq!(app.session.state.timeline_views.get(&active).map(|view| view.scroll), Some(view.scroll + 5.0));
-
-        app.ui.timeline.target_scroll += 1.0;
-        app.tl.playback_auto_scroll = Some((active, app.ui.timeline.target_scroll - 1.0));
-        app.sync_timeline_view();
-        assert_ne!(app.session.view_epoch, app.session.saved_view_epoch, "a manual scroll still marks the view unsaved");
-    }
-
-    #[test]
-    fn a_pending_first_fit_keeps_the_requested_track_height_without_inherited_zoom() {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let first = session.state.active_sequence.unwrap();
-        let first_view =
-            filmcraft_engine::project::SequenceView { pps: 91.0, scroll: 27.0, v_scroll: 0.0, a_scroll: 0.0, video_track_h: 60.0, audio_track_h: 60.0 };
-        session.state.timeline_views.insert(first, first_view);
-        let mut app = FilmcraftApp::new(session);
-        app.sync_timeline_view();
-        let second = app.session.execute("file.newSequence", serde_json::json!({"name": "Second"})).unwrap()["sequence"].as_u64().unwrap();
-        app.sync_timeline_view();
-        assert!(app.ui.timeline.fit_pending);
-        app.ui.timeline.video_track_h = 80.0;
-        app.explicit_timeline_view_edit(true);
-        let second = filmcraft_engine::project::ItemId(second);
-        let stored = app.session.state.timeline_views.get(&second).copied();
-        assert_eq!(stored.map(|view| (view.pps, view.scroll, view.video_track_h)), Some((40.0, 0.0, 80.0)));
-        let project = app.session.project.clone();
-        let saved_view = app.session.project_view();
-
-        let mut reopened = Session::default();
-        reopened.project = project;
-        reopened.restore_project_view(saved_view);
-        let mut reopened_app = FilmcraftApp::new(reopened);
-        reopened_app.sync_timeline_view();
-        assert!(reopened_app.ui.timeline.fit_pending);
-        assert_eq!(reopened_app.ui.timeline.video_track_h, 80.0);
-        assert_eq!(reopened_app.ui.timeline.target_pps, 40.0);
-        assert_eq!(reopened_app.ui.timeline.target_scroll, 0.0);
+    fn the_animations_preference_sets_the_suite_motion() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.apply_prefs(&ctx);
+        app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": false})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.theme.shown().motion, Some(MotionChoice::Reduced));
+        app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": true})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.theme.shown().motion, Some(MotionChoice::System));
     }
 }

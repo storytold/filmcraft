@@ -10,7 +10,7 @@
 //! and at least every *N* seconds while edits keep coming). Each running app holds an OS lock on
 //! `<session>/lock`; when the process dies (crash, `kill -9`, power cut) the lock is released, so on
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
-//! recovery candidate ("Recover unsaved changes from <time>?").
+//! recovery candidate ("Recover unsaved changes from `<time>`?").
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
@@ -85,6 +85,10 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
+    /// Lead-in for Lined Script mark and row cues in the Source monitor.
+    pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -103,10 +107,19 @@ pub struct PlaybackPrefs {
     pub hardware_decoding: String,
 }
 
+impl PlaybackPrefs {
+    /// Bound even manually constructed preferences before using the wait.
+    pub fn start_wait(&self) -> f64 {
+        if self.start_wait_seconds.is_finite() { self.start_wait_seconds.clamp(0.1, 2.0) } else { 0.5 }
+    }
+}
+
 impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            start_wait_seconds: 0.5,
+            lined_script_preroll_seconds: 0.5,
             postroll_seconds: 2.0,
             step_many_frames: 5,
             pause_encoder_queue: true,
@@ -182,6 +195,13 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
+    /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the
+    /// control port they connect on, the folders they open from and save to, and what
+    /// `filmcraft-cli mcp` does while the app is closed. Only the person changes them: `prefs.set`
+    /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
+    /// way in).
+    pub integrations: Integrations,
 }
 
 impl Default for Preferences {
@@ -209,7 +229,37 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            integrations: Default::default(),
         }
+    }
+}
+
+/// Settings ▸ AI Integrations: the framework's agent settings, saved flat in the `integrations`
+/// section (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and
+/// FilmCraft's own consent, `connectAgents`, as PhotoCraft saves them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Integrations {
+    #[serde(flatten)]
+    pub agents: craft::control::agents::AgentSettings,
+    /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
+    /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
+    /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
+    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
+    /// the ArtCraft Launcher's switch decides instead.
+    pub connect_agents: bool,
+}
+
+impl std::ops::Deref for Integrations {
+    type Target = craft::control::agents::AgentSettings;
+    fn deref(&self) -> &Self::Target {
+        &self.agents
+    }
+}
+
+impl std::ops::DerefMut for Integrations {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.agents
     }
 }
 
@@ -265,6 +315,9 @@ pub struct MediaPrefs {
     pub growing_refresh_seconds: u32,
     pub hardware_decoding: bool,
     pub prores_hardware_encoding: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
+    pub find_media: String,
 }
 
 impl Default for MediaPrefs {
@@ -289,6 +342,7 @@ impl Default for MediaPrefs {
             growing_refresh_seconds: 60,
             hardware_decoding: true,
             prores_hardware_encoding: true,
+            find_media: "relativeFirst".into(),
         }
     }
 }
@@ -401,6 +455,7 @@ impl Preferences {
         self.auto_save.clamp();
         self.audio.clamp();
         let secs = |v: f64| if v.is_finite() { v.clamp(0.0, 60.0) } else { 0.0 };
+        self.playback.start_wait_seconds = self.playback.start_wait();
         self.playback.preroll_seconds = secs(self.playback.preroll_seconds);
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
@@ -413,7 +468,10 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
-        let mut p: Preferences = serde_json::from_value(v).unwrap_or_default();
+        let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
+            log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
+            Preferences::default()
+        });
         p.clamp();
         p
     }
@@ -480,7 +538,20 @@ impl Preferences {
     }
 
     pub fn load(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(Self::from_value).unwrap_or_default()
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                log_io("read preferences", Err::<(), _>(e));
+                return Self::default();
+            }
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Self::from_value(v),
+            Err(e) => {
+                log::warn!("parse preferences failed: {:?}, using defaults", e.classify());
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -500,11 +571,37 @@ pub fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
     exe_dir.join(PORTABLE_MARKER).is_file().then(|| exe_dir.join("data"))
 }
 
-/// The data directory. `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next
-/// to the executable) uses `<exe dir>/data`; otherwise the per-user directory:
+/// The private data directory a hosted (Nightly) start selected before its first write.
+///
+/// One place, so every root derived from the data directory follows it: preferences, workspaces,
+/// presets and shortcuts, auto-save and recovery, the media cache and the model downloads, and
+/// (in the desktop app) the log folder. The launcher installs it once, before anything reads a
+/// data path; nothing else may replace it.
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Install the data directory for this process. Fails when one is already selected, so a second,
+/// different root cannot silently take over the session.
+pub fn set_data_dir_override(root: PathBuf) -> Result<(), String> {
+    if root.as_os_str().is_empty() || !root.is_absolute() {
+        return Err("the selected data root must be an absolute path".into());
+    }
+    DATA_DIR_OVERRIDE.set(root).map_err(|_| "the data directory was already selected".to_owned())
+}
+
+/// The data directory in use, when one is selected (see [`set_data_dir_override`]).
+pub fn data_dir_override() -> Option<&'static Path> {
+    DATA_DIR_OVERRIDE.get().map(PathBuf::as_path)
+}
+
+/// The data directory. A selected private root ([`set_data_dir_override`]) wins; otherwise
+/// `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next to the executable)
+/// uses `<exe dir>/data`; otherwise the per-user directory:
 /// macOS `~/Library/Application Support/FilmCraft`, Windows `%APPDATA%\FilmCraft`,
 /// elsewhere `$XDG_DATA_HOME/filmcraft` or `~/.local/share/filmcraft`.
 pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(root) = data_dir_override() {
+        return Some(root.to_path_buf());
+    }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(d) = env("FILMCRAFT_DATA_DIR") {
         return Some(d);
@@ -519,6 +616,31 @@ pub fn default_data_dir() -> Option<PathBuf> {
         return env("APPDATA").map(|h| h.join("FilmCraft"));
     }
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
+}
+
+fn log_io<T>(what: &str, r: io::Result<T>) {
+    if let Err(e) = r
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("{what} failed: {:?}", e.kind());
+    }
+}
+
+fn read_meta(path: &Path) -> Option<JournalMeta> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            log_io("read journal meta", Err::<(), _>(e));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("parse journal meta failed: {:?}", e.classify());
+            None
+        }
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -824,6 +946,8 @@ pub(crate) struct Sent {
 
 pub(crate) struct Snapshot {
     pub(crate) project: Arc<Project>,
+    /// The media pool the project's stored paths resolve through ([`crate::doc_path`]).
+    pub(crate) media: Arc<crate::MediaPool>,
     pub(crate) view: filmcraft_project::ProjectView,
     pub(crate) revision: u64,
     /// The session's view counter at this snapshot: a view change to content that is already
@@ -1138,10 +1262,13 @@ impl Persistence {
         if snap.is_file() {
             if let Some(mut m) = read_recovery_metadata(&self.session_dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()) {
                 m.clean_exit = true;
-                let _ = filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&m).unwrap_or_default());
+                match serde_json::to_vec_pretty(&m) {
+                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&meta_path, &b)),
+                    Err(e) => log::warn!("serialise journal meta failed: {:?}", e.classify()),
+                }
             }
         } else {
-            let _ = fs::remove_dir_all(&self.session_dir);
+            log_io("remove session dir", fs::remove_dir_all(&self.session_dir));
         }
     }
 
@@ -1325,13 +1452,16 @@ impl Worker {
     fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let t0 = Instant::now();
+        // Recovery installs the snapshot with `meta.project_path` as its document: stored paths
+        // are relative to the project's own file (#3067).
+        let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
         let metadata_only_view_update = s.content_dirty
             && view_only_journal_update(s.revision, s.view_epoch, s.content_dirty, self.journaled, self.journaled_view, self.journaled_dirty)
             && self.meta.snapshot_fingerprint.is_some();
         let mut bytes = if metadata_only_view_update {
             None
         } else if s.content_dirty {
-            Some(filmcraft_format::encode_with_view(&s.project, Some(&s.view), false))
+            Some(filmcraft_format::encode_with_view(&stored, Some(&s.view), false))
         } else {
             Some(serde_json::to_vec(&s.view).map_err(|e| format!("recovery view: {e}"))?)
         };
@@ -1423,8 +1553,13 @@ impl Worker {
             }
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
+        let unix = unix_now();
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode_with_view(&s.project, Some(&s.view), false);
+        // Stored paths are relative to the file holding them: the timestamped copy in the
+        // auto-save directory, and the project file when Auto Save also saves the project (#3067).
+        let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
+        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
         if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
             let message = format!("auto-save project is {} bytes, over the {} byte limit", bytes.len(), filmcraft_format::MAX_PROJECT_FILE_BYTES);
             self.error(message.clone());
@@ -1465,13 +1600,15 @@ impl Worker {
                     let fence = self.project_file_fence.lock().unwrap_or_else(PoisonError::into_inner);
                     let is_current = project_snapshot_is_current(p, s.revision, s.view_epoch, &fence);
                     if is_current {
-                        match filmcraft_format::atomic_write(Path::new(p), &bytes) {
+                        let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+                        let project_bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
+                        match filmcraft_format::atomic_write(Path::new(p), &project_bytes) {
                             Ok(()) => {
                                 let _ = self.events.send(WorkerEvent::SavedProject {
                                     path: p.clone(),
                                     revision: s.revision,
                                     view_epoch: s.view_epoch,
-                                    fingerprint: snapshot_fingerprint(&bytes),
+                                    fingerprint: snapshot_fingerprint(&project_bytes),
                                 });
                             }
                             Err(e) => self.error(format!("saving {p}: {e}")),

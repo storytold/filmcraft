@@ -1,4 +1,4 @@
-//! File / Edit / Clip menu long tail (M3.11), and [`apply_layout`], which puts these commands (and
+//! File / Edit / Clip menu long tail (M3.11), and `apply_layout`, which puts these commands (and
 //! those of `sequence_extras` and `scene_detect`) in Premiere's menu order.
 //!
 //! | Id | Menu |
@@ -16,7 +16,7 @@
 //! | `edit.editOriginal` | Edit ▸ Edit Original (⌘E): the frontend opens the files (regular files with a media extension only) |
 //! | `file.reveal` | Project panel ▸ Reveal in Finder / Show in Explorer: the frontend reveals the media file |
 //! | `clip.editOffline` | Clip ▸ Edit Offline… |
-//! | `clip.sourceSettings` | Clip ▸ Source Settings… |
+//! | `clip.sourceSettings` | Clip ▸ Source Settings… (camera raw; `crate::raw_settings`, placed here) |
 //! | `clip.restoreCaptionsFromSource` | Clip ▸ Restore Captions from Source Clip (always disabled: no embedded caption reader) |
 //! | `clip.updateMetadata` | Clip ▸ Update Metadata… (XMP sidecars) |
 //! | `clip.generateAudioWaveform` | Clip ▸ Generate Audio Waveform (the frontend rebuilds its peaks) |
@@ -98,7 +98,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Import from Media Browser",
             &["File"],
             Some("Cmd+Alt+I"),
-            r#"{"paths":[str]?,"imageSequence":bool?}"#,
+            r#"{"paths":[str]?,"imageSequence":bool?,"bin":binId?}"#,
             always,
             |s, p| {
                 // the Media Browser's selection unless `paths` are given
@@ -110,15 +110,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                     return Err(bad("file.importFromMediaBrowser", "select files in the Media Browser"));
                 }
                 let seq = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-                s.execute("file.import", json!({"paths": paths, "imageSequence": seq}))
+                s.execute("file.import", json!({"paths": paths, "imageSequence": seq, "bin": p.get("bin")}))
             },
         ),
         // File ▸ Import with "Image Sequence" checked (the UI asks for the first frame).
-        spec("file.importImageSequence", "Import Image Sequence…", &["File"], None, r#"{"path":str,"bin":binId?}"#, always, |s, p| {
+        spec("file.importImageSequence", "Import Image Sequence…", &["File"], None, r#"{"path":str,"bin":binId?,"fps":f64?}"#, always, |s, p| {
             let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.importImageSequence", "need `path` (the first numbered still)"))?;
             let mut q = json!({"paths": [path], "imageSequence": true});
             if let Some(b) = p.get("bin") {
                 q["bin"] = b.clone();
+            }
+            if let Some(fps) = p.get("fps") {
+                q["fps"] = fps.clone();
             }
             s.execute("file.import", q)
         }),
@@ -176,7 +179,6 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             has_offline_selection,
             edit_offline,
         ),
-        query("clip.sourceSettings", "Source Settings…", &["Clip"], None, r#"{"item":id?}"#, has_media_selection, source_settings),
         spec("clip.restoreCaptionsFromSource", "Restore Captions from Source Clip", &["Clip"], None, "{}", no_embedded_captions, |_, _| {
             Err(EngineError::Other(NO_CAPTIONS.into()))
         }),
@@ -348,7 +350,7 @@ fn has_find(s: &Session) -> std::result::Result<(), String> {
 
 /// Project items the command works on: `items`, else the Project panel selection, else the media
 /// of the selected timeline clips.
-fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
+pub(crate) fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     if let Some(a) = p.get("items").and_then(Value::as_array) {
         return a.iter().filter_map(|v| v.as_u64().map(ItemId)).filter(|i| s.project.items.contains_key(i)).collect();
     }
@@ -641,7 +643,8 @@ fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
     proj.name = name.clone();
     proj.root.name = name.clone();
     let view = s.project_view();
-    s.services.write_file(&path, &filmcraft_format::encode_with_view(&proj, Some(&view), false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let stored = crate::doc_path::project_for_document(&proj, Some(&path), |p| s.media.follow(p));
+    s.services.write_file(&path, &filmcraft_format::encode_with_view(&stored, Some(&view), false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "name": name}))
 }
 
@@ -673,6 +676,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = s.services.read_file_bounded(&path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut proj = loaded.project;
+    crate::doc_path::absolutize(&mut proj, Some(&path), crate::doc_path::FindMedia::of(s));
     if s.has_unsaved_changes() && !bool_p(p, "force").unwrap_or(false) {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
@@ -690,10 +694,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     s.state.active_sequence = s.project.sequences().next().map(|i| i.id);
     s.state.open_sequences = s.state.active_sequence.into_iter().collect();
     if let Some(view) = loaded.view {
-        s.state.timeline_ui = view.timeline_ui.clone().checked();
-        if s.prefs.timeline.restore_open_sequences {
-            s.restore_project_view(view);
-        }
+        s.restore_project_view(view);
     }
     if s.path.take().is_some() {
         s.previews.reset_temp();
@@ -771,6 +772,9 @@ pub fn closure(p: &Project, roots: &[ItemId]) -> BTreeSet<ItemId> {
         }
         match &it.kind {
             ItemKind::Subclip { parent, .. } => todo.push(*parent),
+            ItemKind::Script(doc) => {
+                todo.extend(doc.slates.iter().flat_map(|slate| slate.takes.iter()).filter_map(|take| take.source));
+            }
             ItemKind::Sequence(q) => {
                 for t in q.all_tracks() {
                     todo.extend(t.items.iter().map(|i| i.item));
@@ -826,7 +830,8 @@ fn export_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let name = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| sub.name.clone());
     sub.name = name.clone();
     sub.root.name = name;
-    s.services.write_file(&path, &filmcraft_format::encode(&sub, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let stored = crate::doc_path::project_for_document(&sub, Some(&path), |p| s.media.follow(p));
+    s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "items": keep.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
@@ -840,7 +845,8 @@ fn export_ale(s: &mut Session, p: &Value) -> Result<Value> {
         // the whole project, in Project panel order
         s.project.root.all_items(&mut items);
     }
-    let doc = filmcraft_interchange::ale::export_items(&s.project, &items);
+    let resolved = crate::doc_path::resolved_project(&s.project, |p| s.media.follow(p));
+    let doc = filmcraft_interchange::ale::export_items(&resolved, &items);
     if doc.rows.is_empty() {
         return Err(EngineError::Other("none of the items is a clip that can be logged".into()));
     }
@@ -1184,19 +1190,6 @@ fn edit_offline(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": id.0, "name": it.name, "metadata": it.metadata}))
 }
 
-fn source_settings(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = targets(s, p).into_iter().find(|i| media_of(&s.project, *i).is_some()).ok_or_else(|| EngineError::Other("select a clip".into()))?;
-    let (_, m) = media_of(&s.project, id).ok_or_else(|| EngineError::Other("select a clip".into()))?;
-    let codec = m.info.video.as_ref().map(|v| v.codec.clone()).or_else(|| m.info.audio().map(|a| a.codec.clone())).unwrap_or_default();
-    Ok(json!({
-        "item": id.0,
-        "codec": codec,
-        "container": m.info.container,
-        "settings": [],
-        "message": format!("{} has no source settings in FilmCraft. Source settings apply to camera raw formats (R3D, ARRIRAW, CinemaDNG, ProRes RAW…), which FilmCraft does not decode.", if codec.is_empty() { "This clip".to_string() } else { codec.to_uppercase() }),
-    }))
-}
-
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -1277,6 +1270,10 @@ fn generate_waveform(s: &mut Session, p: &Value) -> Result<Value> {
 /// (taken from the outgoing clip's tail) and get the default transitions over the overlap. One
 /// undo step.
 fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step_or_none("Automate to Sequence", |s| place_selection(s, p))
+}
+
+fn place_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "clip.automateToSequence";
     let ordering = str_p(p, "ordering").unwrap_or("sort");
     let placement = str_p(p, "placement").unwrap_or("sequentially");
@@ -1348,7 +1345,6 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v
     };
-    let n0 = s.history.undo.len();
     // insert: open room first (sync-locked / destination tracks ripple), then overwrite into it
     if method == "insert" && placement == "sequentially" {
         let first = starts[0];
@@ -1366,27 +1362,13 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     let mut placed = Vec::new();
-    let mut result: Result<()> = Ok(());
     for (k, ((id, r), at)) in plan.iter().zip(&starts).enumerate() {
         let insert = method == "insert" && placement == "unnumberedMarkers";
-        match crate::commands::place_item(
+        let ids = crate::commands::place_item(
             s,
             crate::commands::ItemPlacement { item: *id, range: *r, at: *at, vdest, adest, insert, label: "Automate to Sequence", audio_split: None },
-        ) {
-            Ok(ids) => placed.push((k, ids)),
-            Err(e) => {
-                result = Err(e);
-                break;
-            }
-        }
-    }
-    if let Err(e) = result {
-        // undo everything this command did
-        while s.history.undo.len() > n0 {
-            s.undo();
-        }
-        s.history.redo.clear();
-        return Err(e);
+        )?;
+        placed.push((k, ids));
     }
     // default transitions over the overlaps (and at the cuts when there is no overlap)
     let vt = bool_p(p, "videoTransition").unwrap_or(true);
@@ -1415,7 +1397,6 @@ fn automate_to_sequence(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    crate::clip_ops::collapse_history(s, n0, "Automate to Sequence");
     let clips: Vec<u64> = placed.iter().flat_map(|(_, ids)| ids.iter().map(|c| c.0)).collect();
     s.state.selection = clips.iter().map(|c| filmcraft_project::ClipId(*c)).collect();
     Ok(json!({"placed": placed.len(), "clips": clips, "transitions": transitions, "starts": starts.iter().map(|t| t.0).collect::<Vec<_>>()}))
