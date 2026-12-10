@@ -18,7 +18,7 @@ use craft::ui::display::BadgeShape;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
 use filmcraft_engine::project_panel as pp;
-use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind, SearchBin};
+use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind, SearchBin, marked_end};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -128,7 +128,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     if marks.0.is_some() || marks.1.is_some() {
                         let fraction = |time: Tick| (time.0 as f64 / duration.0 as f64).clamp(0.0, 1.0) as f32;
                         // Out is inclusive: the bar ends one frame past it
-                        let end = marks.1.map(|time| time + source.frame_rate().frame_duration()).unwrap_or(duration);
+                        let end = marked_end(marks.1, source.frame_rate()).unwrap_or(duration);
                         item.range = Some((fraction(marks.0.unwrap_or(Tick::ZERO)), fraction(end)));
                     }
                 }

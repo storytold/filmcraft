@@ -24,6 +24,7 @@
 //! | `help.filmcraftHelp` | Help (Premiere Help…) | F1 |
 //! | `app.quit` | Quit | Cmd+Q |
 
+use filmcraft_project::marked_end;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -326,7 +327,7 @@ fn screen_page(app: &mut FilmcraftApp, forward: bool) -> Result<Value, String> {
 fn play_range(app: &mut FilmcraftApp, preroll: bool) -> Result<Value, String> {
     let seq = app.session.active_sequence().ok_or("no sequence is open")?;
     let fd = seq.settings.frame_rate.frame_duration();
-    let end = seq.mark_out.map(|o| o + fd).unwrap_or(seq.duration());
+    let end = marked_end(seq.mark_out, seq.settings.frame_rate).unwrap_or(seq.duration());
     let start = if preroll {
         let i = seq.mark_in.unwrap_or(filmcraft_time::Tick::ZERO);
         let pre = filmcraft_time::Tick::from_seconds_f64(app.session.prefs.playback.preroll_seconds);

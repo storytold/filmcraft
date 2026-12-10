@@ -10,7 +10,7 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
     ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
-    Transition, TransitionAlign, TransitionId, resolve_auto_points,
+    Transition, TransitionAlign, TransitionId, marked_end, resolve_auto_points,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecode};
 use serde_json::{Value, json};
@@ -1328,7 +1328,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let full = full_duration(s, pi);
     let (mi, mo) = match &pi.kind {
-        ItemKind::Media(m) => (m.mark_in, m.mark_out.map(|o| o + pi.frame_rate().frame_duration())),
+        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
         ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
         _ => (None, None),
     };
@@ -1595,7 +1595,7 @@ pub(crate) fn source_range(s: &Session) -> Option<(ItemId, TimeRange)> {
     }
     let start = mi.unwrap_or(Tick::ZERO);
     let rate = pi.frame_rate();
-    let end = mo.map(|o| o + rate.frame_duration()).unwrap_or(dur).min(if dur.0 > 0 { dur } else { Tick::MAX });
+    let end = marked_end(mo, rate).unwrap_or(dur).min(if dur.0 > 0 { dur } else { Tick::MAX });
     Some((item, TimeRange::from_bounds(start, end.max(start + rate.frame_duration()))))
 }
 
@@ -4535,9 +4535,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 /// The active sequence's In to Out (Out inclusive; the whole sequence when neither is set).
 pub(crate) fn in_out_range(s: &Session) -> Result<TimeRange> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
-    let b = q.mark_out.map(|o| o + fd).unwrap_or(q.duration());
+    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
     if b <= a {
         return Err(EngineError::Other("In point is after Out point".into()));
     }
