@@ -902,6 +902,7 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
     if !any {
         return Err(edit::EditError::Locked.into());
     }
+    let d = edit::align_group_trim_to_video_frame(q, clips, edge, mode, delta, d);
     Ok(d)
 }
 

@@ -690,6 +690,124 @@ fn a_trim_to_the_media_end_does_not_round_the_source_out_past_it() {
 }
 
 #[test]
+fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let sample = Tick(filmcraft_time::TICKS_PER_SECOND / 48_000);
+    let media_10_plus_100 = f(10) + Tick(100 * sample.0);
+    let media_11_plus_100 = f(11) + Tick(100 * sample.0);
+
+    let dur = |id: ItemId| match id.0 {
+        1 => Some(f(1000)),
+        2 => Some(media_10_plus_100),
+        3 => Some(media_11_plus_100),
+        _ => None,
+    };
+    let mut n = fx.next;
+    fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // Out edge on a frame boundary with 100 samples (sub-frame) of unused source remaining
+    let out_clip = fx.put(a1, 0, 10, 0);
+    fx.seq.find_item_mut(out_clip).unwrap().1.item = ItemId(2);
+    let d = trim(&mut fx.seq, out_clip, Edge::Out, TrimMode::Regular, sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, sample, "standalone audio extends by 1 sample inside sub-frame handle");
+    let it = fx.seq.find_item(out_clip).unwrap().1;
+    assert_eq!(it.duration, f(10) + sample);
+    assert_eq!(it.source_out(), f(10) + sample);
+
+    let d = trim(&mut fx.seq, out_clip, Edge::Out, TrimMode::Regular, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick(99 * sample.0), "clamps to remaining 99 samples rather than rounding to frames");
+    assert_eq!(fx.seq.find_item(out_clip).unwrap().1.source_out(), media_10_plus_100);
+
+    // In edge on a frame boundary with 100 samples of head handle
+    let in_clip = fx.put(a1, 30, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(in_clip).unwrap().1;
+        it.item = ItemId(2);
+        it.source_in = Tick(100 * sample.0);
+    }
+    let d = trim(&mut fx.seq, in_clip, Edge::In, TrimMode::Regular, -sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -sample);
+    assert_eq!(fx.seq.find_item(in_clip).unwrap().1.source_in, Tick(99 * sample.0));
+
+    let d = trim(&mut fx.seq, in_clip, Edge::In, TrimMode::Regular, -f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -Tick(99 * sample.0));
+    assert_eq!(fx.seq.find_item(in_clip).unwrap().1.source_in, Tick::ZERO);
+
+    // Reversed standalone audio clip: In consumes media after source_out, Out consumes head before source_in
+    let rev_in = fx.put(a1, 60, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(rev_in).unwrap().1;
+        it.item = ItemId(2);
+        it.reverse = true;
+    }
+    let d = trim(&mut fx.seq, rev_in, Edge::In, TrimMode::Regular, -sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -sample);
+    assert!(fx.seq.find_item(rev_in).unwrap().1.source_out() <= media_10_plus_100);
+
+    let rev_out = fx.put(a1, 90, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(rev_out).unwrap().1;
+        it.item = ItemId(2);
+        it.reverse = true;
+        it.source_in = Tick(100 * sample.0);
+    }
+    let d = trim(&mut fx.seq, rev_out, Edge::Out, TrimMode::Regular, sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, sample);
+    assert_eq!(fx.seq.find_item(rev_out).unwrap().1.source_in, Tick(99 * sample.0));
+
+    // Speed-changed standalone audio keeps exact-tick limits without rounding source_out past media
+    let spd_out = fx.put(a1, 120, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(spd_out).unwrap().1;
+        it.speed = 25.0 / 43.0;
+        it.source_in = Tick(10_547_079_069_768);
+    }
+    let d = trim(&mut fx.seq, spd_out, Edge::Out, TrimMode::Regular, f(100), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick(10_583_999_999));
+    assert!(fx.seq.find_item(spd_out).unwrap().1.source_out() <= f(1000));
+
+    let spd_rev_in = fx.put(a1, 140, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(spd_rev_in).unwrap().1;
+        it.speed = 25.0 / 43.0;
+        it.reverse = true;
+        it.source_in = Tick(10_547_079_069_768);
+    }
+    let d = trim(&mut fx.seq, spd_rev_in, Edge::In, TrimMode::Regular, -f(100), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -Tick(10_583_999_999));
+    assert!(fx.seq.find_item(spd_rev_in).unwrap().1.source_out() <= f(1000));
+
+    // Linked picture+audio keeps picture on the video frame grid when audio limits mid-frame
+    let v1 = fx.v(0);
+    let v_clip = fx.put(v1, 200, 10, 0);
+    let a_clip = fx.put(a1, 200, 10, 0);
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(2);
+    let d = ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick::ZERO, "linked picture stays on frame grid when audio has < 1 frame left");
+
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(3);
+    let d = ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, f(1), "linked picture+audio stops at whole video frame inside audio handle");
+
+    let v_in = fx.put(v1, 0, 10, 5);
+    let a_in = fx.put(a1, 220, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_in).unwrap().1;
+        it.item = ItemId(3);
+        it.source_in = f(1) + Tick(100 * sample.0);
+    }
+    let d = ripple_trim_group(&mut fx.seq, &[v_in, a_in], Edge::In, -f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -f(1), "linked In ripple keeps picture on frame grid even when video starts at 0");
+    assert_eq!(fx.seq.find_item(v_in).unwrap().1.start, Tick::ZERO);
+    assert_eq!(fx.seq.find_item(v_in).unwrap().1.duration, f(11));
+
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn ripple_trim_group_takes_a_split_edit_along() {
     // V1: a [0,10) then b [10,20). b's linked sound leads it by 4 on sync-locked A1: [6,20).
     let mut fx = Fx::new();

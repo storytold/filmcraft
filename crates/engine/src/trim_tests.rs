@@ -486,3 +486,41 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
 }
+
+#[test]
+fn standalone_audio_timeline_trim_preserves_sample_handles() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Audio trim", "fps": 24.0, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let sample = filmcraft_time::TICKS_PER_SECOND / 48_000;
+    let sound_only = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let with_picture = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let media_end = rate.tick_of(10) + Tick(100 * sample);
+    std::sync::Arc::make_mut(&mut s.project).item_mut(sound_only).unwrap().as_media_mut().unwrap().info.duration = media_end;
+
+    // Standalone audio clip placed on A1 at frame 0, 10 frames long (100 samples of tail left)
+    s.execute("timeline.place", json!({"item": sound_only.0, "frame": 0, "duration": rate.tick_of(10).0})).unwrap();
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let r = s.execute("timeline.trim", json!({"clip": audio.0, "edge": "out", "mode": "regular", "delta": sample})).unwrap();
+    assert_eq!(r["delta"], json!(sample));
+    assert_eq!(s.active_sequence().unwrap().find_item(audio).unwrap().1.duration, rate.tick_of(10) + Tick(sample));
+    let rem = commands::trim_delta(&s, audio, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, rate.tick_of(10)).unwrap();
+    assert_eq!(rem, Tick(99 * sample));
+
+    // Linked A/V pair where audio has 100 samples left past Out while video has plenty
+    s.execute("timeline.place", json!({"item": with_picture.0, "frame": 30, "duration": rate.tick_of(10).0})).unwrap();
+    let seq_id = s.state.active_sequence.unwrap();
+    let (v_clip, a_clip) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[1].id)
+    };
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().find_item_mut(a_clip).unwrap().1.item = sound_only;
+
+    let preview = commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, rate.tick_of(5)).unwrap();
+    assert_eq!(preview, Tick::ZERO, "linked picture stays on frame grid");
+    let linked = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "deltaFrames": 5})).unwrap();
+    assert_eq!(linked["delta"], json!(0));
+
+    let unlinked = s.execute("timeline.trim", json!({"clip": a_clip.0, "edge": "out", "mode": "regular", "delta": sample, "linked": false})).unwrap();
+    assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
+}
