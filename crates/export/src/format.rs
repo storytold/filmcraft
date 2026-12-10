@@ -527,9 +527,6 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("floating-point audio is 32-bit: set the sample size to 32".into()));
         }
         let sample_format = self.audio.sample_format();
-        if self.has_audio() && self.format == Format::Vp9 && self.audio.channels > 2 {
-            return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
-        }
         if (self.has_audio() || self.format.is_audio_only()) && self.audio.codec == AudioCodec::Opus && self.format != Format::Vp9 {
             return Err(ExportError::Unsupported(format!(
                 "Opus audio is written only by the WebM (VP9) export: {} export cannot carry it",

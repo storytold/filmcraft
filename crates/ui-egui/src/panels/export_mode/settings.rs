@@ -869,11 +869,11 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
-        // WebM's Opus encoder writes mono or stereo only. Show the effective layout derived from
-        // the saved one (mono stays mono, anything else shows as stereo) without narrowing the
-        // saved settings, so returning to e.g. H.264 keeps a 5.1 choice; an explicit pick writes.
+        // Show the layout the export writes (`effective_channels`): WebM's Opus encoder takes mono
+        // or stereo only, so a saved 5.1 shows as the stereo it is mixed down to, without narrowing
+        // the saved settings (returning to e.g. H.264 keeps the 5.1 choice); an explicit pick writes.
         let webm = s.format == Format::Vp9;
-        let shown_channels = if webm && s.audio.channels > 1 { 2 } else { s.audio.channels };
+        let shown_channels = s.effective_channels();
         let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
         let choices: &[u32] = if webm { &[1, 2] } else { &[1, 2, 6] };
         let cur = match shown_channels {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use craft_audio::opus;
 use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use craft_video::vp9::{EncoderConfig, Vp9Encoder};
-use filmcraft_export::{ExportSettings, Format, Progress, export};
+use filmcraft_export::{AudioSettings, ExportSettings, Format, Progress, export};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{Generator, MediaSource};
 use filmcraft_project::TrackKind as ProjectTrackKind;
@@ -64,7 +64,9 @@ fn matte_and_tone(w: u32, h: u32) -> (Arc<Project>, filmcraft_project::ItemId, S
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -165,6 +167,37 @@ fn a_webm_export_writes_vp9_video_and_opus_audio_tracks() {
     assert!(decoded[0].len() >= total_samples, "the last source samples are missing: {} < {total_samples}", decoded[0].len());
     assert!(decoded[0].len() <= total_samples + 960, "at most one padded Opus frame follows the source: {} > {}", decoded[0].len(), total_samples + 960);
     assert_source_tail(&decoded[0][total_samples - 960..total_samples], total_samples - 960);
+}
+
+/// A saved 5.1 layout is not refused: the export mixes it down to the stereo Opus carries, so the
+/// track and its decoded audio are stereo, while the saved settings keep 5.1 for other formats.
+#[test]
+fn a_webm_export_mixes_a_saved_51_layout_down_to_stereo() {
+    let (p, seq, sources) = matte_and_tone(64, 48);
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(6));
+    let dir = filmcraft_testkit::fixtures::workspace_root().join("target").join("export-tests").join(format!("webm-it-{}-51", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.webm").to_string_lossy().to_string();
+    let settings = ExportSettings {
+        format: Format::Vp9,
+        path: path.clone(),
+        range: Some(range),
+        audio: AudioSettings { channels: 6, ..Default::default() },
+        ..Default::default()
+    };
+    export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
+    assert_eq!(settings.audio.channels, 6, "the export does not rewrite the saved layout");
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let webm = craft_media::matroska::open(bytes.as_slice()).unwrap();
+    let audio = webm.tracks.iter().find(|t| t.kind == TrackKind::Audio).expect("an audio track");
+    let info = audio.audio.as_ref().expect("the Opus track carries an Audio element");
+    assert_eq!(info.channels, 2, "WebM's Opus track is stereo");
+    let decoded = decode_webm_audio(&bytes);
+    assert_eq!(decoded.len(), 2, "the mix is stereo");
+    assert!(decoded.iter().all(|ch| ch.iter().any(|s| s.abs() > 0.01)), "the tone is in both channels");
 }
 
 /// The encoder lookahead is pushed out at the end: a range whose audio length is an exact Opus

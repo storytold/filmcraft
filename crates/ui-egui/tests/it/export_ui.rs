@@ -236,6 +236,39 @@ fn webm_vp9_panel_shows_effective_audio_without_mutating_settings() {
     assert_eq!(d.app().ui.export.settings.audio.bitrate_kbps, 128);
 }
 
+/// A 5.1 layout switched to VP9: the panel shows the stereo WebM writes, and starting the export
+/// without touching Channels exports what it shows instead of refusing it.
+#[test]
+fn webm_vp9_exports_the_stereo_the_panel_shows_for_a_51_layout() {
+    use std::sync::atomic::Ordering;
+    let mut d = Driver::new("vp9-51-export");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"location": loc, "fileName": "vp9-51", "range": "custom", "customStart": 0.0, "customEnd": 0.2}}));
+    // a 5.1 layout, and a small short export so the VP9 encode stays quick
+    d.app().ui.export.settings.audio.channels = 6;
+    d.app().ui.export.settings.frame_size = Some((64, 36));
+    d.ok("ui.set", json!({"export": {"settings": {"format": "vp9"}}}));
+    d.frames(4);
+    let (format, saved, effective, checked) = {
+        let settings = &d.app().ui.export.settings;
+        (settings.format, settings.audio.channels, settings.effective_channels(), settings.validate())
+    };
+    assert_eq!(format, filmcraft_engine::export::Format::Vp9);
+    assert_eq!(saved, 6, "the saved 5.1 layout is not rewritten");
+    let shown = d.find_element("export.audio.channels").expect("the channels control")["value"].as_str().unwrap_or_default().to_string();
+    assert!(shown.contains("Stereo"), "the panel shows the stereo WebM writes: {shown:?}");
+    assert_eq!(effective, 2, "the export writes the layout the panel shows");
+    assert!(checked.is_ok(), "{checked:?}");
+    d.click("export.button");
+    d.wait_until("the VP9 export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(Ordering::Relaxed)));
+    let out = d.path("vp9-51.webm");
+    assert!(Path::new(&out).exists(), "{out}: {}", d.app().ui.status);
+    let job = d.app().session.jobs.iter().find(|j| j.kind == filmcraft_engine::JobKind::Export).expect("the export job");
+    let result = job.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(matches!(result, Some(Ok(_))), "the export ran: {result:?}");
+}
+
 #[test]
 fn preset_manager_search_favourite_save_apply() {
     let mut d = Driver::new("manager");

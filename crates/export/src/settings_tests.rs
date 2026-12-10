@@ -2396,22 +2396,25 @@ fn opus_audio_is_refused_for_an_audio_only_format_without_audio() {
     assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
 }
 
-/// WebM's Opus track carries mono or stereo only, so a wider saved layout is refused before the
-/// output is created; the panel shows the effective stereo layout without narrowing the saved
-/// settings, and an explicit pick is what changes them. A silent export writes no audio, so the
-/// wider layout is harmless there.
+/// WebM's Opus track carries mono or stereo only, so a wider saved layout is mixed down to stereo
+/// for the export, not refused: the panel shows that effective layout, so what it offers is what
+/// is written. The saved settings keep the wider layout for formats that carry it.
 #[test]
-fn vp9_webm_rejects_more_than_two_audio_channels() {
-    let webm = |channels, include_audio| ExportSettings {
-        format: Format::Vp9,
-        path: "x.webm".into(),
-        include_audio,
-        audio: AudioSettings { channels, ..Default::default() },
-        ..Default::default()
-    };
-    assert!(webm(1, true).validate().is_ok());
-    assert!(webm(2, true).validate().is_ok());
-    let e = webm(6, true).validate().unwrap_err().to_string();
-    assert!(e.contains("WebM") && e.contains("mono or stereo"), "{e}");
-    assert!(webm(6, false).validate().is_ok(), "no audio is written, so the layout cannot be lost");
+fn vp9_webm_mixes_a_wider_audio_layout_down_to_stereo() {
+    let webm =
+        |channels| ExportSettings { format: Format::Vp9, path: "x.webm".into(), audio: AudioSettings { channels, ..Default::default() }, ..Default::default() };
+    let rate = FrameRate::FPS_24;
+    for (channels, effective) in [(0, 1), (1, 1), (2, 2), (6, 2)] {
+        let s = webm(channels);
+        assert!(s.validate().is_ok(), "{channels}: {:?}", s.validate());
+        assert_eq!(s.effective_channels(), effective, "saved {channels}");
+        assert_eq!(s.resolve(64, 36, rate, 48_000).channels, effective, "the export writes the effective layout");
+        assert_eq!(s.audio.channels, channels, "resolving does not rewrite the saved layout");
+    }
+    // the summary names the layout the export writes, not the saved one
+    assert!(webm(6).summary(64, 36, rate, 48_000, Tick(TICKS_PER_SECOND)).audio.contains("Stereo"));
+    // another format keeps the saved 5.1
+    let h264 = |channels| ExportSettings { format: Format::H264, audio: AudioSettings { channels, ..Default::default() }, ..Default::default() };
+    assert_eq!(h264(6).effective_channels(), 6);
+    assert_eq!(h264(6).resolve(64, 36, rate, 48_000).channels, 6);
 }

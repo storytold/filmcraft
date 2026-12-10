@@ -643,10 +643,8 @@ impl Exporter {
         }
         if self.settings.format == Format::Vp9 {
             // WebM: create MkvWriter with Vp9 video + Opus audio tracks. Validate before the
-            // output file is created (it is truncated on create).
-            if self.audio.as_ref().is_some_and(|a| a.channels > 2) {
-                return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
-            }
+            // output file is created (it is truncated on create). `resolve` folds a wider saved
+            // layout to the stereo Opus carries, so the channel count here is at most two.
             if self.audio.as_ref().is_some_and(|a| a.sr != 48_000) {
                 return Err(ExportError::Encode("WebM Opus requires 48000 Hz audio".into()));
             }

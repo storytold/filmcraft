@@ -613,12 +613,21 @@ impl ExportSettings {
             _ => self.max_bitrate_kbps.filter(|m| *m >= target).unwrap_or_else(|| (u64::from(target) * 3 / 2).min(u64::from(u32::MAX)) as u32),
         };
         let keyint = self.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
+        let channels = self.effective_channels();
+        Resolved { width: w, height: h, rate, sample_rate: self.audio.sample_rate.unwrap_or(seq_sr), channels, target_kbps: target, max_kbps: max, keyint }
+    }
+
+    /// The channel count the export writes for the saved audio layout. WebM's Opus track carries
+    /// mono or stereo only, so a wider saved layout is mixed down to stereo for the export (as MP3
+    /// folds it) while the saved settings keep it for formats that carry it. The export panel shows
+    /// this same value, so it never offers a layout the export refuses.
+    pub fn effective_channels(&self) -> u32 {
         let channels = match self.audio.channels {
             0 | 1 => 1,
             6.. => 6,
             _ => 2,
         };
-        Resolved { width: w, height: h, rate, sample_rate: self.audio.sample_rate.unwrap_or(seq_sr), channels, target_kbps: target, max_kbps: max, keyint }
+        if self.format == Format::Vp9 { channels.min(2) } else { channels }
     }
 
     /// The sample rate, channel count and bit rate (kbit/s) of the MP3 stream these settings
