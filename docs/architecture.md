@@ -241,6 +241,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every
   file, looked at just before it is opened, and a generated proxy records that look
   (`MediaPool::open_copy`). See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+- **Opens racing changes.** The pool opens files outside its lock, so an item can change while
+  one opens: the watcher reads the file replaced on disk, the item is removed, the pool is
+  cleared. Each item has a generation that every such change advances. An open caches its source,
+  and changes the item's offline reason, only if the item's generation is still the one it read
+  before it began; otherwise it is dropped and the item resolved again from what is cached now.
+  So an open that began before a file was replaced never caches the old file over the new one,
+  while opens that overlap only each other are all cached, the last one kept.
 - **Seeking.** `codecs::Mp4Source` seeks to the preceding sync sample and decodes forward, caching
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a
