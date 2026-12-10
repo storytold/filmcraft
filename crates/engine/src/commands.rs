@@ -3981,7 +3981,7 @@ fn build() -> Vec<CommandSpec> {
                         if keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
                             continue;
                         }
-                        if eff == json!("opacity") || eff == json!("motion") {
+                        if matches!(eff_id.as_str(), "opacity" | "motion") {
                             oe.enabled = true;
                         }
                         if !oe.params.contains_key(&pid)

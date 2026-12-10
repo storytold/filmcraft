@@ -300,6 +300,49 @@ fn indexed_set_param_with_matches_effect_identity_and_drag_baseline() {
     assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0);
 }
 
+/// #4817: an indexed `effects.setParam` with `with` checks the resolved effect identity when
+/// enabling disabled companion Motion or Opacity effects, matching string-selector behavior.
+#[test]
+fn indexed_set_param_with_enables_disabled_companion_motion_and_opacity() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let pos = |s: &Session, id: u64| match clip(s, id).effect("motion").and_then(|e| e.param("position")).map(|p| p.value.clone()) {
+        Some(ParamValue::Vec2(v)) => (v.x, v.y),
+        other => panic!("Position is a point: {other:?}"),
+    };
+    s.execute("effects.setParam", json!({"clip": b, "effect": "motion", "param": "position", "value": [100.0, 50.0]})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [b], "effect": "brightness_contrast"})).unwrap();
+
+    let slot = |id: u64, effect_id: &str| clip(&s, id).effects.iter().position(|e| e.effect == effect_id).unwrap();
+    let (motion_slot_a, motion_slot_b) = (slot(a, "motion"), slot(b, "motion"));
+    let (opacity_slot_a, opacity_slot_b) = (slot(a, "opacity"), slot(b, "opacity"));
+    let (bc_slot_a, bc_slot_b) = (slot(a, "brightness_contrast"), slot(b, "brightness_contrast"));
+
+    for idx in [motion_slot_b, opacity_slot_b, bc_slot_b] {
+        s.execute("effects.toggleEnabled", json!({"clip": b, "index": idx})).unwrap();
+    }
+    assert!(clip(&s, a).effect("motion").unwrap().enabled);
+    assert!(clip(&s, a).effect("opacity").unwrap().enabled);
+    assert!(!clip(&s, b).effect("motion").unwrap().enabled);
+    assert!(!clip(&s, b).effect("opacity").unwrap().enabled);
+    assert!(!clip(&s, b).effect("brightness_contrast").unwrap().enabled);
+
+    let pa = pos(&s, a);
+    s.execute("effects.setParam", json!({"clip": a, "effect": motion_slot_a, "param": "position", "value": [pa.0 + 30.0, pa.1 - 20.0], "with": [b]})).unwrap();
+    assert!(clip(&s, b).effect("motion").unwrap().enabled, "indexed companion edit must enable disabled Motion");
+    assert_eq!(pos(&s, b), (130.0, 30.0));
+
+    s.execute("effects.setParam", json!({"clip": a, "effect": opacity_slot_a, "param": "opacity", "value": 75.0, "with": [b]})).unwrap();
+    assert!(clip(&s, b).effect("opacity").unwrap().enabled, "indexed companion edit must enable disabled Opacity");
+    assert_eq!(f64_param(&clip(&s, b), "opacity", "opacity"), 75.0);
+
+    s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 25.0, "with": [b]})).unwrap();
+    assert!(!clip(&s, b).effect("brightness_contrast").unwrap().enabled, "non-intrinsic companion effect stays disabled");
+    assert_eq!(f64_param(&clip(&s, b), "brightness_contrast", "contrast"), 25.0);
+}
+
 #[test]
 fn paste_attributes_with_scaled_keyframes_and_remove_attributes() {
     let mut s = demo();
