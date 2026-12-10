@@ -225,6 +225,21 @@ fn a_new_session_leaves_a_file_it_did_not_make_until_its_own_is_noted() {
     e.checkpoint();
     assert_eq!(e.recovered(), *e.project);
 
+    // So is one that a copy of it took the place of, which the session wouldn't write to.
+    e.trim(43);
+    e.checkpoint();
+    let [path] = <[PathBuf; 1]>::try_from(e.files()).unwrap();
+    let copy = e.dir.path().join("copy");
+    fs::copy(&path, &copy).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::rename(&copy, &path).unwrap();
+    e.trim(44);
+    e.checkpoint();
+    assert_eq!((e.recovered(), e.files().len()), (Project::clone(&e.project), 1));
+    e.trim(45);
+    e.checkpoint();
+    assert_eq!(e.recovered(), *e.project);
+
     e.store.clear().unwrap();
     assert!(e.files().is_empty() && e.marker().exists());
     e.checkpoint();

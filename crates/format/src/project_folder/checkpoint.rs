@@ -78,9 +78,17 @@ impl CheckpointStore {
     /// Until `publish` succeeds the checkpoint before this one stays. `publish` has to replace
     /// what it stored atomically, and can have done so even if it returns an error.
     pub fn write(&mut self, project: &Arc<Project>, publish: impl FnOnce(&Checkpoint) -> io::Result<()>) -> io::Result<u64> {
-        let (checkpoint, bytes) = match &mut self.file {
-            Some(file) if file.is_usable(&self.dir) => file.append(project)?,
-            _ => {
+        let appended = match &mut self.file {
+            Some(file) if file.is_usable(&self.dir) => {
+                let written = file.append(project)?;
+                // Not if another file took its place meanwhile: that one doesn't have it.
+                file.len_in(&self.dir).is_some_and(|len| len == file.end).then_some(written)
+            }
+            _ => None,
+        };
+        let (checkpoint, bytes) = match appended {
+            Some(written) => written,
+            None => {
                 let mut file = CheckpointFile::create(&self.dir)?;
                 let written = file.append(project);
                 if written.is_err() {
@@ -182,8 +190,22 @@ impl CheckpointFile {
     /// Whether the next checkpoint can go in the file too: it's where it was, and not mostly out of
     /// date.
     fn is_usable(&self, dir: &Path) -> bool {
-        let whole = fs::symlink_metadata(dir.join(file_name(self.number))).is_ok_and(|m| m.is_file() && m.len() >= self.end);
-        whole && self.end <= self.live.saturating_mul(2).saturating_add(SLACK)
+        self.len_in(dir).is_some_and(|len| len >= self.end) && self.end <= self.live.saturating_mul(2).saturating_add(SLACK)
+    }
+
+    /// How long the file is, if it's still the one in `dir`. Elsewhere than on Unix, a copy of it
+    /// passes for it, until it doesn't grow as the file does.
+    fn len_in(&self, dir: &Path) -> Option<u64> {
+        let found = fs::symlink_metadata(dir.join(file_name(self.number))).ok().filter(|m| m.is_file())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let open = self.file.metadata().ok()?;
+            if (open.dev(), open.ino()) != (found.dev(), found.ino()) {
+                return None;
+            }
+        }
+        Some(found.len())
     }
 
     /// Add a checkpoint of `project`, and return it with the bytes written.
