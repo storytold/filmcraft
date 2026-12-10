@@ -2478,7 +2478,9 @@ fn av1_vs_h264_1080p_comparison() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
