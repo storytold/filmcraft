@@ -196,7 +196,6 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             (Tone::Neutral, tl!("Transcription runs on this computer; the audio is not sent anywhere.").to_string())
         };
         let mut lines = vec![tlf!("Source: {author} ({source})", author = m.author, source = m.source)];
-        lines.push(tl!("Transcribing a long recording keeps the editor busy until it finishes.").to_string());
         if d.failed {
             // the engine's text names the file and address
             lines.push(d.error.clone());

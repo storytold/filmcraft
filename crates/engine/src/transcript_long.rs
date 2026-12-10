@@ -255,6 +255,7 @@ struct PartRecord {
 /// `manifest.json` and one `part-NNNN.json` transcript per finished part (word times already
 /// shifted to the recording). Every failure here only loses the ability to continue, never the
 /// transcription.
+#[derive(Clone)]
 pub(crate) struct Store {
     dir: PathBuf,
 }

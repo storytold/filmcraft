@@ -382,12 +382,16 @@ pub(crate) fn new_job(s: &mut Session, label: String) -> crate::Job {
 
 pub(crate) fn spawn(s: &mut Session, job: crate::Job, wait: bool, name: &str, run: impl FnOnce() + Send + 'static) -> Result<u64> {
     let id = job.id;
+    let (prog, res) = (job.progress.clone(), job.result.clone());
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
     if wait || cfg!(target_arch = "wasm32") {
         run();
-    } else {
-        std::thread::Builder::new().name(name.into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+    } else if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(run) {
+        // the closure was dropped unrun: end the job here, or it would show as running for good
+        let msg = format!("could not start the job: {e}");
+        finish(&prog, &res, Err(msg.clone()), web_time::Instant::now());
+        return Err(EngineError::Other(msg));
     }
     Ok(id)
 }

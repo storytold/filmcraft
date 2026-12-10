@@ -50,7 +50,7 @@ the control channel and MCP agents can do the same.
 
 | Command | What it does |
 |---|---|
-| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`; `channel` (a channel index of the primary audio stream, 0 = the first, or `mix`, the default, which mixes every channel down; a channel index always reads the original media, not a proxy, and is refused when the original can't be read); `range` (`{start, end}` in media ticks, clamped to each item) or `inOut: true` (the active sequence's In to Out, mapped to the media of the enabled audio clips there; without `items` it transcribes those clips' media); `merge: true` (keep the existing words outside the transcribed ranges and replace those inside; without it the result replaces the transcript). One undo step. The result lists each item's word count, speakers, language and model (`items`), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`); only a whole-item `mix` without `merge` reads or writes the media cache. |
+| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`; `channel` (a channel index of the primary audio stream, 0 = the first, or `mix`, the default, which mixes every channel down; a channel index always reads the original media, not a proxy, and is refused when the original can't be read); `range` (`{start, end}` in media ticks, clamped to each item) or `inOut: true` (the active sequence's In to Out, mapped to the media of the enabled audio clips there; without `items` it transcribes those clips' media); `merge: true` (keep the existing words outside the transcribed ranges and replace those inside; without it the result replaces the transcript); `wait` (default `true`; `false` runs it as a background job with progress and `jobs.cancel`, and returns `{job, skipped, cached}`; items whose transcript is in the media cache need no job, so then it finishes at once). One undo step, stored when the job finishes; a cancelled job, or one whose project was replaced meanwhile, stores nothing (and keeps nothing new in the media cache; a long recording transcribed in parts keeps its finished parts, and the next run continues from them), and an item changed meanwhile (new footage, or its transcript set or edited) is left as it is. The result lists each item's word count, speakers, language and model (`items`, with the `ranges` read when `range` or `inOut` is given), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`); only a whole-item `mix` without `merge` reads or writes the media cache. The app's Transcribe and Transcribe Sequence… run in the background, and the Text panel's Transcript tab shows the progress and Cancel. |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
@@ -109,7 +109,7 @@ Weights are **never** bundled or committed. In the app, Transcribe (Text panel, 
 Transcribe Sequence…) without the chosen model asks first: a notice in the Transcript tab, which
 comes forward, names the model, its download
 size, its source and every licence its publishers state (each linked to its terms), says the audio
-stays on the computer, and warns that a long recording keeps the editor busy while it transcribes.
+stays on the computer.
 Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (the
 notice shows its progress and Cancel stops it; a file only counts once it is complete and its
 SHA-256 checks out), then transcribes the clips that were chosen when Transcribe was
@@ -158,7 +158,6 @@ Apple-silicon laptop CPU).
 
 ## Limits
 
-- Transcription runs synchronously inside the command (no background job or progress bar yet).
 - The transcript cache recognises a file by its size and a fingerprint of its first and last MiB
   (the identity relinking uses), not a hash of every byte. A file rewritten in the middle without
   changing its size, length or ends would reuse the old transcript; delete the media cache (or

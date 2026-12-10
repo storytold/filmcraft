@@ -615,6 +615,20 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
 }
 
+/// The interface's Transcribe runs in the background, with progress and Cancel in the Transcript tab; agents and
+/// scripts (`engine.execute`) keep waiting for it unless they ask otherwise.
+fn in_background(id: &str, params: &mut Value) {
+    if id != "transcript.generate" || params.get("wait").is_some() {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    if let Some(m) = params.as_object_mut() {
+        m.insert("wait".into(), json!(false));
+    }
+}
+
 /// The commands that run while no project is open (the launch screen): starting or opening a project, adding media
 /// (which makes the empty project a project), the recent and recovered projects, and the app's settings, appearance,
 /// shortcuts, queries and help. Every other command acts on a project.
@@ -907,6 +921,9 @@ fn route_command(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    if menu {
+        in_background(id, &mut params);
+    }
     // Transcribe without the speech model asks to download it first (G19)
     if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
         return r;

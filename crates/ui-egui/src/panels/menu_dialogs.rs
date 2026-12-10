@@ -430,6 +430,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "sequence.transcribe" && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));
     }
+    // the app transcribes in the background: the Transcript tab and Progress show how far
+    if command == "sequence.transcribe" {
+        p["wait"] = json!(false);
+    }
     // without the speech model, ask to download it first, then transcribe (G19)
     if command == "sequence.transcribe" && crate::panels::speech_model::request(app, command, p.clone()) {
         return Ok(None);
@@ -448,6 +452,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     }
     if command == "file.saveAsTemplate" {
         app.ui.status = tlf!("Saved template {path}", path = result["path"].as_str().unwrap_or_default());
+    }
+    // a job only when something needs the model: transcripts all from the media cache are stored already
+    if command == "sequence.transcribe" && result["job"].is_u64() {
+        app.ui.status = tl!("Transcribing in the background (see the Text panel or Progress)").into();
     }
     if command == "clip.sceneEditDetection" {
         app.ui.status = tl!("Scene Edit Detection: analysing in the background (see Progress)").into();
