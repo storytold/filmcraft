@@ -4,8 +4,9 @@
 //!
 //! A sequence whose pipeline is "plain" (Rec. 709 working space without wide gamut) and media
 //! whose metadata says Rec. 709 / sRGB / linear take the original fast path unchanged. On such a
-//! sequence, display-referred HDR and wide-gamut Y'CbCr (PQ, HLG, BT.2020, P3) stays on the GPU
-//! path as well, with its input transform run in the compositor's shader ([`gpu_input`]); log
+//! sequence, display-referred HDR and wide-gamut Y'CbCr (PQ, HLG, BT.2020, P3) and 8-bit stills
+//! read through an embedded colour profile or an Interpret Footage colour space stay on the GPU
+//! path as well, with their input transform run in the compositor's shader ([`gpu_input`]); log
 //! media and the other pipelines are converted here, on the CPU.
 
 use std::collections::HashMap;
@@ -69,35 +70,68 @@ pub fn input_transform(cs: ColorSpace, range: Range, pipe: &ColorPipeline, peak_
     t
 }
 
-/// The input transform of a frame the GPU compositor can colour manage itself (#965): a Y'CbCr
-/// frame of display-referred HDR or wide-gamut media (PQ, HLG, BT.2020, P3) on a plain pipeline,
-/// whose working → monitor transform is the identity. None for log media (camera-gamut
-/// compression), RGB frames and other pipelines, which [`decode`] converts on the CPU.
-pub fn gpu_input(project: &Project, item: ItemId, pipe: &ColorPipeline, cs: ColorSpace, frame: &VideoFrame) -> Option<Arc<InputTransform>> {
-    if !pipe.is_plain() || !matches!(frame.data, filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. }) {
+/// The input transform of a frame the GPU compositor can colour manage itself (#965), on a plain
+/// pipeline, whose working → monitor transform is the identity: a Y'CbCr frame of
+/// display-referred HDR or wide-gamut media (PQ, HLG, BT.2020, P3), and an RGBA8 frame read
+/// through its source's embedded colour profile (`profile`, see [`embedded_profile`]) or an
+/// Interpret Footage colour space, whose codes the shader decodes through the transform's table.
+/// None for camera-gamut compression (log media), float frames and other pipelines, which
+/// [`decode`] converts on the CPU.
+pub fn gpu_input(
+    project: &Project,
+    item: ItemId,
+    pipe: &ColorPipeline,
+    cs: ColorSpace,
+    frame: &VideoFrame,
+    profile: Option<&EmbeddedProfile>,
+) -> Option<Arc<InputTransform>> {
+    if !pipe.is_plain() {
         return None;
     }
-    let t = input_transform(cs, frame.color.range, pipe, source_peak_nits(project, item));
-    t.gpu_params().map(|_| t)
+    match frame.data {
+        filmcraft_frame::PixelData::Rgba8(_) => {
+            let t = rgb_transform(project, item, pipe, cs, frame, profile);
+            t.gpu_params_after_table().map(|_| t)
+        }
+        filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. } => {
+            let t = input_transform(cs, frame.color.range, pipe, source_peak_nits(project, item));
+            t.gpu_params().map(|_| t)
+        }
+        filmcraft_frame::PixelData::RgbaF32(_) => None,
+    }
+}
+
+/// The input transform of an RGB frame (RGBA8 or float) that needs management: its embedded
+/// profile's when it has one, else that of colour space `cs` (RGB carries full-range codes).
+fn rgb_transform(
+    project: &Project,
+    item: ItemId,
+    pipe: &ColorPipeline,
+    cs: ColorSpace,
+    frame: &VideoFrame,
+    profile: Option<&EmbeddedProfile>,
+) -> Arc<InputTransform> {
+    match profile_for(frame, profile) {
+        Some(p) => p.input_transform(pipe.working_gamut()),
+        None => input_transform(cs, Range::Full, pipe, source_peak_nits(project, item)),
+    }
 }
 
 /// Decode a frame of `item` (box-decimated by `n`) into the working space of `pipe`. `profile`: the
-/// colour profile embedded in its source ([`embedded_profile`]).
+/// colour profile embedded in its source ([`embedded_profile`]); an RGBA8 frame is read through
+/// it: the profile's curve per channel, then its primaries to the working gamut, colours outside
+/// it desaturated into it as display-referred wide-gamut video is.
 pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pipe: &ColorPipeline, profile: Option<&EmbeddedProfile>) -> Image {
-    if let Some(p) = profile_for(frame, profile) {
-        return decode_profiled(frame, n, pipe, p);
-    }
     let cs = source_space(project, item, frame);
-    if !needs_management(pipe, cs, frame, None) {
+    if !needs_management(pipe, cs, frame, profile) {
         let (w, h, px) = frame.to_linear_f32_decimated(n);
         return Image { w, h, px };
     }
-    // RGB stills/generators carry full-range code values; YUV carries its own range flag
-    let range = match frame.data {
-        filmcraft_frame::PixelData::Rgba8(_) | filmcraft_frame::PixelData::RgbaF32(_) => Range::Full,
-        _ => frame.color.range,
+    let t = match frame.data {
+        // RGB stills/generators carry full-range code values; YUV carries its own range flag
+        filmcraft_frame::PixelData::Rgba8(_) | filmcraft_frame::PixelData::RgbaF32(_) => rgb_transform(project, item, pipe, cs, frame, profile),
+        _ => input_transform(cs, frame.color.range, pipe, source_peak_nits(project, item)),
     };
-    let t = input_transform(cs, range, pipe, source_peak_nits(project, item));
     let float_src = matches!(frame.data, filmcraft_frame::PixelData::RgbaF32(_));
     // float frames are linear already: only the gamut/tone stages apply to them
     let (w, h, px) = frame.to_linear_f32_decimated_with(n, if float_src { None } else { Some(&t.table) });
@@ -105,21 +139,6 @@ pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pip
     if t.has_pixel_stage() {
         img.map_rgb(|c, _, _| t.apply(c));
     }
-    img
-}
-
-/// An RGBA8 frame whose stored numbers are in `p` (box-decimated by `n`) in the working space of
-/// `pipe`: the profile's curve per channel, then its primaries to the working gamut, colours outside
-/// it desaturated into it as display-referred wide-gamut video is.
-fn decode_profiled(frame: &VideoFrame, n: usize, pipe: &ColorPipeline, p: &EmbeddedProfile) -> Image {
-    use filmcraft_color::spaces::{Gamut, apply3, gamut_matrix, to_f32};
-    let (w, h, px) = frame.to_linear_f32_decimated_with(n, Some(&p.decode));
-    let mut img = Image { w, h, px };
-    let wg = pipe.working_gamut();
-    let to_working = to_f32(&gamut_matrix(Gamut::Bt709, wg));
-    let m: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| to_working[i][k] * p.to_rec709[k][j]).sum()));
-    let l = wg.luma().map(|v| v as f32);
-    img.map_rgb(|c, _, _| filmcraft_color::transform::desaturate_into_gamut(apply3(&m, c), l));
     img
 }
 

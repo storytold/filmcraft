@@ -293,6 +293,9 @@ pub struct InputTransform {
     /// Display-referred wide-gamut media (BT.2020 / P3 / HDR): desaturate into the working gamut
     /// with these luma weights instead of the camera-gamut compression.
     desaturate: Option<[f32; 3]>,
+    /// The curve is `table` alone (an embedded colour profile's, [`InputTransform::from_table`]),
+    /// not the one `source` names.
+    table_only: bool,
 }
 
 impl InputTransform {
@@ -331,7 +334,39 @@ impl InputTransform {
         let compress = wider && src.is_log();
         let l = wg.luma();
         let desaturate = (wider && !src.is_log()).then(|| [l[0] as f32, l[1] as f32, l[2] as f32]);
-        InputTransform { source: src, table: DecodeTable::for_curve(curve, range), matrix: to_f32(&m), identity_matrix, hlg, tone, compress, desaturate }
+        InputTransform {
+            source: src,
+            table: DecodeTable::for_curve(curve, range),
+            matrix: to_f32(&m),
+            identity_matrix,
+            hlg,
+            tone,
+            compress,
+            desaturate,
+            table_only: false,
+        }
+    }
+
+    /// The conversion of an RGB colour profile (a still's embedded ICC profile): stored values
+    /// through `table` to linear light, `to_rec709` (row-major) to linear Rec. 709, then into the
+    /// `working` primaries, colours outside them desaturated in as display-referred wide-gamut
+    /// media is. `source` is nominal (sRGB): the curve is the table, so [`Self::gpu_params`] is
+    /// None and only [`Self::gpu_params_after_table`] describes it to a shader.
+    pub fn from_table(table: DecodeTable, to_rec709: [[f32; 3]; 3], working: Gamut) -> Self {
+        let to_working = to_f32(&gamut_matrix(Gamut::Bt709, working));
+        let matrix = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| to_working[i][k] * to_rec709[k][j]).sum()));
+        let l = working.luma();
+        InputTransform {
+            source: ColorSpace::Srgb,
+            table,
+            matrix,
+            identity_matrix: false,
+            hlg: None,
+            tone: None,
+            compress: false,
+            desaturate: Some([l[0] as f32, l[1] as f32, l[2] as f32]),
+            table_only: true,
+        }
     }
 
     /// Whether anything happens after the per-channel table.
@@ -376,6 +411,9 @@ impl InputTransform {
     /// mapping directly instead of sampling the tables. `None` for what a shader does not do: log
     /// curves and the camera-gamut compression.
     pub fn gpu_params(&self) -> Option<GpuInputParams> {
+        if self.table_only {
+            return None;
+        }
         let curve = match self.source.curve() {
             Curve::Sdr | Curve::Srgb => GpuCurve::Sdr,
             Curve::Linear => GpuCurve::Linear,
@@ -388,6 +426,23 @@ impl InputTransform {
         }
         Some(GpuInputParams {
             curve,
+            hlg: self.hlg,
+            matrix: (!self.identity_matrix).then_some(self.matrix),
+            tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
+            desaturate: self.desaturate,
+        })
+    }
+
+    /// The stages after the table ([`Self::apply`]) as plain numbers for a shader that decodes
+    /// the signal through `table` itself (sampled at the 256 codes of an 8-bit RGB frame, as the
+    /// CPU decodes such a frame), so any curve, an embedded profile's included; `curve` is then
+    /// [`GpuCurve::Linear`]. `None` for the camera-gamut compression, which a shader does not do.
+    pub fn gpu_params_after_table(&self) -> Option<GpuInputParams> {
+        if self.compress {
+            return None;
+        }
+        Some(GpuInputParams {
+            curve: GpuCurve::Linear,
             hlg: self.hlg,
             matrix: (!self.identity_matrix).then_some(self.matrix),
             tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),

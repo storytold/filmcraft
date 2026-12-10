@@ -272,8 +272,9 @@ fn an_image_sequence_renders_every_frame_with_its_profile() {
     assert_eq!(reads.load(Ordering::SeqCst), 2, "the first frame at open, then frame 2");
 }
 
-/// `src` alone on a sequence of its size with colour pipeline `pipe`: the first row rendered.
-fn on_a_sequence(src: SharedSource, pipe: filmcraft_color::ColorPipeline) -> Vec<[f32; 3]> {
+/// A project with `src` alone on a sequence of its size with colour pipeline `pipe` and
+/// `interpret` as its Interpret Footage colour space.
+fn sequence_of(src: SharedSource, pipe: filmcraft_color::ColorPipeline, interpret: Option<ColorSpace>) -> (Project, filmcraft_project::ItemId, SourceMap) {
     let mut p = Project::new("p");
     let info = src.info().clone();
     let (w, h) = info.video.as_ref().map(|v| (v.width, v.height)).unwrap();
@@ -289,6 +290,9 @@ fn on_a_sequence(src: SharedSource, pipe: filmcraft_color::ColorPipeline) -> Vec
         identity: None,
     };
     let id = p.add_item("photo", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    if let ItemKind::Media(m) = &mut p.item_mut(id).unwrap().kind {
+        m.interpret.color_space = interpret;
+    }
     let rate = FrameRate::FPS_24;
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, color: pipe, ..Default::default() }, 1, 0, None);
     let mut ti = p.make_track_item(id, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(10)), rate).unwrap();
@@ -296,8 +300,43 @@ fn on_a_sequence(src: SharedSource, pipe: filmcraft_color::ColorPipeline) -> Vec
     p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
     let mut map = SourceMap::default();
     map.0.insert(id, src);
+    (p, seq, map)
+}
+
+/// `src` alone on a sequence of its size with colour pipeline `pipe`: the first row rendered.
+fn on_a_sequence(src: SharedSource, pipe: filmcraft_color::ColorPipeline) -> Vec<[f32; 3]> {
+    let (p, seq, map) = sequence_of(src, pipe, None);
     let img = render_sequence(&p, seq, Tick::ZERO, RenderOptions::default(), &map);
     (0..img.w).map(|x| img.get(x, 0)).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+/// A still read through its embedded profile, or through a P3 set in Interpret Footage, is planned
+/// as a GPU layer of its stored 8-bit numbers carrying the conversion, not converted to a float
+/// image on the CPU every frame: the texture stays cached by source, and the plan renders what the
+/// reference renderer does.
+#[test]
+fn a_still_read_through_a_profile_is_planned_for_the_gpu() {
+    use filmcraft_render::plan::{self, DeviceCaps, FramePlan};
+    let pipe = filmcraft_color::ColorPipeline::REC709;
+    for (what, name, bytes, interpret) in [
+        ("Adobe RGB PNG", "photo.png", png(&PIXELS, Some(icc(Builtin::AdobeRgbCompat))), None),
+        ("Display P3 JPEG", "IMG_0001.jpg", jpeg(&PIXELS, icc(Builtin::DisplayP3)), None),
+        ("P3 in Interpret Footage", "photo.png", png(&PIXELS, None), Some(ColorSpace::P3D65)),
+    ] {
+        let (p, seq, map) = sequence_of(still(name, &bytes), pipe, interpret);
+        let opts = RenderOptions::default();
+        let plan = plan::plan_frame(&p, seq, Tick::ZERO, opts, DeviceCaps::ALL, &map);
+        let FramePlan::Layers { layers, .. } = &plan else { panic!("{what}: not a layer plan") };
+        assert_eq!(layers.len(), 1, "{what}");
+        assert!(matches!(layers[0].frame.data, PixelData::Rgba8(_)), "{what}: converted on the CPU");
+        assert!(layers[0].input.as_ref().is_some_and(|t| t.gpu_params_after_table().is_some()), "{what}: no colour management for the GPU");
+        let reference = render_sequence(&p, seq, Tick::ZERO, opts, &map);
+        let got = plan::execute_cpu(&plan);
+        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(max < 1e-5, "{what}: plan differs from the reference by {max}");
+        // and the conversion is not the default decode
+        assert!((got.px[0] - as_srgb(&stored(name, &bytes))[0][0]).abs() > 0.02, "{what}: converted: {:?}", &got.px[..4]);
+    }
 }
 
 #[test]

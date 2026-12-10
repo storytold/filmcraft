@@ -30,3 +30,5 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 wgpu = { version = "30", features = ["wgsl", "metal", "vulkan", "dx12", "gles"] }
 filmcraft-media = { workspace = true }
 filmcraft-time = { workspace = true }
+# ICC profiles for the embedded-profile test.
+craft-cms = { workspace = true }

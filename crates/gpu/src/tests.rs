@@ -617,6 +617,73 @@ fn hdr_input_gpu_matches_cpu() {
     }
 }
 
+/// An 8-bit still read through its embedded colour profile (Adobe RGB, Display P3) or an Interpret
+/// Footage colour space (P3, PQ) goes up as its stored codes, and the shader decodes them through
+/// the input transform's table and runs the stages after it (matrix to Rec. 709, desaturation,
+/// tone mapping) as the CPU does, within 2 codes of 8 bits; the texture and the table stay cached
+/// from frame to frame.
+#[test]
+fn rgba8_codes_through_an_input_transform_match_cpu() {
+    use craft_cms::Builtin;
+    use filmcraft_color::{ColorPipeline, ColorSpace, Gamut, InputTransform};
+    use filmcraft_media::profile::EmbeddedProfile;
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // every code in red, green and blue ramps against each other, saturated primaries, and a
+    // half-transparent row
+    let (w, h) = (256u32, 6u32);
+    let px: Vec<u8> = (0..h)
+        .flat_map(|y| {
+            (0..w).flat_map(move |x| {
+                let x = x as u8;
+                match y {
+                    0 => [x, x, x, 255],
+                    1 => [x, 255 - x, 40, 255],
+                    2 => [255, x, 0, 255],
+                    3 => [0, 255, x, 255],
+                    4 => [x / 4, x / 2, 255, 255],
+                    _ => [200, x, 60, 128],
+                }
+            })
+        })
+        .collect();
+    let frame = Arc::new(VideoFrame::rgba8(w, h, px));
+    let profile = |b: Builtin| EmbeddedProfile::from_icc(&b.profile().to_bytes()).expect("a matrix/shaper profile").input_transform(Gamut::Bt709);
+    let pipe = ColorPipeline::REC709;
+    let cases = [
+        ("Adobe RGB profile", profile(Builtin::AdobeRgbCompat)),
+        ("Display P3 profile", profile(Builtin::DisplayP3)),
+        ("P3 override", Arc::new(InputTransform::new(ColorSpace::P3D65, Range::Full, &pipe, None))),
+        ("PQ override", Arc::new(InputTransform::new(ColorSpace::Rec2100Pq, Range::Full, &pipe, None))),
+    ];
+    for (name, t) in cases {
+        assert!(t.gpu_params_after_table().is_some(), "{name}");
+        let layer = PlanLayer { input: Some(t), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
+        let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![layer] };
+        let cpu = execute_cpu(&plan).over_black_rgba8();
+        c.composite(&plan);
+        let (_, _, gpu) = c.read_output().expect("readback");
+        let error = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        // the next frame of the still uploads nothing: its codes and the table are cached
+        let before = c.uploaded_bytes;
+        c.composite_prepared(&plan, Some(&prepare(&plan)));
+        assert_eq!(c.read_output().expect("prepared readback").2, gpu, "{name}: prepared matches inline upload");
+        assert_eq!(c.uploaded_bytes, before, "{name}: the texture and the table are cached");
+        // and the stage does something: the same codes read as sRGB are far off
+        let plain =
+            FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal)] };
+        c.composite(&plain);
+        let (_, _, unmanaged) = c.read_output().expect("readback");
+        let apart = cpu.iter().zip(&unmanaged).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        eprintln!("{name}: max error {error}, unmanaged differs by up to {apart}");
+        assert!(error <= 2, "{name}: GPU differs from the CPU by up to {error} codes");
+        assert!(apart > 20, "{name}: colour management changed nothing ({apart})");
+    }
+}
+
 #[test]
 fn gpu_adjustment_step_matches_cpu_between_layers() {
     use filmcraft_project::ParamValue;

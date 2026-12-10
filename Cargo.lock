@@ -4007,6 +4007,7 @@ name = "filmcraft-gpu"
 version = "0.21.1"
 dependencies = [
  "bytemuck",
+ "craft-cms",
  "filmcraft-color",
  "filmcraft-export",
  "filmcraft-frame",

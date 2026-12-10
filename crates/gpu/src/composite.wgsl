@@ -11,11 +11,12 @@ struct U {
     m0: vec4<f32>,   // a b c d
     m1: vec4<f32>,   // e f out_w out_h
     src: vec4<f32>,  // src_w src_h chroma_w chroma_h
-    p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv), taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
+    p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv, 3 rgba8 codes straight), taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
     p1: vec4<f32>,   // y_off y_scale c_off c_scale (code units)
     p2: vec4<f32>,   // kr kb code_scale footprint
     p3: vec4<f32>,   // blend mode, alpha-plane scale (0: none), effect-source integer decimation, effect-source quarter turns
-    // Colour management of HDR / wide-gamut Y'CbCr (`filmcraft_color::InputTransform`, #965):
+    // Colour management of HDR / wide-gamut Y'CbCr (`filmcraft_color::InputTransform`, #965) and
+    // of RGBA8 codes (kind 3: the curve is the table in tex1, the stages from q0.z on apply):
     q0: vec4<f32>,   // on, curve (0 sdr, 1 linear, 2 pq, 3 hlg), HLG OOTF scale (0: none), reference white cd/m²
     q1: vec4<f32>,   // HLG OOTF luma weights, gamut matrix on
     q2: vec4<f32>,   // gamut matrix row 0, tone mapping (0 off, 1 BT.2390, 2 BT.2446 A)
@@ -27,6 +28,7 @@ struct U {
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex0: texture_2d<f32>;
+// Kind 3: the input transform's decode table at the 256 codes (256 × 1).
 @group(0) @binding(2) var tex1: texture_2d<f32>;
 @group(0) @binding(3) var tex2: texture_2d<f32>;
 // The accumulator under the layer (blend modes other than Normal / Dissolve only).
@@ -51,19 +53,48 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     return out;
 }
 
-fn load4(t: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
-    let d = vec2<i32>(textureDimensions(t));
+// The texels around source position p (clamped to the d-sized texture) and the weights between them.
+struct Taps {
+    i0: vec2<i32>,
+    i1: vec2<i32>,
+    f: vec2<f32>,
+};
+
+fn taps(p: vec2<f32>, d: vec2<i32>) -> Taps {
     var q = p - 0.5;
     let rq = round(q);
     if abs(q.x - rq.x) < 1e-4 { q.x = rq.x; }
     if abs(q.y - rq.y) < 1e-4 { q.y = rq.y; }
     let i = vec2<i32>(floor(q));
-    let f = q - floor(q);
-    let a = textureLoad(t, clamp(i, vec2(0), d - 1), 0);
-    let b = textureLoad(t, clamp(i + vec2(1, 0), vec2(0), d - 1), 0);
-    let cc = textureLoad(t, clamp(i + vec2(0, 1), vec2(0), d - 1), 0);
-    let dd = textureLoad(t, clamp(i + vec2(1, 1), vec2(0), d - 1), 0);
-    return mix(mix(a, b, f.x), mix(cc, dd, f.x), f.y);
+    return Taps(clamp(i, vec2(0), d - 1), clamp(i + vec2(1), vec2(0), d - 1), q - floor(q));
+}
+
+fn load4(t: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
+    let k = taps(p, vec2<i32>(textureDimensions(t)));
+    let a = textureLoad(t, k.i0, 0);
+    let b = textureLoad(t, vec2(k.i1.x, k.i0.y), 0);
+    let cc = textureLoad(t, vec2(k.i0.x, k.i1.y), 0);
+    let dd = textureLoad(t, k.i1, 0);
+    return mix(mix(a, b, k.f.x), mix(cc, dd, k.f.x), k.f.y);
+}
+
+// An RGBA8 texel of codes (straight alpha) through the decode table: premultiplied, as the CPU
+// decodes an RGBA8 frame through a table.
+fn decode_codes(i: vec2<i32>) -> vec4<f32> {
+    let t = textureLoad(tex0, i, 0);
+    let c = vec3<i32>(round(clamp(t.rgb, vec3(0.0), vec3(1.0)) * 255.0));
+    let lin = vec3(textureLoad(tex1, vec2(c.r, 0), 0).r, textureLoad(tex1, vec2(c.g, 0), 0).r, textureLoad(tex1, vec2(c.b, 0), 0).r);
+    return vec4(lin * t.a, t.a);
+}
+
+// `load4` of kind 3: each texel decoded before the filtering, as an sRGB texture's are.
+fn load4_codes(p: vec2<f32>) -> vec4<f32> {
+    let k = taps(p, vec2<i32>(textureDimensions(tex0)));
+    let a = decode_codes(k.i0);
+    let b = decode_codes(vec2(k.i1.x, k.i0.y));
+    let cc = decode_codes(vec2(k.i0.x, k.i1.y));
+    let dd = decode_codes(k.i1);
+    return mix(mix(a, b, k.f.x), mix(cc, dd, k.f.x), k.f.y);
 }
 
 fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
@@ -149,11 +180,17 @@ fn bt2446a(rgb: vec3<f32>) -> vec3<f32> {
 fn managed(rgb: vec3<f32>) -> vec3<f32> {
     let v = clamp(rgb, vec3(0.0), vec3(1.0));
     let curve = u32(u.q0.y);
-    let white = u.q0.w;
     var c = v;
     if curve == 0u { c = srgb_to_linear(v); }
-    if curve == 2u { c = vec3(pq1(v.r), pq1(v.g), pq1(v.b)) * (10000.0 / white); }
+    if curve == 2u { c = vec3(pq1(v.r), pq1(v.g), pq1(v.b)) * (10000.0 / u.q0.w); }
     if curve == 3u { c = hlg_inv(v); }
+    return managed_linear(c);
+}
+
+// The stages after the curve (`InputTransform::apply`), on its output `lin`.
+fn managed_linear(lin: vec3<f32>) -> vec3<f32> {
+    let white = u.q0.w;
+    var c = lin;
     // HLG OOTF (BT.2100): exponent γ−1 is 0.2 for the 1000-nit reference display,
     // ≈ −0.154 when the OOTF itself lands on the 100-nit SDR display (HlgSdr::Ootf).
     if u.q0.z > 0.0 {
@@ -203,6 +240,13 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
     }
     if kind == 1u {
         return load4(tex0, p);
+    }
+    if kind == 3u {
+        // RGBA8 codes through the input transform: the table per texel, the other stages on the
+        // filtered colour, straight alpha (the CPU's order: table, box filter, pixel stage)
+        let c = load4_codes(p);
+        if u.q0.x < 0.5 || c.a <= 1e-6 { return c; }
+        return vec4(managed_linear(c.rgb / c.a) * c.a, c.a);
     }
     let cs = u.p2.z;
     let yc = load4(tex0, p).r * cs;

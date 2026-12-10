@@ -44,9 +44,10 @@ pub struct PlanLayer {
     pub blend: Blend,
     /// Standard effects to run on the frame before it is placed (None: draw the frame directly).
     pub fx: Option<Arc<LayerFx>>,
-    /// Colour management of a Y'CbCr frame that needs more than the default decode (HDR, BT.2020,
-    /// P3 media on a Rec. 709 sequence; [`crate::colorman::gpu_input`]): run on the GPU as on the
-    /// CPU. None: the default decode.
+    /// Colour management of a frame that needs more than the default decode (HDR, BT.2020, P3
+    /// Y'CbCr media on a Rec. 709 sequence, an RGBA8 still read through its embedded colour
+    /// profile or an Interpret Footage colour space; [`crate::colorman::gpu_input`]): run on the
+    /// GPU as on the CPU, the RGBA8 codes through the transform's table. None: the default decode.
     pub input: Option<Arc<filmcraft_color::InputTransform>>,
 }
 
@@ -612,8 +613,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let pipe = &seq.settings.color;
         let profile = crate::colorman::embedded_profile(project, item.item, src.as_ref());
         let managed = crate::colorman::needs_management(pipe, cs, &frame, profile.as_deref());
-        // a still with an embedded colour profile is converted on the CPU (`gpu_input` takes no RGB frame)
-        let input = if managed { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
+        // (an 8-bit still read through its embedded colour profile too: its codes go up as they are)
+        let input = if managed { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame, profile.as_deref()) } else { None };
         let plain = (input.is_some() || !managed) && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
         if plain && !chain.is_empty() {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the

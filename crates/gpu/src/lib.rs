@@ -87,7 +87,10 @@ pub struct GpuCompositor {
     accum_readback_buf: Option<(wgpu::Buffer, u64)>,
     /// Staging buffer of [`render_export_rgba8_prepared`](Self::render_export_rgba8_prepared).
     output_readback_buf: Option<(wgpu::Buffer, u64)>,
-    uploads: HashMap<(usize, u32, u32), Uploaded>,
+    uploads: HashMap<UploadKey, Uploaded>,
+    /// The decode tables of the RGBA8 layers' input transforms ([`PlanLayer::input`]) as 256 × 1
+    /// textures, by transform (held, so its address is not reused while cached), with their last use.
+    luts: HashMap<usize, (Arc<filmcraft_color::InputTransform>, wgpu::TextureView, u64)>,
     clock: u64,
     dummy: wgpu::TextureView,
     /// The effect stage (None on devices without compute shaders or storage textures: layers
@@ -540,6 +543,7 @@ impl GpuCompositor {
             accum_readback_buf: None,
             output_readback_buf: None,
             uploads: HashMap::new(),
+            luts: HashMap::new(),
             clock: 0,
             dummy,
             fx,
@@ -609,14 +613,17 @@ impl GpuCompositor {
     }
 
     /// Upload (or reuse) the textures of a frame, using `prep` when it was converted beforehand.
-    fn upload(&mut self, f: &VideoFrame, prep: Option<&Prepared>) -> (usize, u32, u32) {
+    /// `codes`: an RGBA8 frame goes up as its stored codes (`Rgba8Unorm`, kind 3) for the shader to
+    /// decode through its layer's input transform, instead of as sRGB.
+    fn upload(&mut self, f: &VideoFrame, prep: Option<&Prepared>, codes: bool) -> UploadKey {
         let id = match &f.data {
             PixelData::Rgba8(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::RgbaF32(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::Yuv8 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
             PixelData::Yuv16 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
         };
-        let key = (id, f.width, f.height);
+        let codes = codes && matches!(f.data, PixelData::Rgba8(_));
+        let key = (id, f.width, f.height, codes);
         self.clock += 1;
         if let Some(u) = self.uploads.get_mut(&key) {
             u.last_used = self.clock;
@@ -627,10 +634,11 @@ impl GpuCompositor {
         let dummy = || d0.clone();
         let up = match &f.data {
             PixelData::Rgba8(d) => {
-                let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba8UnormSrgb, d, 4);
+                let format = if codes { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
+                let v = self.plane_texture(w, h, format, d, 4);
                 Uploaded {
                     views: [v, dummy(), dummy(), dummy()],
-                    kind: 0,
+                    kind: if codes { 3 } else { 0 },
                     code_scale: 1.0,
                     alpha_scale: 0.0,
                     chroma: (w, h),
@@ -722,10 +730,30 @@ impl GpuCompositor {
         key
     }
 
+    /// The decode table of `t` at the 256 codes of an 8-bit channel, as an `R32Float` 256 × 1
+    /// texture (uploaded once per transform): the values the CPU looks up for an RGBA8 frame.
+    fn lut(&mut self, t: &Arc<filmcraft_color::InputTransform>) -> wgpu::TextureView {
+        let id = Arc::as_ptr(t) as usize;
+        self.clock += 1;
+        if let Some(e) = self.luts.get_mut(&id) {
+            e.2 = self.clock;
+            return e.1.clone();
+        }
+        let values: Vec<f32> = (0..256).map(|i| t.table.lookup(i as f32 / 255.0)).collect();
+        let v = self.plane_texture(256, 1, wgpu::TextureFormat::R32Float, bytemuck::cast_slice(&values), 4);
+        if self.luts.len() >= 8
+            && let Some(old) = self.luts.iter().min_by_key(|(_, e)| e.2).map(|(k, _)| *k)
+        {
+            self.luts.remove(&old);
+        }
+        self.luts.insert(id, (t.clone(), v.clone(), self.clock));
+        v
+    }
+
     /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
     fn evict_uploads(&mut self) {
         if self.uploads.len() > 24 {
-            let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
+            let mut v: Vec<(u64, UploadKey)> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
             v.sort_unstable();
             for (_, k) in v.into_iter().take(self.uploads.len() - 24) {
                 self.uploads.remove(&k);
@@ -734,7 +762,7 @@ impl GpuCompositor {
     }
 
     /// The source description of an uploaded frame.
-    fn src_info(&self, f: &VideoFrame, key: (usize, u32, u32)) -> Option<SrcInfo> {
+    fn src_info(&self, f: &VideoFrame, key: UploadKey) -> Option<SrcInfo> {
         let up = self.uploads.get(&key)?;
         let code_levels = match &f.data {
             PixelData::Yuv8 { .. } => 256.0,
@@ -915,20 +943,20 @@ impl GpuCompositor {
                 if self.fx.is_some() && lfx.size.0.max(lfx.size.1) <= max_side {
                     return None;
                 }
-                let img = filmcraft_render::plan::effect_image(&l.frame, lfx);
+                let img = filmcraft_render::plan::effect_image_with(&l.frame, lfx, l.input.as_deref());
                 Some(PlanLayer::new(Arc::new(VideoFrame::rgba_f32(img.w as u32, img.h as u32, img.px)), l.matrix, l.opacity, l.blend))
             })
             .collect();
         let resolved: Vec<&PlanLayer> = layers.iter().zip(&cpu_fx).map(|(l, c)| c.as_ref().unwrap_or(l)).collect();
         let layers = resolved;
-        let keys: Vec<(usize, u32, u32)> = layers
+        let keys: Vec<UploadKey> = layers
             .iter()
             .enumerate()
             .map(|(i, l)| {
                 let p = prep.and_then(|p| if matches!(plan, FramePlan::Image(_)) { p.image.as_ref() } else { p.layers.get(i).and_then(Option::as_ref) });
                 // (texels converted beforehand belong to the plan's own frame)
                 let p = if cpu_fx.get(i).is_some_and(Option::is_some) { None } else { p };
-                self.upload(&l.frame, p)
+                self.upload(&l.frame, p, rgb_input(l).is_some())
             })
             .collect();
         // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
@@ -951,9 +979,18 @@ impl GpuCompositor {
                 color: l.frame.color,
                 input: None,
             });
-            // HDR / wide-gamut Y'CbCr: the planner's input transform, in the shader (#965)
-            let src = SrcInfo { input: l.input.as_ref().filter(|_| src.kind == 2).and_then(|t| t.gpu_params()), ..src };
-            let views = self.uploads.get(k).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
+            // HDR / wide-gamut Y'CbCr and RGBA8 codes: the planner's input transform, in the shader
+            // (#965); an RGBA8 frame's codes are decoded through its table (the second texture)
+            let input = match src.kind {
+                2 => l.input.as_ref().and_then(|t| t.gpu_params()),
+                3 => rgb_input(l).and_then(|t| t.gpu_params_after_table()),
+                _ => None,
+            };
+            let src = SrcInfo { input, ..src };
+            let mut views = self.uploads.get(k).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
+            if let (3, Some(t)) = (src.kind, rgb_input(l)) {
+                views[1] = self.lut(t);
+            }
             let job = match &l.fx {
                 Some(lfx) => {
                     // the source drawn onto the working image (box-decimated by n, as the CPU decodes)
@@ -1300,7 +1337,7 @@ impl GpuCompositor {
     /// applied, read back as linear premultiplied RGBA f32 (what `LayerFx` ops produce on the
     /// CPU from the same frame). None when the working image does not fit in a texture.
     pub fn effect_image(&mut self, frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> Option<(u32, u32, Vec<f32>)> {
-        let key = self.upload(frame, None);
+        let key = self.upload(frame, None, false);
         let src = self.src_info(frame, key)?;
         let views = self.uploads.get(&key)?.views.clone();
         let (w, h) = (fx.size.0.max(1), fx.size.1.max(1));
@@ -1657,7 +1694,18 @@ pub(crate) fn copy_mapped(src: &[u8], line: &mut Vec<u8>) {
     line.extend_from_slice(src);
 }
 
-/// Shader source: kind (0 RGBA8 sRGB, 1 linear premultiplied RGBA, 2 YUV), sampling scales, dimensions, color.
+/// The textures of an uploaded frame: its pixel buffer's address, size, and whether RGBA8 went up
+/// as codes ([`GpuCompositor::upload`]).
+type UploadKey = (usize, u32, u32, bool);
+
+/// The input transform an RGBA8 layer's codes are decoded with in the shader (kind 3): the
+/// layer's, when the shader can run everything after its table.
+fn rgb_input(l: &PlanLayer) -> Option<&Arc<filmcraft_color::InputTransform>> {
+    l.input.as_ref().filter(|t| matches!(l.frame.data, PixelData::Rgba8(_)) && t.gpu_params_after_table().is_some())
+}
+
+/// Shader source: kind (0 RGBA8 sRGB, 1 linear premultiplied RGBA, 2 YUV, 3 RGBA8 codes through
+/// the layer's input transform), sampling scales, dimensions, color.
 struct SrcInfo {
     kind: u32,
     /// Texture sample -> code units: 255 for R8Unorm, 2^bits for R16Float, 65535 for R16Unorm.
@@ -1669,7 +1717,8 @@ struct SrcInfo {
     chroma: (u32, u32),
     size: (u32, u32),
     color: filmcraft_color::ColorInfo,
-    /// Colour management beyond the default decode (a Y'CbCr layer's [`PlanLayer::input`]).
+    /// Colour management beyond the default decode (a Y'CbCr or RGBA8-codes layer's
+    /// [`PlanLayer::input`]; for the latter after the table).
     input: Option<filmcraft_color::GpuInputParams>,
 }
 

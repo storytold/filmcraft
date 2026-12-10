@@ -1513,7 +1513,7 @@ mod tests {
         }
         fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
             let decode = filmcraft_color::DecodeTable::new(0.0, 1.0, 2, |v| v);
-            Some(Arc::new(filmcraft_media::profile::EmbeddedProfile { decode, to_rec709: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }))
+            Some(Arc::new(filmcraft_media::profile::EmbeddedProfile::new(decode, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])))
         }
     }
 
