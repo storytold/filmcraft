@@ -189,6 +189,26 @@ fn sync_sequence(app: &mut FilmcraftApp) {
     }
 }
 
+/// How the latest export ended (#5220), so the panel can say so once the status bar's progress is
+/// gone.
+pub(super) enum ExportOutcome {
+    /// The file written.
+    Done(String),
+    Failed(String),
+    Cancelled,
+}
+
+/// The outcome of the newest export job, `None` while there is none or it is still running.
+pub(super) fn last_export_outcome(app: &FilmcraftApp) -> Option<ExportOutcome> {
+    let job = app.session.jobs.iter().rev().find(|j| matches!(j.kind, filmcraft_engine::JobKind::Export | filmcraft_engine::JobKind::QuickExport))?;
+    let res = job.result.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    Some(match res {
+        Ok(r) => ExportOutcome::Done(r.path),
+        Err(e) if e == crate::jobs::CANCELLED => ExportOutcome::Cancelled,
+        Err(e) => ExportOutcome::Failed(e),
+    })
+}
+
 pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
     crate::jobs::running_export(app).is_some() || app.session.export_queue.is_active()
 }

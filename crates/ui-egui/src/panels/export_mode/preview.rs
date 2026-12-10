@@ -1,4 +1,7 @@
-use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json, output_path};
+use super::{
+    CUSTOM, ExportOutcome, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json,
+    last_export_outcome, output_path,
+};
 use egui::{Rect, vec2};
 use filmcraft_project::marked_end;
 
@@ -158,6 +161,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     } else {
         tl!("Export")
     };
+    let outcome = if busy { None } else { last_export_outcome(app) };
+    let opened = std::cell::Cell::new(None);
     let send = std::cell::Cell::new(false);
     let go = std::cell::Cell::new(false);
     let app = std::cell::RefCell::new(app);
@@ -170,6 +175,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             let place = |overrides: &mut craft::ui::runtime::env::Overrides| {
                 overrides.values.set(craft::ui::buttons::ControlPlace::PageCommit);
             };
+            if let Some(outcome) = &outcome {
+                opened.set(export_outcome_row(ui, outcome));
+            }
             craft::ui::runtime::env::with_env(ui, place, |ui| {
                 Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
                     send.set(clicked(
@@ -195,6 +203,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             preview_details(&mut app.borrow_mut(), ui, &q, texture, video, busy);
         });
     let app = app.into_inner();
+    if let Some(request) = opened.take() {
+        craft::ui::runtime::open::request_open(ui.ctx(), request);
+    }
     if go.get() {
         if let Some(progress) = running {
             // Cancel of an export that has finished meanwhile does nothing; it never starts another one.
@@ -218,6 +229,53 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             Err(e) => app.ui.status = e.to_string(),
         }
     }
+}
+
+/// The line above the Export button once an export has ended (#5220): a tick and the file, with
+/// Open File and Show in Folder, or a cross and why it failed. The mark and the words both say
+/// which, so the colour is not the only signal. The buttons keep their width; the words take what
+/// is left and are cut at the end, whole in a tooltip.
+/// Returns what to hand to the system when a button was pressed.
+fn export_outcome_row(ui: &mut egui::Ui, outcome: &ExportOutcome) -> Option<craft::ui::runtime::open::OpenRequest> {
+    use craft::behavior::ColumnWidth;
+    use craft::behavior::IconId;
+    use craft::theme::variant::Tone;
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, clicked};
+    use craft::ui::display::Elide;
+    use craft::ui::display::{Icon, Text};
+    use craft::ui::layout_components::{Grid, Row};
+    use craft::ui::primitives::IconSpec;
+    use craft::ui::runtime::open::OpenRequest;
+
+    let (ok, text) = match outcome {
+        ExportOutcome::Done(path) => {
+            let file = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |f| f.to_string_lossy().to_string());
+            (true, tlf!("Exported {file}", file = file))
+        }
+        ExportOutcome::Failed(e) => (false, tlf!("Export failed: {e}", e = e)),
+        ExportOutcome::Cancelled => (false, tl!("Export cancelled").to_string()),
+    };
+    let mut request = None;
+    // icon | the words, which take what is left and are cut at the end | the buttons at their own width
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content];
+    Grid::new(COLUMNS).fill_width().show(ui, |ui, _| {
+        let (icon, tone) = if ok { ("check", Tone::Good) } else { ("x", Tone::Bad) };
+        Icon::new(IconSpec::svg(IconId::new(icon))).tone(tone).show(ui);
+        Text::new(text.clone()).tone(tone).elide(Elide::End).automation_key("export.result").show(ui);
+        Row::new().show(ui, |ui, _| {
+            if let ExportOutcome::Done(path) = outcome {
+                let path = std::path::PathBuf::from(path);
+                if clicked(&Button::new(tl!("Open File")).automation_key("export.result.open").show(ui)) {
+                    request = Some(OpenRequest::File(path.clone()));
+                }
+                if clicked(&Button::new(tl!("Show in Folder")).automation_key("export.result.reveal").show(ui)) {
+                    request = Some(OpenRequest::Reveal(path));
+                }
+            }
+        });
+    });
+    request
 }
 
 /// The preview column's picture, transport, range, scaling, summary and estimate.
