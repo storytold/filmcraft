@@ -455,11 +455,22 @@ impl Mp4Source {
         // sound): the header's duration counts the samples it lost. Taken after the samples moved
         // onto the frame grid and the start moved to the first picture.
         let video_held = vtrack.and_then(|i| held.get(i).copied()).unwrap_or(0);
-        let cut_end = match vtrack.and_then(|i| file.tracks.get(i)) {
-            Some(t) => held_end(t, video_held, t.edit_offset),
-            None => audios.first().and_then(|a| held_end(file.tracks.get(a.track)?, a.held, a.offset)),
+        // the track the clip's length comes from, how many of its samples the file holds, and its
+        // presentation offset
+        let timing = match vtrack.and_then(|i| file.tracks.get(i)) {
+            Some(t) => Some((t, video_held, t.edit_offset)),
+            None => audios.first().and_then(|a| Some((file.tracks.get(a.track)?, a.held, a.offset))),
         };
-        if let Some(end) = cut_end {
+        if let Some((t, held, offset)) = timing
+            && let Some(end) = held_end(t, held, offset)
+        {
+            // Cut before the part the edit list plays (a stream copy that starts at a later point,
+            // cut early), it holds no picture (or sound) that starts in that part, and ffmpeg
+            // decodes none: refuse it rather than open a clip of no length, or of the sliver the
+            // picture before that part runs into it.
+            if !t.samples.get(..held).unwrap_or_default().iter().any(|s| s.pts.saturating_add(offset) >= 0) {
+                return Err(CodecError::Container("the file was cut short before the part it plays".into()));
+            }
             info.duration = info.duration.min(end);
         }
         let video_cut_order = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| video_held < t.samples.len()).map(|t| {
