@@ -21,7 +21,7 @@ use std::{fs, io};
 /// JSON reader takes 128.
 const MAX_BIN_DEPTH: usize = 40;
 /// More than the JSON that joins one record to the others in a standard document.
-const JOIN_BYTES: u64 = 64;
+pub(super) const JOIN_BYTES: u64 = 64;
 
 /// The revision of a project folder that an editor last opened or saved.
 pub struct FolderSnapshot {
@@ -644,7 +644,7 @@ fn root_of(project: &Project) -> Bin {
 }
 
 /// `project` without its items and bins, but for the root's id.
-fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>) -> Project {
+pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>) -> Project {
     // Every field is named, so that a new one has to be placed here.
     let Project {
         name,
@@ -692,7 +692,7 @@ fn envelope(metadata: &Project, view: &ProjectView, project: &Project) -> io::Re
     Ok(value)
 }
 
-fn same_item(before: &ProjectItem, after: &ProjectItem) -> bool {
+pub(super) fn same_item(before: &ProjectItem, after: &ProjectItem) -> bool {
     match (&before.kind, &after.kind) {
         // The timeline is the same one, so don't walk it.
         (ItemKind::Sequence(a), ItemKind::Sequence(b)) if Arc::ptr_eq(a, b) => {

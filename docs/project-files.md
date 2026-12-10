@@ -212,6 +212,18 @@ The first edit to a folder in an older schema rewrites all of its records in the
 
 Builds from before these fields refuse a folder that has them, rather than save without them.
 
+### Crash-recovery checkpoints
+
+`CheckpointStore` writes checkpoints of a project that has unsaved changes, in a directory that
+belongs to one editing session. It isn't part of a project folder: a checkpoint publishes nothing
+to one, and needs nothing from one. The first checkpoint writes the whole project. Each later one
+appends the items that changed, the rest of the project if that did, and an index of where all of
+them are. Then the editor stores where the checkpoint is, such as in its recovery journal, and
+`load_checkpoint` reads it from there after a crash. Until that is stored, the checkpoint before
+is the one to recover, and it is still whole: nothing in the file is ever written over. When most
+of the file is out of date, the next checkpoint is a whole one in a new file. The old file goes
+once the new checkpoint is stored.
+
 ### Recover a sequence
 
 Run `project_folder history FOLDER` to list revision numbers and digests, newest first.

@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+mod checkpoint;
 mod editor;
 mod moves;
 mod overlay;
@@ -20,6 +21,7 @@ mod paths;
 mod recovery;
 mod revisions;
 
+pub use checkpoint::{Checkpoint, CheckpointStore, load_checkpoint};
 pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSave};
 pub use moves::{BinCopy, MoveBackup};
 pub use recovery::{history, move_backups, rescue, restore_copy};

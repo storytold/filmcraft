@@ -481,7 +481,7 @@ fn copied(p: &mut Project, sequence: ItemId) -> ItemId {
     copy
 }
 
-fn trim(p: &mut Project, sequence: ItemId, frame: i64) {
+pub(super) fn trim(p: &mut Project, sequence: ItemId, frame: i64) {
     p.sequence_mut(sequence).unwrap().start_timecode = frame;
 }
 
