@@ -28,7 +28,7 @@ struct Draft {
 }
 
 fn draft_id() -> egui::Id {
-    egui::Id::new("transcript-export-draft")
+    egui::Id::unique("transcript-export-draft")
 }
 
 fn format_label(f: Format) -> &'static str {
@@ -66,7 +66,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
     let shown = tl!("Transcript Export Settings");
     egui::Window::new(shown)
-        .id(egui::Id::new("Transcript Export Settings"))
+        .id(egui::Id::unique("Transcript Export Settings"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)

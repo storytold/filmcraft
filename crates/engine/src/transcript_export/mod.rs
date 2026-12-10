@@ -9,7 +9,6 @@
 
 mod docx;
 mod hwpx;
-mod zip;
 
 use serde_json::{Value, json};
 
