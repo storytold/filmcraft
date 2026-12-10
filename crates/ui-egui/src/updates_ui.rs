@@ -333,12 +333,12 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn translate_follows_the_interface_language() {
-        crate::i18n::set_current(crate::i18n::Language::De);
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("de").unwrap());
         assert_eq!(translate("{panel} — coming in a later milestone", &[("panel", "Titel")]), "Titel – kommt in einem späteren Meilenstein");
         let missing = "The update could not be installed: {reason}";
         assert_eq!(translate(missing, &[("reason", "disk full")]), "The update could not be installed: disk full");
         assert!(update_texts().contains(&"Check for Updates"));
-        crate::i18n::set_current(crate::i18n::Language::En);
+        crate::i18n::set_lang(&egui::Context::default(), craft::i18n::Lang::EN);
     }
 
     /// The check result dialog's title and its up-to-date message in French come from the rows the
@@ -353,7 +353,7 @@ mod tests {
                 _ => {}
             }
         }
-        crate::i18n::set_current(crate::i18n::Language::Fr);
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").unwrap());
         let ctx = egui::Context::default();
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let mut dialog = UpdateCheckDialog::new("1.2.3").words(update_words());
@@ -369,7 +369,7 @@ mod tests {
             shown = Vec::new();
             output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
         }
-        crate::i18n::set_current(crate::i18n::Language::En);
+        crate::i18n::set_lang(&egui::Context::default(), craft::i18n::Lang::EN);
         assert!(shown.iter().any(|text| text == "Rechercher les mises à jour"), "title in French: {shown:?}");
         assert!(
             shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")),
