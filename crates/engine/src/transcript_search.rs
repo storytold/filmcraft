@@ -1,7 +1,7 @@
 //! Project-wide, source-time transcript search. It never edits the document or media.
 use std::collections::VecDeque;
 
-use filmcraft_project::transcript::normalize_word;
+use filmcraft_project::transcript::{normalize_word, trim_word};
 use filmcraft_project::{ItemId, ItemKind, Project};
 use filmcraft_time::Tick;
 use serde::Serialize;
@@ -19,8 +19,12 @@ const MAX_WORD_BYTES: usize = 8192;
 /// Each this many bytes of a word cost one more word of a [`Scan::step`]'s budget, so a transcript
 /// of very long words takes more steps and not longer ones. Real words are shorter and cost one.
 const BUDGET_BYTES: usize = 64;
-/// About how many bytes of text a result carries in each of its strings.
+/// A result's words around the match stop once it carries about this many bytes. The match itself
+/// is shown in full, as the query bounds it.
 const EXCERPT_BYTES: usize = 1024;
+/// The punctuation shown on each side of a matched word, in characters: the rest is cut, so a
+/// hostile transcript cannot bury the word in it.
+const EDGE_CHARS: usize = 8;
 /// The words of context a result shows on each side of the match.
 const CONTEXT_WORDS: usize = 3;
 
@@ -86,21 +90,23 @@ fn terms(query: &str) -> std::result::Result<Vec<String>, QueryError> {
     Ok(words)
 }
 
+/// The text of the matched `words`.
 fn excerpt(words: &[filmcraft_project::Word]) -> String {
-    // Bound both allocation and display work for imported transcripts with enormous words.
-    let mut out = String::new();
-    for word in words.iter().take(40) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.extend(clipped(word));
-        if out.len() >= EXCERPT_BYTES {
-            break;
-        }
-    }
-    out
+    words.iter().map(|word| matched(&word.text)).collect::<Vec<_>>().join(" ")
 }
 
+/// A matched word with the punctuation beside it.
+fn matched(text: &str) -> &str {
+    let word = trim_word(text);
+    let start = text.find(word).unwrap_or(0);
+    let (before, from_word) = text.split_at(start);
+    let after = from_word.strip_prefix(word).unwrap_or_default();
+    let lead: usize = before.chars().rev().take(EDGE_CHARS).map(char::len_utf8).sum();
+    let trail: usize = after.chars().take(EDGE_CHARS).map(char::len_utf8).sum();
+    text.get(start - lead..start + word.len() + trail).unwrap_or(word)
+}
+
+/// A word beside a match, cut short as imported transcripts can have enormous ones.
 fn clipped(word: &filmcraft_project::Word) -> impl Iterator<Item = char> + '_ {
     word.text.chars().take(128)
 }
@@ -481,6 +487,26 @@ mod tests {
         assert_eq!(shown, format!("{long} {long} needle {long}"), "the words nearest the match, as many as fit");
         let shown = context(&[&long.repeat(20), "needle"], "needle");
         assert_eq!(shown, format!("{long} needle"), "each is cut short");
+    }
+
+    #[test]
+    fn a_result_shows_the_whole_match_whatever_punctuation_is_joined_to_it() {
+        let hit = |texts: &[String], query: &str| {
+            let hit = search(&transcribed(texts).project, query, 1, || true).unwrap().matches.remove(0);
+            assert_eq!(hit.text, hit.context);
+            hit.text
+        };
+        let dots = "…".repeat(1000);
+        let edge = "…".repeat(EDGE_CHARS);
+        assert_eq!(hit(&["¿Qué?»".into()], "qué"), "¿Qué?»", "ordinary punctuation stays");
+        assert_eq!(hit(&[format!("{dots}needle{dots}")], "needle"), format!("{edge}needle{edge}"));
+        assert_eq!(hit(&[format!("{dots}don't")], "don't"), format!("{edge}don't"));
+        // every word of a phrase, and all of a long one
+        let words: Vec<_> = (0..MAX_QUERY_WORDS).map(|i| format!("{dots}w{i}")).collect();
+        let query = (0..MAX_QUERY_WORDS).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
+        assert_eq!(hit(&words, &query), (0..MAX_QUERY_WORDS).map(|i| format!("{edge}w{i}")).collect::<Vec<_>>().join(" "));
+        let long = "x".repeat(MAX_QUERY_BYTES);
+        assert_eq!(hit(std::slice::from_ref(&long), &long), long);
     }
 
     #[test]
