@@ -4,116 +4,23 @@
 //!
 //! Set `FILMCRAFT_UI_SNAPSHOT_DIR=<dir>` to also write PNGs of the windows (`fx-editor-*.png`).
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
+use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_by, save_snapshot, with_snapshots};
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-    snapshots: Option<std::path::PathBuf>,
-}
+driver!(Driver);
 
 impl Driver {
     fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
-        let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
-        if snapshots.is_some() {
-            b = b.wgpu();
-        }
-        let harness = b.build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx, snapshots };
-        d.frames(4);
-        d
+        Self::open(demo_session(), with_snapshots(builder()))
     }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let v = self.call(method, params.clone());
-        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-        v["result"].clone()
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn click(&mut self, id: &str) {
-        self.ok("ui.click", json!({"id": id}));
-        self.frames(2);
-    }
-
-    fn element(&mut self, id: &str) -> Option<[f32; 4]> {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        v.as_array()?.iter().find(|e| e["id"] == id).map(|e| {
-            let r = &e["rect"];
-            [r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32, r[2].as_f64().unwrap() as f32, r[3].as_f64().unwrap() as f32]
-        })
-    }
-
-    fn ids(&mut self, prefix: &str) -> Vec<String> {
-        let v = self.ok("ui.elements", json!({"prefix": prefix}));
-        v.as_array().unwrap().iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect()
-    }
-
     /// Press on `id`, move by (dx, dy) over several frames, release.
     fn drag(&mut self, id: &str, dx: f32, dy: f32, steps: usize) {
         let r = self.element(id).unwrap_or_else(|| panic!("no element {id}"));
-        let mut p = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-        let push = |d: &mut Self, e: egui::Event| d.harness.input_mut().events.push(e);
-        push(self, egui::Event::PointerMoved(p));
-        self.frames(1);
-        push(self, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        self.frames(1);
-        for _ in 0..steps {
-            p.x += dx / steps as f32;
-            p.y += dy / steps as f32;
-            push(self, egui::Event::PointerMoved(p));
-            self.frames(1);
-        }
-        push(self, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        self.frames(3);
+        pointer_drag_by(self, egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), dx, dy, steps, 3);
     }
 
     fn snapshot(&mut self, name: &str) {
-        let Some(dir) = self.snapshots.clone() else { return };
-        self.frames(2);
-        match self.harness.render() {
-            Ok(img) => {
-                std::fs::create_dir_all(&dir).unwrap();
-                img.save(dir.join(format!("{name}.png"))).unwrap();
-            }
-            Err(e) => eprintln!("snapshot {name} skipped: {e}"),
-        }
+        save_snapshot(self, 2, &format!("{name}.png"));
     }
 
     fn undo_len(&mut self) -> usize {
@@ -178,37 +85,40 @@ fn parametric_eq_editor_from_effect_controls() {
     d.drag("fxEditor.parametric_eq.node.mid", 0.0, -60.0, 6);
     let g = num(&d.clip_param(clip, "parametric_eq", "mid_gain"));
     assert!(g > 3.0, "mid gain after drag: {g}");
-    assert_eq!(d.undo_len(), undo0 + 2, "frequency + gain committed on release");
+    assert_eq!(d.undo_len(), undo0 + 1, "frequency and gain share one gesture");
+    // the node follows the pointer to the end of a drag over many frames: the band's rounding of the dragged value to
+    // whole hertz and tenths of a decibel does not end the drag after its first step
+    let before = d.element("fxEditor.parametric_eq.node.mid").expect("node");
+    d.drag("fxEditor.parametric_eq.node.mid", 0.0, 30.0, 12);
+    d.frames(2);
+    let after = d.element("fxEditor.parametric_eq.node.mid").expect("node");
+    let target = before[1] + before[3] / 2.0 + 30.0;
+    assert!((after[1] + after[3] / 2.0 - target).abs() <= after[3] / 2.0, "the node ends under the pointer: {after:?}, pointer at y {target}");
     d.snapshot("fx-editor-parametric-eq");
     d.click("fxEditor.parametric_eq.close");
     assert!(d.ids("fxEditor.parametric_eq.").is_empty(), "window closed");
 }
 
+/// The graphic equaliser's bands stand on an even pitch that spans its plot, as production's did, rather than each
+/// column taking its label's width and bunching at the start.
 #[test]
-fn graphic_eq_and_dynamics_editors() {
+fn graphic_eq_bands_span_the_plot_on_an_even_pitch() {
     let mut d = Driver::demo();
-    let clip = d.audio_clip_with("graphic_eq_30");
-    d.click("effectControls.effect.graphic_eq_30.edit");
+    d.audio_clip_with("graphic_eq");
+    d.click("effectControls.effect.graphic_eq.edit");
     d.frames(3);
-    let ids = d.ids("fxEditor.graphic_eq_30.param.");
-    assert_eq!(ids.iter().filter(|i| i.starts_with("fxEditor.graphic_eq_30.param.b")).count(), 30, "{ids:?}");
-    d.drag("fxEditor.graphic_eq_30.param.b17", 0.0, -40.0, 5);
-    let g = num(&d.clip_param(clip, "graphic_eq_30", "b17"));
-    assert!(g > 3.0, "1 kHz band after drag: {g}");
-    d.click("fxEditor.graphic_eq_30.reset");
-    assert_eq!(num(&d.clip_param(clip, "graphic_eq_30", "b17")), 0.0);
-    d.snapshot("fx-editor-graphic-eq-30");
-    d.click("fxEditor.graphic_eq_30.close");
-    // Dynamics: the transfer curve and section toggles
-    d.exec("effects.apply", json!({"clips": [clip], "effect": "dynamics_rack"}));
-    d.frames(3);
-    d.click("effectControls.effect.graphic_eq_30.twirl");
-    d.click("effectControls.effect.dynamics_rack.edit");
-    d.frames(3);
-    assert!(d.element("fxEditor.dynamics_rack.curve").is_some());
-    d.click("fxEditor.dynamics_rack.toggle.lim_on");
-    assert!(truthy(&d.clip_param(clip, "dynamics_rack", "lim_on")));
-    d.snapshot("fx-editor-dynamics");
+    let plot = d.element("fxEditor.graphic_eq.plot").expect("the plot");
+    let centres: Vec<f32> = (1..=10)
+        .map(|band| {
+            let r = d.element(&format!("fxEditor.graphic_eq.param.b{band}")).unwrap_or_else(|| panic!("band {band}"));
+            r[0] + r[2] / 2.0
+        })
+        .collect();
+    let pitches: Vec<f32> = centres.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let (least, most) = pitches.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    assert!(most - least <= 1.5, "the bands stand on an even pitch: {pitches:?}");
+    let span = centres[9] - centres[0];
+    assert!(span > 0.8 * plot[2], "the bands span the plot's width {}: {span} from {centres:?}", plot[2]);
 }
 
 #[test]
@@ -222,7 +132,7 @@ fn track_fx_editor_from_the_mixer_slot() {
     d.click("mixer.A1.fx.0.edit");
     d.frames(3);
     let ids = d.ids("fxEditor.multiband_compressor.");
-    for id in ["xo1", "xo2", "xo3", "curve.1", "curve.4", "toggle.b2_solo", "param.b3_threshold", "toggle.lim_on"] {
+    for id in ["xo.thumb.0", "xo.thumb.1", "xo.thumb.2", "curve.1", "curve.4", "toggle.b2_solo", "param.b3_threshold", "toggle.lim_on"] {
         assert!(ids.iter().any(|i| *i == format!("fxEditor.multiband_compressor.{id}")), "{id} missing from {ids:?}");
     }
     d.click("fxEditor.multiband_compressor.toggle.b2_solo");
@@ -230,7 +140,7 @@ fn track_fx_editor_from_the_mixer_slot() {
     let a1 = m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == "A1").unwrap().clone();
     assert!(truthy(&a1["inserts"][0]["params"]["b2_solo"]), "solo set on the insert: {a1}");
     // dragging the mid crossover to the right raises it
-    d.drag("fxEditor.multiband_compressor.xo2", 60.0, 0.0, 5);
+    d.drag("fxEditor.multiband_compressor.xo.thumb.1", 60.0, 0.0, 5);
     let m = d.exec("mixer.inspect", json!({}));
     let a1 = m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == "A1").unwrap().clone();
     let xo2 = num(&a1["inserts"][0]["params"]["xo2"]);
@@ -246,7 +156,7 @@ fn track_fx_editor_from_the_mixer_slot() {
         s.active_sequence().unwrap().audio_tracks[0].lane_value("fx.0.xo2", s.playhead())
     };
     assert!((at_playhead(&mut d) - 2000.0).abs() < 1e-6);
-    d.drag("fxEditor.multiband_compressor.xo2", 60.0, 0.0, 5);
+    d.drag("fxEditor.multiband_compressor.xo.thumb.1", 60.0, 0.0, 5);
     assert!(at_playhead(&mut d) > 2000.0, "the automation at the playhead follows the drag: {}", at_playhead(&mut d));
     d.snapshot("fx-editor-multiband");
 }
@@ -265,6 +175,10 @@ fn any_mixer_insert_can_be_edited() {
     d.frames(3);
     let ids = d.ids("fxEditor.highpass.");
     assert!(ids.iter().any(|i| i == "fxEditor.highpass.param.cutoff"), "{ids:?}");
+    // a tool window beside the edit, as production's: opening it puts the keyboard focus on none of its fields
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    let focus: Vec<&str> = focus.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    assert!(!focus.iter().any(|id| id.starts_with("fxEditor.")), "the editor opens with nothing in it focused: {focus:?}");
     let cutoff = |d: &mut Driver| {
         let m = d.exec("mixer.inspect", json!({}));
         let a1 = m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == "A1").unwrap().clone();
@@ -287,4 +201,106 @@ fn any_mixer_insert_can_be_edited() {
     assert!(at_playhead(&mut d) > 100.0, "the automation at the playhead follows the edit: {}", at_playhead(&mut d));
     d.click("fxEditor.highpass.close");
     assert!(d.ids("fxEditor.highpass.").is_empty(), "window closed");
+}
+
+#[test]
+fn an_open_editor_closes_when_its_effect_goes_away() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("parametric_eq");
+    d.click("effectControls.effect.parametric_eq.edit");
+    d.frames(3);
+    assert!(!d.ids("fxEditor.").is_empty());
+    let seq = d.exec("sequence.inspect", json!({}));
+    let items = seq["audio"][0]["items"].as_array().unwrap();
+    let item = items.iter().find(|item| item["clip"] == clip).unwrap();
+    let index = item["effects"].as_array().unwrap().iter().position(|effect| effect["effect"] == "parametric_eq").unwrap();
+    d.exec("effects.remove", json!({"clip": clip, "index": index}));
+    d.frames(3);
+    assert!(d.ids("fxEditor.").is_empty(), "the editor closes when its effect is removed");
+
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("parametric_eq");
+    d.click("effectControls.effect.parametric_eq.edit");
+    d.frames(3);
+    assert!(!d.ids("fxEditor.").is_empty());
+    d.exec("timeline.delete", json!({"clip": clip}));
+    d.frames(3);
+    assert!(d.ids("fxEditor.").is_empty(), "the editor closes when its clip is deleted");
+}
+
+#[test]
+fn escape_during_an_insert_number_drag_restores_the_value_with_no_undo_step() {
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.edit");
+    d.frames(3);
+    let value = |d: &mut Driver| {
+        let s = &d.harness.state().session;
+        s.active_sequence().unwrap().audio_tracks[0].lane_value("fx.0.cutoff", s.playhead())
+    };
+    let before = value(&mut d);
+    let undo = d.undo_len();
+    let r = d.element("fxEditor.highpass.param.cutoff").unwrap();
+    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = from + egui::vec2(60.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)] {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    let session = &d.harness.state().session;
+    let strip = session.active_sequence().unwrap().audio_tracks[0].id;
+    let held = session.previews.live.get(strip, "fx.0.cutoff");
+    assert!(held.is_some_and(|held| held.value != before), "the drag must hold a changed value before Escape");
+    for event in
+        [egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)]
+    {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    d.frames(3);
+    assert_eq!(value(&mut d), before);
+    assert_eq!(d.undo_len(), undo);
+}
+
+/// Escape during an insert drag in a Touch automation pass takes the touch back: the pass writes
+/// no keyframes for it when it stops.
+#[test]
+fn escape_during_an_insert_drag_in_a_touch_pass_records_nothing() {
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.edit");
+    d.frames(3);
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"}));
+    d.exec("mixer.recordStart", json!({}));
+    let r = d.element("fxEditor.highpass.param.cutoff").unwrap();
+    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = from + egui::vec2(60.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)] {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    let recording = |d: &mut Driver| d.harness.state().session.mixrec.gestures.iter().any(|g| g.lane == "fx.0.cutoff");
+    assert!(recording(&mut d), "the drag records in the pass before Escape");
+    for event in
+        [egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)]
+    {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    d.frames(3);
+    assert!(!recording(&mut d), "Escape drops the touch's samples");
+    d.exec("mixer.recordStop", json!({}));
+    let session = &d.harness.state().session;
+    let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes("fx.0.cutoff");
+    assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
 }

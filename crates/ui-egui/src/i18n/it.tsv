@@ -1,7 +1,8 @@
+@id	language.name	Italiano
 # Italian (it) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
+#                           a menu label, or a name the UI translates with `I18N.t`)
 #   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
 #            translators may reorder them. A trailing "…" (dialog commands) is kept.
 #   lines starting with # and blank lines are ignored.
@@ -10,7 +11,7 @@
 # Italian video-editing vocabulary (traccia, indicatore di riproduzione, sequenza, raccoglitore,
 # attacco/stacco, fotogramma chiave, rendering…). No proprietary localisation resource, string
 # table or product UI was consulted or copied, and no other FilmCraft catalog was translated from;
-# add entries the same way. Product, technology and format names (FilmCraft, ArtCraft, Lumetri,
+# add entries the same way. Product, technology and format names (FilmCraft, ArtCraft,
 # ProRes, LUFS, H.264…) keep their spelling, as do key-cap names (Shift, Alt, Ctrl, Cmd, Opt, Esc).
 # Commands are imperatives addressed with "tu"; decimals use a comma (29,97 fps).
 
@@ -164,7 +165,6 @@
 	Go to Previous Caption Segment	Vai al segmento di sottotitolo precedente
 	Go to Previous Marker	Vai al marcatore precedente
 	Go to Split	Vai al taglio
-	Graphics and Titles	Grafica e titoli
 	Graphics…	Grafica…
 	Green	Verde
 	Group	Raggruppa
@@ -199,8 +199,8 @@
 	Refresh Changed Media	Aggiorna media modificati
 	Linked Selection	Selezione collegata
 	Lock Guides	Blocca guide
-	Lumetri Color	Colore Lumetri
-	Lumetri Scopes	Ambiti Lumetri
+	Color Grading	Gradazione colore
+	Video Scopes	Oscilloscopi video
 	Magnification	Ingrandimento
 	Make Offline…	Rendi offline…
 	Make Subclip…	Crea sottoclip…
@@ -454,7 +454,7 @@
 	Replace	Sostituisci
 	Yes	Sì
 	No	No
-	Add media to your project. Drop files anywhere in the window, or choose a source below.	Aggiungi media al progetto. Trascina i file in un punto qualsiasi della finestra o scegli una sorgente qui sotto.
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Aggiungi media al progetto. Trascina i file o le cartelle in un punto qualsiasi della finestra o scegli una sorgente qui sotto.
 	Browse files…	Sfoglia file…
 	Movies, audio and stills from disk	Filmati, audio e immagini fisse dal disco
 	Demo footage	Filmati demo
@@ -576,6 +576,7 @@
 	Create a caption track or import a caption file.	Crea una traccia sottotitoli o importa un file di sottotitoli.
 	Create new caption track	Crea nuova traccia sottotitoli
 	Import captions file…	Importa file di sottotitoli…
+	Import Captions…	Importa file di sottotitoli…
 	New {format} track	Nuova traccia {format}
 	Add caption at playhead	Aggiungi sottotitolo all'indicatore di riproduzione
 	Split caption at playhead	Dividi sottotitolo all'indicatore di riproduzione
@@ -605,6 +606,11 @@
 	(gap)	(spazio vuoto)
 	Out: {name}	Uscita: {name}
 	In: {name}	Entrata: {name}
+	Previous: {name}	Precedente: {name}
+	Next: {name}	Successivo: {name}
+	Slip: {offset} frame	Scorrimento sorgente: {offset} fotogramma
+	Slip: {offset} frames	Scorrimento sorgente: {offset} fotogrammi
+	at the media limit	al limite del media
 	Play Around Edit (Space loops, Shift+K once)	Riproduci attorno al taglio (Spazio in loop, Shift+K una volta)
 	Trim Backward Many	Rifila molto indietro
 	Trim Backward	Rifila indietro
@@ -894,7 +900,7 @@
 	Clip Volume	Volume clip
 	(no clip selected)	(nessuna clip selezionata)
 	Master · {name}	Master · {name}
-	Add Lumetri Color to clip	Aggiungi Colore Lumetri alla clip
+	Add Color Grading to clip	Aggiungi gradazione colore alla clip
 	Input LUT	LUT di ingresso
 	Color	Colore
 	Temperature	Temperatura
@@ -1673,7 +1679,7 @@
 	Elliptical	Ellittico
 	Emboss	Rilievo
 	Enable HSL Secondary	Abilita HSL secondario
-	Enable Mercury Transmit	Abilita trasmissione Mercury
+	Enable External Video Output	Abilita uscita video esterna
 	Enable ProRes hardware accelerated encoding, if available	Abilita la codifica ProRes con accelerazione hardware, se disponibile
 	Enable clip and XMP metadata linking	Abilita il collegamento dei metadati clip e XMP
 	Enable developer mode	Abilita la modalità sviluppatore
@@ -1741,7 +1747,7 @@
 	Focus Size	Dimensione messa a fuoco
 	Fold Motion	Movimento di piegatura
 	Foldback	Ripiegamento
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Per i parametri di gestione del colore, vai alla scheda Impostazioni del pannello Colore Lumetri.
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Per i parametri di gestione del colore, apri la scheda Impostazioni nel pannello Gradazione colore.
 	Format	Formato
 	Four Scopes (RGB, 8 bit)	Quattro ambiti (RGB, 8 bit)
 	Four Scopes (YUV, float, no clamp)	Quattro ambiti (YUV, virgola mobile, senza limitazione)
@@ -2010,7 +2016,7 @@
 	Luma Key	Chiave luma
 	Luma Source	Sorgente luma
 	Luma and Chroma	Luma e croma
-	Lumetri Presets	Predefiniti Lumetri
+	Color Grading Presets	Predefiniti di gradazione colore
 	Luminance	Luminanza
 	Luminance Threshold	Soglia luminanza
 	Luminosity	Luminosità
@@ -3127,7 +3133,6 @@
 	Left align text	Allinea il testo a sinistra
 	Looping GIF, 640×360 at 15 fps	GIF in loop, 640×360 a 15 fps
 	Lower First	Prima il campo inferiore
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3460,6 +3465,7 @@
 	Clip Speed / Duration	Velocità / durata clip
 	Speed:	Velocità:
 	Reverse Speed	Velocità inversa
+	Maintain Audio Pitch	Mantieni intonazione audio
 	Ripple Edit, Shifting Trailing Clips	Modifica a scorrimento, sposta le clip successive
 	About	Informazioni
 	Contributors	Contributori
@@ -3577,6 +3583,23 @@
 	Edit Project Notes	Modifica note di progetto
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	Note per questo progetto: cose da fare, istruzioni, numeri di fotogramma… Salvate con il progetto.
 	Use Effect Shutter Angle	Usa l'angolo otturatore dell'effetto
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Bilanciamento del bianco
+	White balance:	Bilanciamento del bianco:
+	As Shot	Come ripreso
+	Temperature:	Temperatura:
+	Tint:	Tinta:
+	As shot: {temperature} K, tint {tint}	Come ripreso: {temperature} K, tinta {tint}
+	Exposure:	Esposizione:
+	 stops	 stop
+	Highlights: clipped (highlight recovery is not available yet)	Luci: tagliate (il recupero delle luci non è ancora disponibile)
+	Decode Quality	Qualità di decodifica
+	Demosaic:	Demosaicizzazione:
+	High (gradient-corrected)	Alta (correzione del gradiente)
+	Fast (bilinear)	Veloce (bilineare)
+	Output color space: scene-linear Rec. 709	Spazio colore di uscita: Rec. 709 lineare della scena
+	Reset to As Shot	Ripristina Come ripreso
+
 	Appearance Settings…	Impostazioni di aspetto…
 	Add to favorites	Aggiungi ai preferiti
 	Remove from favorites	Rimuovi dai preferiti
@@ -3589,6 +3612,7 @@
 	The default graphics are used from the next start.	La grafica predefinita viene usata dal prossimo avvio.
 	DirectX 12 only	Solo DirectX 12
 	software rendering	rendering software
+	integrated GPU	GPU integrata
 	Label Color Presets	Predefiniti colori etichette
 	{name} (Modified)	{name} (modificato)
 	Revert to the preset's colors and names	Ripristina i colori e i nomi del predefinito
@@ -3615,6 +3639,7 @@
 	Open a sequence to search its graphics	Apri una sequenza per cercare nelle sue grafiche
 	No text graphics in this sequence. Add text with the Type tool.	Nessuna grafica con testo in questa sequenza. Aggiungi testo con lo strumento Testo.
 	No matching text.	Nessun testo corrispondente.
+	Set Playhead	Imposta indicatore di riproduzione
 	Enter a positive duration within the supported speed range.	Inserisci una durata positiva nell’intervallo di velocità supportato.
 	Show Video Names	Mostra nomi video
 	Show Audio Names	Mostra nomi audio
@@ -3695,3 +3720,35 @@
 	Previous	Precedente
 	Next	Successivo
 	Enter a valid HH:MM:SS:FF timecode	Inserisci un timecode valido HH:MM:SS:FF
+
+# Export: H.264 High 10 and all-intra (#1221).
+	High 10	High 10
+	10-bit color	Colore a 10 bit
+	All Intra	Solo intra
+	Every frame a keyframe (edit-friendly, larger files)	Ogni fotogramma è un fotogramma chiave (facile da montare, file più grandi)
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bit 4:2:0) alla dimensione della sequenza, qualità costante CRF 16, AAC 320 kbps; un master a 10 bit
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bit 4:2:0, ogni fotogramma è un fotogramma chiave), CRF 12, AAC 320 kbps; un intermedio facile da montare
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (quantizzatore costante)
+	Quantizer (QP)	Quantizzatore (QP)
+	Multipass	Multipass
+	Spatial AQ	AQ spaziale
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Abilita controllo velocità hardware a due passaggi / multipassaggio
+	Enable spatial adaptive quantization	Abilita quantizzazione adattiva spaziale
+	Enable lookahead frame analysis	Abilita analisi fotogrammi con lookahead
+	List Color Grading Presets	Elenca predefiniti di gradazione colore
+	Apply Color Grading Preset	Applica predefinito di gradazione colore
+	Color Grading Preset Thumbnails	Miniature dei predefiniti di gradazione colore
+	Toggle Color Grading Section	Attiva/disattiva sezione di gradazione colore
+	Color Grading Section	Sezione di gradazione colore
+	Read Video Scopes	Leggi oscilloscopi video
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passaggio, target 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passaggio, target 35 Mbps, AAC 320 kbps

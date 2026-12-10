@@ -229,6 +229,63 @@ fn remove_unused_and_consolidate_duplicates() {
 }
 
 #[test]
+fn script_take_sources_survive_remove_unused_and_duplicate_consolidation() {
+    let mut s = demo();
+    let bars = item_named(&s, "Bars and Tone");
+    let script = ItemId(s.execute("script.importText", json!({"name":"Coverage","text":"Line"})).unwrap()["item"].as_u64().unwrap());
+    let line = s.project.item(script).unwrap().as_script().unwrap().lines[0].id.0;
+    s.execute("script.addTake", json!({"item":script.0,"source":bars.0,"startLine":line,"endLine":line})).unwrap();
+
+    s.execute("edit.removeUnused", json!({})).unwrap();
+    assert!(s.project.item(bars).is_some(), "a clip used only by Script is still in use");
+
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    s.execute("project.select", json!({"items":[ocean.0]})).unwrap();
+    let duplicate = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    let added = s.execute("script.addTake", json!({"item":script.0,"source":duplicate.0,"startLine":line,"endLine":line})).unwrap();
+    let take_id = filmcraft_project::ScriptTakeId(added["take"].as_u64().unwrap());
+
+    s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+    assert!(s.project.item(duplicate).is_none());
+    assert_eq!(s.project.item(script).unwrap().as_script().unwrap().take(take_id).unwrap().source, Some(ocean));
+}
+
+#[test]
+fn clearing_a_subclip_parent_unbinds_script_takes_that_use_the_subclip() {
+    let mut s = demo();
+    let parent = item_named(&s, "Bars and Tone");
+    let subclip = std::sync::Arc::make_mut(&mut s.project).add_item(
+        "Bars excerpt",
+        Label::Blue,
+        ItemKind::Subclip { parent, range: filmcraft_time::TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), restrict_trims: true },
+        None,
+    );
+    let script = ItemId(s.execute("script.importText", json!({"name":"Coverage","text":"Line"})).unwrap()["item"].as_u64().unwrap());
+    let line = s.project.item(script).unwrap().as_script().unwrap().lines[0].id.0;
+    let added = s.execute("script.addTake", json!({"item":script.0,"source":subclip.0,"startLine":line,"endLine":line})).unwrap();
+    let take = filmcraft_project::ScriptTakeId(added["take"].as_u64().unwrap());
+    s.execute("script.addMark", json!({"item":script.0,"take":take.0,"line":line,"sourceTime":0})).unwrap();
+
+    s.execute("project.select", json!({"items":[parent.0]})).unwrap();
+    s.execute("project.delete", json!({})).unwrap();
+    assert!(s.project.item(parent).is_none());
+    let after_delete = s.project.item(script).unwrap().as_script().unwrap().take(take).unwrap();
+    assert_eq!(after_delete.source, None);
+    assert_eq!(after_delete.source_name, "Bars excerpt");
+    assert_eq!(after_delete.marks.len(), 1);
+    assert!(s.project.item(subclip).is_some());
+    assert!(s.execute("script.addTake", json!({"item":script.0,"source":subclip.0,"startLine":line,"endLine":line})).is_err());
+    let reopened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap();
+    let reopened_take = reopened.project.item(script).unwrap().as_script().unwrap().take(take).unwrap();
+    assert_eq!(reopened_take.source, None);
+    assert_eq!(reopened_take.marks.len(), 1);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(parent).is_some());
+    assert_eq!(s.project.item(script).unwrap().as_script().unwrap().take(take).unwrap().source, Some(subclip));
+}
+
+#[test]
 fn duplicate_lands_in_the_bin_of_its_source() {
     let mut s = demo();
     let ocean = item_named(&s, "Ocean_Sunset.mp4");
@@ -257,6 +314,32 @@ fn duplicate_lands_in_the_bin_of_its_source() {
     // one undo step removes the copies; they leave the folder with it
     s.execute("edit.undo", json!({})).unwrap();
     assert!(copies.iter().all(|c| s.project.item(*c).is_none() && s.project.root.parent_of(*c).is_none()));
+}
+
+#[test]
+fn a_selection_left_from_a_closed_sequence_copy_never_clears_a_clip_from_the_original() {
+    // both copy the active sequence into a new item and leave the copy open
+    let duplicate = |s: &mut Session| {
+        s.execute("project.select", json!({"items": [s.state.active_sequence.unwrap().0]})).unwrap();
+        let copy = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap();
+        s.execute("sequence.open", json!({"item": copy})).unwrap();
+        ItemId(copy)
+    };
+    let simplify = |s: &mut Session| ItemId(s.execute("sequence.simplify", json!({})).unwrap()["sequence"].as_u64().unwrap());
+    for (name, make_copy) in [("Duplicate", &duplicate as &dyn Fn(&mut Session) -> ItemId), ("Simplify Sequence", &simplify)] {
+        let mut s = demo();
+        let original = s.state.active_sequence.unwrap();
+        let copy = make_copy(&mut s);
+        assert_eq!(s.state.active_sequence, Some(copy), "{name}: the copy is open");
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        s.state.selection = vec![clip];
+        s.execute("sequence.close", json!({"item": copy.0})).unwrap();
+        assert_eq!(s.state.active_sequence, Some(original), "{name}: closing the copy goes back to the original");
+
+        let before = s.project.sequence(original).unwrap().clone();
+        let _ = s.execute("edit.clear", json!({}));
+        assert_eq!(s.project.sequence(original), Some(&before), "{name}: Clear acted on the original through a clip of the copy");
+    }
 }
 
 #[test]
@@ -387,6 +470,24 @@ fn make_and_edit_subclips() {
     assert_eq!((parent, range.start, range.end()), (tl.item, tl.source_in, tl.source_out()));
 }
 
+/// Convert to Master on a subclip of a subclip turns it into a master clip of the media its chain
+/// ends in: the same frames, picture and marks as converting where the chain starts.
+#[test]
+fn converting_a_subclip_of_a_subclip_to_master_gives_a_master_clip_of_its_media() {
+    let (mut s, media, _direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let range = match s.project.item(nested).unwrap().kind.clone() {
+        ItemKind::Subclip { range, .. } => range,
+        _ => panic!("the fixture makes a subclip"),
+    };
+    s.execute("clip.editSubclip", json!({"item": nested.0, "convertToMaster": true})).unwrap();
+    let it = s.project.item(nested).unwrap();
+    let m = it.as_media().expect("now a master clip of the media the chain ends in");
+    let fd = s.project.item_rate(media).frame_duration();
+    assert_eq!((m.mark_in, m.mark_out), (Some(range.start), Some(range.end() - fd)));
+    assert_eq!(m.frame_rate(), s.project.item_rate(media), "the media's own frames");
+    assert_eq!(s.project.source_size(nested), s.project.source_size(media), "the media's own picture");
+}
+
 #[test]
 fn modify_audio_channels_and_breakout_to_mono() {
     let mut s = demo();
@@ -492,6 +593,14 @@ fn frame_hold_options_add_frame_hold_and_hold_segment() {
     s.execute("clip.frameHoldOptions", json!({"holdOn": "sequenceTime", "time": (c.start + rate.tick_of(5)).0})).unwrap();
     assert_eq!(clip(&s, c.id.0).frame_hold, Some(rate.snap(c.source_in + rate.tick_of(5))));
     assert!(s.execute("clip.frameHoldOptions", json!({"holdOn": "nowhere"})).is_err());
+    // a repeated clip id is held once, and a huge timecode is refused before it is parsed per clip
+    let r = s.execute("clip.frameHoldOptions", json!({"holdOn": "in", "clips": [c.id.0, c.id.0, c.id.0]})).unwrap();
+    assert_eq!(r["clips"].as_array().map(Vec::len), Some(1));
+    let long = format!("00:00:03:{}", "0".repeat(100_000));
+    assert!(s.execute("clip.frameHoldOptions", json!({"holdOn": "sourceTimecode", "timecode": long})).is_err());
+    // the limit counts characters, not bytes: 51 characters of multi-byte padding are accepted
+    let padded = format!("{pad}00:00:03:00{pad}", pad = "\u{3000}".repeat(20));
+    s.execute("clip.frameHoldOptions", json!({"holdOn": "sourceTimecode", "timecode": padded})).unwrap();
     s.execute("clip.frameHoldOptions", json!({"enabled": false})).unwrap();
     assert_eq!(clip(&s, c.id.0).frame_hold, None);
     // Hold Filters: effects animate through a hold unless it is on
@@ -526,6 +635,31 @@ fn frame_hold_options_add_frame_hold_and_hold_segment() {
     s.execute("playhead.set", json!({"seconds": 999.0})).unwrap();
     s.state.selection.clear();
     assert!(s.execute("clip.insertFrameHoldSegment", json!({})).is_err(), "no clip under the playhead");
+}
+
+/// With Ripple Sequence Markers on, Insert Frame Hold Segment moves the markers at and after the
+/// playhead by the segment's length, like every other insert; a marker before it stays.
+#[test]
+fn insert_frame_hold_segment_ripples_sequence_markers() {
+    let mut s = demo();
+    s.state.ripple_sequence_markers = true;
+    let rate = s.sequence_rate();
+    let c = v1(&s)[0].clone();
+    let t = c.start + rate.tick_of(12);
+    let marks = [("before", t - rate.tick_of(1)), ("at", t), ("later", t + rate.tick_of(5))];
+    for (name, at) in marks {
+        s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    select(&mut s, &[c.id.0]);
+    let r = s.execute("clip.insertFrameHoldSegment", json!({})).unwrap();
+    let len = clip(&s, r["clip"].as_u64().unwrap()).duration;
+    let q = s.active_sequence().unwrap();
+    for (name, was) in marks {
+        let now = q.markers.iter().find(|m| m.name == name).map(|m| m.start);
+        let want = if was < t { was } else { was + len };
+        assert_eq!(now, Some(want), "marker {name} keeps its place on the material");
+    }
 }
 
 #[test]
@@ -568,11 +702,11 @@ fn frame_blending_renders_in_between_frames() {
     s.execute("playhead.set", json!({"time": t.0})).unwrap();
     let it = clip(&s, c.id.0);
     let src_rate = filmcraft_time::FrameRate::FPS_23_976;
-    assert!(filmcraft_render::interpolation_blend(&it, t, src_rate).is_none(), "frame sampling");
+    assert!(filmcraft_render::interpolation_blend(&it, t, src_rate, rate).is_none(), "frame sampling");
     let sampled = s.render_program(0.125).unwrap();
     s.execute("clip.timeInterpolation.frameBlending", json!({})).unwrap();
     let it = clip(&s, c.id.0);
-    let (next, w) = filmcraft_render::interpolation_blend(&it, t, src_rate).unwrap();
+    let (next, w) = filmcraft_render::interpolation_blend(&it, t, src_rate, rate).unwrap();
     assert!((w - 0.5).abs() < 0.01, "half-way: {w}");
     assert_eq!(next, src_rate.tick_of(src_rate.frame_at(it.source_time_at(t)) + 1));
     let blended = s.render_program(0.125).unwrap();
@@ -596,7 +730,42 @@ fn frame_blending_renders_in_between_frames() {
     assert!(d < mean_abs_diff(&blended, &sampled), "optical flow stays near the blend on mostly static footage: {d}");
     // at 100 % nothing is blended
     s.execute("clip.speedDuration", json!({"speed": 100.0})).unwrap();
-    assert!(filmcraft_render::interpolation_blend(&clip(&s, c.id.0), t, src_rate).is_none());
+    assert!(filmcraft_render::interpolation_blend(&clip(&s, c.id.0), t, src_rate, rate).is_none());
+}
+
+#[test]
+fn time_interpolation_applies_to_a_frame_rate_conform() {
+    // 23.976 fps media on a 29.97 sequence at 100 %: Frame Sampling shows every fourth source frame
+    // twice, Optical Flow synthesises the frames in between instead (#3948)
+    let mut s = demo();
+    let c = v1(&s)[2].clone();
+    assert!((c.speed - 1.0).abs() < 1e-9);
+    let own = s.sequence_rate();
+    let src_rate = filmcraft_time::FrameRate::FPS_23_976;
+    s.execute("sequence.settings", json!({"fps": 29.97})).unwrap();
+    let rate = s.sequence_rate();
+    assert_eq!(rate, filmcraft_time::FrameRate::FPS_29_97);
+    select(&mut s, &[c.id.0]);
+    s.execute("clip.timeInterpolation.opticalFlow", json!({})).unwrap();
+    let it = clip(&s, c.id.0);
+    // a sequence frame that falls well inside a source frame
+    let first = rate.frame_at(it.start) + 1;
+    let (t, (next, w)) = (first..first + 5)
+        .map(|f| rate.tick_of(f))
+        .find_map(|t| filmcraft_render::interpolation_blend(&it, t, src_rate, rate).filter(|(_, w)| (0.1..0.9).contains(w)).map(|b| (t, b)))
+        .expect("a 29.97 frame between two 23.976 frames");
+    assert_eq!(next, src_rate.tick_of(src_rate.frame_at(it.source_time_at(t)) + 1));
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    let flowed = s.render_program(0.125).unwrap();
+    s.execute("clip.timeInterpolation.frameSampling", json!({})).unwrap();
+    assert!(filmcraft_render::interpolation_blend(&clip(&s, c.id.0), t, src_rate, rate).is_none());
+    let sampled = s.render_program(0.125).unwrap();
+    assert!(mean_abs_diff(&flowed, &sampled) > 1e-4, "optical flow changes the conformed frame (weight {w})");
+    // back at the media's own rate, 100 % needs no in-between frame
+    s.execute("clip.timeInterpolation.opticalFlow", json!({})).unwrap();
+    s.execute("sequence.settings", json!({"fps": own.as_f64()})).unwrap();
+    assert_eq!(s.sequence_rate(), src_rate);
+    assert!(filmcraft_render::interpolation_blend(&clip(&s, c.id.0), t, src_rate, src_rate).is_none());
 }
 
 #[test]
@@ -1245,7 +1414,8 @@ fn document_epoch_changes_with_the_project_not_with_edits() {
     s.execute("file.newBin", serde_json::json!({"name": "B"})).unwrap();
     assert_eq!(g(&s), last, "an edit");
     for (cmd, p) in [
-        ("file.openDemoProject", serde_json::json!({})),
+        // the bin above is an unsaved change, with nowhere to keep a copy
+        ("file.openDemoProject", serde_json::json!({"force": true})),
         ("file.newProject", serde_json::json!({"name": "N"})),
         ("file.closeProject", serde_json::json!({"force": true})),
     ] {
@@ -1370,4 +1540,22 @@ fn rename_takes_several_clips() {
     // the same name again changes nothing and records nothing
     s.execute("clip.rename", json!({"clips": ids, "name": "Both"})).unwrap();
     assert_eq!(s.history.undo.len(), undo);
+}
+
+/// Insert Frame Hold Segment's `seconds` sets the segment's length; with no `time` the segment
+/// still goes at the playhead. The time parser also reads `seconds` as a time, which put a 1 s
+/// segment at 0:00:01 instead.
+#[test]
+fn insert_frame_hold_segment_seconds_is_a_length_not_a_time() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let c = v1(&s)[0].clone();
+    let t = c.start + rate.tick_of(12);
+    assert_ne!(t, Tick(TICKS_PER_SECOND), "the playhead is not where `seconds` would put it");
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    select(&mut s, &[c.id.0]);
+    let r = s.execute("clip.insertFrameHoldSegment", json!({"seconds": 1.0})).unwrap();
+    let seg = clip(&s, r["clip"].as_u64().unwrap());
+    assert_eq!(seg.start, t, "the segment starts at the playhead");
+    assert_eq!(seg.duration, rate.snap_nearest(Tick(TICKS_PER_SECOND)), "and lasts the `seconds` asked for");
 }
