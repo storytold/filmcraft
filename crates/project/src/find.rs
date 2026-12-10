@@ -127,24 +127,21 @@ pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
     if let Some(key) = metadata_key(column) {
         return it.metadata.get(key).cloned().unwrap_or_default();
     }
-    let media = match &it.kind {
-        ItemKind::Media(m) => Some(m.as_ref()),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    };
+    // A subclip has no media of its own: its columns read the media its chain of subclips ends in.
+    let media = p.resolve_media(it.id).map(|(_, m, _)| m);
     match column.to_ascii_lowercase().as_str() {
         "name" => it.name.clone(),
         "label" => it.label_value(),
         "media type" | "type" => it.type_label().to_string(),
         "frame rate" => {
             if it.has_video() {
-                format!("{} fps", it.frame_rate().label())
+                format!("{} fps", p.item_rate(it.id).label())
             } else {
                 String::new()
             }
         }
         "media duration" | "duration" => {
-            let rate = it.frame_rate();
+            let rate = p.item_rate(it.id);
             filmcraft_time::format_timecode_frames(rate.frame_at(it.duration()), rate, false)
         }
         "video info" => media
@@ -216,7 +213,29 @@ impl FindQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Label, Project};
+    use crate::tests::add_generator_clip;
+    use crate::{FrameRate, Generator, Label, Project, Tick, TimeRange};
+    use filmcraft_media::generators::GeneratorSource;
+
+    /// A subclip of a subclip shows its media's values in the columns: the streams from the media,
+    /// frame rate and duration at the media's rate, as every panel reads them.
+    #[test]
+    fn subclip_columns_follow_the_chain_to_the_media() {
+        let mut p = Project::new("Find");
+        // bars at a rate the default is not, so a column read at the wrong rate shows
+        assert_ne!(FrameRate::FPS_25, FrameRate::default());
+        let src = GeneratorSource::new(Generator::BarsAndTone, 1920, 1080, FrameRate::FPS_25, Tick::from_seconds_f64(4.0));
+        let media = add_generator_clip(&mut p, "Bars", &src);
+        let full = TimeRange::new(Tick::ZERO, p.item(media).unwrap().duration());
+        let direct = p.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range: full, restrict_trims: true }, None);
+        let nested = p.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: direct, range: full, restrict_trims: true }, None);
+        let col = |id: ItemId, column: &str| column_text(&p, p.item(id).unwrap(), column);
+        assert!(col(media, "Video Info").contains('x') && col(media, "Audio Info").contains("Hz"), "the bars carry picture and sound");
+        for column in ["Frame Rate", "Media Duration", "Video Info", "Audio Info"] {
+            assert_eq!(col(nested, column), col(direct, column), "{column} of a subclip of a subclip");
+            assert_eq!(col(nested, column), col(media, column), "{column} follows the chain to the media");
+        }
+    }
 
     fn project() -> (Project, ItemId, ItemId) {
         let mut p = Project::new("Find");

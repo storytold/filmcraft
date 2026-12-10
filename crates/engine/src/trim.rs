@@ -359,7 +359,8 @@ pub(crate) fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: boo
     let tracks = seq.tracks(track.kind);
     let idx = tracks.iter().position(|x| x.id == tid).unwrap_or(0) + 1;
     let track_name = format!("{}{idx}", if track.kind == TrackKind::Video { "V" } else { "A" });
-    let item_rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(rate);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let item_rate = s.project.item_rate(it.item);
     Some(json!({
         "clip": it.id.0, "item": it.item.0, "name": it.name, "track": track_name, "video": track.kind == TrackKind::Video,
         "time": t.0, "mediaTime": media_time.0, "mediaFrame": item_rate.frame_at(media_time),

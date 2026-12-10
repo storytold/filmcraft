@@ -577,7 +577,7 @@ fn an_import_that_fails_leaves_the_history_alone() {
 #[test]
 fn an_import_that_replaces_the_project_undoes_to_the_new_empty_one() {
     let mut s = full_history_and_a_shoot();
-    s.execute("file.import", json!({"paths": ["/Shoot/slate.wav", "/Shoot/Day 1/take1.wav"], "replace": true})).unwrap();
+    s.execute("file.import", json!({"paths": ["/Shoot/slate.wav", "/Shoot/Day 1/take1.wav"], "replace": true, "force": true})).unwrap();
     assert_eq!(s.project.items.len(), 2);
     assert_eq!(s.history.undo.len(), 1);
     s.execute("edit.undo", json!({})).unwrap();

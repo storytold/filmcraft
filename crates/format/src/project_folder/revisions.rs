@@ -4,7 +4,7 @@ use super::{MANIFEST_LIMIT, Manifest, ROOT, assemble, check_record_count, digest
 use crate::atomic_write_new;
 use craft_fcproj_format::records::ProjectRecords;
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -73,6 +73,18 @@ pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.file_name().is_some_and(|name| name == ROOT) { crate::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
 }
 
+/// Whether the folder has the member at `path`. An empty file there isn't one, as every member is
+/// JSON: on exFAT, a crash in [`publish`] can leave it. It is removed, so that saving the same
+/// edit again works. Call this under the writer lock, after verifying the live revision.
+fn has_member(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => fs::remove_file(path).map(|()| false),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Save the edited standard project at `source` as the next revision, if the live revision is
 /// still `expected`. Returns the new revision digest, or `expected` when nothing changed.
 pub fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> {
@@ -109,7 +121,7 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
     assemble(folder, &previous, &root)?;
     let mut next = materialize(folder, records, |p, b| {
         // All reused bytes are verified by assemble before publishing the candidate.
-        if p.try_exists()? { Ok(()) } else { write(p, b) }
+        if has_member(p)? { Ok(()) } else { write(p, b) }
     })?;
     if previous.envelope == next.envelope && previous.items == next.items && previous.bins == next.bins {
         return Ok(base);
@@ -131,7 +143,7 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
     }
     assemble(folder, &next, &root)?;
     let archive = folder.join(&base);
-    if archive.try_exists()? {
+    if has_member(&archive)? {
         if read_member(&archive, MANIFEST_LIMIT)? != previous_bytes {
             return Err(invalid("damaged archived manifest"));
         }
