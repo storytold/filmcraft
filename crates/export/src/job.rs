@@ -1,23 +1,23 @@
-// Step-wise export of the encoded-video formats (H.264 MP4/MOV, ProRes / DNxHR / Motion-JPEG MOV).
+//! Step-wise export of the encoded-video formats (H.264 MP4/MOV, ProRes / DNxHR / Motion-JPEG MOV).
 //!
-// [`Exporter::step`] renders, encodes and muxes one batch of frames (plus the audio up to its
-// end) per call, so a host without threads (the web app) can run an export a slice at a time
-// between UI frames; [`crate::export`] simply loops it on a worker thread.
+//! [`Exporter::step`] renders, encodes and muxes one batch of frames (plus the audio up to its
+//! end) per call, so a host without threads (the web app) can run an export a slice at a time
+//! between UI frames; [`crate::export`] simply loops it on a worker thread.
 //!
-// Before the first batch, loudness normalization (when enabled) measures the export range. A
-// two-pass VBR H.264 export renders and analyses every frame once (first pass, nothing written),
-// then encodes for real with the first pass's statistics.
+//! Before the first batch, loudness normalization (when enabled) measures the export range. A
+//! two-pass VBR H.264 export renders and analyses every frame once (first pass, nothing written),
+//! then encodes for real with the first pass's statistics.
 //!
-// When a source's bytes are not available yet (asynchronous web reads mark
-// [`filmcraft_media::pending`]), the video batch is rendered again on the next call: nothing is encoded
-// from frames with missing media. Known, pre-existing web issue (TODO, separate fix): the audio pull
-// has already advanced its position when it hits a pending source, so a retried group loses its audio.
+//! When a source's bytes are not available yet (asynchronous web reads mark
+//! [`filmcraft_media::pending`]), the video batch is rendered again on the next call: nothing is encoded
+//! from frames with missing media. Known, pre-existing web issue (TODO, separate fix): the audio pull
+//! has already advanced its position when it hits a pending source, so a retried group loses its audio.
 //!
-// The file does not depend on how many frames a step renders (one per core natively, one on the
-// web): packets go to the muxer in fixed groups of [`INTERLEAVE`] output frames, each followed by
-// the audio up to its end, so the same project and settings give the same bytes on any machine.
+//! The file does not depend on how many frames a step renders (one per core natively, one on the
+//! web): packets go to the muxer in fixed groups of [`INTERLEAVE`] output frames, each followed by
+//! the audio up to its end, so the same project and settings give the same bytes on any machine.
 //!
-// # Overlapping render and encode
+//! # Overlapping render and encode
 //!
 //! Rendering a batch is parallel (rayon); encoding, muxing and the audio are serial and own the
 //! encoder, the container writer and the audio state. Run one after the other the wall time was
@@ -26,30 +26,30 @@
 //! audio of batch *k*, and keeps the finished frames in `ahead` for the next step: the wall time
 //! is about `max(render, encode + audio + mux)`. Design points:
 //!
-// * **Bytes do not change.** Batches are cut exactly as before (`next .. next + batch`), frames
-//   are encoded in order, and the audio / mux interleave still follows [`INTERLEAVE`] groups, so
-//   the file is identical with or without overlap, on any core count and for any step size
-//   (`determinism_tests`).
-// * **The encode side stays on the thread that called [`Exporter::step`].** Encoders (hardware
-//   ones in particular) may be tied to a thread, and the exporter need not be `Send`; only the
-//   render of the next batch moves to the pool. It needs no `&mut` access to the exporter: it
-//   holds an `Arc<Pipeline>` and the source provider.
-// * **Pending media.** [`filmcraft_media::pending`] is a thread-local flag, set by web readers
-//   (whose export never overlaps: wasm has no threads, so [`Exporter::overlapping`] is false and
-//   every step is the sequential render-then-encode of before). The render of a batch takes the
-//   flag after every frame, on whatever thread drew it, and a batch that saw it is discarded:
+//! * **Bytes do not change.** Batches are cut exactly as before (`next .. next + batch`), frames
+//!   are encoded in order, and the audio / mux interleave still follows [`INTERLEAVE`] groups, so
+//!   the file is identical with or without overlap, on any core count and for any step size
+//!   (`determinism_tests`).
+//! * **The encode side stays on the thread that called [`Exporter::step`].** Encoders (hardware
+//!   ones in particular) may be tied to a thread, and the exporter need not be `Send`; only the
+//!   render of the next batch moves to the pool. It needs no `&mut` access to the exporter: it
+//!   holds an `Arc<Pipeline>` and the source provider.
+//! * **Pending media.** [`filmcraft_media::pending`] is a thread-local flag, set by web readers
+//!   (whose export never overlaps: wasm has no threads, so [`Exporter::overlapping`] is false and
+//!   every step is the sequential render-then-encode of before). The render of a batch takes the
+//!   flag after every frame, on whatever thread drew it, and a batch that saw it is discarded:
 //!   a prefetched batch that hit pending is dropped and rendered again by the next step, and
-//   nothing is ever encoded from it. The audio pull checks the flag on the encoding thread right
+//!   nothing is ever encoded from it. The audio pull checks the flag on the encoding thread right
 //!   after pulling, before a frame is encoded (the batch is then not encoded; its audio is not
 //!   recovered, see the known issue above) and the prefetched batch is dropped too, because the step
 //!   did not advance `next`.
-// * **Cancellation** is checked at the start of every step, which drops the prefetched frames;
-//   the prefetch is not started once it is set.
-// * **Panics.** The prefetch runs under `catch_unwind` and becomes an [`ExportError`]; a panic of
-//   the encode side unwinds the calling thread as before (the job guard turns it into an error).
-// * **Memory.** Two batches are in flight instead of one, so the batch is capped by
-//   [`IN_FLIGHT_BUDGET`]: `2 * batch * frame_bytes <= budget`, at least one frame
-//   ([`overlap_batch`]). A batch never grows over what it was without overlap, so the peak is the
+//! * **Cancellation** is checked at the start of every step, which drops the prefetched frames;
+//!   the prefetch is not started once it is set.
+//! * **Panics.** The prefetch runs under `catch_unwind` and becomes an [`ExportError`]; a panic of
+//!   the encode side unwinds the calling thread as before (the job guard turns it into an error).
+//! * **Memory.** Two batches are in flight instead of one, so the batch is capped by
+//!   [`IN_FLIGHT_BUDGET`]: `2 * batch * frame_bytes <= budget`, at least one frame
+//!   ([`overlap_batch`]). A batch never grows over what it was without overlap, so the peak is the
 //!   old peak plus at most the finished frames of the batch being encoded (half the budget,
 //!   256 MiB); a 4K HDR export (100 MB a frame) runs 2-frame batches and 4K SDR 8-frame ones instead of 16. Frames are
 //!   dropped as soon as they are encoded.
