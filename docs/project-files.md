@@ -190,19 +190,21 @@ filesystem locking requires separate qualification.
 
 `filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
 every record. `save` takes the project as last saved and as it is now, and writes only the
-records that differ, so an editor can save or discard one bin's changes on their own. A
-record's unknown fields stay unless the edit replaces what holds them. A changed list is replaced
-whole unless each of its elements has an ID of its own, so editing one of a clip's effects also
-drops the unknown fields of the others. `while_current` runs a step with other writers locked out,
-if the folder is still at the revision the editor has.
+records that differ, so an editor can save or discard one bin's changes on their own. Unknown
+fields of an edited record are kept where possible. A changed list is replaced whole unless each
+of its elements has an ID of its own, so editing one of a clip's effects also drops the unknown
+fields of the others. If keeping them would make the record unreadable, or read as something
+other than the edit, the record is saved without any of them. `while_current` runs a step with
+other writers locked out, if the folder is still at the revision the editor has.
 The first edit to a folder in an older schema rewrites all of its records in the current one.
 
 `save_transfers` saves one side of a sequence moved between bins:
 
 - **The destination alone.** The sequence keeps its ID there, and whatever plays it follows
   the saved cut. The source bin's record isn't rewritten. Until that bin is saved, its entry
-  reads as a copy of the cut as it was, with an ID of its own. The manifest's `copies` and
-  `identities` hold this.
+  reads as a copy of the cut as it was. The copy is a new sequence, saved in its own record: it,
+  its tracks, clips, markers and transitions have new IDs, and it has only the fields this build
+  knows. The manifest's `copies` hold which entry it stands for.
 - **The source alone.** The revision keeps the cut as it left, in its `moves`. `rescue` and
   `restore-copy` take that cut's digest in place of a historical revision, and
   `project_folder move-backups FOLDER` lists them, newest first: revision number, source bin,

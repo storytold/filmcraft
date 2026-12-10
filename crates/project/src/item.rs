@@ -187,6 +187,15 @@ impl ItemKind {
             ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
         }
     }
+
+    /// Visit every id [`Self::reassign_ids`] replaces. A clip link or group number repeats.
+    pub fn visit_ids(&self, mut visit: impl FnMut(u64)) {
+        match self {
+            ItemKind::Media(m) => m.markers.iter().for_each(|mk| visit(mk.id.0)),
+            ItemKind::Sequence(seq) => seq.visit_ids(visit),
+            ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
+        }
+    }
 }
 
 impl ProjectItem {

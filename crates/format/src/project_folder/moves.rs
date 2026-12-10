@@ -2,15 +2,15 @@
 //!
 //! Saving the destination gives it the sequence's id, so every timeline that uses the sequence
 //! follows the saved cut. The source bin's side isn't saved yet, so its record still lists that
-//! id, for the cut as it was. Reading the folder gives that entry an id of its own: a
-//! [`BinCopy`] renames the bin's entry, and a [`CopyIdentity`] lets the copy share the payload
-//! the cut was stored in. Neither the bin's record nor the old cut is rewritten.
+//! id, for the cut as it was. That cut is kept as a copy, an item like any other with ids of its
+//! own, and a [`BinCopy`] has the bin's entry read as it. The bin's record isn't rewritten.
 //!
 //! Saving the source bin's removal first keeps a [`MoveBackup`] of the cut that left it.
 use super::invalid;
+use filmcraft_project::{ItemId, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 /// The stored entry `original` of bin `bin` reads as the item `copy`.
@@ -36,24 +36,21 @@ pub struct MoveBackup {
     pub saved_source: String,
 }
 
-/// An item that reads the payload stored for the sequence `stored` under its own id and `name`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CopyIdentity {
-    pub(super) stored: u64,
-    pub(super) name: String,
-}
-
-impl CopyIdentity {
-    pub(super) fn apply(&self, id: u64, payload: &mut Value) -> io::Result<()> {
-        if payload["id"].as_u64() != Some(self.stored) || !payload["kind"]["Sequence"].is_object() {
-            return Err(invalid("invalid sequence copy payload"));
-        }
-        payload["id"] = id.into();
-        payload["created"] = id.into();
-        payload["name"] = self.name.clone().into();
-        Ok(())
+/// Refuse a copy in `project` that shares an id, such as a clip's, with another item. Commands find
+/// clips by id, so an edit to one cut would act on the other.
+pub(super) fn check_copies(project: &Project, copies: &[BinCopy]) -> io::Result<()> {
+    if copies.is_empty() {
+        return Ok(());
     }
+    let (mut owners, mut shared) = (HashMap::new(), false);
+    for copy in copies.iter().filter_map(|copy| project.item(ItemId(copy.copy))) {
+        copy.kind.visit_ids(|id| _ = owners.insert(id, copy.id));
+    }
+    // An id of two copies is there as the last one's.
+    for item in project.items.values() {
+        item.kind.visit_ids(|id| shared |= owners.get(&id).is_some_and(|owner| *owner != item.id));
+    }
+    if shared { Err(invalid("a moved sequence's copy needs ids of its own")) } else { Ok(()) }
 }
 
 #[derive(Clone, Copy)]

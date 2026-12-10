@@ -4,7 +4,7 @@ use filmcraft_format::project_folder::{
     BinCopy, Departure, DepartureCut, FolderSnapshot, ROOT, SaveResult, TransferSave, checkout, move_backups, pack, publish, rescue, restore_copy, save, unpack,
 };
 use filmcraft_format::{Loaded, SCHEMA_VERSION};
-use filmcraft_project::{BinEntry, BinId, ItemId, MediaRef, Project, ProjectView, TrackKind};
+use filmcraft_project::{BinEntry, BinId, ItemId, ItemKind, Label, MediaRef, Project, ProjectView, TrackKind};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -462,16 +462,23 @@ impl Feature {
     /// the destination is saved.
     fn arrival(&self, sequence: ItemId, source: BinId, destination: BinId, frame: i64) -> (Project, BinCopy) {
         let mut p = self.saved.clone();
-        let copy = ItemId(p.alloc_id());
-        let mut kept = p.item(sequence).unwrap().clone();
-        (kept.id, kept.created, kept.name) = (copy, copy.0, format!("{} (Copy)", kept.name));
-        p.items.insert(copy, kept);
+        let copy = copied(&mut p, sequence);
         let entries = &mut p.root.find_bin_mut(source).unwrap().children;
         *entries.iter_mut().find(|entry| **entry == BinEntry::Item(sequence)).unwrap() = BinEntry::Item(copy);
         p.root.find_bin_mut(destination).unwrap().children.push(BinEntry::Item(sequence));
         trim(&mut p, sequence, frame);
         (p, BinCopy { bin: source.0, original: sequence.0, copy: copy.0 })
     }
+}
+
+/// A copy of `sequence`, in no bin yet.
+fn copied(p: &mut Project, sequence: ItemId) -> ItemId {
+    let copy = ItemId(p.alloc_id());
+    let mut kept = p.item(sequence).unwrap().clone();
+    (kept.id, kept.created, kept.name) = (copy, copy.0, format!("{} (Copy)", kept.name));
+    kept.kind.reassign_ids(&mut || p.alloc_id());
+    p.items.insert(copy, kept);
+    copy
 }
 
 fn trim(p: &mut Project, sequence: ItemId, frame: i64) {
@@ -516,7 +523,6 @@ fn saving_a_moves_destination_alone_keeps_the_source_bin_as_stored() {
     assert_eq!(disk.sequence(f.master).unwrap().video_tracks[0].items[0].item, f.cut, "what plays the sequence follows it");
     let saved = manifest(&f.folder);
     assert_eq!(hash(&saved, "bins", f.cuts.0), hash(&original, "bins", f.cuts.0));
-    assert_eq!(hash(&saved, "items", kept.0), hash(&original, "items", f.cut.0), "the copy is the record already there");
     assert!(saved["revision"]["bin_edits"].get(f.cuts.0.to_string()).is_none());
 
     // A standard project made of the folder has both, and is nothing new to it.
@@ -528,7 +534,7 @@ fn saving_a_moves_destination_alone_keeps_the_source_bin_as_stored() {
     rescue(&f.folder, &revision, kept.0, &rescued).unwrap();
     assert_eq!(frame(&filmcraft_format::decode(&fs::read(rescued).unwrap()).unwrap().project, kept), 0);
 
-    // An unrelated edit leaves it so. Editing the copy gives it a record of its own.
+    // Another edit leaves it so, one to the copy included.
     let mut edited = f.saved.clone();
     edited.notes = "Moved".into();
     f.save(&edited, &TransferSave::default());
@@ -536,7 +542,6 @@ fn saving_a_moves_destination_alone_keeps_the_source_bin_as_stored() {
     trim(&mut edited, kept, 9);
     f.save(&edited, &TransferSave::default());
     let saved = manifest(&f.folder);
-    assert!(saved.get("identities").is_none());
     assert_eq!(hash(&saved, "bins", f.cuts.0), hash(&original, "bins", f.cuts.0));
     // A copy edited past what would open again is refused like any sequence.
     let mut bad = edited.clone();
@@ -564,7 +569,6 @@ fn a_kept_copy_can_move_on_and_its_original_come_back() {
     f.save(&moved, &copies(&[second]));
     let saved = manifest(&f.folder);
     assert_eq!(hash(&saved, "bins", f.cuts.0), hash(&original, "bins", f.cuts.0));
-    assert_eq!(hash(&saved, "items", second.copy), hash(&original, "items", f.cut.0));
     assert_eq!([f.cut, ItemId(first.copy), ItemId(second.copy)].map(|id| frame(&f.saved, id)), [3, 5, 0]);
 
     // The entry the copy stands for is taken again: both are in the bin, so it's stored as it reads.
@@ -572,16 +576,48 @@ fn a_kept_copy_can_move_on_and_its_original_come_back() {
     back.move_to_bin(&[f.cut], Some(f.cuts)).unwrap();
     f.save(&back, &TransferSave::default());
     assert!(manifest(&f.folder).get("copies").is_none());
-    assert_eq!(hash(&manifest(&f.folder), "items", second.copy), hash(&original, "items", f.cut.0));
 }
 
 #[test]
-fn a_copy_already_edited_in_the_same_save_gets_its_own_record() {
+fn a_copy_that_shares_ids_with_another_cut_is_refused() {
     let mut f = Feature::new();
-    let (mut moved, copy) = f.arrival(f.cut, f.cuts, f.selects, 3);
-    trim(&mut moved, ItemId(copy.copy), 8);
+    let (moved, copy) = f.arrival(f.cut, f.cuts, f.selects, 3);
+    let live = manifest(&f.folder);
+    // of the cut it was made from, or of one that isn't moving
+    for other in [f.cut, f.master] {
+        let mut bad = moved.clone();
+        bad.items.get_mut(&ItemId(copy.copy)).unwrap().kind = bad.item(other).unwrap().kind.clone();
+        assert_eq!(f.try_save(&bad, &copies(&[copy])).err().unwrap().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(manifest(&f.folder), live);
+    }
+    // of another copy
+    let mut both = moved.clone();
+    let second = BinCopy { copy: both.alloc_id(), ..copy };
+    let mut twin = both.item(ItemId(copy.copy)).unwrap().clone();
+    (twin.id, twin.created) = (ItemId(second.copy), second.copy);
+    both.items.insert(twin.id, twin);
+    both.root.find_bin_mut(f.cuts).unwrap().children.push(BinEntry::Item(ItemId(second.copy)));
+    assert!(f.try_save(&both, &copies(&[copy, second])).is_err());
+    assert_eq!(manifest(&f.folder), live);
+
     f.save(&moved, &copies(&[copy]));
-    assert!(manifest(&f.folder).get("identities").is_none());
+}
+
+/// The ids a folder reads up to: an edit that names one past them isn't saved, as it wouldn't open.
+#[test]
+fn an_edit_that_uses_up_the_ids_is_refused() {
+    let mut f = Feature::new();
+    let live = manifest(&f.folder);
+    let view = ProjectView::default();
+    let range = TimeRange::new(Tick::ZERO, Tick(1));
+    for (parent, opens) in [(Project::MAX_NEXT_ID, false), (u64::MAX, false), (Project::MAX_NEXT_ID - 1, true)] {
+        // a deleted source leaves its id behind like this
+        let mut after = f.saved.clone();
+        after.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: ItemId(parent), range, restrict_trims: false }, None);
+        assert_eq!(f.session.save(&f.saved, &view, &after, &view).is_ok(), opens, "{parent}");
+        assert_eq!(manifest(&f.folder) != live, opens);
+        opened(&f.folder);
+    }
 }
 
 #[test]
@@ -591,10 +627,7 @@ fn two_copies_for_one_entry_still_reopen() {
     f.save(&moved, &copies(&[first]));
     // Back in its bin and out again before a save: the bin keeps a second cut.
     let mut p = f.saved.clone();
-    let second = BinCopy { copy: p.alloc_id(), ..first };
-    let mut kept = p.item(f.cut).unwrap().clone();
-    (kept.id, kept.created) = (ItemId(second.copy), second.copy);
-    p.items.insert(kept.id, kept);
+    let second = BinCopy { copy: copied(&mut p, f.cut).0, ..first };
     p.root.find_bin_mut(f.cuts).unwrap().children.push(BinEntry::Item(ItemId(second.copy)));
     trim(&mut p, f.cut, 6);
     f.save(&p, &copies(&[second]));
@@ -784,8 +817,6 @@ fn a_manifest_whose_copies_do_not_add_up_is_refused() {
     refuse(&|m| m["copies"][0]["original"] = json!(999));
     refuse(&|m| m["copies"][0]["copy"] = json!(999));
     refuse(&|m| m["copies"] = json!([m["copies"][0], m["copies"][0]]));
-    refuse(&|m| m["identities"][copy.copy.to_string()]["stored"] = json!(999));
-    refuse(&|m| m["identities"]["999"] = json!({"stored": f.cut.0, "name": "Nothing"}));
     // as an older build refuses the fields it doesn't know
     refuse(&|m| m["newer"] = json!([]));
     refuse(&|m| m["revision"]["newer"] = json!([]));

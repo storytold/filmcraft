@@ -115,10 +115,7 @@ fn extract(folder: &Path, manifest: &Manifest, sequence: u64) -> io::Result<(Pro
             continue;
         }
         let hash = hashes.get(&id).filter(|_| inventory.contains(&id)).ok_or_else(|| invalid(format!("missing item {id}")))?;
-        let mut value = load_payload(folder, hash, &mut budget).map_err(|e| invalid(format!("item {id}: {e}")))?;
-        if let Some(identity) = manifest.identities.get(&id) {
-            identity.apply(id, &mut value)?;
-        }
+        let value = load_payload(folder, hash, &mut budget).map_err(|e| invalid(format!("item {id}: {e}")))?;
         let item: ProjectItem = serde_json::from_value(value.clone()).map_err(|e| invalid(format!("item {id}: {e}")))?;
         if item.id.0 != id {
             return Err(invalid(format!("mismatched item {id}")));

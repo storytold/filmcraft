@@ -41,8 +41,6 @@ struct Manifest {
     revision: Option<revisions::Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     copies: Vec<BinCopy>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    identities: BTreeMap<u64, moves::CopyIdentity>,
     envelope: String,
     bins: Vec<(u64, String)>,
     items: Vec<(u64, String)>,
@@ -55,11 +53,7 @@ impl Manifest {
     }
 
     fn same_records(&self, other: &Self) -> bool {
-        self.envelope == other.envelope
-            && self.bins == other.bins
-            && self.items == other.items
-            && self.copies == other.copies
-            && self.identities == other.identities
+        self.envelope == other.envelope && self.bins == other.bins && self.items == other.items && self.copies == other.copies
     }
 }
 
@@ -99,19 +93,10 @@ fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Va
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn load_group(
-    folder: &Path,
-    kind: &str,
-    entries: &[(u64, String)],
-    identities: &BTreeMap<u64, moves::CopyIdentity>,
-    budget: &mut u64,
-) -> io::Result<BTreeMap<u64, Value>> {
+fn load_group(folder: &Path, kind: &str, entries: &[(u64, String)], budget: &mut u64) -> io::Result<BTreeMap<u64, Value>> {
     let mut group = BTreeMap::new();
     for (id, hash) in entries {
-        let mut data = load_payload(folder, hash, budget).map_err(|e| invalid(format!("{kind} {id}: {e}")))?;
-        if let Some(identity) = identities.get(id) {
-            identity.apply(*id, &mut data)?;
-        }
+        let data = load_payload(folder, hash, budget).map_err(|e| invalid(format!("{kind} {id}: {e}")))?;
         if data.get("id").and_then(Value::as_u64) != Some(*id) || group.insert(*id, data).is_some() {
             return Err(invalid(format!("mismatched or repeated {kind} {id}")));
         }
@@ -140,9 +125,9 @@ fn read_records(folder: &Path, manifest: &Manifest) -> io::Result<ProjectRecords
     check_manifest(manifest)?;
     let mut budget = MAX_PROJECT_BYTES;
     let envelope = load_payload(folder, &manifest.envelope, &mut budget).map_err(|e| invalid(format!("project metadata: {e}")))?;
-    let mut bins = load_group(folder, "bin", &manifest.bins, &BTreeMap::new(), &mut budget)?;
-    let items = load_group(folder, "item", &manifest.items, &manifest.identities, &mut budget)?;
-    if manifest.identities.keys().chain(manifest.copies.iter().map(|copy| &copy.copy)).any(|id| !items.contains_key(id)) {
+    let mut bins = load_group(folder, "bin", &manifest.bins, &mut budget)?;
+    let items = load_group(folder, "item", &manifest.items, &mut budget)?;
+    if manifest.copies.iter().any(|copy| !items.contains_key(&copy.copy)) {
         return Err(invalid("missing sequence copy"));
     }
     moves::rename_entries(&mut bins, &manifest.copies, moves::Side::Read)?;
@@ -203,7 +188,6 @@ fn materialize(folder: &Path, records: ProjectRecords, mut write_new: impl FnMut
         layout: 1,
         revision: None,
         copies: Vec::new(),
-        identities: BTreeMap::new(),
         envelope,
         bins: group(records.bins)?,
         items: group(records.items)?,

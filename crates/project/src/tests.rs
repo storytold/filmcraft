@@ -488,24 +488,16 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
 
     let original = p.sequence(seq).unwrap().clone();
     let mut copy = original.clone();
-    copy.reassign_ids(&mut || p.alloc_id());
+    let mut replaced = Vec::new();
+    copy.reassign_ids(&mut || {
+        replaced.push(p.alloc_id());
+        replaced[replaced.len() - 1]
+    });
 
     // every id the sequence owns, of any kind
     fn owned(q: &Sequence) -> Vec<u64> {
-        let mut ids: Vec<u64> = q.markers.iter().map(|m| m.id.0).collect();
-        for t in q.all_tracks().chain(&q.submix_tracks) {
-            ids.push(t.id.0);
-            for c in &t.items {
-                ids.push(c.id.0);
-                ids.extend(c.markers.iter().map(|m| m.id.0));
-                ids.extend(c.link.into_iter().chain(c.group));
-            }
-            ids.extend(t.transitions.iter().map(|tr| tr.id.0));
-        }
-        for t in &q.caption_tracks {
-            ids.push(t.id.0);
-            ids.extend(t.captions.iter().map(|c| c.id.0));
-        }
+        let mut ids = Vec::new();
+        q.visit_ids(|id| ids.push(id));
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -513,7 +505,8 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
     let (old, new) = (owned(&original), owned(&copy));
     assert_eq!(old.len(), new.len(), "the copy owns as many ids as its source");
     assert!(new.iter().all(|id| !old.contains(id)), "the copy shares no id with its source");
-    assert!(new.iter().all(|id| *id < p.next_id), "the copy's ids come from the project's allocator");
+    replaced.sort_unstable();
+    assert_eq!(new, replaced, "the ids visited are those reassigned");
 
     let (cv, ca) = (&copy.video_tracks[0], &copy.audio_tracks[0]);
     let tr = &cv.transitions[0];
