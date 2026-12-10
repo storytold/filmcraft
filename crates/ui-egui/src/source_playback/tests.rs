@@ -37,7 +37,7 @@ fn app() -> (FilmcraftApp, Output) {
     let item = filmcraft_engine::commands::import_bytes(&mut session, "/source-retry.wav", bytes, None).unwrap();
     session.execute("source.open", json!({"item": item.0})).unwrap();
     let output = Output { opens: Arc::new(AtomicBool::new(true)), first_samples: Arc::new(Mutex::new(Vec::new())) };
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     app.audio = Some(Box::new(output.clone()));
     app.play_source().unwrap();
     (app, output)
@@ -117,21 +117,30 @@ fn a_source_seek_reanchors_before_a_due_retry() {
 
 #[test]
 fn a_delayed_source_retry_still_stops_or_loops_at_the_end() {
-    for looping in [false, true] {
-        let (mut app, output) = app();
-        stall(&mut app);
-        app.source_playback.clock.looping = looping;
-        let view = source_view(&app.session, app.session.state.source_item.unwrap()).unwrap();
-        advance(&mut app, 21.0); // wall time has crossed the nine-second source's end
-        assert_eq!(app.source_playback.clock.playing, looping);
-        if looping {
-            assert_eq!(app.session.state.source_playhead, Tick::ZERO);
-            assert_sample(&output, 0.0);
-            assert_eq!(output.first_samples.lock().unwrap().len(), 2, "the retry opens once at the loop start");
-        } else {
-            assert_eq!(app.session.state.source_playhead, view.rate.snap(view.end - view.rate.frame_duration()));
+    for stop_at in [None, Some(Tick::from_seconds_f64(3.0))] {
+        for looping in [false, true] {
+            let (mut app, output) = app();
+            stall(&mut app);
+            app.source_playback.clock.looping = looping;
+            app.source_playback.clock.stop_at = stop_at;
+            let view = source_view(&app.session, app.session.state.source_item.unwrap()).unwrap();
+            let end = stop_at.unwrap_or(view.end);
+            let status = app.ui.status.clone();
+            advance(&mut app, 21.0); // wall time has crossed both the marked Out and the clip end
+            assert_eq!(app.source_playback.clock.playing, looping);
+            if looping {
+                assert_eq!(app.session.state.source_playhead, Tick::ZERO);
+                assert_sample(&output, 0.0);
+                assert_eq!(output.first_samples.lock().unwrap().len(), 2, "the retry opens once at the loop start");
+            } else {
+                assert_eq!(app.session.state.source_playhead, view.rate.snap(end - view.rate.frame_duration()));
+                assert_eq!(output.first_samples.lock().unwrap().len(), 1, "stopping at Out must not reopen the output");
+                assert!(!app.source_playback.clock.audio_clock);
+                assert_eq!(app.source_playback.clock.audio_retry_at, 0.0);
+                assert_eq!(app.ui.status, status, "stopping must not report an audio recovery or a new device error");
+            }
+            app.stop_source();
         }
-        app.stop_source();
     }
 }
 
