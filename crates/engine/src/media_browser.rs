@@ -78,7 +78,7 @@ pub const DEFAULT_COLUMNS: [&str; 5] = ["Name", "Frame Rate", "Media Duration", 
 /// interchange document `file.import` reads ([`crate::interchange::EXTENSIONS`], AAF and OMF
 /// included). Avid Log Exchange (`.ale`) is left out: FilmCraft writes it (File ▸ Export) but,
 /// like Premiere, does not read it (#1292).
-const PROJECT_EXTENSIONS: [&str; 8] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
+const PROJECT_EXTENSIONS: [&str; 9] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj"];
 const CAPTION_EXTENSIONS: [&str; 3] = ["srt", "vtt", "scc"];
 const RECENT_MAX: usize = 10;
 
@@ -183,6 +183,12 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether a name is a project, timeline document or caption file, which is never a frame of an image
+/// sequence.
+pub(crate) fn is_document(name: &str) -> bool {
+    matches!(kind_of(name), Some("project" | "caption"))
 }
 
 /// Does a file of `kind` and extension pass the file-type filter?
@@ -475,10 +481,32 @@ struct Folder {
     subs: Vec<Folder>,
 }
 
+/// Whether a folder import leaves `path` out: a Premiere project, which brings in all of its
+/// sequences. A job's folder holds the project and dozens of its auto-saves beside the media, so a
+/// folder import takes the media; a project chosen by itself imports.
+fn skipped_in_folder(path: &str) -> bool {
+    ext_of(path) == "prproj"
+}
+
+/// The message for a folder import that left `n` files out ([`skipped_in_folder`]).
+fn skipped_message(dir: &str, n: usize) -> String {
+    let projects = if n == 1 { "1 Premiere project".into() } else { format!("{n} Premiere projects") };
+    format!("{dir}: {projects} in the folder not imported (choose a project file to import it)")
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
-/// to `errors` rather than silently left out of the import.
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>, include_projects: bool) -> Option<Folder> {
+/// to `errors` rather than silently left out of the import, and `skipped` counts the files left
+/// out ([`skipped_in_folder`]).
+fn walk_folder(
+    services: &dyn Services,
+    dir: &str,
+    depth: usize,
+    budget: &mut usize,
+    errors: &mut Vec<String>,
+    skipped: &mut usize,
+    include_projects: bool,
+) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
@@ -490,11 +518,13 @@ fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut us
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
-            if include_projects || !crate::project_import::is_project_file(&e.path) {
+            if skipped_in_folder(&e.path) {
+                *skipped += 1;
+            } else if include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, include_projects)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
         {
             folder.subs.push(sub);
         }
@@ -547,13 +577,16 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
-/// Premiere; the result then also lists the new `bins`. Import as Image Sequence takes the first
-/// file instead. `includeProjects: false` is used by drags, which carry media clips.
+/// Premiere; the result then also lists the new `bins`. Premiere projects in a folder are left out
+/// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
+/// image instead, and any project, timeline document or caption file given with it imports as
+/// itself. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
     if paths.is_empty() {
         return Err(bad("mediaBrowser.import", "select files in the Media Browser"));
     }
+    let label = crate::commands::import_label(&paths);
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
@@ -569,23 +602,38 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 files.push(path);
             }
         } else if seq {
-            // an image sequence: the folder's frames
+            // an image sequence: the folder's frames, not a document or an unnumbered image beside them
             match list(&*s.services, &path, "all") {
-                Ok(entries) => files.extend(
-                    entries.into_iter().filter(|e| !e.is_dir && (include_projects || !crate::project_import::is_project_file(&e.path))).map(|e| e.path),
-                ),
+                Ok(entries) => {
+                    let skipped = entries.iter().filter(|e| !e.is_dir && skipped_in_folder(&e.path)).count();
+                    if skipped > 0 {
+                        walk_errors.push(skipped_message(&path, skipped));
+                    }
+                    let numbered = |e: &Entry| !e.is_dir && filmcraft_media::sequence::Numbered::parse(&e.path).is_some();
+                    let frames: Vec<String> = entries.into_iter().filter(numbered).map(|e| e.path).collect();
+                    if frames.is_empty() {
+                        walk_errors.push(format!("{path}: no numbered images"));
+                    }
+                    files.extend(frames);
+                }
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, include_projects) {
+            let mut skipped = 0;
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
                 Some(f) => folders.push(f),
-                None => empty.push(path),
+                None => empty.push(path.clone()),
+            }
+            if skipped > 0 {
+                walk_errors.push(skipped_message(&path, skipped));
             }
         }
     }
-    // an image sequence imports from its first selected frame only
+    // an image sequence imports from its first selected frame only; the documents selected with it
+    // import as they are
     if seq {
-        files.truncate(1);
+        let mut framed = false;
+        files.retain(|f| is_document(f) || !std::mem::replace(&mut framed, true));
     }
     // folders without media, or with sub-folders that could not be listed: reported alongside
     // whatever did import, not silently skipped
@@ -598,7 +646,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
-        return match s.execute("file.import", q) {
+        // named after what was chosen: for an image sequence, `files` holds a frame of the folder
+        return match s.one_undo_step(&label, |s| s.execute("file.import", q)) {
             Ok(r) if folder_errors.is_empty() => Ok(r),
             // `file.import`'s result keeps its shape (an Ingest result stays an object); the folder
             // errors are added to its `errors`
@@ -619,13 +668,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut out = serde_json::Map::new();
     merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
-    if !files.is_empty() {
-        import_into(s, &files, bin, &mut out);
-    }
-    for f in &folders {
-        import_folder(s, f, bin, &mut out)?;
-    }
-    Ok(Value::Object(out))
+    s.one_undo_step(&label, |s| {
+        if !files.is_empty() {
+            import_into(s, &files, bin, &mut out);
+        }
+        for f in &folders {
+            import_folder(s, f, bin, &mut out)?;
+        }
+        Ok(Value::Object(out))
+    })
 }
 
 /// The project item that already references a file. Items loaded from a project file carry stored

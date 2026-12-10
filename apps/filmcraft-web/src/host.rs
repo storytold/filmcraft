@@ -25,7 +25,8 @@
 //! captions, interchange documents (AAF, OMF, EDL, markers), extracted audio, the schema
 //! backup kept beside an upgraded project — is queued from the write hook
 //! ([`Saves::install`]) and handed to the file service at the next frame ([`Saves::flush`]), when the
-//! frame's commands have settled and the session's state is final. Nothing reaches the
+//! frame's commands have settled and the session's state is final, but before a file the host sent
+//! opens in that frame. Nothing reaches the
 //! browser's download in host mode. `saveAs` says whether the file becomes the document's file
 //! — the project the next Save writes ([`is_save_as`], pure and unit-tested):
 //!
