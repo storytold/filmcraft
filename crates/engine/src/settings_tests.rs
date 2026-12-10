@@ -949,6 +949,33 @@ fn resetting_playback_reapplies_the_default_hardware_mode() {
     assert!(!filmcraft_codecs::hw::hardware_decoding(), "resetting another category leaves the switch alone");
 }
 
+/// A hardware decoding change whose save failed is applied again by the retry, which passes the
+/// same preferences, even after another session turned the switch; an unrelated retry is not.
+#[test]
+fn a_retried_save_keeps_the_hardware_request_of_the_failed_one() {
+    let _guard = crate::HW_SWITCH_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tmp_dir("hardware-request-failed-save");
+    // The preferences file's place is taken by a folder: every save fails.
+    let blocked = dir.join("preferences.json");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let mut a = Session { prefs_path: Some(blocked.clone()), ..Session::default() };
+    let mut b = Session::default();
+    assert!(a.execute("prefs.set", json!({"key": "playback.hardwareDecoding", "value": "off"})).is_err());
+    assert!(!filmcraft_codecs::hw::hardware_decoding());
+    b.execute("prefs.set", json!({"key": "playback.hardwareDecoding", "value": "auto"})).unwrap();
+    assert!(filmcraft_codecs::hw::hardware_decoding());
+    std::fs::remove_dir_all(&blocked).unwrap();
+    let same = a.prefs.clone();
+    a.set_prefs(same).unwrap();
+    assert!(!filmcraft_codecs::hw::hardware_decoding(), "the retry applies the Off it saves");
+    // a later save with no hardware request in it leaves the switch alone
+    b.execute("prefs.set", json!({"key": "playback.hardwareDecoding", "value": "auto"})).unwrap();
+    let same = a.prefs.clone();
+    a.set_prefs(same).unwrap();
+    assert!(filmcraft_codecs::hw::hardware_decoding(), "only the failed request is kept, once");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Settings ▸ Timeline ▸ "Place files dropped onto the Timeline directly on the Timeline": on by default.
 #[test]
 fn drop_import_to_timeline_defaults_to_on() {

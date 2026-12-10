@@ -550,6 +550,9 @@ pub struct Session {
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
     pub prefs: autosave::Preferences,
     pub prefs_path: Option<std::path::PathBuf>,
+    /// A hardware decoding request whose preferences save failed: the retry applies it again even
+    /// when it passes the same preferences (another session may have turned the switch since).
+    hardware_request_pending: bool,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
@@ -678,6 +681,7 @@ impl Session {
             export_offline: Default::default(),
             prefs: Default::default(),
             prefs_path: None,
+            hardware_request_pending: false,
             persistence: None,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
@@ -852,7 +856,8 @@ impl Session {
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         // the decoder switch is process-wide: set it when this setting changes, not on every
         // other preference change (which reset it under other sessions in the same process)
-        if hardware_changed || explicit_hardware_decoding {
+        let hardware_request = hardware_changed || explicit_hardware_decoding || std::mem::take(&mut self.hardware_request_pending);
+        if hardware_request {
             self.prefs.apply_hardware_decoding();
         }
         if cache_changed {
@@ -865,10 +870,13 @@ impl Session {
         if let Some(w) = &self.persistence {
             w.set_prefs(self.prefs.auto_save.clone());
         }
-        match &self.prefs_path {
+        let saved = match &self.prefs_path {
             Some(path) => self.prefs.save(path),
             None => Ok(()),
-        }
+        };
+        // a failed save is retried (Settings' next OK): keep the request for it
+        self.hardware_request_pending = saved.is_err() && hardware_request;
+        saved
     }
 
     /// Keep render previews next to the saved project (moves an unsaved project's previews).
