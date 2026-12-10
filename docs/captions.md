@@ -28,7 +28,9 @@ version 2; version 1 projects open with no caption tracks).
 
 `File ▸ Import` (or dropping a file) recognises caption files by extension and content and adds a
 new caption track to the open sequence (a sequence is created when none is open). Cue times are
-snapped to the sequence's frames. `File ▸ Export ▸ Captions…` (and **Export captions…** in the Text
+snapped to the sequence's frames. `File ▸ Import ▸ Captions…` imports one caption file; when the import
+skipped or changed part of it (stray text, a cue that ends before it starts), a dialog lists
+`captions.import`'s `warnings` until Close. `File ▸ Export ▸ Captions…` (and **Export captions…** in the Text
 panel) opens Caption Export Settings: pick the File Format (SRT, WebVTT, SCC, MCC, EBU STL, TTML or
 DFXP; the last choice is offered next time) and, when the sequence has more than one caption track,
 the Caption Track to write (the Text panel's button offers the track shown there; the menu starts on

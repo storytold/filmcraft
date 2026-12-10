@@ -197,7 +197,8 @@ above their outer corners (ids `slipMonitor.previous`, `.in`, `.out`, `.next`, t
 labels, `slipMonitor.offsetTimecode` (`+00:00:05:20`) and `slipMonitor.offset` (`Slip: +25 frames`)). `timeline.slipPreview
 {clip, delta|deltaFrames}` returns what `timeline.slip` with the same params would do without
 editing anything: `previous` / `in` / `out` / `next` (null where no clip touches it; each with
-`mediaTime`, `mediaFrame`, `sourceTimecode`), `shown` (the linked picture when the dragged clip is
+`mediaTime`, `mediaFrame`, `sourceTimecode`; the frame and timecode are the media's own, a subclip's
+those of the media its chain of subclips ends in), `shown` (the linked picture when the dragged clip is
 sound), `delta` (the slip after clamping at the media's ends), `offsetFrames`, `atLimit` and `clips`
 (each slipped clip's new `sourceIn` / `sourceOut`). Linked partners are clamped together, as
 `timeline.slip` does them.

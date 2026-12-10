@@ -25,11 +25,14 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+
+use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -53,6 +56,7 @@ pub mod raw_settings;
 pub mod recent_projects;
 pub mod relink;
 pub mod remix;
+pub mod rolls;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -63,10 +67,12 @@ pub mod shortcut_presets;
 pub mod shortcuts;
 pub mod slip;
 pub mod source_monitor;
+pub mod speech_models;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
 pub mod transcript_cache;
+pub mod transcript_long;
 pub mod trim;
 pub mod voiceover;
 
@@ -166,6 +172,10 @@ pub enum EngineError {
     Edit(#[from] filmcraft_edit::EditError),
     #[error("media: {0}")]
     Media(#[from] filmcraft_media::MediaError),
+    /// A project with unsaved changes would be closed, or would be replaced and they cannot be kept (a copy
+    /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
+    #[error("{0}")]
+    UnsavedChanges(String),
     #[error("{0}")]
     Other(String),
 }
@@ -317,6 +327,14 @@ impl Services for FsServices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UndoMark(Option<usize>);
 
+/// What [`Session::roll_back`] returns to.
+struct Checkpoint {
+    project: Arc<Project>,
+    state: EditorState,
+    undo: usize,
+    redo: Vec<(String, Arc<Project>, Option<String>)>,
+}
+
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
 /// after (redo) it, and the id of the command that made it (None for an edit made outside
 /// [`Session::execute`]); the History panel draws that command's icon.
@@ -329,6 +347,9 @@ pub struct History {
     /// Key of the last [`Session::edit_merged`] step: a continuous gesture (a fader drag) with the
     /// same key folds into that one undo step.
     pub merge_key: Option<String>,
+    /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
+    /// first edit after them adds a step, and every later one folds into it.
+    one_step_from: Option<usize>,
 }
 
 impl History {
@@ -568,6 +589,9 @@ pub struct Session {
     pub prefs_path: Option<std::path::PathBuf>,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
+    /// Folders the snapshots taken before a project was replaced went to, newest last: the only places
+    /// besides the current project's own where `file.listAutoSaves` lists another project's versions.
+    pub(crate) snapshot_dirs: Vec<std::path::PathBuf>,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
@@ -614,6 +638,8 @@ pub struct Session {
     /// Speech recogniser for `transcript.generate` (None = the Whisper model named by the command,
     /// feature `whisper`). Hosts and tests install one here.
     pub transcriber: Option<Arc<dyn craft_asr::transcribe::Transcriber>>,
+    /// Physical memory currently available for long-recording planning, when the host can report it.
+    pub memory_probe: Option<fn() -> Option<u64>>,
     /// The Events panel log: failed commands, job results, auto-save errors, messages.
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
@@ -733,6 +759,7 @@ impl Session {
             prefs: Default::default(),
             prefs_path: None,
             persistence: None,
+            snapshot_dirs: Vec::new(),
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
@@ -755,6 +782,7 @@ impl Session {
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
+            memory_probe: None,
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,
@@ -1158,9 +1186,12 @@ impl Session {
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let old = std::mem::replace(&mut self.project, Arc::new(p));
-        self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
-        if self.history.undo.len() > self.history.limit {
-            self.history.undo.remove(0);
+        // in `one_undo_step`, only the project from before its first edit is kept
+        if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
+            self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
+            if self.history.undo.len() > self.history.limit {
+                self.history.undo.remove(0);
+            }
         }
         self.history.redo.clear();
         self.history.merge_key = None;
@@ -1194,22 +1225,14 @@ impl Session {
     /// Run several undoable edits as one undo step labelled `label`. If `f` fails, every edit it made
     /// is rolled back and the history is as before.
     pub fn edit_group<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
-        let (project, state, undo, redo, limit) =
-            (self.project.clone(), self.state.clone(), self.history.undo.len(), self.history.redo.clone(), self.history.limit);
+        let (before, limit) = (self.checkpoint(), self.history.limit);
+        let undo = before.undo;
         // keep every step the group makes, however many, so the first one can be found afterwards
         self.history.limit = usize::MAX;
         // a panic inside the group must not leave the history unlimited: restore, then let it go on
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.history.limit = limit;
         let first = self.history.undo.get(undo).map(|e| (e.1.clone(), e.2.clone()));
-        let rolled_back = |s: &mut Session| {
-            s.history.undo.truncate(undo);
-            s.history.redo = redo.clone();
-            s.history.merge_key = None;
-            s.project = project.clone();
-            s.state = state.clone();
-            s.bump();
-        };
         match (r, first) {
             (Ok(Ok(v)), Some((first, origin))) => {
                 self.history.undo.truncate(undo);
@@ -1222,14 +1245,66 @@ impl Session {
             }
             (Ok(Ok(v)), None) => Ok(v),
             (Ok(Err(e)), _) => {
-                rolled_back(self);
+                self.roll_back(before);
                 Err(e)
             }
             (Err(panic), _) => {
-                rolled_back(self);
+                self.roll_back(before);
                 std::panic::resume_unwind(panic)
             }
         }
+    }
+
+    /// Run any number of undoable edits as one undo step labelled `label`, for work that can make
+    /// thousands of them (an import). Unlike [`Session::edit_group`] it keeps one copy of the
+    /// project, not one per edit, and takes nothing back when part of `f` fails. `f` must not undo
+    /// or revert its own edits: the steps between them don't exist.
+    pub(crate) fn one_undo_step<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (undo, limit, outer) = (self.history.undo.len(), self.history.limit, self.history.one_step_from);
+        // a full history must not drop a step, and so move the new one, while `f` runs
+        self.history.limit = usize::MAX;
+        self.history.one_step_from = outer.or(Some(undo));
+        // a panic must not leave the history in this mode: restore, then let it go on
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        self.history.limit = limit;
+        self.history.one_step_from = outer;
+        if let Some(step) = self.history.undo.get_mut(undo) {
+            step.0 = label.to_string();
+        }
+        if self.history.undo.len() > limit {
+            self.history.undo.remove(0);
+        }
+        r.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// [`Session::one_undo_step`] for work that is taken back whole when `f` fails, which leaves the
+    /// undo history as it was.
+    pub(crate) fn one_undo_step_or_none<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        let before = self.checkpoint();
+        self.one_undo_step(label, |s| {
+            let r = f(s);
+            // now, as a full history drops its oldest step when this one ends
+            if r.is_err() && !Arc::ptr_eq(&s.project, &before.project) {
+                s.roll_back(before);
+            }
+            r
+        })
+    }
+
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
+    }
+
+    /// Take back the edits made since `to`, and their undo steps. No step from before it may have
+    /// left the history since.
+    fn roll_back(&mut self, to: Checkpoint) {
+        self.history.undo.truncate(to.undo);
+        self.history.redo = to.redo;
+        self.history.merge_key = None;
+        let previous = std::mem::replace(&mut self.project, to.project);
+        self.fix_media_after_history_change(None, &previous);
+        self.state = to.state;
+        self.bump();
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
@@ -1254,7 +1329,8 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
-            self.project = prev;
+            let cur = std::mem::replace(&mut self.project, prev);
+            self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
             self.fix_state();
             self.bump();
@@ -1317,7 +1393,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
-        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
+        self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
@@ -1329,19 +1405,32 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
-        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
+        self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
     }
 
-    fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+    fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
         if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }
             relink::refresh(self);
+        }
+        // A history change swaps the whole project, offline flags and all, without touching the
+        // pool. The watcher stops looking at the file of media made offline, so that file may have
+        // changed unseen while the flag said offline: for every media item whose flag the swap
+        // moved, let go of what the pool holds and move the item's pictures off their old keys, so
+        // the file opened after the swap is never stood in for by a frame decoded before it.
+        let offline_in = |p: &Project, id: ItemId| p.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
+        let moved: std::collections::BTreeSet<ItemId> =
+            self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
+        for id in moved {
+            // The record says the flag as the swap left it: a job that queued from the other
+            // side's snapshot is superseded by it, not the other way round.
+            self.media.let_go(id, MediaPool::made_offline_status(&self.project, id).map_or(OfflineChange::Online, OfflineChange::Set));
         }
     }
 
@@ -1630,6 +1719,8 @@ mod nest_fidelity_tests;
 #[cfg(test)]
 mod nesting_tests;
 #[cfg(test)]
+mod one_step_commands_tests;
+#[cfg(test)]
 mod panels_tests;
 #[cfg(test)]
 mod par_tests;
@@ -1649,6 +1740,8 @@ mod project_manager_tests;
 mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
+#[cfg(test)]
+mod prproj_import_tests;
 #[cfg(test)]
 mod raw_settings_tests;
 #[cfg(test)]

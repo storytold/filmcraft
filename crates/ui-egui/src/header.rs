@@ -88,7 +88,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     // showed it.
     // Production centred the title in the room between the menus and the end controls, not on the window.
     // Its popups (the workspace list, Quick Export) open under the bar, as production's hung from the bar's bottom edge.
-    TitleBar::new().title_when_native().title_centre(TitleCentre::Gap).popups_below().show_titled(
+    let bar = TitleBar::new().title_when_native().title_centre(TitleCentre::Gap).popups_below().show_titled(
         ui,
         title,
         |ui, _| {
@@ -204,6 +204,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             }
         },
     );
+    // The bar only reports its Close button. The close goes the way of File ▸ Exit, so unsaved changes ask first (#5683).
+    if bar.close_requested {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }
 
 /// The tooltip of a control that acts on a project while none is open.

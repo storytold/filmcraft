@@ -358,7 +358,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             for ((clip, item, _), build) in clips.iter().zip(&builds) {
                 rows::handle_events(app, ui, *clip, item, &output, build);
             }
-            keys::apply(app, &output.keys, &refs);
+            // Alt held for the drag: Premiere copies the keys instead of moving them. The
+            // framework previews the drop as a move; the commit keeps the originals and the
+            // copies become the selection. The Copy cursor names the drop while it runs.
+            let copy = ui.input(|i| i.modifiers.alt);
+            if copy && output.keys.delta.is_some() && !app.ui.keyframe_selection.is_empty() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+            }
+            keys::apply(app, &output.keys, &refs, copy);
             if let Some((id, opener)) = output.context_opener.as_ref()
                 && let Some(reference) = refs.iter().find(|r| keys::key_id(r) == *id)
                 && let Some((_, item, _)) = clips.iter().find(|(clip, _, _)| clip.0 == reference.clip)
@@ -756,7 +763,7 @@ mod uniform_scale_tests {
             craft::behavior::Mixed::Same(Tick::ZERO),
             app.session.sequence_rate().frame_duration(),
         ));
-        keys::apply(&mut app, &events, &refs);
+        keys::apply(&mut app, &events, &refs, false);
         assert_ne!(times(&app, "scale"), scale);
         assert_eq!(times(&app, "scale_width"), width);
     }
@@ -783,7 +790,7 @@ mod uniform_scale_tests {
         let (scale, width) = (times(&app, "scale"), times(&app, "scale_width"));
         let mut events = craft::timeline::ui::KeyEvents::default();
         events.delete = true;
-        keys::apply(&mut app, &events, &refs);
+        keys::apply(&mut app, &events, &refs, false);
         assert!(times(&app, "scale").is_empty());
         assert_eq!(times(&app, "scale_width"), width);
         assert!(app.ui.keyframe_selection.is_empty());
