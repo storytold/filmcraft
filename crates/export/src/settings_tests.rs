@@ -740,6 +740,14 @@ fn dnxhr_size_estimate_agrees_with_the_encoder_on_a_padded_raster() {
 
     let estimate = settings.estimate_bytes(width, height, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
     assert_eq!(estimate, 24 * u64::from(encoder.frame_size()));
+
+    let rate = FrameRate::FPS_24;
+    let frame = rate.tick_of(1);
+    let range = TimeRange::new(Tick(frame.0 / 2), frame);
+    let settings = ExportSettings { range: Some(range), ..settings };
+    let (first, end) = crate::frame_span(rate, range);
+    assert_eq!(end - first, 2);
+    assert_eq!(settings.estimate_bytes(width, height, rate, 48_000, range.duration), 2 * u64::from(encoder.frame_size()));
 }
 
 /// Decode the first second of an MP3 export with the media pool's decoder: (sample rate, planar

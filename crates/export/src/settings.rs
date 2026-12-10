@@ -3,7 +3,7 @@
 //! presets keep loading), plus the derived values (output size, rate, bitrate) and the estimated
 //! file size.
 
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 
 use crate::{ExportSettings, Format};
@@ -637,11 +637,7 @@ impl ExportSettings {
             Format::Aac | Format::Mp3 => 0.0,
             Format::H264 | Format::Hevc | Format::Av1 => r.target_kbps as f64 * 1000.0,
             Format::ProRes => crate::prores_profile(&self.prores_profile).nominal_mbps_1080p30() * 1e6 * px / (1920.0 * 1080.0) * fps / 29.97,
-            Format::DnxHr => {
-                // DNxHR has a fixed encoded size for each frame, including raster padding.
-                let profile = crate::dnx_profile(&self.dnx_profile);
-                craft_video::dnx::Encoder::new(profile, r.width, r.height).map_or(0.0, |encoder| f64::from(encoder.frame_size()) * 8.0 * fps)
-            }
+            Format::DnxHr => 0.0, // Count the padded encoded frames below.
             Format::Apv => {
                 let bpp = match crate::apv_profile(&self.apv_profile) {
                     craft_video::apv::Profile::P422_12 => 3.6,
@@ -678,7 +674,20 @@ impl ExportSettings {
         } else {
             0.0
         };
-        ((video_bps + audio_bps) * secs / 8.0).round() as u64
+        let bitrate_bytes = ((video_bps + audio_bps) * secs / 8.0).round() as u64;
+        if self.video_format() != Format::DnxHr {
+            return bitrate_bytes;
+        }
+        let range = TimeRange::new(self.range.map_or(Tick::ZERO, |range| range.start), duration);
+        if crate::validate_range(range).is_err() {
+            return bitrate_bytes;
+        }
+        let (first, end) = crate::frame_span(r.rate, range);
+        let frames = end.saturating_sub(first) as u64;
+        let profile = crate::dnx_profile(&self.dnx_profile);
+        let encoded_bytes = craft_video::dnx::Encoder::new(profile, r.width, r.height)
+            .map_or(0, |encoder| frames.saturating_mul(u64::from(encoder.frame_size())));
+        bitrate_bytes.saturating_add(encoded_bytes)
     }
 }
 
