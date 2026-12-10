@@ -242,8 +242,9 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
         return load4(tex0, p);
     }
     if kind == 3u {
-        // RGBA8 codes through the input transform: the table per texel, the other stages on the
-        // filtered colour, straight alpha (the CPU's order: table, box filter, pixel stage)
+        // RGBA8 codes through the input transform: the table per texel, then the other stages on
+        // the bilinear sample, straight alpha. (The CPU box-filters a decimated picture before the
+        // pixel stage; supersampling taps here each run it, as for Y'CbCr: near-equal off 1:1.)
         let c = load4_codes(p);
         if u.q0.x < 0.5 || c.a <= 1e-6 { return c; }
         return vec4(managed_linear(c.rgb / c.a) * c.a, c.a);

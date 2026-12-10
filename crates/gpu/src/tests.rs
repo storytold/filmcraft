@@ -633,13 +633,13 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
     };
     let mut c = GpuCompositor::new(&dev, &q);
     // every code in red, green and blue ramps against each other, saturated primaries, and a
-    // half-transparent row
-    let (w, h) = (256u32, 6u32);
+    // half-transparent band (8 rows each)
+    let (w, h) = (256u32, 48u32);
     let px: Vec<u8> = (0..h)
         .flat_map(|y| {
             (0..w).flat_map(move |x| {
                 let x = x as u8;
-                match y {
+                match y / 8 {
                     0 => [x, x, x, 255],
                     1 => [x, 255 - x, 40, 255],
                     2 => [255, x, 0, 255],
@@ -661,7 +661,7 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
     ];
     for (name, t) in cases {
         assert!(t.gpu_params_after_table().is_some(), "{name}");
-        let layer = PlanLayer { input: Some(t), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
+        let layer = PlanLayer { input: Some(t.clone()), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
         let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![layer] };
         let cpu = execute_cpu(&plan).over_black_rgba8();
         c.composite(&plan);
@@ -681,6 +681,34 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
         eprintln!("{name}: max error {error}, unmanaged differs by up to {apart}");
         assert!(error <= 2, "{name}: GPU differs from the CPU by up to {error} codes");
         assert!(apart > 20, "{name}: colour management changed nothing ({apart})");
+        // through the effect stage (a working image decimated by 2, drawn back at full size) and
+        // minified (supersampled taps, each through the stages after the table; the CPU filters first)
+        let fx = PlanLayer {
+            input: Some(t.clone()),
+            fx: Some(Arc::new(filmcraft_render::plan::LayerFx { size: (w / 2, h / 2), decimation: 2, turns: 0, ops: Vec::new() })),
+            ..PlanLayer::new(frame.clone(), Affine::scale(2.0, 2.0), 1.0, Blend::Normal)
+        };
+        let small = PlanLayer { input: Some(t), ..PlanLayer::new(frame.clone(), Affine::scale(0.4, 0.4), 1.0, Blend::Normal) };
+        for (how, layer, (ow, oh)) in [("effect stage", fx, (w, h)), ("minified", small, (w * 2 / 5, h * 2 / 5))] {
+            let plan = FramePlan::Layers { width: ow as usize, height: oh as usize, layers: vec![layer] };
+            let cpu = execute_cpu(&plan).over_black_rgba8();
+            c.composite(&plan);
+            let (_, _, gpu) = c.read_output().expect("readback");
+            // away from the layer's outline and from the bands' edges, where the CPU and the GPU
+            // resample differently whatever the colour management (`scale`: output per source pixel)
+            let scale = ow as f32 / w as f32;
+            let inside: Vec<bool> = (0..ow * oh)
+                .map(|i| {
+                    let (x, y) = (i % ow, i / ow);
+                    let sy = (y as f32 + 0.5) / scale;
+                    let band_edge = (sy - 8.0 * (sy / 8.0).round()).abs();
+                    (2..ow - 2).contains(&x) && (2..oh - 2).contains(&y) && band_edge >= 2.5
+                })
+                .collect();
+            let (p99, mean, max) = super::blend_tests::stats8(&cpu, &gpu, &inside);
+            eprintln!("{name}, {how}: p99 {p99}, mean {mean:.2}, max {max}");
+            assert!(p99 <= 3 && mean < 1.0, "{name}, {how}: GPU vs CPU p99 {p99}, mean {mean}");
+        }
     }
 }
 
