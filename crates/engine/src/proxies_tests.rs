@@ -902,6 +902,27 @@ fn a_proxy_of_a_file_edited_in_place_at_its_size_is_stale_also_in_the_project_op
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A proxy attaches only to file media, `force` included: there is no file to record for a
+/// generator, so the command refuses it rather than answering `attached` to an attach that
+/// records nothing. A batch naming one attaches nothing at all, not some of it.
+#[test]
+fn a_proxy_never_attaches_to_an_item_that_is_not_file_media() {
+    let root = tmp_dir("attach-not-file");
+    let (a, proxy) = (root.join("a.mov"), root.join("proxy.mp4"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&proxy, DemoScene::Plasma, W / 4, H / 4, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let matte = ItemId(s.execute("file.newColorMatte", json!({})).unwrap()["item"].as_u64().unwrap());
+    let r = s.execute("media.attachProxies", json!({"item": matte.0, "path": proxy.to_string_lossy(), "force": true}));
+    assert!(r.is_err(), "force cannot make an attachment that records nothing: {r:?}");
+    assert!(s.project.item(matte).unwrap().as_media().unwrap().proxy.is_none(), "nothing was attached");
+    let r =
+        s.execute("media.attachProxies", json!({"items": [items[0].0, matte.0], "paths": [proxy.to_string_lossy(), proxy.to_string_lossy()], "force": true}));
+    assert!(r.is_err(), "nor in a batch: {r:?}");
+    assert!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy.is_none(), "the batch is all or nothing");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A proxy attached by an older build records nothing it was made from: it is read whatever becomes
 /// of the file, as before.
 #[test]

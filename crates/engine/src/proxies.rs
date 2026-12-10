@@ -560,13 +560,18 @@ fn attach_checked(s: &mut Session, pairs: &[(ItemId, String)], force: bool, sour
         }
     }
     // Each proxy records the file its item reads now, whatever the item recorded at import.
-    let origins: Vec<Option<ProxyOrigin>> =
-        pairs.iter().map(|(i, _)| media_path(&s.project, *i).map(|(_, path, _)| s.media.proxy_origin(*i, &path, &*s.services))).collect();
+    // A new attachment always records one, so `force` does not attach to an item that has no file
+    // to record: the same refusal the check makes, rather than an attach that records nothing.
+    let mut origins: Vec<ProxyOrigin> = Vec::with_capacity(pairs.len());
+    for (i, _) in pairs {
+        let (_, path, _) = media_path(&s.project, *i).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", i.0)))?;
+        origins.push(s.media.proxy_origin(*i, &path, &*s.services));
+    }
     let pairs = pairs.to_vec();
     s.edit("Attach Proxies", |proj, _| {
-        for ((i, p), origin) in pairs.iter().zip(origins) {
-            if let (Some(m), Some(origin)) = (proj.item_mut(*i).and_then(|it| it.as_media_mut()), origin) {
-                m.attach_proxy(MediaRef::File { path: p.clone() }, origin);
+        for ((i, p), origin) in pairs.iter().zip(&origins) {
+            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
+                m.attach_proxy(MediaRef::File { path: p.clone() }, origin.clone());
             }
         }
         Ok(())
