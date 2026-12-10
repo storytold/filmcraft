@@ -44,9 +44,15 @@ pub fn bars_and_subclip(size: (u32, u32), frames: (i64, i64), restrict_trims: bo
     (session, bars, subclip)
 }
 
+/// A harness builder for the OS the tests run on. egui_kittest reports Linux unless told, while the app reads
+/// shortcuts for the OS it was built for: on macOS a test's Cmd key then reached it as Ctrl+Cmd.
+pub fn harness<S>() -> HarnessBuilder<S> {
+    Harness::builder().with_os(egui::os::OperatingSystem::from_target_os())
+}
+
 /// The usual harness: a 1600×980 window that may take up to 10 000 steps to settle.
 pub fn builder() -> HarnessBuilder<FilmcraftApp> {
-    Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
+    harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
 }
 
 /// `FILMCRAFT_UI_SNAPSHOT_DIR`: where tests write PNGs of the window (off by default).

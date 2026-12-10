@@ -38,6 +38,11 @@
 //! [`Session::poll_reads`]), and any read at a history change ([`Session::take_latest_reads`]); an
 //! item whose record changes so lets go of the source opened under the old one.
 //!
+//! The file of media made offline is not looked at, but it keeps the stamp it was last seen with
+//! for as long as an item uses it, and a change found while only made-offline media uses the file
+//! is not taken as seen: nothing could read it, so it is still owed when the media comes back (an
+//! undo of Make Offline), also when the media went offline or came back while a look ran.
+//!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
 //! [`MediaClip::last_read`]: filmcraft_project::MediaClip::last_read
 //! [`MediaClip::proxy_is_stale`]: filmcraft_project::MediaClip::proxy_is_stale
@@ -202,15 +207,28 @@ impl Session {
 
     /// Compare the media files' stamps with the ones last seen and read the changed files
     /// again. Returns `{refreshed: [item ids]}`.
+    ///
+    /// The stamps are of the files the project used when the look began, and the project may have
+    /// changed since: media made offline, or brought back by an undo. A changed file's stamp moves
+    /// to the new one only when media not made offline is there to read the change, and every file
+    /// an item still uses keeps a stamp: a change no item read is never recorded as seen, or the
+    /// media that comes back would keep the old file's details (its length, its picture size).
     fn apply_media_stamps(&mut self, now: Vec<(String, Option<Stamp>)>) -> Result<Value> {
         // Only the files the project uses now keep their stamps; every read is kept.
         let mut before: HashMap<String, Seen> = std::mem::take(&mut self.media_stamps);
+        // Each file the project's media uses now, and whether any media on it is not made offline.
+        let mut used: HashMap<&str, bool> = HashMap::new();
         // What each item on a path records of its file: a read made for one item (an import, a
         // link) is the latest at the path, but another item on the file still records its own.
         let mut recorded: HashMap<&str, Vec<&FileRecord>> = HashMap::new();
-        for m in self.project.items.values().filter_map(|it| it.as_media()).filter(|m| !m.offline) {
-            if let (MediaRef::File { path }, Some(read)) = (&m.media, &m.last_read) {
-                recorded.entry(path.as_str()).or_default().push(read);
+        for m in self.project.items.values().filter_map(|it| it.as_media()) {
+            if let MediaRef::File { path } = &m.media {
+                *used.entry(path.as_str()).or_default() |= !m.offline;
+                if !m.offline
+                    && let Some(read) = &m.last_read
+                {
+                    recorded.entry(path.as_str()).or_default().push(read);
+                }
             }
         }
         let mut changed = BTreeMap::new();
@@ -218,8 +236,13 @@ impl Session {
             let mut seen = before.remove(&path).unwrap_or_default();
             match (seen.stamp, stamp) {
                 // Not there right now (an app saving by delete and rename): keep the last stamp.
-                (Some(_), None) => {}
-                (old, Some(new)) => {
+                (_, None) => {}
+                // Changed, but all the media on it was made offline since the look began: nothing
+                // reads the change now, so the last stamp stays and the change is owed to the media
+                // that comes back. Media still online on the file reads it below and the stamp
+                // moves, or that media would read the file again on every look.
+                (Some(last), Some(new)) if last != new && used.get(path.as_str()) == Some(&false) => {}
+                (last, Some(new)) => {
                     // An item that records the file the latest read at the path names, at another
                     // stamp than the file has now, read a file changed since: it is read again,
                     // with no stamp seen before (the first look, or a path no item named while it
@@ -230,18 +253,26 @@ impl Session {
                     let behind = seen.read.as_ref().is_some_and(|latest| {
                         recorded.get(path.as_str()).is_some_and(|reads| reads.iter().any(|r| r.file == latest.file && r.stamp.is_some_and(|s| s != new)))
                     });
-                    if old.is_some_and(|o| o != new) || behind {
+                    if last.is_some_and(|l| l != new) || behind {
                         changed.insert(path.clone(), new);
                     }
                     seen.stamp = Some(new);
                 }
-                (None, None) => {}
             }
             if seen != Seen::default() {
                 self.media_stamps.insert(path, seen);
             }
         }
-        self.media_stamps.extend(before.into_iter().filter_map(|(path, seen)| seen.read.map(|read| (path, Seen { stamp: None, read: Some(read) }))));
+        // A file the look did not take keeps its last stamp while an item uses it: its media was
+        // offline when the look began, and may still be, or be back by an undo. Seen for the first
+        // time by the next look, a change made meanwhile would only be remembered, and never read.
+        // A path no item uses keeps only its read.
+        for (path, seen) in before {
+            let seen = if used.contains_key(path.as_str()) { seen } else { Seen { stamp: None, read: seen.read } };
+            if seen != Seen::default() {
+                self.media_stamps.insert(path, seen);
+            }
+        }
         if changed.is_empty() {
             return Ok(json!({"refreshed": []}));
         }

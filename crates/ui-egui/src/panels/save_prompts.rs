@@ -20,6 +20,8 @@ pub(crate) enum After {
         path: String,
         /// Switch from Home to editing after opening.
         edit_after_open: bool,
+        /// Media to import once the project is open.
+        media: Vec<String>,
     },
     /// Restore the saved project.
     Revert,
@@ -89,7 +91,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
 /// Routes commands that require a save decision.
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id == "file.open" {
-        return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false));
+        return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false, Vec::new()));
     }
     if !params.as_object().is_none_or(|p| p.is_empty()) || !app.session.is_dirty() {
         return None;
@@ -110,12 +112,19 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     }
 }
 
-/// Asks before replacing a dirty project, or returns `None` when it is clean.
-pub(crate) fn ask_before_open(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str, edit_after_open: bool) -> Option<Result<Value, String>> {
+/// Asks before replacing a dirty project, or returns `None` when it is clean. Once the project at `path` is open,
+/// `media` is imported into it.
+pub(crate) fn ask_before_open(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    path: &str,
+    edit_after_open: bool,
+    media: Vec<String>,
+) -> Option<Result<Value, String>> {
     if !app.session.is_dirty() {
         return None;
     }
-    ask(app, ctx, After::Open { path: path.into(), edit_after_open });
+    ask(app, ctx, After::Open { path: path.into(), edit_after_open, media });
     Some(Ok(json!({"dialog": "openProject"})))
 }
 
@@ -169,7 +178,14 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
     };
     match (result, after) {
         (Ok(_), After::Close) => app.show_home_without_project(),
-        (Ok(_), After::Open { edit_after_open: true, .. }) => app.ui.mode = Mode::Edit,
+        (Ok(_), After::Open { edit_after_open, media, .. }) => {
+            if edit_after_open {
+                app.ui.mode = Mode::Edit;
+            }
+            // the Project panel may still show a bin of the project that was open
+            let root = app.session.project.root.id;
+            app.import_paths_into(ctx, media, root);
+        }
         // From Home, the editor shows the project.
         (Ok(_), After::Start(_)) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
         (Ok(_), _) => {}
@@ -180,6 +196,14 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
 
 /// Takes this pass's answer and advances the pending operation once.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let asked = app.save_prompt.is_some();
+    advance(app, ctx);
+    if asked && app.save_prompt.is_none() && !app.os_files.is_empty() {
+        ctx.request_repaint(); // the next pass opens the files that waited for the answer
+    }
+}
+
+fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut prompt) = app.save_prompt.take() else { return };
     let host = super::dialogs::host(ctx);
     if prompt.guard.current().is_some_and(|epoch: &u64| *epoch != app.session.document_epoch) {
@@ -319,7 +343,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("other.fcproj").to_string_lossy().into_owned();
         filmcraft_engine::Session::default().execute("file.saveAs", json!({"path": path})).unwrap();
-        let all = [After::Start("file.newProject"), After::Start("file.openDemoProject"), After::Close, After::Open { path, edit_after_open: false }];
+        let all = [
+            After::Start("file.newProject"),
+            After::Start("file.openDemoProject"),
+            After::Close,
+            After::Open { path, edit_after_open: false, media: Vec::new() },
+        ];
         for after in all.clone() {
             let mut app = saved_with_a_mask_key_to_come();
             let epoch = app.session.document_epoch;
