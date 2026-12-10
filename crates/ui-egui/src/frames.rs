@@ -395,6 +395,38 @@ impl GpuPlan {
         let frames = self.plan.source_bytes();
         frames + self.prepared.bytes()
     }
+
+    /// [`Self::bytes`] of the same frame rendered at `area` times this plan's output area. What
+    /// was rendered at the output size scales with it: the CPU's finished image (a fallback, e.g.
+    /// a wide-gamut sequence) and its prepared texels, and layers the size of the output (the
+    /// CPU's renders of graphics and effects). The pictures of sources stay at their decoded size.
+    fn bytes_at(&self, area: f64) -> usize {
+        use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
+        let scaled = |b: usize| (b as f64 * area).ceil() as usize;
+        let layers = |w: usize, h: usize, ls: &[PlanLayer]| -> usize {
+            ls.iter()
+                .map(|l| {
+                    let b = l.frame.byte_size();
+                    if (l.frame.width as usize, l.frame.height as usize) == (w, h) { scaled(b) } else { b }
+                })
+                .sum()
+        };
+        match &self.plan {
+            FramePlan::Image(img) => scaled(img.px.len() * size_of::<f32>() + self.prepared.bytes()),
+            FramePlan::Layers { width, height, layers: ls } => layers(*width, *height, ls) + self.prepared.bytes(),
+            FramePlan::Composite { width, height, steps } => {
+                let frames: usize = steps
+                    .iter()
+                    .map(|s| match s {
+                        PlanStep::Layers(ls) => layers(*width, *height, ls),
+                        PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| layers(*width, *height, ls)).sum(),
+                        PlanStep::Adjust { .. } => 0,
+                    })
+                    .sum();
+                frames + self.prepared.bytes()
+            }
+        }
+    }
 }
 
 /// Finished plans, bounded by count and bytes (oldest use evicted first).
@@ -1390,17 +1422,21 @@ impl FrameServer {
     /// none. Its frames are not protected from eviction, so a count that does not fit would be
     /// evicted as it is decoded and asked for again on every refresh. Until `key`'s frame is
     /// cached, its size is estimated from `shown`'s: a CPU image is rendered at the output size,
-    /// so it scales with the resolution; a GPU plan keeps its sources' pictures at their decoded
-    /// size whatever the resolution (only draft playback shrinks them, and the paused plan is
-    /// not a draft), so it is taken as it is.
+    /// so it scales with the resolution; a GPU plan scales only its output-sized parts
+    /// ([`GpuPlan::bytes_at`]): it keeps its sources' pictures at their decoded size whatever
+    /// the resolution (only draft playback shrinks them, and the paused plan is not a draft).
     fn paused_prefetch_frames(&self, shown: &FrameKey, key: &FrameKey, fps: f64) -> i64 {
-        let sized = self.cached_bytes(key).or_else(|| {
-            let (bytes, budget) = self.cached_bytes(shown)?;
-            if matches!(key.target, Target::SequencePlan(..)) {
-                return Some((bytes, budget));
+        let ratio = f64::from(key.size) / f64::from(shown.size.max(1));
+        let area = ratio * ratio;
+        let sized = self.cached_bytes(key).or_else(|| match key.target {
+            Target::SequencePlan(..) => {
+                let g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                g.map.get(shown).map(|(p, _, _)| (p.bytes_at(area), PlanCache::BUDGET))
             }
-            let ratio = f64::from(key.size) / f64::from(shown.size.max(1));
-            Some(((bytes as f64 * ratio * ratio).ceil() as usize, budget))
+            _ => {
+                let (bytes, budget) = self.cached_bytes(shown)?;
+                Some(((bytes as f64 * area).ceil() as usize, budget))
+            }
         });
         let Some((bytes, budget)) = sized else { return 0 };
         start_buffer_frames(fps).min(i64::try_from(budget / 2 / bytes.max(1)).unwrap_or(i64::MAX))
@@ -2562,6 +2598,27 @@ mod tests {
         // a dozen such plans fit half the plan cache; scaled by the resolution (16 times) none would
         let n = server.shared.queue.lock().unwrap().len();
         assert!(n > 0 && n * (40 << 20) <= super::PlanCache::BUDGET / 2, "{n}");
+    }
+
+    #[test]
+    fn a_gpu_plans_output_sized_image_scales_with_the_output_resolution() {
+        use super::{FrameKey, FrameServer, GpuPlan};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // A wide-gamut sequence's plan is the CPU's finished image, rendered at the output size:
+        // 40 MiB at Quarter is 640 MiB at Full, more than half the plan cache holds
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let (w, h) = (1024, 2560);
+        let image = filmcraft_render::Image { w, h, px: vec![0.0; w * h * 4] };
+        server.shared.plans.lock().unwrap().insert(shown, GpuPlan { plan: FramePlan::Image(image), prepared: Default::default() });
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
+        assert_eq!(server.shared.queue.lock().unwrap().len(), 0, "a plan that does not fit is not prefetched (it would evict itself)");
     }
 
     #[test]
