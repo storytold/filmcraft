@@ -24,6 +24,7 @@
 //! | `help.filmcraftHelp` | Help (Premiere Help…) | F1 |
 //! | `app.quit` | Quit | Cmd+Q |
 
+use filmcraft_project::marked_end;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -36,7 +37,7 @@ use craft::ui::docking::DockTargets;
 use craft::ui::runtime::focus::{FocusTarget, request as request_focus};
 
 /// Keyboard-only view state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeysState {
     /// The maximized frame (Maximize or Restore Frame); None = the normal layout. The dock shows it as the
@@ -44,16 +45,6 @@ pub struct KeysState {
     pub maximized: Option<PanelKind>,
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
-    /// Icon view columns in the last frame (Move Selection Up / Down step).
-    // No writer since the Project panel's views moved to MediaBin; remove with the Move / Extend ids.
-    pub icon_columns: usize,
-}
-
-// `KeysState::icon_columns` starts at one column; remove with the Move / Extend ids.
-impl Default for KeysState {
-    fn default() -> Self {
-        Self { maximized: None, saved_heights: None, icon_columns: 1 }
-    }
 }
 
 macro_rules! uic {
@@ -336,7 +327,7 @@ fn screen_page(app: &mut FilmcraftApp, forward: bool) -> Result<Value, String> {
 fn play_range(app: &mut FilmcraftApp, preroll: bool) -> Result<Value, String> {
     let seq = app.session.active_sequence().ok_or("no sequence is open")?;
     let fd = seq.settings.frame_rate.frame_duration();
-    let end = seq.mark_out.map(|o| o + fd).unwrap_or(seq.duration());
+    let end = marked_end(seq.mark_out, seq.settings.frame_rate).unwrap_or(seq.duration());
     let start = if preroll {
         let i = seq.mark_in.unwrap_or(filmcraft_time::Tick::ZERO);
         let pre = filmcraft_time::Tick::from_seconds_f64(app.session.prefs.playback.preroll_seconds);
@@ -455,21 +446,6 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     // the playhead follows the caret
     app.session.set_playhead(words[to].start);
     Ok(json!({"selection": [anchor.min(to), anchor.max(to)], "word": to}))
-}
-
-/// egui temp-data key: the panel rect whose search field should take focus.
-// Kept for readers not yet migrated: keyboard::take_search_focus; remove when they migrate
-pub const FOCUS_SEARCH: &str = "fc-focus-search";
-
-/// Called by search fields: take focus when Select Find Box targets the panel they sit in.
-// Kept for readers not yet migrated: keyboard::take_search_focus; remove when they migrate
-pub fn take_search_focus(ui: &egui::Ui, field: egui::Rect, resp: &egui::Response) {
-    let id = egui::Id::unique(FOCUS_SEARCH);
-    let Some(panel) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(id)) else { return };
-    if panel.contains(field.center()) {
-        resp.request_focus();
-        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(id));
-    }
 }
 
 #[cfg(test)]

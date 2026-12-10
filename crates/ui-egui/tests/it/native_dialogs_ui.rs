@@ -65,6 +65,12 @@ fn wav() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native-dialogs");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tone.wav");
+    write_wav(&path);
+    path
+}
+
+/// Writes a one-second tone to `path`.
+fn write_wav(path: &Path) {
     let (rate, n) = (8000u32, 8000u32);
     let mut b = Vec::new();
     b.extend_from_slice(b"RIFF");
@@ -82,8 +88,7 @@ fn wav() -> PathBuf {
     for i in 0..n {
         b.extend_from_slice(&(((i as f32 * 0.2).sin() * 8000.0) as i16).to_le_bytes());
     }
-    std::fs::write(&path, b).unwrap();
-    path
+    std::fs::write(path, b).unwrap();
 }
 
 /// An empty directory of this test's own, removed when the guard drops: tests running at the same
@@ -314,7 +319,102 @@ fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
     d.exec("project.select", json!({"items": [second]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "media.attachProxies"}))["ok"], false);
     d.frames(2);
-    assert_eq!(d.app().take_pending_relink(), Some(("media.attachProxies".to_string(), json!({"item": first}))));
+    assert_eq!(d.app().pending_relink(), Some(&("media.attachProxies".to_string(), json!({"item": first}))));
+}
+
+/// Attach Proxies with several clips selected asks for several files at once and attaches each
+/// to the clip it is named for, whatever order the picker returns them in (#2280); other items in
+/// the selection are left out.
+#[test]
+fn attach_proxies_for_several_clips_pairs_the_picked_files_by_name() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies");
+    let dir = dir.path();
+    // Two clips, and copies of them (each clip's duration) named as Create Proxies names them.
+    let (mut originals, mut proxies) = (Vec::new(), Vec::new());
+    for name in ["Dawn", "Dusk"] {
+        let (file, proxy) = (dir.join(format!("{name}.wav")), dir.join(format!("{name}_Proxy.wav")));
+        write_wav(&file);
+        write_wav(&proxy);
+        let r = d.exec("file.import", json!({"paths": [file.to_string_lossy()]}));
+        originals.push((r["items"][0].as_u64().unwrap(), file));
+        proxies.push(proxy);
+    }
+    // a sequence selected with them takes no proxy and is left out of the pick
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    let mut selected: Vec<u64> = originals.iter().map(|(id, _)| *id).collect();
+    selected.push(sequence);
+    d.exec("project.select", json!({"items": selected}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert!(d.files.requests().last().is_some_and(|r| r.kind == PickKind::OpenMany), "one pick of several files");
+    d.answer(Picked::Paths(proxies.iter().rev().cloned().collect()));
+    for ((id, _), proxy) in originals.iter().zip(&proxies) {
+        let attached = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        assert_eq!(attached, Some(filmcraft_engine::project::MediaRef::File { path: proxy.to_string_lossy().into_owned() }), "clip {id}");
+    }
+}
+
+/// Attach Proxies' pick answered after another project replaced the one it was opened for runs
+/// nothing: its clip ids named clips of the old project, and the new one may hold clips of the
+/// same names under the same ids.
+#[test]
+fn attach_proxies_answered_after_the_project_changed_attaches_nothing() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies-replaced");
+    let dir = dir.path();
+    let (mut files, mut proxies) = (Vec::new(), Vec::new());
+    for name in ["Dawn", "Dusk"] {
+        let (file, proxy) = (dir.join(format!("{name}.wav")), dir.join(format!("{name}_Proxy.wav")));
+        write_wav(&file);
+        write_wav(&proxy);
+        files.push(file.to_string_lossy().into_owned());
+        proxies.push(proxy);
+    }
+    let import = |d: &mut Driver| -> Vec<u64> { files.iter().map(|f| d.exec("file.import", json!({"paths": [f]}))["items"][0].as_u64().unwrap()).collect() };
+    let before = import(&mut d);
+    d.exec("project.select", json!({"items": before}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    // the pick is still open when another project replaces this one, with the same clips in it
+    d.exec("file.newProject", json!({"name": "Other", "force": true}));
+    let after = import(&mut d);
+    d.answer(Picked::Paths(proxies.clone()));
+    assert_eq!(d.app().ui.status, "Nothing attached: another project opened meanwhile", "the dropped pick says why");
+    for id in &after {
+        let proxy = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        assert_eq!(proxy, None, "clip {id} of the new project took a proxy picked for the old one");
+    }
+    // a pick for one clip says so too
+    d.app().ui.status.clear();
+    d.exec("project.select", json!({"items": [after[0]]}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    d.exec("file.newProject", json!({"name": "Third", "force": true}));
+    d.answer(Picked::Paths(proxies[..1].to_vec()));
+    assert_eq!(d.app().ui.status, "Nothing attached: another project opened meanwhile");
+}
+
+/// A desktop picker that fails keeps its own error in the status bar: Attach Proxies' message for a
+/// browser (which attaches one clip at a time) is only for a browser's answer.
+#[test]
+fn attach_proxies_keeps_the_pickers_error() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies-failed");
+    let dir = dir.path();
+    let clips: Vec<u64> = ["Dawn", "Dusk"]
+        .iter()
+        .map(|name| {
+            let file = dir.join(format!("{name}.wav"));
+            write_wav(&file);
+            d.exec("file.import", json!({"paths": [file.to_string_lossy()]}))["items"][0].as_u64().unwrap()
+        })
+        .collect();
+    d.exec("project.select", json!({"items": clips}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "media.attachProxies"})), json!({"dialog": "open"}));
+    d.frames(2);
+    d.answer(Picked::Failed("the picker broke".into()));
+    assert_eq!(d.app().ui.status, "the picker broke");
 }
 
 /// A file the OS dropped on the window, as the native integration hands it to egui.

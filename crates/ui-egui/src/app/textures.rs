@@ -71,28 +71,15 @@ impl FilmcraftApp {
         self.program_shown
     }
 
-    /// Get a thumbnail texture for an item at a media time (requested at low priority).
-    /// Cache revision of a project item's own frames: media changes only when its file does
-    /// (relink, Make Offline, proxies on/off), so its frames survive unrelated edits; other items
-    /// (sequences) follow the project revision.
+    /// Cache revision of a project item's own frames. Media, and a subclip through the chain of
+    /// subclips it ends in, change only when the media's pictures do
+    /// ([`filmcraft_engine::MediaPool::picture_key`]), so their frames survive unrelated edits;
+    /// other items (sequences) follow the project revision.
     pub fn item_revision(&self, item: filmcraft_project::ItemId) -> u64 {
-        let p = &self.session.project;
-        let target = match p.item(item).map(|i| &i.kind) {
-            Some(filmcraft_project::ItemKind::Subclip { parent, .. }) => *parent,
-            _ => item,
-        };
-        match p.item(target).map(|i| &i.kind) {
-            Some(filmcraft_project::ItemKind::Media(m)) => {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                filmcraft_engine::media_pool::media_key(m).hash(&mut h);
-                (m.proxy.is_some() && self.session.media.use_proxies()).hash(&mut h);
-                h.finish()
-            }
-            _ => self.session.revision,
-        }
+        self.session.media.picture_key(&self.session.project, item).unwrap_or(self.session.revision)
     }
 
+    /// Get a thumbnail texture for an item at a media time (requested at low priority).
     pub fn thumbnail(&mut self, ctx: &egui::Context, item: filmcraft_project::ItemId, t: Tick, width: u32) -> Option<(egui::TextureId, egui::Vec2)> {
         self.thumbnail_in(ctx, self.session.project.clone(), item, t, width, self.item_revision(item))
     }
@@ -152,5 +139,237 @@ impl FilmcraftApp {
     /// The number of thumbnail textures held (tests, diagnostics).
     pub fn thumbnail_textures(&self) -> usize {
         self.textures.keys().filter(|n| n.starts_with("thumb-")).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use filmcraft_engine::{FsServices, Services};
+    use filmcraft_project::{ItemId, ItemKind, Label, MediaRef};
+    use filmcraft_time::TimeRange;
+
+    use super::*;
+
+    /// `still` saved as `name`, whose extension picks the format, and imported from disk by
+    /// `session`, then a subclip of it and a subclip of that subclip, in an app. The subclips are
+    /// added to the project directly: Make Subclip always parents on the media, and a loaded
+    /// project can hold a subclip of a subclip. The folder holds the still until dropped.
+    fn chain_over(mut session: Session, name: &str, still: &image::RgbaImage) -> (FilmcraftApp, [ItemId; 3], tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        still.save(&path).unwrap();
+        let imported = session.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+        let media = ItemId(imported["items"][0].as_u64().unwrap());
+        let range = TimeRange::new(Tick::ZERO, session.project.item(media).unwrap().as_media().unwrap().duration());
+        let mut project = (*session.project).clone();
+        let subclip = project.add_item("Subclip", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: false }, None);
+        let nested = project.add_item("Nested", Label::Iris, ItemKind::Subclip { parent: subclip, range, restrict_trims: false }, None);
+        session.project = Arc::new(project);
+        (FilmcraftApp::new(session, &egui::Context::default()), [media, subclip, nested], dir)
+    }
+
+    /// [`chain_over`] a small PNG.
+    fn subclip_chain() -> (FilmcraftApp, [ItemId; 3], tempfile::TempDir) {
+        chain_over(Session::default(), "still.png", &image::RgbaImage::new(16, 9))
+    }
+
+    fn revisions(app: &FilmcraftApp, items: [ItemId; 3]) -> [u64; 3] {
+        items.map(|i| app.item_revision(i))
+    }
+
+    /// The items whose revision `moved` (or stayed, with `moved` false) between `before` and `after`.
+    fn items_where(items: [ItemId; 3], before: [u64; 3], after: [u64; 3], moved: bool) -> Vec<ItemId> {
+        (0..3).filter(|&i| (before[i] != after[i]) == moved).map(|i| items[i]).collect()
+    }
+
+    /// The renderer converts the decoded frames into the media's interpreted colour space, so a
+    /// change of it must reach the cached pictures of the media and of every subclip over it, or
+    /// they keep the old colours; an edit elsewhere must keep them, or they are decoded again.
+    #[test]
+    fn a_colour_space_change_reaches_the_frames_of_media_and_every_subclip_over_it_and_an_unrelated_edit_does_not() {
+        let (mut app, items, _dir) = subclip_chain();
+        let (before, project_before) = (revisions(&app, items), app.session.revision);
+        app.session.execute("file.newBin", json!({"name": "Elsewhere"})).unwrap();
+        assert_ne!(app.session.revision, project_before, "the unrelated edit is an edit");
+        let after_edit = revisions(&app, items);
+        app.session.execute("clip.interpretFootage", json!({"items": [items[0].0], "colorSpace": "slog3-sgamut3cine"})).unwrap();
+        let after_colour = revisions(&app, items);
+        let (dropped, kept) = (items_where(items, before, after_edit, true), items_where(items, after_edit, after_colour, false));
+        assert!(
+            dropped.is_empty() && kept.is_empty(),
+            "of [media, subclip, nested] = {items:?}: decoded again after an unrelated edit {dropped:?}, keep the old colours {kept:?}"
+        );
+    }
+
+    /// With proxies on, the pool opens a proxy by its path, so attaching a different one must reach
+    /// the cached pictures of the media and of every subclip over it. With proxies off it reads the
+    /// original, so the cached full-resolution pictures must stay.
+    #[test]
+    fn a_different_proxy_reaches_the_frames_of_media_and_every_subclip_over_it_only_while_proxies_are_on() {
+        let (mut app, items, dir) = subclip_chain();
+        assert!(!app.session.media.use_proxies(), "the premise: proxies start off");
+        let attach = |app: &mut FilmcraftApp, name: &str| {
+            let path = dir.path().join(name);
+            app.session.execute("media.attachProxies", json!({"item": items[0].0, "path": path.to_string_lossy(), "force": true})).unwrap();
+        };
+        attach(&mut app, "first proxy.mov");
+        let before_off = revisions(&app, items);
+        attach(&mut app, "second proxy.mov");
+        let dropped = items_where(items, before_off, revisions(&app, items), true);
+        app.session.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+        let before_on = revisions(&app, items);
+        attach(&mut app, "third proxy.mov");
+        let kept = items_where(items, before_on, revisions(&app, items), false);
+        assert!(
+            dropped.is_empty() && kept.is_empty(),
+            "of [media, subclip, nested] = {items:?}: proxies off, decoded again {dropped:?}; proxies on, keep the old proxy's pictures {kept:?}"
+        );
+    }
+
+    /// The file media `item` reads.
+    fn file_of(app: &FilmcraftApp, item: ItemId) -> PathBuf {
+        let Some((_, m, _)) = app.session.project.resolve_media(item) else { panic!("{item:?} has no media") };
+        let MediaRef::File { path } = &m.media else { panic!("{item:?} reads no file") };
+        PathBuf::from(path)
+    }
+
+    /// Another app saves `picture` over `still`, at the same path. The save's modification time is
+    /// set a second past the file's last one, so the watcher sees the save on file systems of any
+    /// time resolution, without waiting.
+    fn save_over(still: &Path, picture: &image::RgbaImage) {
+        let last = std::fs::metadata(still).unwrap().modified().unwrap();
+        picture.save(still).unwrap();
+        std::fs::File::options().write(true).open(still).unwrap().set_modified(last + std::time::Duration::from_secs(1)).unwrap();
+    }
+
+    /// The watcher looks once, which only remembers the files' stamps, then another app saves
+    /// `picture` over the chain's still.
+    fn save_over_the_still(app: &mut FilmcraftApp, items: [ItemId; 3], picture: &image::RgbaImage) {
+        app.session.execute("media.refreshChanged", json!({})).unwrap();
+        save_over(&file_of(app, items[0]), picture);
+    }
+
+    /// The watcher looks again and must read the files of exactly `items` again.
+    fn assert_read_again(app: &mut FilmcraftApp, items: &[ItemId]) {
+        let refreshed = app.session.execute("media.refreshChanged", json!({})).unwrap();
+        assert_eq!(refreshed, json!({"refreshed": items.iter().map(|i| i.0).collect::<Vec<_>>()}), "the items the watcher read again");
+    }
+
+    fn plain(rgba: [u8; 4]) -> image::RgbaImage {
+        image::RgbaImage::from_pixel(16, 9, image::Rgba(rgba))
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    /// A save that changes only a row in the middle of an uncompressed still of over 2 MiB keeps the
+    /// file's size and its first and last MiB, all its recorded identity sees. The watcher reads
+    /// it again and the pool opens the new bytes, so the cached pictures of the media and of every
+    /// subclip over it must change, or they keep showing frames of the old file.
+    #[test]
+    fn a_file_saved_over_in_place_reaches_the_frames_of_media_and_every_subclip_over_it_even_with_its_size_and_ends_unchanged() {
+        let black = image::RgbaImage::new(1024, 768);
+        let mut middle = black.clone();
+        for x in 0..black.width() {
+            middle.put_pixel(x, black.height() / 2, image::Rgba(RED));
+        }
+        let (mut app, items, _dir) = chain_over(Session::default(), "still.bmp", &black);
+        let identity = |app: &FilmcraftApp| app.session.project.item(items[0]).and_then(|i| i.as_media()).and_then(|m| m.identity);
+        let (before, recorded) = (revisions(&app, items), identity(&app));
+        save_over_the_still(&mut app, items, &middle);
+        assert_read_again(&mut app, &items[..1]);
+        assert!(recorded.is_some() && identity(&app) == recorded, "the premise: the file's identity can't tell the two saves apart");
+        let kept = items_where(items, before, revisions(&app, items), false);
+        assert!(kept.is_empty(), "of [media, subclip, nested] = {items:?}: keep the old file's pictures {kept:?}");
+    }
+
+    /// Two media items on one file, as when it is imported twice. Replace Footage opens the file
+    /// anew for the item it is given; the other keeps the source it opened before, until the
+    /// watcher reads the file again for it. An item's cached pictures must change when its own
+    /// source does, not when another item's does, or they are frames of one source under the key
+    /// of another.
+    #[test]
+    fn each_item_on_a_file_changes_its_pictures_when_its_own_source_is_read_again() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        let imported = app.session.execute("file.import", json!({"paths": [still.to_string_lossy()]})).unwrap();
+        let other = ItemId(imported["items"][0].as_u64().unwrap());
+        assert!(other != items[0] && file_of(&app, other) == still, "the premise: another item on the same file");
+        save_over_the_still(&mut app, items, &plain(RED));
+        let (before, other_before) = (revisions(&app, items), app.item_revision(other));
+        app.session.execute("media.replaceFootage", json!({"item": items[0].0, "path": still.to_string_lossy()})).unwrap();
+        let (replaced, other_replaced) = (revisions(&app, items), app.item_revision(other));
+        assert_read_again(&mut app, &[items[0], other]);
+        let kept = items_where(items, before, replaced, false);
+        let (other_moved_early, other_kept) = (other_replaced != other_before, app.item_revision(other) == other_replaced);
+        assert!(
+            kept.is_empty() && !other_moved_early && !other_kept,
+            "of [media, subclip, nested] = {items:?}: Replace Footage kept the old pictures of {kept:?}; the other item's moved with it: \
+             {other_moved_early}, and stayed at its own read: {other_kept}"
+        );
+    }
+
+    /// The native file system without a random-access reader, so a file opens from its bytes read
+    /// whole and its source keeps the save it read. What is `armed` runs at the next file size it
+    /// is asked for: in the watcher's read of a changed file, after the file is opened and before
+    /// its identity is read.
+    #[derive(Default)]
+    struct SaveDuringRead {
+        armed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl Services for SaveDuringRead {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            FsServices.read_file(path)
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            FsServices.write_file(path, data)
+        }
+        fn file_size(&self, path: &str) -> std::io::Result<u64> {
+            let armed = self.armed.lock().unwrap().take();
+            if let Some(save) = armed {
+                save();
+            }
+            FsServices.file_size(path)
+        }
+        fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+            FsServices.read_range(path, offset, len)
+        }
+    }
+
+    /// Another app saves the still again while the watcher reads its first save: after the file
+    /// is opened and before its identity is read. The pool's new source holds the first save's
+    /// pictures, so the second save must still reach the cached pictures of the media and of every
+    /// subclip over it when the watcher next looks.
+    #[test]
+    fn a_save_during_the_watchers_read_reaches_the_frames_at_its_next_look() {
+        let services = Arc::new(SaveDuringRead::default());
+        let (mut app, items, _dir) = chain_over(Session::new(services.clone()), "still.png", &image::RgbaImage::new(16, 9));
+        save_over_the_still(&mut app, items, &plain(RED));
+        let still = file_of(&app, items[0]);
+        *services.armed.lock().unwrap() = Some(Box::new(move || save_over(&still, &plain([0, 0, 255, 255]))));
+        assert_read_again(&mut app, &items[..1]);
+        assert!(services.armed.lock().unwrap().is_none(), "the premise: the second save came during that read");
+        let first = revisions(&app, items);
+        assert_read_again(&mut app, &items[..1]);
+        let kept = items_where(items, first, revisions(&app, items), false);
+        assert!(kept.is_empty(), "of [media, subclip, nested] = {items:?}: keep the first save's pictures {kept:?}");
+    }
+
+    /// An undo takes the project back but not the file on disk: undoing an edit made before the
+    /// file was replaced must not give the media and its subclips the old file's revision back, or
+    /// they show the old file's cached pictures while the pool reads the new one.
+    #[test]
+    fn an_undo_past_a_replaced_file_does_not_bring_back_the_old_files_frames() {
+        let (mut app, items, _dir) = subclip_chain();
+        let old = revisions(&app, items);
+        app.session.execute("file.newBin", json!({"name": "Before the save"})).unwrap();
+        save_over_the_still(&mut app, items, &plain(RED));
+        assert_read_again(&mut app, &items[..1]);
+        assert!(app.session.undo().is_some(), "the new bin is taken back");
+        let back = items_where(items, old, revisions(&app, items), false);
+        assert!(back.is_empty(), "of [media, subclip, nested] = {items:?}: the old file's pictures after the undo {back:?}");
     }
 }
