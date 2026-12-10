@@ -187,9 +187,34 @@ impl ItemKind {
             ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
         }
     }
+
+    /// Visit every id [`Self::reassign_ids`] replaces. A clip link or group number repeats.
+    pub fn visit_ids(&self, mut visit: impl FnMut(u64)) {
+        match self {
+            ItemKind::Media(m) => m.markers.iter().for_each(|mk| visit(mk.id.0)),
+            ItemKind::Sequence(seq) => seq.visit_ids(visit),
+            ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
+        }
+    }
 }
 
 impl ProjectItem {
+    /// Visit the id of each project item this one needs: a subclip's parent, a sequence's clips,
+    /// camera angles and merged clips, a script's linked takes. Not transitive, and an id can repeat
+    /// or name an item the project no longer has.
+    pub fn visit_source_items(&self, mut visit: impl FnMut(ItemId)) {
+        match &self.kind {
+            ItemKind::Subclip { parent, .. } => visit(*parent),
+            ItemKind::Sequence(seq) => {
+                seq.all_tracks().chain(&seq.submix_tracks).flat_map(|track| &track.items).for_each(|clip| visit(clip.item));
+                seq.multicam.iter().flat_map(|m| &m.cameras).filter_map(|c| c.source).for_each(&mut visit);
+                seq.merged.iter().flat_map(|m| m.video.iter().chain(&m.audio)).copied().for_each(visit);
+            }
+            ItemKind::Script(script) => script.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source).for_each(visit),
+            ItemKind::Media(_) | ItemKind::Graphic { .. } | ItemKind::AdjustmentLayer { .. } => {}
+        }
+    }
+
     pub fn as_media(&self) -> Option<&MediaClip> {
         match &self.kind {
             ItemKind::Media(m) => Some(m),
