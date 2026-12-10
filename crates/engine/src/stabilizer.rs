@@ -297,7 +297,9 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     // the stored path; touching another parameter clears it (and stops the job)
     set_flag(s, clip, idx, true)?;
     // the same cap as the analysis itself
-    let frames = ((item.duration.seconds() * seq.settings.frame_rate.as_f64()).round().max(1.0) as u64).clamp(1, 20_000);
+    // The analysis samples at the sequence rate, but never below 1 fps (a 0.5 fps sequence is
+    // analysed at 1 fps), so the job's total matches the frames the renderer decodes.
+    let frames = ((item.duration.seconds() * seq.settings.frame_rate.as_f64().max(1.0)).round().max(1.0) as u64).clamp(1, 20_000);
     let job =
         crate::Job { id, kind: crate::JobKind::Other, label: format!("Stabilizing {}", item.name), progress: Default::default(), result: Default::default() };
     job.progress.total.store(frames, Ordering::Relaxed);
@@ -325,7 +327,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
             Some(path) if !stopped => {
                 // hand the analysis to `poll`, which saves it into the effect's project data
                 *analysis_for_run.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_analysis(filmcraft_render::vfx::clip_key(&item), method, detailed));
-                *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Stabilized {frames} frame(s) in {seconds:.1}s");
+                *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Analysed {frames} frame(s) in {seconds:.1}s");
                 Ok(filmcraft_export::Report {
                     path: String::new(),
                     frames,
@@ -429,6 +431,10 @@ pub fn poll(s: &mut Session) {
             pj.stop.store(true, Ordering::Relaxed);
             if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
                 *job.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("the document changed while its analysis ran".to_string()));
+                // The status bar reads `finished`, not the published result: settle the job here
+                // so the old one and its Cancel button leave the bar before the worker exits.
+                job.progress.finished.store(true, Ordering::Relaxed);
+                *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = "the document changed while its analysis ran".to_string();
             }
             s.stabilizer_jobs.remove(i);
             continue;
@@ -471,7 +477,13 @@ pub fn poll(s: &mut Session) {
         if !stored && let Some(at) = resolved {
             // the press set the flag for this job: unless another job runs for the effect or it
             // still holds a usable analysis (a stopped re-press keeps the previous good result)
-            let others = s.stabilizer_jobs.iter().any(|o| o.clip == clip && resolve(s, o) == Some(at) && unfinished(s, o));
+            // A later press owns the flag until its own job settles: a finished job whose analysis
+            // is still waiting in `poll` counts as pending here, or a stopped earlier job would
+            // clear the newer press's flag before its result is stored.
+            let others = s
+                .stabilizer_jobs
+                .iter()
+                .any(|o| o.clip == clip && resolve(s, o) == Some(at) && (unfinished(s, o) || o.analysis.lock().unwrap_or_else(|e| e.into_inner()).is_some()));
             let usable = s.project.sequence(seq).and_then(|q| q.find_item(clip).map(|(_, it)| analysis_ready(q, it, at))).unwrap_or(false);
             if !others && !usable {
                 clear_flag(s, seq, clip, at, &identity);
@@ -490,6 +502,15 @@ pub fn poll(s: &mut Session) {
             }
         };
         if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
+            // The terminal status comes from what the session did with the result, not from the
+            // worker: an analysis that was rejected must not leave a success text on the job.
+            let status = match &published {
+                Some(Ok(_)) => "Stabilized".to_string(),
+                Some(Err(e)) if e == "stopped" => "Stopped".to_string(),
+                Some(Err(e)) => format!("Warp Stabilizer: {e}"),
+                None => "Stopped".to_string(),
+            };
+            *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
             *job.result.lock().unwrap_or_else(|e| e.into_inner()) = published;
         }
         if s.state.active_sequence != Some(seq) {
@@ -542,7 +563,7 @@ fn patch_history(
     clip: ClipId,
     effect: usize,
     identity: &EffectInstance,
-    needs: impl Fn(&TrackItem, &EffectInstance) -> bool,
+    needs: impl Fn(&TrackItem, &EffectInstance, f64) -> bool,
     f: impl Fn(&mut EffectInstance),
 ) {
     // The effect may sit at another index in an older snapshot (a stack edit ran while the job
@@ -554,13 +575,17 @@ fn patch_history(
         it.effects.iter().position(|e| effect_identity(e) == *identity)
     };
     let patch = |snap: &mut Arc<filmcraft_project::Project>| {
-        if let Some(q) = Arc::make_mut(snap).sequence_mut(seq)
-            && let Some((_, it)) = q.find_item_mut(clip)
-            && let Some(at) = at(it)
-            && it.effects.get(at).is_some_and(|e| needs(it, e))
-            && let Some(e) = it.effects.get_mut(at)
-        {
-            f(e);
+        if let Some(q) = Arc::make_mut(snap).sequence_mut(seq) {
+            // A snapshot can have its own frame rate; the same usability check the live sequence
+            // gets must run against it, or undo/redo restores a path the renderer rejects.
+            let fps = q.settings.frame_rate.as_f64();
+            if let Some((_, it)) = q.find_item_mut(clip)
+                && let Some(at) = at(it)
+                && it.effects.get(at).is_some_and(|e| needs(it, e, fps))
+                && let Some(e) = it.effects.get_mut(at)
+            {
+                f(e);
+            }
         }
     };
     for (_, snap, _) in s.history.undo.iter_mut().chain(s.history.redo.iter_mut()) {
@@ -582,7 +607,7 @@ fn clear_flag(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, identit
     // Even when the current project is already before the press (it was undone), the history
     // snapshots that still show the flag with nothing behind it are settled, so a redo does not
     // bring back a Stabilize state with no job and no path.
-    patch_history(s, seq, clip, effect, identity, |_, e| flag_on(e) && e.analysis.is_none(), clear_analysis);
+    patch_history(s, seq, clip, effect, identity, |_, e, _| flag_on(e) && e.analysis.is_none(), clear_analysis);
 }
 
 /// Save a finished analysis into the effect, unless the clip changed while it ran (its key no
@@ -626,7 +651,12 @@ fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, ide
         clip,
         effect,
         identity,
-        |it, e| flag_on(e) && e.analysis.is_none() && filmcraft_render::vfx::clip_key(it) == key,
+        |it, e, fps| {
+            flag_on(e)
+                && e.analysis.is_none()
+                && filmcraft_render::vfx::clip_key(it) == key
+                && filmcraft_render::vfx::analysis_usable(&a, key, a.method, a.detailed, fps, it.duration.seconds())
+        },
         |e| e.analysis = Some(a.clone()),
     );
     true

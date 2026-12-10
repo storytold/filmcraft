@@ -310,19 +310,25 @@ pub(super) fn chunked_steps_with<T: Send + Sync>(
             return None;
         }
         let end = (next + block).min(n);
+        // The cancellation flag lives on the coordinator's thread: carry it into every pool
+        // worker so a seek already running there can stop with the job.
+        let context = filmcraft_media::cancel::Context::current();
         let fresh: Vec<Option<T>> = (next..end)
             .into_par_iter()
             .map(|k| {
-                if cancelled() {
-                    return None;
-                }
-                let frame = decode(k);
-                if frame.is_some()
-                    && let Some(cb) = on_frame
-                {
-                    cb(k);
-                }
-                frame
+                let context = context.clone();
+                context.run(|| {
+                    if cancelled() {
+                        return None;
+                    }
+                    let frame = decode(k);
+                    if frame.is_some()
+                        && let Some(cb) = on_frame
+                    {
+                        cb(k);
+                    }
+                    frame
+                })
             })
             .collect();
         if cancelled() {

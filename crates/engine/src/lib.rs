@@ -979,6 +979,12 @@ impl Session {
         // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
         // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
         if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
+            // A cancel must reach its analysis before polling settles and applies that result.
+            if id == "jobs.cancel"
+                && let Some(job) = params.get("job").and_then(Value::as_u64)
+            {
+                stabilizer::cancel_job(self, job);
+            }
             stabilizer::poll(self);
         }
         let journal = spec.journal && !commands::reports_only(id, &params);
