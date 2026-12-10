@@ -707,6 +707,30 @@ pub(crate) fn cache_packet<P: PacketBytes>(packets: &mut HashMap<usize, Arc<P>>,
     }
 }
 
+struct RestorePending(bool);
+
+impl Drop for RestorePending {
+    fn drop(&mut self) {
+        if self.0 {
+            filmcraft_media::pending::mark();
+        }
+    }
+}
+
+/// Read a decoder pre-roll packet, separating deferred web reads from ordinary I/O errors:
+/// deferred reads propagate `Err` to stop the request at once, while ordinary I/O errors return
+/// `Ok(None)` so the target packet can still be concealed without caching.
+pub(crate) fn read_preroll<T>(read: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    let _restore = RestorePending(filmcraft_media::pending::take());
+    let result = read();
+    let deferred = filmcraft_media::pending::is_set();
+    match result {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if deferred => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Most samples (all channels together) a standalone ADTS file decodes into memory: 4 GiB of f32,
 /// about three hours of 48 kHz stereo. Longer files are refused rather than allocated.
 const MAX_ADTS_SAMPLES: usize = 1 << 30;

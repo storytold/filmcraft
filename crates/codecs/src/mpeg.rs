@@ -633,12 +633,19 @@ impl MpegSource {
             st.dec = Some(AudioDecoder::new(a.codec, a.rate, a.channels, a.latm.clone())?);
         }
         let dec = st.dec.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
+        // false when an ordinary I/O pre-roll read failed: the unit is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
+        let mut primed = true;
         if st.last.is_none_or(|l| l + 1 != i) {
+            st.last = None;
             dec.reset();
-            if i > 0
-                && let Ok(prev) = read(i - 1)
-            {
-                let _ = dec.decode(&prev);
+            if i > 0 {
+                match crate::audio::read_preroll(|| read(i - 1))? {
+                    Some(prev) => {
+                        let _ = dec.decode(&prev);
+                    }
+                    None => primed = false,
+                }
             }
         }
         let data = match a.codec {
@@ -663,8 +670,11 @@ impl MpegSource {
             Ok(v) => v,
             Err(_) => vec![vec![0.0; a.lens[i] as usize]; a.channels],
         };
-        st.last = Some(i);
+        st.last = primed.then_some(i);
         let p = Arc::new(out);
+        if !primed {
+            return Ok(p);
+        }
         st.cache.insert(i, p.clone());
         st.order.push_back(i);
         if st.order.len() > 2048
