@@ -21,7 +21,7 @@ filmcraft-isobmff = { workspace = true }
 filmcraft-matroska = { workspace = true }
 craft-media = { workspace = true, features = ["avi", "mpegts", "mxf", "ogg"] }
 filmcraft-bitstream = { workspace = true }
-craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "f9bc79a98c309c908380f4b75015384ba6ccc324" }
 rayon = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
@@ -36,3 +36,4 @@ filmcraft-testkit = { workspace = true }
 filmcraft-dng = { workspace = true, features = ["writer"] }
 serde_json = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tempfile = "3.27"

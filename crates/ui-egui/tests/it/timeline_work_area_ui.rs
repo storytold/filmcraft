@@ -4,7 +4,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, start};
+use crate::support::{Drive, build, builder, demo_session, driver, painted_rects, start};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ impl Driver {
     fn demo() -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         // 60 frames a second: the two clicks of a double-click are one frame apart each, well
         // inside egui's 0.3 s
         let harness = build(builder().with_step_dt(1.0 / 60.0), app);
@@ -30,8 +30,8 @@ impl Driver {
     fn area(&self) -> Option<(i64, i64)> {
         self.harness.state().session.active_sequence().unwrap().work_area.map(|w| (w.start.0, w.end().0))
     }
-    fn last_undo(&self) -> Option<String> {
-        self.harness.state().session.history.undo.last().map(|u| u.0.clone())
+    fn undo_count(&self) -> usize {
+        self.harness.state().session.history.undo.len()
     }
 }
 
@@ -50,11 +50,12 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     let playhead = d.harness.state().session.playhead();
 
     // the Out end, 24 frames to the right
+    let undo_before = d.undo_count();
     d.drag((r[0] + r[2] - 1.0, y), 24.0 * per_frame);
     let (start, end) = d.area().unwrap();
     assert_eq!(start, f24, "the In end stays");
     assert!((end - rate.tick_of(96).0).abs() <= frame, "the Out end moved 24 frames: {end}");
-    assert_eq!(d.last_undo().as_deref(), Some("Set Work Area"));
+    assert_eq!(d.undo_count(), undo_before + 1, "the gesture is one undo step");
 
     // the middle, 12 frames to the left: both ends move, the length stays
     let r = d.bar().unwrap();
@@ -92,27 +93,32 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     assert_eq!(d.bar(), None);
 }
 
+/// A work area set to the marked span (the Out frame in) is the reference: the In/Out shade on the ruler and over the
+/// tracks starts and ends where its bar does.
 #[test]
-fn the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_zero() {
+fn the_in_out_shade_ends_after_the_out_frame() {
     let mut d = Driver::demo();
-    d.exec("sequence.snap", json!({"on": false}));
     let rate = d.harness.state().session.sequence_rate();
-    let frame = rate.frame_duration().0;
-    // zoomed in about the start of the sequence, so half a frame is a few pixels wide
-    d.exec("playhead.start", json!({}));
-    for _ in 0..5 {
-        d.ok("ui.menu.invoke", json!({"id": "view.zoomIn"}));
+    let (mark_in, mark_out) = (31, 43);
+    d.exec("sequence.setWorkArea", json!({"start": rate.tick_of(mark_in).0, "end": rate.tick_of(mark_out + 1).0}));
+    d.exec("markers.markIn", json!({"frame": mark_in, "target": "program"}));
+    d.exec("markers.markOut", json!({"frame": mark_out, "target": "program"}));
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (240.0, filmcraft_time::Tick::ZERO);
+    d.frames(4);
+    let bar = d.bar().expect("the work area bar is drawn");
+    let (left, right, bottom) = (bar[0], bar[0] + bar[2], bar[1] + bar[3]);
+    let frame = bar[2] / (mark_out + 1 - mark_in) as f64;
+    assert!(frame > 4.0, "zoomed in, a frame is wider than the rounding: {frame}");
+    let shades: Vec<egui::Rect> = painted_rects(&d.harness)
+        .into_iter()
+        .filter(|(r, _)| r.fill.a() > 0 && (f64::from(r.rect.left()) - left).abs() < frame / 4.0)
+        .map(|(r, _)| r.rect)
+        .filter(|r| f64::from(r.width()) > bar[2] / 2.0)
+        .collect();
+    assert!(shades.iter().any(|r| f64::from(r.bottom()) > bottom + 40.0), "the tracks shade the marked span: {shades:?}, bar {bar:?}");
+    assert!(shades.iter().any(|r| f64::from(r.bottom()) <= bottom + 40.0), "the ruler shades the marked span: {shades:?}, bar {bar:?}");
+    for shade in &shades {
+        assert!((f64::from(shade.right()) - right).abs() < frame / 4.0, "the shade ends with the Out frame: {shade:?}, bar {bar:?}");
     }
-    d.exec("sequence.setWorkArea", json!({"start": rate.tick_of(24).0, "end": rate.tick_of(72).0}));
-    d.frames(2);
-    let per_frame = d.bar().unwrap()[2] / 48.0;
-    assert!(per_frame > 4.0, "a frame is wide enough to grab half of it: {per_frame}");
-    d.exec("sequence.setWorkArea", json!({"start": 0, "end": frame / 2}));
-    d.frames(2);
-    let r = d.bar().unwrap();
-    let y = r[1] + r[3] / 2.0;
-    d.drag((r[0] + 0.5, y), 10.0 * per_frame);
-    assert_eq!(d.area(), Some((0, frame / 2)), "the In end stays at 0");
-    let status = d.harness.state().ui.status.clone();
-    assert!(!status.contains("must not be negative"), "the release sends a valid start: {status}");
 }

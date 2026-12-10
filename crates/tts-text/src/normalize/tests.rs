@@ -287,6 +287,10 @@ fn times() {
     assert_eq!(words("9:00 a.m.", Lang::EnUs), "nine A m");
     assert_eq!(words("9:00 PM", Lang::EnUs), "nine p m");
     assert_eq!(words("12:00", Lang::EnUs), "twelve");
+    // a word that only starts with "am" / "pm" keeps its letters
+    assert_eq!(words("3:30amazing", Lang::EnUs), "three thirty amazing");
+    assert_eq!(words("10:00pmish", Lang::EnUs), "ten pmish");
+    assert_eq!(words("3:30pm.", Lang::EnUs), words("3:30 pm.", Lang::EnUs));
 }
 
 #[test]
@@ -301,6 +305,17 @@ fn dates() {
     assert_eq!(words("9/9/1999", Lang::EnUs), "September ninth nineteen ninety-nine");
     assert_eq!(words("13/7/2026", Lang::EnUs), "thirteen slash seven slash twenty twenty-six");
     assert_eq!(words("10/7/2026.", Lang::EnUs), "October seventh twenty twenty-six |");
+}
+
+#[test]
+fn a_day_the_month_does_not_have_is_not_read_as_a_date() {
+    for (text, lang) in [("2/31/2026", Lang::EnUs), ("4/31/2026", Lang::EnUs), ("2/29/2027", Lang::EnUs), ("31/4/2026", Lang::EnGb)] {
+        let spoken = words(text, lang);
+        // read literally: both slashes spoken, neither pair taken as a fraction
+        assert_eq!(spoken.matches("slash").count(), 2, "{text} read as {spoken:?}");
+    }
+    assert_eq!(words("2/29/2028", Lang::EnUs), "February twenty-ninth twenty twenty-eight");
+    assert_eq!(words("29/2/2028", Lang::EnGb), "the twenty-ninth of February twenty twenty-eight");
 }
 
 #[test]
@@ -327,6 +342,20 @@ fn abbreviations() {
     // An abbreviation's dot never ends the sentence.
     let tokens = normalize("Call Dr. Smith. Now.", Lang::EnUs).unwrap();
     assert_eq!(flat(&tokens), "Call doctor Smith | Now |");
+}
+
+#[test]
+fn no_before_a_number_reads_as_number_and_does_not_end_the_sentence() {
+    for text in ["No. 5", "no. 5", "NO. 5", "No.5", "No.\u{a0}5", "No.\u{202f}5"] {
+        assert_eq!(flat(&normalize(text, Lang::EnUs).unwrap()), "number five", "{text:?}");
+    }
+    assert_eq!(flat(&normalize("Track No. 3 plays next.", Lang::EnUs).unwrap()), "Track number three plays next |");
+    assert!(words("Nocturne No. 1", Lang::EnGb).ends_with("number one"));
+    // Without a number right after it, the dot after "no" is still a full stop.
+    assert_eq!(flat(&normalize("I said no. Then I left.", Lang::EnUs).unwrap()), "I said no | Then I left |");
+    assert_eq!(flat(&normalize("Yes or no.  5 people voted.", Lang::EnUs).unwrap()), "Yes or no | five people voted |");
+    assert_eq!(flat(&normalize("No.\n5 people voted.", Lang::EnUs).unwrap()), "No | five people voted |");
+    assert_eq!(flat(&normalize("No.", Lang::EnUs).unwrap()), "No |");
 }
 
 #[test]
@@ -585,4 +614,14 @@ fn money_run_past_the_cap_is_read_digit_by_digit() {
     );
     // At or below the cap nothing changes: an amount still goes through the amount path.
     assert_eq!(words("$12.50", Lang::EnUs), "twelve dollars and fifty cents");
+}
+
+/// An amount read digit by digit keeps its decimal point: the cents are not more digits of it.
+#[test]
+fn money_read_digit_by_digit_speaks_its_decimal_point() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        assert_eq!(words("$1,234,567,890,123.45", lang), "one two three four five six seven eight nine zero one two three point four five");
+        assert_eq!(words("$05.50", lang), "zero five point five zero");
+        assert_eq!(words("£007", lang), "zero zero seven");
+    }
 }
