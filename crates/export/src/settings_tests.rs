@@ -2003,6 +2003,15 @@ fn webm_vp8_refuses_a_non_square_pixel_aspect() {
     assert!(anamorphic.validate().unwrap_err().to_string().contains("pixel aspect"));
 }
 
+/// The bare WebM name is VP9's (#5527): VP8 answers only to its own names.
+#[test]
+fn webm_alone_does_not_name_vp8() {
+    assert_eq!(Format::from_name("vp8"), Some(Format::Vp8));
+    assert_eq!(Format::from_name("WebM VP8"), Some(Format::Vp8));
+    assert_eq!(Format::from_name(Format::Vp8.id()), Some(Format::Vp8));
+    assert_eq!(Format::from_name("webm"), None);
+}
+
 #[test]
 fn webm_vp8_summary_says_every_frame_is_a_keyframe() {
     // craft-video's VP8 encoder is WebP's still-picture encoder, so all-intra is not a choice:

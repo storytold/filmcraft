@@ -94,7 +94,8 @@ impl Format {
             "h264" | "mp4" | "avc" | "m4v" => Format::H264,
             "hevc" | "h265" | "hvc1" | "hev1" | "x265" => Format::Hevc,
             "av1" | "av01" => Format::Av1,
-            "vp8" | "webm" | "webmvp8" => Format::Vp8,
+            // the bare WebM name is VP9's (the container's default codec), not VP8's
+            "vp8" | "webmvp8" => Format::Vp8,
             "prores" | "mov" | "appleprores" => Format::ProRes,
             "dnxhr" | "dnxhd" | "dnx" | "avid" | "aviddnxhr" | "aviddnxhd" | "vc3" => Format::DnxHr,
             "apv" | "apv1" => Format::Apv,

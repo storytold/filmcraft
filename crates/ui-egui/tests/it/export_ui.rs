@@ -191,6 +191,42 @@ fn a_format_shows_its_own_video_and_audio_rows() {
     }
 }
 
+/// The VP8 WebM controls: the video quality, Opus audio at a fixed 48 kHz, and mono or stereo only.
+#[test]
+fn webm_vp8_controls_fix_the_opus_audio_and_limit_channels() {
+    use filmcraft_engine::export::{AudioCodec, Format};
+    let mut d = Driver::new("vp8-controls");
+    // Settings WebM cannot carry: another sample rate and a 5.1 layout.
+    d.app().ui.export.settings.audio.sample_rate = Some(44_100);
+    d.app().ui.export.settings.audio.channels = 6;
+    d.ok("ui.set", json!({"mode":"export", "export":{"settings":{"format":"vp8"}}}));
+    d.frames(4);
+    let settings = &d.app().ui.export.settings;
+    assert_eq!(settings.format, Format::Vp8);
+    assert_eq!(settings.audio_codec(), AudioCodec::Opus);
+    assert_eq!(settings.audio.sample_rate, Some(48_000), "WebM's Opus writes 48 kHz");
+    assert_eq!(settings.audio.channels, 2, "WebM's Opus writes mono or stereo");
+    for id in ["export.video.quality", "export.video.vp8KeyFrames", "export.audio.bitrate", "export.audio.sampleRate", "export.audio.channels"] {
+        assert!(d.has(id), "missing {id}");
+    }
+    // 48 kHz is the only rate on offer
+    d.click("export.audio.sampleRate");
+    assert!(d.has("export.audio.sampleRate.option.0"));
+    assert!(!d.has("export.audio.sampleRate.option.1"), "no other rate: {:?}", d.ids("export.audio.sampleRate.option"));
+    d.click("export.audio.sampleRate.option.0");
+    // mono or stereo, no 5.1
+    d.click("export.audio.channels");
+    assert!(d.has("export.audio.channels.option.0") && d.has("export.audio.channels.option.1"));
+    assert!(!d.has("export.audio.channels.option.2"), "no 5.1: {:?}", d.ids("export.audio.channels.option"));
+    d.click("export.audio.channels.option.0");
+    assert_eq!(d.app().ui.export.settings.audio.channels, 1);
+    // the Opus bit rate is chosen from the listed rates
+    d.click("export.audio.bitrate");
+    assert!(d.has("export.audio.bitrate.option.0"), "{:?}", d.ids("export.audio.bitrate"));
+    d.click("export.audio.bitrate.option.0");
+    assert_eq!(d.app().ui.export.settings.audio.bitrate_kbps, 128);
+}
+
 #[test]
 fn preset_manager_search_favourite_save_apply() {
     let mut d = Driver::new("manager");
