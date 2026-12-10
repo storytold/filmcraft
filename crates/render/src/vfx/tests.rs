@@ -2309,7 +2309,9 @@ mod stabilizer_keys_of_a_project {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 0x5AB1_11E5, fingerprint: 0x5EED_0001 }),
+                last_read: None,
             })),
             None,
         );
@@ -2360,7 +2362,9 @@ mod stabilizer_keys_of_a_project {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 0x00C0_100E, fingerprint: 0x00C0_100F }),
+                last_read: None,
             })),
             None,
         );
@@ -2443,7 +2447,9 @@ mod stabilizer_keys_of_a_project {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 0x57A7_E000, fingerprint }),
+                last_read: None,
             })),
             None,
         );
@@ -2567,7 +2573,9 @@ mod stabilizer_shared_by_clips_of_a_source {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 0x5A4E_D000, fingerprint }),
+                last_read: None,
             })),
             None,
         );
@@ -2800,7 +2808,9 @@ mod hidden_stabilizers {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         )
