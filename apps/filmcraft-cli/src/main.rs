@@ -249,7 +249,6 @@ fn format_for(path: &str) -> Option<&'static str> {
     Some(match ext.as_str() {
         "mp4" | "m4v" => "h264",
         "mov" => "prores",
-        "webm" => "vp8",
         "mxf" => "mxf-op1a",
         "png" => "png",
         "gif" => "gif",
@@ -885,7 +884,6 @@ mod format_tests {
     fn export_format_from_extension() {
         assert_eq!(super::format_for("out/clip.MXF"), Some("mxf-op1a"));
         assert_eq!(super::format_for("a.mov"), Some("prores"));
-        assert_eq!(super::format_for("out/clip.webm"), Some("vp8"));
         assert_eq!(super::format_for("noext"), None);
     }
 }

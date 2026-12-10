@@ -569,12 +569,21 @@ impl ExportSettings {
             _ => self.max_bitrate_kbps.filter(|m| *m >= target).unwrap_or_else(|| (u64::from(target) * 3 / 2).min(u64::from(u32::MAX)) as u32),
         };
         let keyint = self.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
-        let channels = match self.audio.channels {
-            0 | 1 => 1,
-            6.. => 6,
-            _ => 2,
+        // WebM's Opus track is 48 kHz, mono or stereo (a wider mix is downmixed to stereo by the
+        // audio path). Derived here, as MP3's rates are in `mp3_stream`, so the saved settings keep
+        // another format's rate and layout: visiting VP8 must not rewrite them.
+        let webm = self.format == Format::Vp8;
+        let channels = if webm {
+            if self.audio.channels <= 1 { 1 } else { 2 }
+        } else {
+            match self.audio.channels {
+                0 | 1 => 1,
+                6.. => 6,
+                _ => 2,
+            }
         };
-        Resolved { width: w, height: h, rate, sample_rate: self.audio.sample_rate.unwrap_or(seq_sr), channels, target_kbps: target, max_kbps: max, keyint }
+        let sample_rate = if webm { 48_000 } else { self.audio.sample_rate.unwrap_or(seq_sr) };
+        Resolved { width: w, height: h, rate, sample_rate, channels, target_kbps: target, max_kbps: max, keyint }
     }
 
     /// The sample rate, channel count and bit rate (kbit/s) of the MP3 stream these settings

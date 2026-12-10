@@ -316,10 +316,9 @@ impl Exporter {
         let pipe = q.settings.color;
         let hdr_out = hdr_output(pipe.working.is_hdr(), settings.sdr, settings.video_format(), crate::hdr_available);
         let mut settings = settings.clone();
-        // The WebM audio track is Opus at 48 kHz: the mix is resampled to it.
-        if settings.format == Format::Vp8 {
-            settings.audio.sample_rate = Some(OPUS_RATE);
-        }
+        // The WebM audio track is Opus at 48 kHz, mono or stereo: `resolve` derives that rate and
+        // layout (downmixing a wider mix to stereo) without the saved settings being rewritten, so
+        // no forcing is needed here and a 5.1 / non-48 kHz setting exports instead of being refused.
         settings.signal = match (hdr_out, pipe.working) {
             (true, filmcraft_color::WorkingSpace::Rec2100Pq) => ColorSignal::PQ,
             (true, _) => ColorSignal::HLG,
@@ -349,9 +348,6 @@ impl Exporter {
         }
         let brand = if settings.format.is_mp4_with(settings.multiplexer) { Brand::Mp4 } else { Brand::Mov };
         let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
-        if settings.format == Format::Vp8 && audio.as_ref().is_some_and(|a| a.channels > 2) {
-            return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
-        }
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
                 let found =
@@ -1156,6 +1152,43 @@ mod tests {
         assert!(audio.samples.last().is_some_and(|s| s.duration < 20), "the padded tail block says how much of it is real audio");
         let clusters: Vec<u64> = mkv.clusters.iter().map(|c| c.timestamp).collect();
         assert!(clusters.windows(2).all(|w| w[0] <= w[1]), "clusters go backwards: {clusters:?}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A saved 5.1 / 44.1 kHz setting exports as stereo Opus at 48 kHz (not refused), and the
+    /// caller's settings keep the values another format asked for.
+    #[test]
+    fn vp8_webm_export_of_51_settings_writes_stereo_48khz_opus() {
+        use filmcraft_project::SequenceSettings;
+        use filmcraft_time::{Tick, TimeRange};
+
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 1, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_vp8_51_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::Vp8,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: true,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            audio: crate::AudioSettings { sample_rate: Some(44_100), channels: 6, ..Default::default() },
+            ..Default::default()
+        };
+
+        let report = crate::export(&project, seq_id, &settings, &NoSources, &Progress::default()).expect("export vp8 from 5.1 settings");
+        assert_eq!(report.frames, 3);
+        assert_eq!((settings.audio.sample_rate, settings.audio.channels), (Some(44_100), 6), "the saved settings are not narrowed");
+
+        let file = std::fs::File::open(&path).expect("open webm");
+        let mkv = craft_media::matroska::open(file).expect("demux webm");
+        let audio = mkv.tracks.iter().find(|t| t.codec_id == "A_OPUS").expect("A_OPUS track");
+        let info = audio.audio.as_ref().expect("the Opus track describes its audio");
+        assert_eq!(info.channels, 2, "WebM Opus is stereo here");
+        assert_eq!(info.sampling_frequency, 48_000.0, "WebM Opus is 48 kHz");
+        assert!(audio.samples.windows(2).all(|w| w[0].pts < w[1].pts), "audio timestamps increase");
 
         let _ = std::fs::remove_file(&path);
     }
