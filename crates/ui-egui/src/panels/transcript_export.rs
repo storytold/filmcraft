@@ -1,4 +1,12 @@
-//! The transcript tab's format and paragraph options, followed by the host save picker.
+//! File ? Export ? Transcript?, the Text panel ? Transcript tab's Export Transcript? toolbar
+//! button, and its context menu open transcript export settings. The format list offers plain text,
+//! Word, and Hangul documents. The timecodes and speaker checkboxes add each paragraph's sequence
+//! time and speaker name. A filename ending in a supported transcript extension selects that
+//! format; otherwise the chosen format's extension is appended. The last selection is remembered.
+//! Commands with a `path` export directly, for agents that do not use the dialog.
+//!
+//! Automation ids: `transcriptExport`, `transcriptExport.format`, `transcriptExport.timecodes`,
+//! `transcriptExport.speakers`, `transcriptExport.cancel`, and `transcriptExport.ok`.
 
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
@@ -33,7 +41,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     }
     let available = Host::try_of_ctx(ctx).is_some_and(|host| host.files().can_pick() || host.files().browser_saves());
     let form = HostedParamDialog::new(ctx, "transcriptExport", DialogFields::new(), move |fields| {
-        let formats = Format::ALL.into_iter().map(|f| (f.extension().to_string(), f.name().into())).collect();
+        let formats = Format::ALL.into_iter().map(|f| (f.extension().to_string(), format_label(f).into())).collect();
         let rows = vec![
             Param::new("format", tl!("File Format"), ParamKind::choice(formats, Some(format.extension().into()))),
             Param::new("timecodes", tl!("Include timecodes"), ParamKind::bool(timecodes)),
@@ -57,7 +65,7 @@ impl FormOwner for Owner {
         let speakers = fields.bool("speakers").unwrap_or(true);
         app.ui.transcript_export = crate::state::TranscriptExportChoice { format: Some(chosen.extension().to_string()), timecodes, speakers };
         if !self.available {
-            app.ui.status = "no save dialog available: run the command with a `path`".into();
+            app.ui.status = tl!("No save dialog is available; run the command with a `path`.").to_string();
             return Accepted::Close;
         }
         let name = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
