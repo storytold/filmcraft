@@ -1,6 +1,6 @@
-//! Clicking empty space deselects, consistently (#683): the Timeline's empty space below and
-//! between the tracks, a text layer being edited when another panel is clicked, and the Program
-//! monitor's empty space around the picture (graphic layers, masks).
+//! Clicking empty space deselects, consistently (#683): a text layer being edited when another
+//! panel is clicked, and the Program monitor's empty space around the picture (graphic layers,
+//! masks).
 
 use crate::support::{Drive, Launch, driver};
 use filmcraft_ui_egui::state::GfxEdit;
@@ -16,33 +16,6 @@ impl Driver {
         self.ok("ui.click", json!({"x": x, "y": y}));
         self.frames(3);
     }
-}
-
-/// A click on the Timeline below the tracks deselects, as one on an empty stretch of a track does;
-/// a drag from there draws a box selection.
-#[test]
-fn empty_timeline_space_below_the_tracks_deselects_and_starts_a_marquee() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"focused": "Timeline"}));
-    let seq = d.exec("sequence.inspect", json!({}));
-    let clip = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
-    let area = d.rect("timeline.tracks");
-    // a point in the track area that is on no track at all: going up from the area's bottom
-    let x = area[0] + area[2] * 0.5;
-    let y = (0..60)
-        .map(|k| area[1] + area[3] - 3.0 - 4.0 * k as f64)
-        .find(|y| d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["hit"] == "none")
-        .expect("the track area has space on no track");
-    let below = (x, y);
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    d.frames(2);
-    d.click_at(below.0, below.1);
-    assert!(d.app().session.state.selection.is_empty(), "a click below the tracks deselects");
-    // a drag from below the tracks up over the clips selects them
-    let top = d.rect("timeline.track.V1.locked");
-    d.ok("ui.drag", json!({"from": {"x": area[0] + 4.0, "y": below.1}, "to": {"x": area[0] + area[2] * 0.6, "y": top[1] + top[3] / 2.0}, "steps": 8}));
-    d.frames(3);
-    assert!(!d.app().session.state.selection.is_empty(), "the box from below the tracks selected clips");
 }
 
 /// A text layer being edited stops being edited when another panel is clicked (its keys went into

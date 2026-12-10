@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
 /// Bytes hashed at each end of the file.
@@ -638,14 +639,8 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("media.makeOffline", "select file-based media items"));
     }
     let delete = bool_p(p, "deleteFiles").unwrap_or(false);
-    s.edit("Make Offline", |proj, _| {
-        for (i, _) in &files {
-            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
-                m.offline = true;
-            }
-        }
-        Ok(())
-    })?;
+    let ids: Vec<ItemId> = files.iter().map(|(i, _)| *i).collect();
+    mark_offline(s, "Make Offline", &ids)?;
     let mut deleted = Vec::new();
     if delete {
         for (id, path) in &files {
@@ -661,7 +656,28 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     refresh(s);
-    Ok(json!({"offline": files.iter().map(|f| f.0.0).collect::<Vec<_>>(), "deleted": deleted}))
+    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted}))
+}
+
+/// Make the media `items` offline on purpose, as one undo step labelled `label`. Like every move
+/// of the flag, this lets go of what the pool holds for each item at once
+/// ([`crate::MediaPool::let_go`]), whether or not a view ever shows the slate: the file, which may
+/// change unseen while its media is offline, is not held open for it meanwhile. The item's
+/// offline record is written with the flag, so a job queued from an older snapshot cannot take
+/// the item's word on itself away from it.
+fn mark_offline(s: &mut Session, label: &str, items: &[ItemId]) -> Result<()> {
+    s.edit(label, |proj, _| {
+        for i in items {
+            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
+                m.offline = true;
+            }
+        }
+        Ok(())
+    })?;
+    for i in items {
+        s.media.let_go(*i, MediaPool::made_offline_status(&s.project, *i).map_or(OfflineChange::Clear, OfflineChange::Set));
+    }
+    Ok(())
 }
 
 fn status_json(s: &Session, id: ItemId) -> Option<Value> {
@@ -839,14 +855,7 @@ pub fn commands() -> Vec<CommandSpec> {
 fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
     let ids: Vec<ItemId> = s.offline.missing.iter().copied().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| !m.offline)).collect();
     if !ids.is_empty() {
-        s.edit("Offline All", |proj, _| {
-            for i in &ids {
-                if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
-                    m.offline = true;
-                }
-            }
-            Ok(())
-        })?;
+        mark_offline(s, "Offline All", &ids)?;
     }
     s.offline.prompt = false;
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))

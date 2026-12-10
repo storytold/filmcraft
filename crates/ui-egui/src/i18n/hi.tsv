@@ -1,0 +1,3796 @@
+@id	language.name	हिन्दी
+# Hindi (hi) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation. It covers the
+# keys of the other catalogs; a string without an entry is shown in English.
+#
+# Clean-room: every entry was written from the plain meaning of the English text in everyday Hindi
+# computing and video-editing vocabulary (क्लिप, सीक्वेंस, ट्रैक, प्लेहेड, ट्रांज़िशन ...). No
+# proprietary localisation resource, string table or product UI was consulted or copied; add
+# entries the same way. Product, format and technology names (FilmCraft, ProRes, LUT, AV1 ...) keep
+# their English spelling. AI-assisted; the wording is shared with storytold/craft-i18n
+# (locales/hi/filmcraft.tsv, then locales/hi/common.tsv, at craft-i18n@02f59568), and the rows that
+# catalog lacked were written here the same way.
+
+	   Angle	   कोण
+	   Blur	   ब्लर
+	   Corner Radius	   कोना त्रिज्या
+	   Distance	   दूरी
+	   Opacity	   ओपेसिटी
+	   Size	   आकार
+	   Template: {name}	   टेम्पलेट: {name}
+	  (none)	  (कोई नहीं)
+	 (removed from {list})	 (हटाया गया से {list})
+	 (unavailable)	 (उपलब्ध नहीं)
+	 ({ch} output channels)	 ({ch} आउटपुट चैनल्स)
+	 and 	 और 
+	 frames	 फ़्रेम
+	 seconds	 सेकंड
+	 stops	 स्टॉप
+	 · {time} left	 · {time} बाएँ
+	% of all commits	कुल कमिट का %
+	(Custom)	(कस्टम)
+	(Default)	(डिफ़ॉल्ट)
+	(RGB) Gamma	(RGB) गामा
+	(RGB) Input Black Level	(RGB) इनपुट काला स्तर
+	(RGB) Input White Level	(RGB) इनपुट सफ़ेद स्तर
+	(RGB) Output Black Level	(RGB) आउटपुट काला स्तर
+	(RGB) Output White Level	(RGB) आउटपुट सफ़ेद स्तर
+	(empty)	(खाली)
+	(gap)	(गैप)
+	(no audio)	(नहीं ऑडियो)
+	(no clip selected)	(नहीं क्लिप चयनित)
+	(no clips)	(नहीं क्लिप्स)
+	(no sequence)	(नहीं सीक्वेंस)
+	(no sequences)	(नहीं सीक्वेंस)
+	+ Cmd	+ Cmd
+	+ Opt	+ Opt
+	0 fastest, 8 smallest	0 सबसे तेज़, 8 सबसे छोटा
+	1 file	1 फ़ाइल
+	1 frame ({seconds} s)	1 फ़्रेम ({seconds} सेकंड)
+	1/2	1/2
+	10 Bit Black Point	10 बिट काला पॉइंट
+	10 Bit White Point	10 बिट सफ़ेद पॉइंट
+	10-bit color	10-bit रंग
+	105mm Prime	105mm प्राइम
+	16 bit	16 बिट
+	24 bit	24 बिट
+	29.97 fps Drop-Frame	29.97 fps बूँद-फ़्रेम
+	29.97 fps Non Drop-Frame	29.97 fps नॉन बूँद-फ़्रेम
+	32 bit	32 बिट
+	32 bit float	32 बिट फ़्लोट
+	35mm Prime	35mm प्राइम
+	3D Roll	3डी रोल
+	3D Rotate	3डी घुमाएँ
+	3D Spin	3डी घुमाव
+	3D Spinback	3डी स्पिनबैक
+	4-Color Gradient	4-Color ग्रेडिएंट
+	5.1 Media	5.1 मीडिया
+	5.1 Mixdown Type	5.1 मिक्सडाउन टाइप
+	5.1 panner (drag the puck; double-click: front centre)	5.1 पैनर (पक को खींचें; डबल-क्लिक: आगे बीच में)
+	50-300mm Zoom	50-300mm ज़ूम
+	59.94 fps Drop-Frame	59.94 fps बूँद-फ़्रेम
+	59.94 fps Non Drop-Frame	59.94 fps नॉन बूँद-फ़्रेम
+	A boxed label with a round pointer; move the label and the pointer follows.	गोल पॉइंटर वाला बॉक्स लेबल; लेबल हिलाने पर पॉइंटर साथ चलता है।
+	A clean-room, pure-Rust non-linear video editor. Part of the ArtCraft family.	एक क्लीन-रूम, शुद्ध Rust नॉन-लिनियर वीडियो एडिटर। ArtCraft परिवार का हिस्सा।
+	A cut sequence with transitions, effects and music	ट्रांज़िशन, इफ़ेक्ट और संगीत वाली कटी सीक्वेंस
+	A file dialog is already open	फ़ाइल डायलॉग है पहले से खोलें
+	A news-style line that crawls in from the right and leaves at the left.	समाचार जैसी पंक्ति जो दाईं ओर से आती है और बाईं ओर निकल जाती है।
+	A range marker needs a positive duration	रेंज मार्कर की अवधि शून्य से ज़्यादा होनी चाहिए
+	A rounded tag that fits its text, with a status dot.	टेक्स्ट के अनुसार गोल टैग, स्थिति बिंदु के साथ।
+	A title on a rounded card with a soft shadow.	मुलायम छाया वाले गोल कार्ड पर शीर्षक।
+	AAC Audio	AAC ऑडियो
+	AAC Audio 48 kHz 320 kbps	AAC ऑडियो 48 kHz 320 kbps
+	AAF Export Settings	AAF एक्सपोर्ट करें सेटिंग्स
+	AAF…	AAF…
+	AIFF	AIFF
+	AIFF 48 kHz 16-bit	AIFF 48 kHz 16-bit
+	AIFF, stereo 48 kHz 16-bit PCM	AIFF, स्टीरियो 48 kHz 16-bit PCM
+	APV	APV
+	APV 422-10	APV 422-10
+	APV 422-12	APV 422-12
+	ASC CDL	ASC CDL
+	AV1	AV1
+	AV1 1080p Full HD	AV1 1080p पूरा HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 पास, 14 Mbps लक्ष्य, AAC 320 kbps
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K अल्ट्रा HD
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 पास, 35 Mbps लक्ष्य, AAC 320 kbps
+	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 को हार्डवेयर एन्कोडर चाहिए; इस मशीन पर कोई नहीं मिला, और FilmCraft में अभी सॉफ़्टवेयर AV1 एन्कोडर नहीं है।
+	About	के बारे में
+	About FilmCraft	FilmCraft के बारे में
+	Accent Color	एक्सेंट रंग
+	Accessible color contrast	सुलभ रंग कंट्रास्ट
+	Action Safe Area	ऐक्शन सुरक्षित एरिया
+	Action and Title Safe Areas	ऐक्शन और शीर्षक सुरक्षित क्षेत्र
+	Action-Safe Margin	ऐक्शन-सेफ़ मार्जिन
+	Action:	ऐक्शन:
+	Active	सक्रिय
+	Active Monitor	सक्रिय मॉनिटर
+	Adaptive	अडैप्टिव
+	Adaptive ({bpp} bits per pixel)	अडैप्टिव ({bpp} बिट प्रति पिक्सेल)
+	Add	जोड़ें
+	Add Audio Submix Track	जोड़ें ऑडियो सबमिक्स ट्रैक
+	Add Caption at Playhead	जोड़ें कैप्शन पर प्लेहेड
+	Add Chapter Marker…	जोड़ें अध्याय मार्कर…
+	Add Color Grading to clip	क्लिप पर रंग ग्रेडिंग जोड़ें
+	Add Custom Color	जोड़ें कस्टम रंग
+	Add Edit	एडिट जोड़ें
+	Add Edit to All Tracks	सभी ट्रैक्स पर एडिट जोड़ें
+	Add Flash Cue Marker…	जोड़ें फ़्लैश क्यू मार्कर…
+	Add Frame Hold	जोड़ें फ़्रेम होल्ड
+	Add Guide	जोड़ें गाइड
+	Add Guide…	गाइड जोड़ें…
+	Add Marker	मार्कर जोड़ें
+	Add Marker (M)	जोड़ें मार्कर (M)
+	Add New Caption Track…	जोड़ें नया कैप्शन ट्रैक…
+	Add Property…	प्रॉपर्टी जोड़ें…
+	Add Range Marker	जोड़ें रेंज मार्कर
+	Add Range Marker to In and Out	इन और आउट पर रेंज मार्कर जोड़ें
+	Add Track	ट्रैक जोड़ें
+	Add Tracks	ट्रैक्स जोड़ें
+	Add Tracks…	ट्रैक्स जोड़ें…
+	Add a timecode row	जोड़ें टाइमकोड पंक्ति
+	Add and apply	जोड़ें और लागू करें
+	Add another shortcut	जोड़ें एक और शॉर्टकट
+	Add audio submix tracks	जोड़ें ऑडियो सबमिक्स ट्रैक्स
+	Add audio tracks	जोड़ें ऑडियो ट्रैक्स
+	Add caption at playhead	जोड़ें कैप्शन पर प्लेहेड
+	Add captions	कैप्शन जोड़ें
+	Add color	रंग जोड़ें
+	Add custom color	जोड़ें कस्टम रंग
+	Add custom color…	जोड़ें कस्टम रंग…
+	Add keyframe	कीफ़्रेम जोड़ें
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	अपने प्रोजेक्ट में मीडिया जोड़ें। विंडो में कहीं भी फ़ाइलें या फ़ोल्डर छोड़ें, या नीचे स्रोत चुनें।
+	Add to Favorites	पसंदीदा में जोड़ें
+	Add to favorites	पसंदीदा में जोड़ें
+	Add tracks automatically when editing source clips onto the Timeline	स्रोत क्लिप टाइमलाइन पर एडिट करते समय ट्रैक अपने आप जोड़ें
+	Add video tracks	जोड़ें वीडियो ट्रैक्स
+	Add/Remove Keyframe	कीफ़्रेम जोड़ें/हटाएँ
+	Added to the export queue	एक्सपोर्ट कतार में जोड़ा गया
+	Additional Scale	अतिरिक्त स्केल
+	Additive Dissolve	ऐडिटिव डिसॉल्व
+	Additive Dissolve (Legacy)	ऐडिटिव डिसॉल्व (पुराना)
+	Adjust	समायोजित करें
+	Adjust Gain by:	समायोजित करें गेन से:
+	Adjustment Layer…	एडजस्टमेंट लेयर…
+	Adjustments	समायोजन
+	Advanced	उन्नत
+	After {name}	बाद {name}
+	Aggressive	आक्रामक
+	Align	संरेखित करें
+	Align Bottom	संरेखित करें नीचे
+	Align Center Horizontally	संरेखित करें केंद्र क्षैतिज रूप से
+	Align Center Vertically	संरेखित करें केंद्र ऊर्ध्वाधर रूप से
+	Align Left	बाएँ संरेखित करें
+	Align Right	दाएँ संरेखित करें
+	Align Timecode	संरेखित करें टाइमकोड
+	Align Top	संरेखित करें ऊपर
+	Align and Transform	संरेखित करें और रूपांतरण करें
+	Align center	संरेखित करें केंद्र
+	Align left	बाएँ संरेखित करें
+	Align right	दाएँ संरेखित करें
+	Align to Grid	ग्रिड पर संरेखित करें
+	Align to Selection	चयन पर संरेखित करें
+	Align to Video Frame	वीडियो फ़्रेम पर संरेखित करें
+	Align to Video Frame as Group	ग्रुप के रूप में वीडियो फ़्रेम पर संरेखित करें
+	Alignment	संरेखण
+	All	सभी
+	All Cameras	सभी कैमरे
+	All Caps	सभी बड़े अक्षर
+	All Categories	सभी श्रेणियाँ
+	All Empty Tracks	सभी खाली ट्रैक्स
+	All Events	सभी घटनाएँ
+	All Intra	सभी इंट्रा
+	All Panels	सभी पैनल
+	All lines	सभी पंक्तियाँ
+	All markers are hidden by the colour filter.	रंग फ़िल्टर ने सभी मार्कर छिपा दिए हैं।
+	All media is online.	सारा मीडिया ऑनलाइन है।
+	Allow Duplicate Media During Project Import	अनुमति दें प्रतिलिपि बनाएँ मीडिया के दौरान प्रोजेक्ट इम्पोर्ट करें
+	Allow Selection tool to choose Roll and Ripple trims without modifier key	सिलेक्शन टूल को बिना मॉडिफ़ायर के रोल और रिपल ट्रिम चुनने दें
+	Allow current tool to change trim type of previously selected edit point	मौजूदा टूल को पहले चुने एडिट पॉइंट का ट्रिम प्रकार बदलने दें
+	Allow duplicate media during project import	अनुमति दें प्रतिलिपि बनाएँ मीडिया के दौरान प्रोजेक्ट इम्पोर्ट करें
+	Alpha	अल्फ़ा
+	Alpha Adjust	अल्फ़ा समायोजित करें
+	Alpha Blurriness	अल्फ़ा धुंधलापन
+	Alpha Channel	अल्फ़ा चैनल
+	Alpha Glow	अल्फ़ा चमक
+	Always Deinterlace	हमेशा डीइंटरलेस
+	Always import embedded CEA-708 closed captions with wide aspect.	एम्बेडेड CEA-708 क्लोज़्ड कैप्शन हमेशा चौड़े आस्पेक्ट के साथ इम्पोर्ट करें।
+	Always override audio tags	हमेशा ओवरराइड ऑडियो टैग
+	Ambience	एम्बियंस
+	Ambience Intensity	एम्बियंस तीव्रता
+	Ambience Light Color	एम्बियंस लाइट रंग
+	Amount	मात्रा
+	Amount of Noise	नॉइज़ की मात्रा
+	Amount to Decolor	डीकलर की मात्रा
+	Amount to Tint	टिंट की मात्रा
+	Amplifier	एम्प्लिफ़ायर
+	Amplify	एम्प्लिफ़ाई
+	Amplitude	एम्प्लिट्यूड
+	Amplitude and Compression	एम्प्लिट्यूड और संपीड़न
+	An earlier start failed with the default graphics. Updating the graphics driver usually fixes this.	पिछली शुरुआत डिफ़ॉल्ट ग्राफ़िक्स पर विफल रही। ग्राफ़िक्स ड्राइवर अपडेट करने से यह अक्सर ठीक हो जाता है।
+	Analog	एनालॉग
+	Analog Delay	एनालॉग डिले
+	Analyze	विश्लेषण करें
+	Analyze all imported media to search for visuals or audio	विज़ुअल या ऑडियो खोजने के लिए सारा इम्पोर्ट किया मीडिया विश्लेषण करें
+	Anamorphic	ऐनामॉर्फिक
+	Anamorphic 2:1 (2.0)	ऐनामॉर्फिक 2:1 (2.0)
+	Anchor	एंकर
+	Anchor Point	एंकर पॉइंट
+	Anchor point	एंकर पॉइंट
+	Anchor to In Point	इन पॉइंट पर एंकर
+	Anchor to Out Point	आउट पॉइंट पर एंकर
+	Angle	कोण
+	Animate zoom, scrolling and menus	एनिमेट करें ज़ूम, स्क्रॉलिंग और मेनू
+	Animated GIF	एनिमेटेड GIF
+	Animated GIF 640×360	एनिमेटेड GIF 640×360
+	Animation	एनिमेशन
+	Anti-aliasing Quality	एंटी-एलियासिंग गुणवत्ता
+	Anti-flicker Filter	एंटी-फ़्लिकर फ़िल्टर
+	Antialiasing for Best Quality	एंटीएलियासिंग के लिए सर्वश्रेष्ठ गुणवत्ता
+	Any	कोई भी
+	Appearance	स्वरूप
+	Appearance Mode	स्वरूप मोड
+	Appearance Settings…	स्वरूप सेटिंग्स…
+	Appearance…	दिखावट…
+	Apple ProRes	Apple ProRes
+	Apple ProRes 422	Apple ProRes 422
+	Apple ProRes 422 HQ	Apple ProRes 422 HQ
+	Apple ProRes 422 LT	Apple ProRes 422 LT
+	Apple ProRes 422 Proxy	Apple ProRes 422 प्रॉक्सी
+	Apple ProRes 4444	Apple ProRes 4444
+	Apple ProRes 4444 XQ	Apple ProRes 4444 XQ
+	Apple ProRes 4444 with Alpha	Apple ProRes 4444 के साथ अल्फ़ा
+	Application	ऐप्लिकेशन
+	Application shortcuts work whatever panel has focus	ऐप्लिकेशन शॉर्टकट किसी भी पैनल पर फ़ोकस होने पर काम करते हैं
+	Apply	लागू करें
+	Apply Audio Transition	ऑडियो ट्रांज़िशन लागू करें
+	Apply Color Grading Preset	लागू करें रंग ग्रेडिंग प्रीसेट
+	Apply Default Audio Transition	लागू करें डिफ़ॉल्ट ऑडियो ट्रांज़िशन
+	Apply Default Transitions	डिफ़ॉल्ट ट्रांज़िशन लागू करें
+	Apply Default Transitions to Selection	चयन पर डिफ़ॉल्ट ट्रांज़िशन लागू करें
+	Apply Default Transitions to Selection (Shift+D)	चयन (Shift+D) पर डिफ़ॉल्ट ट्रांज़िशन लागू करें
+	Apply Default Video Transition	लागू करें डिफ़ॉल्ट वीडियो ट्रांज़िशन
+	Apply Guide Template	लागू करें गाइड टेम्पलेट
+	Apply Match	लागू करें मिलाएँ
+	Apply Video Transition	वीडियो ट्रांज़िशन लागू करें
+	Apply a cut at each detected cut point	हर पहचाने कट पॉइंट पर कट लगाएँ
+	Apply to Selected Clips	चयनित क्लिप्स पर लागू करें
+	Are you sure you want to discard your changes to '{file}'?	क्या आप '{file}' के बदलाव छोड़ना चाहते हैं?
+	Arrange	व्यवस्थित करें
+	ArtCraft Website	ArtCraft वेबसाइट
+	As Shot	जैसा शूट हुआ
+	As shot: {temperature} K, tint {tint}	जैसा शूट हुआ: {temperature} K, टिंट {tint}
+	Aspect	आस्पेक्ट
+	Assembly	असेंबली
+	Assign an audio type to the selection:	चयन पर ऑडियो प्रकार असाइन करें:
+	Assign {key} to {command}	{command} पर {key} असाइन करें
+	Asymmetry	असममिति
+	At Startup	पर स्टार्टअप
+	At Unnumbered Markers	पर बिना क्रमांक मार्कर्स
+	At playback end, return to beginning when restarting playback	प्लेबैक के अंत पर, फिर चलाते समय शुरुआत पर लौटें
+	Att	अटैक
+	Attach Proxies…	जोड़ें प्रॉक्सी…
+	Attack	अटैक
+	Attempt to force hardware to document sample rate	हार्डवेयर को दस्तावेज़ की सैंपल दर पर लाने की कोशिश करें
+	Audio	ऑडियो
+	Audio Attributes	ऑडियो विशेषताएँ
+	Audio Bitrate	ऑडियो बिटरेट
+	Audio Channels…	ऑडियो चैनल…
+	Audio Clip Mixer	ऑडियो क्लिप मिक्सर
+	Audio Codec	ऑडियो कोडेक
+	Audio Duration	ऑडियो अवधि
+	Audio Effects	ऑडियो इफ़ेक्ट
+	Audio File Format:	ऑडियो फ़ाइल प्रारूप:
+	Audio Format	ऑडियो फ़ॉर्मैट
+	Audio Gain	ऑडियो गेन
+	Audio Gain…	ऑडियो गेन…
+	Audio Hardware	ऑडियो हार्डवेयर
+	Audio Hardware…	ऑडियो हार्डवेयर…
+	Audio In	ऑडियो इन
+	Audio In Point	ऑडियो इन पॉइंट
+	Audio Info	ऑडियो जानकारी
+	Audio Meters	ऑडियो मीटर
+	Audio Names	ऑडियो नाम
+	Audio Only	केवल ऑडियो
+	Audio Options	ऑडियो विकल्प
+	Audio Out	ऑडियो आउट
+	Audio Out Point	ऑडियो आउट पॉइंट
+	Audio Previews:	ऑडियो प्रीव्यू:
+	Audio Samples	ऑडियो सैंपल
+	Audio Time Units	ऑडियो समय इकाइयाँ
+	Audio Track Mixer	ऑडियो ट्रैक मिक्सर
+	Audio Track Mixer menu	ऑडियो ट्रैक मिक्सर मेनू
+	Audio Tracks	ऑडियो ट्रैक्स
+	Audio Transition Default Duration	ऑडियो ट्रांज़िशन डिफ़ॉल्ट अवधि
+	Audio Transitions	ऑडियो ट्रांज़िशन
+	Audio Usage	ऑडियो उपयोग
+	Audio Waveform	ऑडियो वेवफ़ॉर्म
+	Audio Waveforms	ऑडियो वेवफ़ॉर्म
+	Audio analysis:	ऑडियो विश्लेषण:
+	Audio effects	ऑडियो इफ़ेक्ट
+	Audio on track {t}	ऑडियो चालू ट्रैक {t}
+	Audio only	केवल ऑडियो
+	Audio output failed: playing without sound (check Settings > Audio Hardware)	ऑडियो आउटपुट विफल: बिना आवाज़ चलाया जा रहा है (सेटिंग्स > ऑडियो हार्डवेयर देखें)
+	Audio output failed: playing without sound (check Settings ▸ Audio Hardware)	ऑडियो आउटपुट विफल: बिना आवाज़ चलाया जा रहा है (सेटिंग्स ▸ ऑडियो हार्डवेयर देखें)
+	Audio output is not responding: playing without sound (check Settings > Audio Hardware)	ऑडियो आउटपुट जवाब नहीं दे रहा: बिना आवाज़ चलाया जा रहा है (सेटिंग्स > ऑडियो हार्डवेयर देखें)
+	Audio output is not responding: playing without sound (check Settings ▸ Audio Hardware)	ऑडियो आउटपुट जवाब नहीं दे रहा: बिना आवाज़ चलाया जा रहा है (सेटिंग्स ▸ ऑडियो हार्डवेयर देखें)
+	Audio {n}:	ऑडियो {n}:
+	Audio:	ऑडियो:
+	Audio…	ऑडियो…
+	Author	लेखक
+	Auto	स्वचालित
+	Auto (system)	स्वचालित (सिस्टम)
+	Auto Align	स्वचालित संरेखित करें
+	Auto Bezier	स्वचालित बेज़ियर
+	Auto Gate	स्वचालित गेट
+	Auto Makeup	स्वचालित मेकअप
+	Auto Reframe	स्वचालित रीफ़्रेम
+	Auto Save	स्वचालित सहेजें
+	Auto Save Now	स्वचालित सहेजें अभी
+	Auto Save also saves the current project(s)	ऑटो सेव मौजूदा प्रोजेक्ट भी सहेजता है
+	Auto Save…	स्वचालित सहेजें…
+	Auto Tone Map Media (HDR and log into SDR)	स्वचालित टोन मैप मीडिया (HDR और लघुगणक में SDR)
+	Auto tone map media (HDR and log into SDR)	स्वचालित टोन मैप मीडिया (HDR और लघुगणक में SDR)
+	Auto-Adjust Multi-Camera Playback Quality	ऑटो-एडजस्ट मल्टी-कैमरा प्लेबैक गुणवत्ता
+	Auto-Match	ऑटो-मैच
+	Auto-Match Loudness	ऑटो-मैच लाउडनेस
+	Auto-saves go to: {dir}	ऑटो-सेव यहाँ जाते हैं: {dir}
+	Auto-tag audio types in the timeline	ऑटो-टैग ऑडियो प्रकार इन टाइमलाइन
+	Auto-transcribe all imported clips	ऑटो-ट्रांसक्राइब सभी इम्पोर्ट किया क्लिप्स
+	Auto-transcribe only clips in sequences	ऑटो-ट्रांसक्राइब केवल क्लिप्स इन सीक्वेंस
+	Automatch Time	ऑटोमैच समय
+	Automate To Sequence	सीक्वेंस पर ऑटोमेट करें
+	Automate to Sequence	सीक्वेंस पर ऑटोमेट करें
+	Automate to Sequence…	सीक्वेंस पर ऑटोमेट करें…
+	Automatic	स्वचालित
+	Automatic Click Remover	स्वचालित क्लिक रिमूवर
+	Automatically Hide Dependent Clips	स्वचालित रूप से छिपाएँ निर्भर क्लिप्स
+	Automatically Save Every	स्वचालित रूप से सहेजें हर
+	Automatically delete cache files older than	स्वचालित रूप से हटाएँ कैश फ़ाइलें पुराना से
+	Automatically delete oldest cache files when cache exceeds	कैश सीमा पार करने पर सबसे पुरानी कैश फ़ाइलें अपने आप हटाएँ
+	Automatically refresh growing files	स्वचालित रूप से ताज़ा करें बढ़ती फ़ाइलें
+	Automatically resume playback for growing files in Source Monitor	स्रोत मॉनिटर में बढ़ती फ़ाइलों का प्लेबैक अपने आप जारी रखें
+	Automatically save projects	स्वचालित रूप से सहेजें प्रोजेक्ट
+	Automatically transcribe clips	स्वचालित रूप से ट्रांसक्राइब करें क्लिप्स
+	Automation Keyframe Optimization	ऑटोमेशन कीफ़्रेम अनुकूलन
+	Average Data Rate	औसत डेटा दर
+	Avid DNxHR	Avid DNxHR
+	Avid DNxHR HQ	Avid DNxHR HQ
+	Avid DNxHR LB	Avid DNxHR LB
+	Avid DNxHR SQ	Avid DNxHR SQ
+	Avid Log Exchange	Avid लघुगणक एक्सचेंज
+	Avid Log Exchange…	Avid लघुगणक एक्सचेंज…
+	Avid-style OP-Atom: DNxHR HQ picture file plus one 24-bit 48 kHz PCM file per channel (_A1, _A2…)	Avid-शैली OP-Atom: DNxHR HQ चित्र फ़ाइल और हर चैनल के लिए एक 24-बिट 48 kHz PCM फ़ाइल (_A1, _A2…)
+	BMP	BMP
+	BMP Sequence	BMP सीक्वेंस
+	Background	पृष्ठभूमि
+	Background Color	पृष्ठभूमि रंग
+	Background Corner Radius	पृष्ठभूमि कोना त्रिज्या
+	Background Opacity	पृष्ठभूमि ओपेसिटी
+	Background Size	पृष्ठभूमि आकार
+	Background fill	पृष्ठभूमि फ़िल
+	Balance	संतुलन
+	Balanced Voice	संतुलित आवाज़
+	Band 1	बैंड 1
+	Band 2	बैंड 2
+	Band 3	बैंड 3
+	Band 4	बैंड 4
+	Band 5	बैंड 5
+	Band Pass	बैंड पास
+	Band Slide	बैंड स्लाइड
+	Band Stop	बैंड रोकें
+	Band {n}	बैंड {n}
+	Bandpass	बैंडपास
+	Bar Color	बार रंग
+	Barn Doors	बार्न डोर्स
+	Bars and Tone	बार और टोन
+	Bars and Tone…	बार और टोन…
+	Baseline	बेसलाइन
+	Baseline Shift	बेसलाइन Shift
+	Basic	बेसिक
+	Basic 3D	बेसिक 3डी
+	Basic Correction	बेसिक सुधार
+	Bass	बेस
+	Before First Track	पहले पहला ट्रैक
+	Begin Text Editing for a Graphic Layer	ग्राफ़िक लेयर का टेक्स्ट एडिट शुरू करें
+	Begins With	शुरू होता है के साथ
+	Behind	पीछे
+	Bessel	बेसेल
+	Bevel Alpha	बेवल अल्फ़ा
+	Bevel join	बेवल जोड़ें
+	Bezier	बेज़ियर
+	Bin	बिन
+	Bin From Selection	बिन से चयन
+	Bin: {name}	बिन: {name}
+	Binary assets added	जोड़े गए बाइनरी एसेट
+	Binary assets removed	हटाए गए बाइनरी एसेट
+	Binauralizer - Ambisonics	बाइनॉरलाइज़र - एम्बीसोनिक्स
+	Bins	बिन्स
+	Bitrate Encoding	बिटरेट एन्कोडिंग
+	Bits per Sample:	बिट प्रति नमूना:
+	Black	काला
+	Black & White	काला & सफ़ेद
+	Black Input Level	काला इनपुट स्तर
+	Black Video…	काला वीडियो…
+	Black and white	काला-सफ़ेद
+	Black and white with crushed blacks and strong contrast	दबे काले और तेज़ कंट्रास्ट वाला श्याम-श्वेत
+	Blacks	ब्लैक्स
+	Bleach Bypass	ब्लीच बायपास
+	Bleach-bypass style: desaturated with hard contrast	ब्लीच-बायपास शैली: कम सैचुरेशन के साथ सख़्त कंट्रास्ट
+	Blend	ब्लेंड
+	Blend Mode	ब्लेंड मोड
+	Blend With Original	ब्लेंड के साथ मूल
+	Blending Mode	मिश्रण मोड
+	Block Dissolve	ब्लॉक डिसॉल्व
+	Block Height	ब्लॉक ऊँचाई
+	Block Motion	ब्लॉक मोशन
+	Block Size	ब्लॉक आकार
+	Block Width	ब्लॉक चौड़ाई
+	Blocks	ब्लॉक
+	Blue	नीला
+	Blue Blurriness	नीला धुंधलापन
+	Blue Curve	नीला कर्व
+	Blue Offset	नीला ऑफ़सेट
+	Blue Power	नीला पावर
+	Blue Slope	नीला ढलान
+	Blue-Blue	नीला-नीला
+	Blue-Const	नीला-स्थिर
+	Blue-Green	नीला-हरा
+	Blue-Red	नीला-लाल
+	Blur	ब्लर
+	Blur & Sharpen	ब्लर और शार्प
+	Blur Amount	ब्लर मात्रा
+	Blur Angle	ब्लर कोण
+	Blur Dimensions	ब्लर आयाम
+	Blur Dissolve	ब्लर डिसॉल्व
+	Blur In	ब्लर इन
+	Blur Layer	ब्लर लेयर
+	Blur Length	ब्लर लंबाई
+	Blur Out	ब्लर आउट
+	Blurriness	धुंधलापन
+	Bokeh Blur	बोकेह ब्लर
+	Boost	बूस्ट
+	Boost Vibrance	बूस्ट वाइब्रेंस
+	Border	बॉर्डर
+	Border Color	बॉर्डर रंग
+	Border Width	बॉर्डर चौड़ाई
+	Borders	बॉर्डर
+	Bottom	नीचे
+	Bottom Center	नीचे केंद्र
+	Bottom Left	नीचे बाएँ
+	Bottom Right	नीचे दाएँ
+	Bounce	बाउंस
+	Box	बॉक्स
+	Box Color	बॉक्स रंग
+	Box Opacity	बॉक्स ओपेसिटी
+	Branching	शाखाएँ
+	Breakout to Mono	मोनो में बाँटें
+	Breakout to mono	मोनो में बाँटें
+	Bright	चमकीला
+	Bright Air	चमकीला हवा
+	Bright Studio	चमकीला स्टूडियो
+	Brightens inside a feathered circular mask	चमकाता है अंदर फ़ेदर किया गोलाकार मास्क
+	Brightness	ब्राइटनेस
+	Brightness & Contrast	ब्राइटनेस & कंट्रास्ट
+	Bring Forward	आगे लाएँ
+	Bring to Front	सबसे आगे लाएँ
+	British Stack	ब्रिटिश स्टैक
+	Broadcast	ब्रॉडकास्ट
+	Brown	भूरा
+	Browse	ब्राउज़ करें
+	Browse files…	ब्राउज़ करें फ़ाइलें…
+	Browse…	ब्राउज़ करें…
+	Brush Hardness	ब्रश कठोरता
+	Brush Opacity	ब्रश ओपेसिटी
+	Brush Position	ब्रश स्थिति
+	Brush Size	ब्रश आकार
+	Brush Spacing (secs)	ब्रश अंतराल (सेकंड)
+	Brush Strokes	ब्रश स्ट्रोक
+	Bubbles	बुलबुले
+	Bulge	बल्ज
+	Bulge Smoother	बल्ज स्मूदर
+	Bump Height	बम्प ऊँचाई
+	Burn Alpha	बर्न अल्फ़ा
+	Burn Captions Into Video	बर्न कैप्शन में वीडियो
+	Burn Chroma	बर्न क्रोमा
+	Burn Color	बर्न रंग
+	Butt cap	बट कैप
+	Butterworth	बटरवर्थ
+	Button Editor	बटन संपादक
+	Bypass	बायपास
+	CBR	CBR
+	CEA-608	CEA-608
+	CEA-708	CEA-708
+	CQP (constant quantizer)	CQP (स्थिर क्वांटाइज़र)
+	CRF (constant quality)	CRF (स्थिर गुणवत्ता)
+	Cache analysis results for re-use	फिर इस्तेमाल के लिए विश्लेषण परिणाम कैश करें
+	Calculate	गणना करें
+	Callout – Pointer	कॉलआउट – पॉइंटर
+	Callout – Tag	कॉलआउट – टैग
+	Callouts	कॉलआउट
+	Camera 1	कैमरा 1
+	Camera Angle	कैमरा कोण
+	Camera Angle Metadata	कैमरा कोण मेटाडेटा
+	Camera Blur	कैमरा ब्लर
+	Camera Names	कैमरा नाम
+	Camera Shake	कैमरा हिलाएँ
+	Camera {n} — {name}	कैमरा {n} — {name}
+	Cameras shown in the Multi-Camera view (uncheck to hide).	मल्टी-कैमरा दृश्य में दिखने वाले कैमरे (छिपाने के लिए अनचेक करें)।
+	Cancel	रद्द करें
+	Cancel Dynamic Trim	रद्द करें डायनामिक ट्रिम करें
+	Cancel Queued Export	रद्द करें कतार में एक्सपोर्ट करें
+	Cancelled	रद्द किया गया
+	Cannot open {dir}: {e}	{dir} नहीं खुल सका: {e}
+	Capitalisation	बड़े अक्षर
+	Caption Export Settings	कैप्शन एक्सपोर्ट सेटिंग्स
+	Caption Tracks	कैप्शन ट्रैक्स
+	Caption track options	कैप्शन ट्रैक विकल्प
+	Captions	कैप्शन
+	Captions and Graphics	कैप्शन और ग्राफ़िक्स
+	Captions…	कैप्शन…
+	Capture	कैप्चर
+	Capture Format:	कैप्चर फ़ॉर्मैट:
+	Captured View:	कैप्चर किया दृश्य:
+	Captured and Generated:	कैप्चर किया और बनाया गया:
+	Caribbean	कैरिबियन
+	Case Sensitive	केस संवेदनशील
+	Category:	श्रेणी:
+	Cathedral	कैथेड्रल
+	Cell Pattern	सेल पैटर्न
+	Center	केंद्र
+	Center Align Text	केंद्र संरेखित करें टेक्स्ट
+	Center Channel Pan	केंद्र चैनल पैन
+	Center Gradient	केंद्र ग्रेडिएंट
+	Center Horizontally	केंद्र क्षैतिज रूप से
+	Center Input	केंद्र इनपुट
+	Center Left	केंद्र बाएँ
+	Center Out	केंद्र आउट
+	Center Point (Latitude)	केंद्र पॉइंट (अक्षांश)
+	Center Point (Longitude)	केंद्र पॉइंट (देशांतर)
+	Center Right	केंद्र दाएँ
+	Center Split	केंद्र विभाजित करें
+	Center Vertically	केंद्र ऊर्ध्वाधर रूप से
+	Center align text	केंद्र संरेखित करें टेक्स्ट
+	Center at Cut	केंद्र पर काटें
+	Center of Sphere	केंद्र में से गोला
+	Centred credits that roll up from below the frame and leave at the top.	बीच में क्रेडिट जो फ़्रेम के नीचे से ऊपर उठते हैं और ऊपर निकल जाते हैं।
+	Cents	सेंट्स
+	Cerulean	सेरुलियन
+	Ch. {n}	Ch. {n}
+	Change Mask	बदलाव मास्क
+	Change Sequence Settings	बदलाव सीक्वेंस सेटिंग्स
+	Change the sequence to match the clip's settings?	सीक्वेंस को क्लिप की सेटिंग्स से मिलाएँ?
+	Change to Color	रंग पर बदलाव
+	Changes are copied in the background a moment after each edit. If FilmCraft quits unexpectedly, they are offered the next time it starts.	हर एडिट के थोड़ी देर बाद बदलाव पृष्ठभूमि में कॉपी होते हैं। FilmCraft अचानक बंद हो जाए तो अगली शुरुआत पर वे दिखाए जाते हैं।
+	Channel	चैनल
+	Channel Blur	चैनल ब्लर
+	Channel Format:	चैनल प्रारूप:
+	Channel Mix	चैनल मिक्स
+	Channel Mixer	चैनल मिक्सर
+	Channel Volume	चैनल वॉल्यूम
+	Channel {n}	चैनल {n}
+	Channels	चैनल्स
+	Chaos	केओस
+	Chapter	अध्याय
+	Chapter Marker	अध्याय मार्कर
+	Chebyshev	चेबिशेव
+	Check for Updates…	चेक के लिए अपडेट…
+	Checker Wipe	चेकर वाइप
+	Checkerboard	चेकरबोर्ड
+	Checking for updates…	जाँच के लिए अपडेट…
+	Chinese	चीनी
+	Choke	चोक
+	Choose Color…	चुनें रंग…
+	Choose color with system picker	चुनें रंग के साथ सिस्टम पिकर
+	Chorus	कॉरस
+	Chorus/Flanger	कॉरस/फ़्लैंगर
+	Chroma	क्रोमा
+	Chroma Leak	क्रोमा लीक
+	Chromatic Aberration (Blue)	क्रोमैटिक एबरेशन (नीला)
+	Chromatic Aberration (Green)	क्रोमैटिक एबरेशन (हरा)
+	Chromatic Aberration (Red)	क्रोमैटिक एबरेशन (लाल)
+	Cinematic	सिनेमैटिक
+	Cineon Converter	Cineon कनवर्टर
+	Circle	वृत्त
+	Clamp Signal	क्लैंप सिग्नल
+	Clarity	स्पष्टता
+	Clean Combo	साफ़ कॉम्बो
+	Clean Up Noisy Dialogue	साफ़ ऊपर शोरभरा संवाद
+	Clear	साफ़ करें
+	Clear (Delete)	साफ़ करें (हटाएँ)
+	Clear All	सभी साफ़ करें
+	Clear All Events	साफ़ करें सभी घटनाएँ
+	Clear Audio Type	साफ़ करें ऑडियो टाइप
+	Clear Edit Point Selection	साफ़ करें एडिट पॉइंट चयन
+	Clear Finished	पूरे हुए साफ़ करें
+	Clear Finished Exports	साफ़ करें पूरा हुआ एक्सपोर्ट
+	Clear Guides	गाइड्स हटाएं
+	Clear History	साफ़ करें हिस्ट्री
+	Clear In	इन साफ़ करें
+	Clear In and Out	साफ़ करें इन और आउट
+	Clear Markers	मार्कर साफ़ करें
+	Clear Muddiness	मटमैलापन साफ़ करें
+	Clear Out	आउट साफ़ करें
+	Clear Poster Frame	साफ़ करें पोस्टर फ़्रेम
+	Clear Recent Directories	साफ़ करें हाल के डायरेक्टरी
+	Clear Recent Files	हाल की फ़ाइलें साफ़ करें
+	Clear Selected Marker	साफ़ करें चयनित मार्कर
+	Clear Transition	ट्रांज़िशन साफ़ करें
+	Cleared {n} shortcut(s) of {command}	{command} के {n} शॉर्टकट साफ़ किए
+	Click a command's Shortcut cell and press keys to assign it; + adds another shortcut.	कमांड के शॉर्टकट सेल पर क्लिक करें और कुंजियाँ दबाकर दें; + एक और शॉर्टकट जोड़ता है।
+	Click a key on the keyboard to see its shortcuts	शॉर्टकट देखने के लिए कीबोर्ड की कुंजी पर क्लिक करें
+	Click in the Program monitor to place mask points (drag for curves); click the first point or press Enter to close	मास्क पॉइंट रखने के लिए प्रोग्राम मॉनिटर में क्लिक करें (कर्व के लिए खींचें); बंद करने के लिए पहला पॉइंट क्लिक करें या Enter दबाएँ
+	Click to select all clips to the left in all tracks. Shift-click for a single track.	सभी ट्रैक में बाईं ओर की सभी क्लिप चुनने के लिए क्लिक करें। एक ट्रैक के लिए Shift-क्लिक।
+	Click to select all clips to the right in all tracks. Shift-click for a single track.	सभी ट्रैक में दाईं ओर की सभी क्लिप चुनने के लिए क्लिक करें। एक ट्रैक के लिए Shift-क्लिक।
+	Click to select, or click in empty space and drag to marquee select. Use Shift, Alt, and Ctrl for other options.	चुनने के लिए क्लिक करें, या खाली जगह में क्लिक करके मार्की चयन के लिए खींचें। अन्य विकल्पों के लिए Shift, Alt और Ctrl।
+	Click to select, or click in empty space and drag to marquee select. Use Shift, Opt, and Cmd for other options.	चुनने के लिए क्लिक करें, या खाली जगह में क्लिक करके मार्की चयन के लिए खींचें। अन्य विकल्पों के लिए Shift, Opt और Cmd।
+	Click to split a clip. Shift-click to split all tracks.	क्लिप काटने के लिए क्लिक करें। सभी ट्रैक काटने के लिए Shift-क्लिक।
+	Click to zoom in; Alt-click to zoom out.	ज़ूम इन के लिए क्लिक करें; ज़ूम आउट के लिए Alt-क्लिक।
+	Click to zoom in; Opt-click to zoom out.	ज़ूम इन के लिए क्लिक करें; ज़ूम आउट के लिए Opt-क्लिक।
+	Client	क्लाइंट
+	Clip	क्लिप
+	Clip Channel Format:	क्लिप चैनल प्रारूप:
+	Clip Fx Editor	क्लिप Fx संपादक
+	Clip ID (fingerprint)	क्लिप ID (फ़िंगरप्रिंट)
+	Clip Keyframes	क्लिप कीफ़्रेम
+	Clip Level	क्लिप स्तर
+	Clip Marker	क्लिप मार्कर
+	Clip Mismatch Warning	क्लिप बेमेल चेतावनी
+	Clip Name	क्लिप का नाम
+	Clip Name:	क्लिप का नाम:
+	Clip Names	क्लिप के नाम
+	Clip Names and Markers	क्लिप नाम और मार्कर्स
+	Clip Overlap:	क्लिप ओवरलैप:
+	Clip Size	क्लिप आकार
+	Clip Speed / Duration	क्लिप गति / अवधि
+	Clip Volume	क्लिप वॉल्यूम
+	Clip {n}	क्लिप {n}
+	Clip: {name}	क्लिप: {name}
+	Clip: {settings}	क्लिप: {settings}
+	Clipping	क्लिपिंग
+	Clips	क्लिप्स
+	Clock Wipe	घड़ी वाइप
+	Clock Wipe (Legacy)	घड़ी वाइप (पुराना)
+	Clockwise	दक्षिणावर्त
+	Clone	क्लोन
+	Close	बंद करें
+	Close All	सभी बंद करें
+	Close All Other Projects	बंद करें सभी अन्य प्रोजेक्ट
+	Close All Projects	बंद करें सभी प्रोजेक्ट
+	Close Bin	बिन बंद करें
+	Close Gap	गैप बंद करें
+	Close Other Timeline Panels	बंद करें अन्य टाइमलाइन पैनल
+	Close Panel	बंद करें पैनल
+	Close Project	प्रोजेक्ट बंद करें
+	Close Sequence	सीक्वेंस बंद करें
+	Closed Captions	क्लोज़्ड कैप्शन
+	Codec:	कोडेक:
+	Codec: {codec}	कोडेक: {codec}
+	Cold Mono	ठंडा मोनो
+	Collect Files and Copy to New Location	फ़ाइलें इकट्ठा करें और नई जगह कॉपी करें
+	Color	रंग
+	Color & Alpha	रंग & अल्फ़ा
+	Color 1	रंग 1
+	Color 2	रंग 2
+	Color 3	रंग 3
+	Color 4	रंग 4
+	Color Balance	रंग संतुलन
+	Color Burn	रंग बर्न
+	Color Channel	रंग चैनल
+	Color Correction	रंग सुधार
+	Color Distortion	रंग विरूपण
+	Color Dodge	रंग डॉज
+	Color Emboss	रंग एम्बॉस
+	Color Grading	कलर ग्रेडिंग
+	Color Grading Preset Thumbnails	रंग ग्रेडिंग प्रीसेट थंबनेल
+	Color Grading Presets	रंग ग्रेडिंग प्रीसेट्स
+	Color Grading Section	रंग ग्रेडिंग अनुभाग
+	Color Key	कलर की
+	Color Management	रंग प्रबंधन
+	Color Management · {n} item	रंग प्रबंधन · {n} आइटम
+	Color Management · {n} items	रंग प्रबंधन · {n} आइटम
+	Color Management…	रंग प्रबंधन…
+	Color Match	रंग मिलान
+	Color Matte Color	रंग मैट रंग
+	Color Matte…	कलर मैट…
+	Color Pass	कलर पास
+	Color Replace	रंग बदलें
+	Color Space	रंग स्पेस
+	Color Theme	रंग थीम
+	Color To Leave	छोड़ने वाला रंग
+	Color Tolerance	रंग सहनशीलता
+	Color Wheels & Match	रंग व्हील & मिलाएँ
+	Color picker	रंग पिकर
+	Color selected markers	रंग चयनित मार्कर्स
+	Color/Black	रंग/काला
+	Color/Gray	रंग/ग्रे
+	Color:	रंग:
+	Colorize	कलराइज़
+	Color…	रंग…
+	Colour	रंग
+	Colour Space	कलर स्पेस
+	Column order	कॉलम क्रम
+	Columns	कॉलम
+	Command	कमांड
+	Commands:	कमांड:
+	Comment	टिप्पणी
+	Comment Marker	टिप्पणी मार्कर
+	Comments:	टिप्पणियाँ:
+	Commits	कमिट
+	Community	समुदाय
+	Company	कंपनी
+	Comparison	तुलना
+	Comparison View	तुलना व्यू
+	Complexity	जटिलता
+	Composite	कंपोज़िट
+	Composite In Back	कंपोज़िट इन पीछे
+	Composite In Front	कंपोज़िट इन सामने
+	Composite Using	कंपोज़िट इस्तेमाल करके
+	Composite Video	कंपोज़िट वीडियो
+	Composite in Linear Color	कंपोज़िट इन रैखिक रंग
+	Composite on Original	कंपोज़िट चालू मूल
+	Composite on the GPU when available	कंपोज़िट चालू GPU जब उपलब्ध
+	Compound Blur	कंपाउंड ब्लर
+	Compression	संपीड़न
+	Compression Before Clipping	संपीड़न पहले क्लिपिंग
+	Compression Level	संपीड़न स्तर
+	Compressor	कंप्रेसर
+	Configure…	कॉन्फ़िगर करें…
+	Conflict: {key} is assigned to {commands} ({ctx})	टकराव: {key} {commands} को दिया गया है ({ctx})
+	Consolidate Duplicates	समेटें डुप्लिकेट
+	Consolidate and Transcode	समेटें और ट्रांसकोड
+	Constant Gain	स्थिर गेन
+	Constant Power	स्थिर पावर
+	Containers	कंटेनर
+	Contains	इसमें है
+	Contains:	इसमें है:
+	Continue	जारी रखें
+	Continuous	लगातार
+	Continuous Bezier	लगातार बेज़ियर
+	Contrast	कंट्रास्ट
+	Contributors	योगदानकर्ता
+	Conversion Type	रूपांतरण टाइप
+	Convert to Master Clip	मास्टर क्लिप पर बदलें
+	Convolution Reverb	कनवल्शन रिवर्ब
+	Cool Blue	ठंडा नीला
+	Cool, desaturated and punchy	ठंडा, कम सैचुरेशन और पंची
+	Copy	कॉपी करें
+	Copy Paste Includes Sequence Markers	कॉपी करें पेस्ट करें इनक्लूड सीक्वेंस मार्कर्स
+	Copy and Create Proxies	कॉपी करें और बनाएँ प्रॉक्सी
+	Copyright	कॉपीराइट
+	Core Width	कोर चौड़ाई
+	Corner	कोना
+	Corner Pin	कोना पिन
+	Corner Radius	कोना त्रिज्या
+	Correction	सुधार
+	Could not check for updates:\n{error}	अपडेट जाँच नहीं हो सकी:\n{error}
+	Couldn't open your web browser	न कर सका खोलें आपका वेब ब्राउज़र
+	Count	गिनती
+	Countdown Sound Cues	काउंटडाउन ध्वनि क्यू
+	Counter-clockwise	वामावर्त
+	Crash Recovery	क्रैश रिकवरी
+	Crawl Left	क्रॉल बाएँ
+	Crawl Right	क्रॉल दाएँ
+	Create 4-point polygon mask	बनाएँ 4-point बहुभुज मास्क
+	Create Captions from Transcript…	बनाएँ कैप्शन से ट्रांसक्रिप्ट…
+	Create Folder For Imported Projects	बनाएँ फ़ोल्डर के लिए इम्पोर्ट किया प्रोजेक्ट
+	Create Multi-Camera Source Sequence	बनाएँ मल्टी-कैमरा स्रोत सीक्वेंस
+	Create Multi-Camera Source Sequence…	बनाएँ मल्टी-कैमरा स्रोत सीक्वेंस…
+	Create Proxies	प्रॉक्सी बनाएँ
+	Create Proxies…	प्रॉक्सी बनाएँ…
+	Create Search Bin	बनाएँ खोज बिन
+	Create Sidecar File	बनाएँ साइडकार फ़ाइल
+	Create a bin of subclips from each detected cut point	हर पहचाने कट पॉइंट से सबक्लिप का बिन बनाएँ
+	Create a caption track or import a caption file.	कैप्शन ट्रैक बनाएँ या कैप्शन फ़ाइल इम्पोर्ट करें।
+	Create a clip marker at each detected cut point	हर पहचाने कट पॉइंट पर क्लिप मार्कर बनाएँ
+	Create captions	कैप्शन बनाएँ
+	Create ellipse mask	बनाएँ दीर्घवृत्त मास्क
+	Create folder for imported projects	बनाएँ फ़ोल्डर के लिए इम्पोर्ट किया प्रोजेक्ट
+	Create new caption track	बनाएँ नया कैप्शन ट्रैक
+	Create new graphic	बनाएँ नया ग्राफ़िक
+	Creating {n} proxy file(s)…	{n} प्रॉक्सी फ़ाइल बन रही हैं…
+	Creative	क्रिएटिव
+	Creator	निर्माता
+	Credits	क्रेडिट
+	Crop	क्रॉप करें
+	Crop Less <-> Smooth More	क्रॉप करें कम <-> स्मूद और
+	Cross Displacement	क्रॉस विस्थापन
+	Cross Dissolve	क्रॉस डिसॉल्व
+	Cross Dissolve (Legacy)	क्रॉस डिसॉल्व (पुराना)
+	Cross Processed	क्रॉस प्रोसेस किया
+	Cross Zoom	क्रॉस ज़ूम
+	Cross Zoom (Legacy)	क्रॉस ज़ूम (पुराना)
+	Crossfade	क्रॉसफ़ेड
+	Crossovers	क्रॉसओवर
+	Crystallize	क्रिस्टलाइज़
+	Crystals	क्रिस्टल
+	Cube Spin	क्यूब घुमाव
+	Curl Radius	कर्ल त्रिज्या
+	Current Time	वर्तमान समय
+	Current duration {seconds} s	वर्तमान अवधि {seconds} s
+	Currently: {loc} — {files} file(s), {size}	अभी: {loc} — {files} फ़ाइल, {size}
+	Cursor	कर्सर
+	Curvature	वक्रता
+	Curve	कर्व
+	Curves	कर्व्स
+	Custom	कस्टम
+	Custom ({n} points)	कस्टम ({n} पॉइंट्स)
+	Custom ({ratio})	कस्टम ({ratio})
+	Custom Color	कस्टम रंग
+	Custom Color…	कस्टम रंग…
+	Custom Setup	कस्टम सेटअप
+	Custom Start	कस्टम आरंभ
+	Cut	काटें
+	Cut to Camera 1	कैमरा 1 पर काटें
+	Cut to Camera 2	कैमरा 2 पर काटें
+	Cut to Camera 3	कैमरा 3 पर काटें
+	Cut to Camera 4	कैमरा 4 पर काटें
+	Cut to Camera 5	कैमरा 5 पर काटें
+	Cut to Camera 6	कैमरा 6 पर काटें
+	Cut to Camera 7	कैमरा 7 पर काटें
+	Cut to Camera 8	कैमरा 8 पर काटें
+	Cut to Camera 9	कैमरा 9 पर काटें
+	Cutoff	कटऑफ़
+	Cyan-teal shadows and warm highlights with a little more contrast	सियान-टील छाया और गर्म हाइलाइट, थोड़े ज़्यादा कंट्रास्ट के साथ
+	Cycle (in Revolutions)	चक्र (इन चक्कर)
+	Cycle Evolution	चक्र इवोल्यूशन
+	D1/DV NTSC (0.9091)	D1/DV NTSC (0.9091)
+	D1/DV PAL (1.0940)	D1/DV PAL (1.0940)
+	DPX	DPX
+	DPX Sequence	DPX सीक्वेंस
+	DVCPRO HD (1.5)	DVCPRO HD (1.5)
+	Damping	डैम्पिंग
+	Damping HF	डैम्पिंग HF
+	Damping LF	डैम्पिंग LF
+	Dark	गहरा
+	Dark Theme	गहरा थीम
+	Darken	गहरा करें
+	Darkens outside a feathered oval mask	गहरा करता है बाहर फ़ेदर किया अंडाकार मास्क
+	Darker Color	और गहरा रंग
+	Darkest	सबसे गहरा
+	Date Created	तारीख बनाया गया
+	Date Modified	तारीख संशोधित
+	Day for night: darker, cooler and less saturated	दिन को रात: अधिक गहरा, ठंडा और कम सैचुरेशन
+	DeEss	डी-एस
+	DeEsser	डी-एसर
+	DeHum	डी-हम
+	DeHummer	डी-हमर
+	DeNoise	डी-नॉइज़
+	DeReverb	डी-रिवर्ब
+	Decay	डिके
+	Decay Time (RT60)	डिके समय (RT60)
+	Decode Quality	डिकोड गुणवत्ता
+	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	मॉनिटर और थंबनेल के लिए रखे डिकोड फ़्रेम: {budget} में से {used}।
+	Decoders	डिकोडर
+	Decrease Audio Tracks Height	घटाएँ ऑडियो ट्रैक्स ऊँचाई
+	Decrease Clip Volume	घटाएँ क्लिप वॉल्यूम
+	Decrease Clip Volume Many	घटाएँ क्लिप वॉल्यूम कई
+	Decrease Font Size by Five Units	घटाएँ फ़ॉन्ट आकार से पाँच इकाइयाँ
+	Decrease Font Size by One Unit	घटाएँ फ़ॉन्ट आकार से एक इकाई
+	Decrease Leading by Five Units	घटाएँ लीडिंग से पाँच इकाइयाँ
+	Decrease Leading by One Unit	घटाएँ लीडिंग से एक इकाई
+	Decrease Video Tracks Height	घटाएँ वीडियो ट्रैक्स ऊँचाई
+	Default	डिफ़ॉल्ट
+	Default Audio Tracks	डिफ़ॉल्ट ऑडियो ट्रैक्स
+	Default Emoji font	डिफ़ॉल्ट इमोजी फ़ॉन्ट
+	Default Input	डिफ़ॉल्ट इनपुट
+	Default Media Scaling	डिफ़ॉल्ट मीडिया स्केलिंग
+	Default Output	डिफ़ॉल्ट आउटपुट
+	Default clip size:	डिफ़ॉल्ट क्लिप आकार:
+	Default closed caption font	डिफ़ॉल्ट बंद कैप्शन फ़ॉन्ट
+	Default language	डिफ़ॉल्ट भाषा
+	Default location	डिफ़ॉल्ट स्थान
+	Default paragraph direction	डिफ़ॉल्ट अनुच्छेद दिशा
+	Default subtitle and text font	डिफ़ॉल्ट उपशीर्षक और टेक्स्ट फ़ॉन्ट
+	Delay	डिले
+	Delay 1	डिले 1
+	Delay 2	डिले 2
+	Delay 3	डिले 3
+	Delay 4	डिले 4
+	Delay and Echo	डिले और इको
+	Delete	हटाएँ
+	Delete Arrangement	अरेंजमेंट हटाएँ
+	Delete Audio Tracks	हटाएँ ऑडियो ट्रैक्स
+	Delete Caption Track	कैप्शन ट्रैक हटाएँ
+	Delete Caption Tracks	कैप्शन ट्रैक्स हटाएँ
+	Delete Captions	कैप्शन हटाएँ
+	Delete Empty Caption Tracks	हटाएँ खाली कैप्शन ट्रैक्स
+	Delete Graphic Layer	हटाएँ ग्राफ़िक लेयर
+	Delete Guide Template	हटाएँ गाइड टेम्पलेट
+	Delete Layer	लेयर हटाएँ
+	Delete Marker	मार्कर हटाएँ
+	Delete Markers	मार्कर हटाएँ
+	Delete Mask	हटाएँ मास्क
+	Delete Media Cache Files	हटाएँ मीडिया कैश फ़ाइलें
+	Delete Preset	प्रीसेट हटाएँ
+	Delete Redoable Actions	हटाएँ फिर किया जा सकने वाला एक्शन्स
+	Delete Render Files	हटाएँ रेंडर फ़ाइलें
+	Delete Render Files In to Out	हटाएँ रेंडर फ़ाइलें इन तक आउट
+	Delete Search Bin	हटाएँ खोज बिन
+	Delete Track	ट्रैक हटाएँ
+	Delete Tracks	ट्रैक्स हटाएँ
+	Delete Tracks…	ट्रैक्स हटाएँ…
+	Delete Transcript	ट्रांसक्रिप्ट हटाएँ
+	Delete Video Tracks	हटाएँ वीडियो ट्रैक्स
+	Delete files older than	हटाएँ फ़ाइलें पुराना से
+	Delete oldest files when the cache exceeds	कैश सीमा पार करने पर सबसे पुरानी फ़ाइलें हटाएँ
+	Delete selected captions	हटाएँ चयनित कैप्शन
+	Delete selected markers	हटाएँ चयनित मार्कर्स
+	Delete the dimmed actions after the current state? They cannot be redone.	मौजूदा स्थिति के बाद के धुँधले काम हटाएँ? उन्हें फिर नहीं किया जा सकता।
+	Delete this preset	हटाएँ यह प्रीसेट
+	Deleted preset “{active}”	हटाया गया प्रीसेट “{active}”
+	Deleted {n} file(s), {size}.	हटाया गया {n} फ़ाइल(s), {size}.
+	Delete…	हटाएँ…
+	Demo Footage	डेमो फ़ुटेज
+	Demo Project	डेमो प्रोजेक्ट
+	Demo footage	डेमो फ़ुटेज
+	Demo project	डेमो प्रोजेक्ट
+	Demosaic:	डीमोज़ेक:
+	Denoise	डी-नॉइज़
+	Depth	गहराई
+	Desaturate	डीसैचुरेट करें
+	Descending	अवरोही
+	Description	विवरण
+	Description:	विवरण:
+	Deselect All	अचयनित करें सभी
+	Deselect All Project Items	अचयनित करें सभी प्रोजेक्ट आइटम
+	Destination	गंतव्य
+	Destination Path	गंतव्य पाथ
+	Destination:	गंतव्य:
+	Destinations	गंतव्य
+	Detach Proxies	अलग करें प्रॉक्सी
+	Detail Amplitude	विवरण एम्प्लिट्यूड
+	Detail Level	विवरण स्तर
+	Detailed Analysis	विस्तृत विश्लेषण
+	Details: {path}	विवरण: {path}
+	Device Class	डिवाइस क्लास
+	Dialogue	संवाद
+	Diamond	समचतुर्भुज
+	Difference	अंतर
+	Dimensions	आयाम
+	Dimmed	धुँधला
+	Dip to Black	काले में डिप
+	Dip to Black (Legacy)	काले में डिप (पुराना)
+	Dip to Color	रंग में डिप
+	Dip to White	सफ़ेद में डिप
+	Dip to White (Legacy)	सफ़ेद में डिप (पुराना)
+	DirectX 12 only	DirectX 12 केवल
+	Direction	दिशा
+	Directional	दिशात्मक
+	Directional Blur	दिशात्मक ब्लर
+	Directional Blur (Legacy)	दिशात्मक ब्लर (पुराना)
+	Disable video output when in the background	पृष्ठभूमि में होने पर वीडियो आउटपुट बंद करें
+	Disabled clips	अक्षम क्लिप्स
+	Discard	छोड़ दें
+	Discard Unsaved Changes	छोड़ दें बिना सहेजा परिवर्तन
+	Discard take	छोड़ दें टेक
+	Disk space: original {original} · resulting {result} ({n} files)	डिस्क स्पेस: मूल {original} · परिणामी {result} ({n} फ़ाइलें)
+	Disk space: —	डिस्क स्पेस: —
+	Disperse	बिखराव
+	Displacement	विस्थापन
+	Display Color Management	दिखाएँ रंग प्रबंधन
+	Display Color Settings	दिखाएँ रंग सेटिंग्स
+	Display Format:	दिखाएँ प्रारूप:
+	Display Mode	दिखाएँ मोड
+	Display name	प्रदर्शित नाम
+	Display out of sync indicators for unlinked clips	अनलिंक क्लिप के लिए सिंक से बाहर संकेतक दिखाएँ
+	Dissolve	डिसॉल्व
+	Dissolve Blocks	डिसॉल्व ब्लॉक
+	Distance	दूरी
+	Distance to Image	इमेज से दूरी
+	Distort	विरूपित करें
+	Distortion	विरूपण
+	Distortion Complexity	विरूपण जटिलता
+	Distortion Rate	विरूपण दर
+	Distortion Type	विरूपण प्रकार
+	Distribute	वितरित करें
+	Distribute Horizontally	वितरित करें क्षैतिज रूप से
+	Distribute Space Horizontally	वितरित करें स्पेस क्षैतिज रूप से
+	Distribute Space Vertically	वितरित करें स्पेस ऊर्ध्वाधर रूप से
+	Distribute Vertically	वितरित करें ऊर्ध्वाधर रूप से
+	Divide	डिवाइड
+	Do not delete cache files automatically	करें नहीं हटाएँ कैश फ़ाइलें स्वचालित रूप से
+	Dock Panel	डॉक पैनल
+	Docking Action	डॉकिंग ऐक्शन
+	Does Not Contain	करता है नहीं शामिल है
+	Don't Save	सहेजें नहीं
+	Don't label speakers	न करें लेबल स्पीकर
+	Done	हो गया
+	Dot Color	बिंदु रंग
+	Double-click	डबल-क्लिक
+	Double-click a sequence in the Project panel to open it here.	प्रोजेक्ट पैनल में सीक्वेंस को यहाँ खोलने के लिए डबल-क्लिक करें।
+	Download Speech Model	डाउनलोड वाणी मॉडल
+	Draft decoding at reduced playback resolution (H.264: faster, some frames less filtered)	कम प्लेबैक रिज़ॉल्यूशन पर ड्राफ़्ट डिकोडिंग (H.264: तेज़, कुछ फ़्रेम कम फ़िल्टर)
+	Drag a clip to slide it between its neighbours.	क्लिप को पड़ोसियों के बीच खिसकाने के लिए खींचें।
+	Drag a clip to slip its source in/out without moving it.	क्लिप को हिलाए बिना स्रोत इन/आउट स्लिप करने के लिए खींचें।
+	Drag an edge to change the clip's speed so it fills the new duration.	किनारा खींचकर क्लिप की गति बदलें ताकि वह नई अवधि भर दे।
+	Drag an edit point to ripple trim; later clips move to keep the gap closed.	रिपल ट्रिम के लिए एडिट पॉइंट खींचें; बाद की क्लिप गैप बंद रखने के लिए हिलती हैं।
+	Drag an edit point to roll it: the out of one clip and the in of the next move together.	रोल के लिए एडिट पॉइंट खींचें: एक क्लिप का आउट और अगली का इन साथ हिलते हैं।
+	Drag inward to round the corners	कोने गोल करने के लिए अंदर की ओर खींचें
+	Drag the edge of a music clip to remix it to the new duration at musically matching beats.	संगीत क्लिप का किनारा खींचकर उसे नई अवधि तक मेल खाती बीट्स पर रीमिक्स करें।
+	Drag to scroll the timeline.	टाइमलाइन स्क्रॉल करने के लिए खींचें।
+	Drag: move · Alt-click: smooth/corner · Cmd-click: delete	खींचें: हिलाएँ · Alt-क्लिक: स्मूद/कोना · Cmd-क्लिक: हटाएँ
+	Drag: move · Alt-click: smooth/corner · Ctrl-click: delete	खींचें: हिलाएँ · Alt-क्लिक: स्मूद/कोना · Ctrl-क्लिक: हटाएँ
+	Drive	ड्राइव
+	Drop Shadow	बूँद छाया
+	Drop media here to create sequence.	सीक्वेंस बनाने के लिए मीडिया यहाँ छोड़ें।
+	Dry	ड्राई
+	Dry Out	ड्राई आउट
+	Dry Up a Roomy Voice	ड्राई ऊपर विशाल आवाज़
+	Duck Deep Under Dialogue	डक गहरा के नीचे संवाद
+	Duck Under Dialogue	डक के नीचे संवाद
+	Duck Under Voice and Effects	डक के नीचे आवाज़ और इफ़ेक्ट्स
+	Duck against:	डक के विरुद्ध:
+	Ducking	डकिंग
+	Duplicate	प्रतिलिपि बनाएँ
+	Duration	अवधि
+	Duration (frames):	अवधि (फ़्रेम):
+	Duration:	अवधि:
+	Duration: {tc}	अवधि: {tc}
+	Dutch	डच
+	Dynamic Audio Waveforms	डायनामिक ऑडियो वेवफ़ॉर्म
+	Dynamic Link	डायनामिक लिंक
+	Dynamic Trim Stop	डायनामिक ट्रिम करें रोकें
+	Dynamics	डायनामिक्स
+	Dynamics Processing	डायनामिक्स प्रोसेसिंग
+	EDL…	EDL…
+	EQ	EQ
+	Early Reflections	शुरुआती परावर्तन
+	Earthquake	भूकंप
+	Ease In	ईज़ इन
+	Ease In and Out	ईज़ इन और आउट
+	Ease Out	ईज़ आउट
+	Easing	ईज़िंग
+	Echo	इको
+	Echo Glow	इको चमक
+	Echo Operator	इको ऑपरेटर
+	Echo Time (seconds)	इको समय (सेकंड)
+	Echoes	इको
+	Edge Color	किनारा रंग
+	Edge Feather	किनारा फ़ेदर
+	Edge Glow	किनारा चमक
+	Edge Sharpness	किनारा तीक्ष्णता
+	Edge Softness	किनारा कोमलता
+	Edge Thickness	किनारा मोटाई
+	Edge Thin	किनारा पतली
+	Edge Threshold	किनारा थ्रेशहोल्ड
+	Edge Type	किनारा टाइप
+	Edge Width	किनारा चौड़ाई
+	Edit	एडिट
+	Edit Cameras	एडिट कैमरे
+	Edit Cameras…	एडिट कैमरे…
+	Edit Caption Text	कैप्शन टेक्स्ट एडिट करें
+	Edit Columns	एडिट कॉलम
+	Edit Columns…	एडिट कॉलम…
+	Edit Custom Color	एडिट कस्टम रंग
+	Edit Marker	एडिट मार्कर
+	Edit Markers	एडिट मार्कर्स
+	Edit Marker…	एडिट मार्कर…
+	Edit Narration	एडिट नैरेशन
+	Edit Offline File	एडिट ऑफ़लाइन फ़ाइल
+	Edit Offline…	एडिट ऑफ़लाइन…
+	Edit Original	एडिट मूल
+	Edit Project Notes	एडिट प्रोजेक्ट नोट्स
+	Edit Subclip	एडिट सबक्लिप
+	Edit Subclip…	एडिट सबक्लिप…
+	Edit Workspaces	एडिट वर्कस्पेस
+	Edit Workspaces…	एडिट वर्कस्पेस…
+	Edit color	एडिट रंग
+	Editable properties:	एडिट करने योग्य गुण:
+	Editing	एडिटिंग
+	Editing Mode:	एडिटिंग मोड:
+	Editing or removing a swatch leaves assigned colors unchanged.	स्वॉच एडिट या हटाने से दिए गए रंग नहीं बदलते।
+	Edit…	एडिट करें…
+	Effect	इफ़ेक्ट
+	Effect Controls	इफ़ेक्ट नियंत्रण
+	Effect presets	इफ़ेक्ट प्रीसेट
+	Effects	इफ़ेक्ट्स
+	Ellipse	दीर्घवृत्त
+	Ellipse Tool	एलिप्स टूल
+	Elliptical	अण्डाकार
+	Embed	एम्बेड करें
+	Emboss	उभार
+	Empty tracks	खाली ट्रैक्स
+	Enable	सक्षम करें
+	Enable External Video Output	सक्षम करें बाहरी वीडियो आउटपुट
+	Enable HSL Secondary	सक्षम करें HSL द्वितीयक
+	Enable ProRes hardware accelerated encoding, if available	उपलब्ध हो तो ProRes हार्डवेयर एन्कोडिंग चालू करें
+	Enable Remix	रीमिक्स चालू करें
+	Enable clip and XMP metadata linking	सक्षम करें क्लिप और XMP मेटाडेटा लिंक करना
+	Enable developer mode	सक्षम करें डेवलपर मोड
+	Enable hardware accelerated decoding (requires restart)	सक्षम करें हार्डवेयर त्वरित डिकोडिंग (चाहिए रीस्टार्ट)
+	Enable hardware two-pass / multipass rate control	हार्डवेयर टू-पास / मल्टीपास रेट कंट्रोल चालू करें
+	Enable language auto-detection	सक्षम करें भाषा ऑटो-पहचान
+	Enable lookahead frame analysis	लुकअहेड फ़्रेम विश्लेषण चालू करें
+	Enable proxies	प्रॉक्सी चालू करें
+	Enable spatial adaptive quantization	स्पेशियल अडैप्टिव क्वांटाइज़ेशन चालू करें
+	Enable track for recording	सक्षम करें ट्रैक के लिए रिकॉर्डिंग
+	Encapsulate	समेटें
+	Encoder	एन्कोडर
+	Encoding {n}%	एन्कोडिंग {n}%
+	End Color	अंत रंग
+	End Credits	अंत क्रेडिट
+	End Credits – Roll	अंत क्रेडिट – रोल
+	End Off Screen	अंत बंद स्क्रीन
+	End Point	अंत पॉइंट
+	End at Cut	अंत पर काटें
+	End of Ramp	अंत में से रैंप
+	End:	अंत:
+	End: {tc}	अंत: {tc}
+	Ends With	खत्म होता है के साथ
+	Enhance Speech	बढ़ाएँ वाणी
+	Enter a positive duration within the supported speed range.	समर्थित गति सीमा में शून्य से ज़्यादा अवधि लिखें।
+	Enter a valid HH:MM:SS:FF timecode	Enter मान्य HH:MM:SS:FF टाइमकोड
+	Enter a valid HTTP or HTTPS URL without credentials	बिना क्रेडेंशियल के मान्य HTTP या HTTPS URL लिखें
+	Enter six hex digits, for example FF80C0.	छह हेक्स अंक लिखें, उदाहरण FF80C0।
+	Entire Source	पूरा स्रोत
+	Enumerate Cameras	गिनें कैमरे
+	Error	त्रुटि
+	Errors Only	त्रुटियाँ केवल
+	Essential Graphics	ज़रूरी ग्राफ़िक्स
+	Essential Sound	ज़रूरी ध्वनि
+	EssentialSound	एसेंशियल साउंड
+	Estimated file size: {size}	अनुमानित फ़ाइल आकार: {size}
+	Events	घटनाएँ
+	Every frame a keyframe (edit-friendly, larger files)	हर फ़्रेम एक कीफ़्रेम (एडिट के अनुकूल, बड़ी फ़ाइलें)
+	Evolution	इवोल्यूशन
+	Evolution Options	इवोल्यूशन विकल्प
+	Exact name matches only	सटीक नाम मेल केवल
+	Exciter Amount	एक्साइटर मात्रा
+	Exciter Mode	एक्साइटर मोड
+	Exclude Unused Clips	बहिष्कृत करें बिना इस्तेमाल क्लिप्स
+	Exclusion	एक्सक्लूज़न
+	Existing XMP files written by other applications are left unchanged.	अन्य ऐप्लिकेशन की लिखी मौजूदा XMP फ़ाइलें ज्यों की त्यों रहती हैं।
+	Exit Trim Mode	बाहर निकलें ट्रिम करें मोड
+	Expand All Tracks	विस्तृत करें सभी ट्रैक्स
+	Expander	एक्सपैंडर
+	Exponential Fade	चरघातांकी फ़ेड
+	Export	एक्सपोर्ट करें
+	Export As Motion Graphics Template	एक्सपोर्ट करें के रूप में मोशन ग्राफ़िक्स टेम्पलेट
+	Export As Motion Graphics Template…	एक्सपोर्ट करें के रूप में मोशन ग्राफ़िक्स टेम्पलेट…
+	Export Audio	ऑडियो एक्सपोर्ट करें
+	Export Frame	फ़्रेम एक्सपोर्ट करें
+	Export Frame (Shift+E)	एक्सपोर्ट करें फ़्रेम (Shift+E)
+	Export Frame: use Export mode (M6)	एक्सपोर्ट करें फ़्रेम: इस्तेमाल एक्सपोर्ट करें मोड (M6)
+	Export Markers as CSV…	एक्सपोर्ट करें मार्कर्स के रूप में CSV…
+	Export Options	एक्सपोर्ट करें विकल्प
+	Export Preset…	एक्सपोर्ट प्रीसेट…
+	Export formats	एक्सपोर्ट फ़ॉर्मैट
+	Export presets	एक्सपोर्ट प्रीसेट
+	Export the labels to a preset file…	प्रीसेट फ़ाइल पर लेबल एक्सपोर्ट करें…
+	Export: no file chosen (agents: export.presets.export {path, names})	एक्सपोर्ट: कोई फ़ाइल नहीं चुनी (एजेंट: export.presets.export {path, names})
+	Export: no file chosen (agents: shortcuts.export {path})	एक्सपोर्ट: कोई फ़ाइल नहीं चुनी (एजेंट: shortcuts.export {path})
+	Exported graphics template to {path}	ग्राफ़िक्स टेम्पलेट {path} पर एक्सपोर्ट हुआ
+	Exported to {path}	{path} पर निर्यात किया गया
+	Exported {path}	{path} एक्सपोर्ट किया गया
+	Exported {path} as {format}, from its file extension	{path} को उसके फ़ाइल एक्सटेंशन के अनुसार {format} के रूप में एक्सपोर्ट किया गया
+	Exporting	एक्सपोर्ट हो रहा है
+	Exporting {path}	{path} एक्सपोर्ट हो रहा है
+	Export…	एक्सपोर्ट करें…
+	Exposure	एक्सपोज़र
+	Exposure:	एक्सपोज़र:
+	Extend Next Edit To Playhead	प्लेहेड पर अगला एडिट बढ़ाएँ
+	Extend Previous Edit To Playhead	प्लेहेड पर पिछला एडिट बढ़ाएँ
+	Extend Selected Edit to Playhead	प्लेहेड पर चयनित एडिट बढ़ाएँ
+	Extend Selection Down	बढ़ाएँ चयन नीचे
+	Extend Selection Left	बढ़ाएँ चयन बाएँ
+	Extend Selection Right	बढ़ाएँ चयन दाएँ
+	Extend Selection Up	बढ़ाएँ चयन ऊपर
+	Extended Dynamic Range Monitoring	विस्तारित डायनामिक रेंज मॉनिटरिंग
+	Extract	निकालें
+	Extract (')	निकालें (')
+	Extract Audio	ऑडियो निकालें
+	Extract selected text	निकालें चयनित टेक्स्ट
+	Eyedropper (pick a color from the Program monitor)	आईड्रॉपर (प्रोग्राम मॉनिटर से रंग चुनें)
+	Eyedropper: no picture to sample	आईड्रॉपर: नमूना लेने के लिए कोई चित्र नहीं
+	Eyedropper: the clip's effects changed; arm it again	आईड्रॉपर: क्लिप के इफ़ेक्ट बदल गए; इसे फिर से चालू करें
+	FCPXML…	FCPXML…
+	FFT Filter	FFT फ़िल्टर
+	FLAC	FLAC
+	FLAC (lossless)	FLAC (लॉसलेस)
+	FLAC 48 kHz 24-bit	FLAC 48 kHz 24-bit
+	FLAC stores whole-number samples only	FLAC केवल पूर्णांक सैंपल रखता है
+	FLAC, stereo 48 kHz 24-bit, lossless	FLAC, स्टीरियो 48 kHz 24-bit, लॉसलेस
+	Face Detection (protect skin tones)	चेहरा पहचान (सुरक्षित रखें त्वचा टोन)
+	Fade	फ़ेड
+	Fade In	फ़ेड इन
+	Fade Out	फ़ेड आउट
+	Faded Film	फ़ीका फ़िल्म
+	Faded Matte	फ़ीका मैट
+	Faded Print	फ़ीका प्रिंट
+	Fades	फ़ेड
+	Failed: {e}	विफल: {e}
+	Falloff	फ़ॉलऑफ़
+	Far Away	दूर दूर
+	Fast	तेज़
+	Fast (bilinear)	तेज़ (बाइलीनियर)
+	Faster Motion	तेज़ मोशन
+	Faux Bold	फ़ॉ बोल्ड
+	Faux Italic	फ़ॉ इटैलिक
+	Favorites	पसंदीदा
+	Favorites only	पसंदीदा केवल
+	Feather	फ़ेदर
+	Feedback	फ़ीडबैक
+	Feedback 1	फ़ीडबैक 1
+	Feedback 2	फ़ीडबैक 2
+	Feedback 3	फ़ीडबैक 3
+	Feedback 4	फ़ीडबैक 4
+	Feet + Frames 16mm	फ़ीट + फ़्रेम 16mm
+	Feet + Frames 35mm	फ़ीट + फ़्रेम 35mm
+	Female	महिला
+	Fewer · More	कम · और
+	Field Options	फ़ील्ड विकल्प
+	Field Options…	फ़ील्ड विकल्प…
+	Field Order	फ़ील्ड क्रम
+	Fields:	फ़ील्ड:
+	File	फ़ाइल
+	File Extension	फ़ाइल एक्सटेंशन
+	File Format	फ़ाइल प्रारूप
+	File Name	फ़ाइल का नाम
+	File Name & Location	फ़ाइल नाम & स्थान
+	File Name:	फ़ाइल का नाम:
+	File Path	फ़ाइल पाथ
+	File Size	फ़ाइल आकार
+	File Types Displayed	फ़ाइल प्रकार दिखाया गया
+	File…	फ़ाइल…
+	Fill	फ़िल
+	Fill Background	फ़िल पृष्ठभूमि
+	Fill Color	फ़िल रंग
+	Fill Left with Right	फ़िल बाएँ के साथ दाएँ
+	Fill Point	फ़िल पॉइंट
+	Fill Right with Left	फ़िल दाएँ के साथ बाएँ
+	Fill Selector	फ़िल चयनक
+	Fill Type	फ़िल टाइप
+	Fill frame	फ़िल फ़्रेम
+	Fill the slots above first	फ़िल स्लॉट ऊपर पहला
+	Film Dissolve	फ़िल्म डिसॉल्व
+	Film Dissolve (Legacy)	फ़िल्म डिसॉल्व (पुराना)
+	Film Emulation	फ़िल्म एम्यूलेशन
+	Film Roll	फ़िल्म रोल
+	FilmCraft Graphics Template	FilmCraft ग्राफ़िक्स टेम्पलेट
+	FilmCraft Help…	FilmCraft सहायता…
+	FilmCraft Project	FilmCraft प्रोजेक्ट
+	FilmCraft Updates	FilmCraft अपडेट
+	FilmCraft always composites in linear light	FilmCraft हमेशा कंपोज़िट इन रैखिक लाइट
+	FilmCraft hit an error	FilmCraft हिट त्रुटि
+	FilmCraft keeps the rest of the RAM free for other applications.	FilmCraft बाकी RAM अन्य ऐप्लिकेशन के लिए खाली रखता है।
+	FilmCraft on GitHub	FilmCraft चालू GitHub
+	FilmCraft on getartcraft.com	FilmCraft, getartcraft.com पर
+	FilmCraft quit unexpectedly while “{name}” had unsaved changes.	“{name}” में बिना सहेजे बदलाव थे और FilmCraft अचानक बंद हो गया।
+	FilmCraft was closed while “{name}” had unsaved changes.	“{name}” में बिना सहेजे बदलाव थे और FilmCraft बंद कर दिया गया।
+	FilmCraft {version} is currently the newest version available.	FilmCraft {version} अभी उपलब्ध सबसे नया संस्करण है।
+	Filter	फ़िल्टर
+	Filter Frequency	फ़िल्टर आवृत्ति
+	Filter Resonance	फ़िल्टर रेज़ोनेंस
+	Filter and EQ	फ़िल्टर और EQ
+	Final Cut Pro XML…	अंतिम काटें Pro XML…
+	Final Delay	अंतिम डिले
+	Find	खोजें
+	Find Edges	खोजें किनारे
+	Find Next	अगला खोजें
+	Find in:	खोजें इन:
+	Find:	खोजें:
+	Find…	खोजें…
+	First commit	पहला कमिट
+	Fit	फ़िट
+	Fit to frame	फ़्रेम में फ़िट करें
+	Flanger	फ़्लैंगर
+	Flare	फ़्लेयर
+	Flare Brightness	फ़्लेयर ब्राइटनेस
+	Flare Center	फ़्लेयर केंद्र
+	Flare Color	फ़्लेयर रंग
+	Flash	फ़्लैश
+	Flash Cue Marker	फ़्लैश क्यू मार्कर
+	Flash Cue Point	फ़्लैश क्यू पॉइंट
+	Flatten	फ़्लैटन करें
+	Flicker	टिमटिमाहट
+	Flicker Removal	फ़्लिकर हटाना
+	Flickers	टिमटिमाहट
+	Flip Motion	पलटें मोशन
+	Flip Over	पलटें पर
+	Float	फ़्लोट
+	Focus	फ़ोकस
+	Focus Blur	फ़ोकस ब्लर
+	Focus Point	फ़ोकस पॉइंट
+	Focus Shape	फ़ोकस आकृति
+	Focus Size	फ़ोकस आकार
+	Fold Motion	मोड़ मोशन
+	Foldback	फ़ोल्डबैक
+	Folder	फ़ोल्डर
+	Font	फ़ॉन्ट
+	Font Size	फ़ॉन्ट आकार
+	Font Style	फ़ॉन्ट शैली
+	Font family	फ़ॉन्ट परिवार
+	Fonts used in the project:	फ़ॉन्ट इस्तेमाल किया इन प्रोजेक्ट:
+	For color management parameters, go to the Settings tab in the Color Grading panel.	रंग प्रबंधन पैरामीटर के लिए कलर ग्रेडिंग पैनल के सेटिंग्स टैब पर जाएँ।
+	Forest	जंगल
+	Format	प्रारूप
+	Format and size	प्रारूप और आकार
+	Four Scopes (RGB, 8 bit)	चार स्कोप (RGB, 8 बिट)
+	Four Scopes (YUV, float, no clamp)	चार स्कोप (YUV, फ़्लोट, नहीं क्लैंप)
+	Fractal Influence	फ़्रैक्टल प्रभाव
+	Fractal Type	फ़्रैक्टल टाइप
+	Frame	फ़्रेम
+	Frame Blending	फ़्रेम मिश्रण
+	Frame Color	फ़्रेम रंग
+	Frame Count	फ़्रेम गिनती
+	Frame Hold Options	फ़्रेम होल्ड विकल्प
+	Frame Hold Options…	फ़्रेम होल्ड विकल्प…
+	Frame Layout	फ़्रेम लेआउट
+	Frame Rate	फ़्रेम दर
+	Frame Rate:	फ़्रेम दर:
+	Frame Sampling	फ़्रेम सैंपलिंग
+	Frame Size	फ़्रेम आकार
+	Frame Size / Rate	फ़्रेम आकार / दर
+	Frame Size:	फ़्रेम आकार:
+	Frame Width	फ़्रेम चौड़ाई
+	Frame cache for monitors and thumbnails	फ़्रेम कैश के लिए मॉनिटर और थंबनेल
+	Frames	फ़्रेम
+	Frames per Still:	फ़्रेम प्रति स्टिल:
+	Framing	फ़्रेमिंग
+	Free draw bezier	मुक्त ड्रॉ बेज़ियर
+	Freeform	फ़्रीफ़ॉर्म
+	Freeform View	फ़्रीफ़ॉर्म व्यू
+	Freeform View Options	फ़्रीफ़ॉर्म व्यू विकल्प
+	Freeform View Options…	फ़्रीफ़ॉर्म व्यू विकल्प…
+	French	फ़्रेंच
+	Frequency	आवृत्ति
+	From	से
+	From Bin	से बिन
+	From East	से पूर्व
+	From North	से उत्तर
+	From Source Monitor	से स्रोत मॉनिटर
+	From Source Monitor, Match Frame	से स्रोत मॉनिटर, मिलाएँ फ़्रेम
+	From South	से दक्षिण
+	From West	से पश्चिम
+	From file…	से फ़ाइल…
+	From preset file:	से प्रीसेट फ़ाइल:
+	From the Left	से बाएँ
+	From the Right	से दाएँ
+	Front + LFE	सामने + LFE
+	Front + Rear	सामने + पीछे
+	Front + Rear + LFE	सामने + पीछे + LFE
+	Front Only	सामने केवल
+	Full	पूरा
+	Full screen	पूरा स्क्रीन
+	Fuzz	फ़ज़
+	GB	GB
+	GPU Rendering	GPU रेंडरिंग
+	GPU acceleration is unavailable; preview renders on the CPU	GPU त्वरण उपलब्ध नहीं; प्रीव्यू CPU पर रेंडर होता है
+	Gain	गेन
+	Gamma	गामा
+	Gamma Correction	गामा सुधार
+	Gamut Warning	गैमट चेतावनी
+	Gamut Warning Color	गैमट चेतावनी रंग
+	Gang to Program	प्रोग्राम पर गैंग
+	Gap	गैप
+	Gap Color	गैप रंग
+	Gaps	गैप
+	Gaussian Blur	गॉसियन ब्लर
+	Gaussian Blur (Legacy)	गॉसियन ब्लर (पुराना)
+	Gaussian Blur from 0 to 60 over the last second	आखिरी सेकंड में गॉसियन ब्लर 0 से 60
+	Gaussian Blur from 60 to 0 over the first second	पहले सेकंड में गॉसियन ब्लर 60 से 0
+	General	सामान्य
+	General…	सामान्य…
+	Generate	जनरेट करें
+	Generate Audio Waveform	जनरेट करें ऑडियो वेवफ़ॉर्म
+	Generate Ducking Keyframes	डकिंग कीफ़्रेम जनरेट करें
+	Generate Keyframes	कीफ़्रेम जनरेट करें
+	Generate Timecode	जनरेट करें टाइमकोड
+	Generate waveforms and conform audio using multithreading	मल्टीथ्रेडिंग से वेवफ़ॉर्म बनाएँ और ऑडियो कन्फ़ॉर्म करें
+	Generate waveforms automatically during import	जनरेट करें वेवफ़ॉर्म स्वचालित रूप से के दौरान इम्पोर्ट करें
+	Generating waveform…	बन रहा है वेवफ़ॉर्म…
+	German	जर्मन
+	Get Media File Properties for	पाएँ मीडिया फ़ाइल गुण के लिए
+	Get Project Notes	पाएँ प्रोजेक्ट नोट्स
+	Ghosts	परछाइयाँ
+	Glass	काँच
+	Glint	ग्लिंट
+	Glitch	ग्लिच
+	Glow	चमक
+	Glow Brightness	चमक ब्राइटनेस
+	Glow Color	चमक रंग
+	Glow Only	चमक केवल
+	Glow Radius	चमक त्रिज्या
+	Glow Saturation	चमक सैचुरेशन
+	Glow Width	चमक चौड़ाई
+	Go Back	पीछे जाएँ
+	Go Forward	आगे जाएँ
+	Go to Gap	गैप पर जाएँ
+	Go to In	इन पर जाएँ
+	Go to In (Shift+I)	इन (Shift+I) पर जाएँ
+	Go to In Point	इन पॉइंट पर जाएँ
+	Go to Next Caption Segment	अगला कैप्शन खंड पर जाएँ
+	Go to Next Edit Point	अगला एडिट पॉइंट पर जाएँ
+	Go to Next Edit Point on Any Track	किसी भी ट्रैक पर अगले एडिट पॉइंट पर जाएँ
+	Go to Next Marker	अगला मार्कर पर जाएँ
+	Go to Out	आउट पर जाएँ
+	Go to Out (Shift+O)	आउट (Shift+O) पर जाएँ
+	Go to Out Point	आउट पॉइंट पर जाएँ
+	Go to Previous Caption Segment	पिछला कैप्शन खंड पर जाएँ
+	Go to Previous Edit Point	पिछला एडिट पॉइंट पर जाएँ
+	Go to Previous Edit Point on Any Track	किसी भी ट्रैक पर पिछले एडिट पॉइंट पर जाएँ
+	Go to Previous Marker	पिछला मार्कर पर जाएँ
+	Go to Selected Clip End	चयनित क्लिप अंत पर जाएँ
+	Go to Selected Clip Start	चयनित क्लिप आरंभ पर जाएँ
+	Go to Sequence End	सीक्वेंस अंत पर जाएँ
+	Go to Sequence Start	सीक्वेंस आरंभ पर जाएँ
+	Go to Split	स्प्लिट पर जाएँ
+	Go to next keyframe	अगला कीफ़्रेम पर जाएँ
+	Go to previous keyframe	पिछला कीफ़्रेम पर जाएँ
+	Golden Dusk	सुनहरी शाम
+	Golden Hour	गोल्डन आवर
+	Good	अच्छा
+	Grab bag	मिली-जुली चीज़ें
+	Gradient	ग्रेडिएंट
+	Gradient Angle	ग्रेडिएंट कोण
+	Gradient End	ग्रेडिएंट अंत
+	Gradient Layer	ग्रेडिएंट लेयर
+	Gradient Placement	ग्रेडिएंट प्लेसमेंट
+	Gradient Scatter	ग्रेडिएंट स्कैटर
+	Gradient Shape	ग्रेडिएंट आकृति
+	Gradient Start	ग्रेडिएंट आरंभ
+	Gradient Wipe	ग्रेडिएंट वाइप
+	Gradient Wipe (Legacy)	ग्रेडिएंट वाइप (पुराना)
+	Grain Size	ग्रेन आकार
+	Graphic Equalizer (10 Bands)	ग्राफ़िक इक्वलाइज़र (10 बैंड)
+	Graphic Equalizer (20 Bands)	ग्राफ़िक इक्वलाइज़र (20 बैंड)
+	Graphic Equalizer (30 Bands)	ग्राफ़िक इक्वलाइज़र (30 बैंड)
+	Graphics	ग्राफ़िक्स
+	Graphics problem: switched to software compositing	ग्राफ़िक्स समस्या: सॉफ़्टवेयर कंपोज़िटिंग पर बदल गया
+	Graphics text search arrives with M10.1–M10.2	ग्राफ़िक्स टेक्स्ट खोज M10.1–M10.2 के साथ आएगी
+	Graphics…	ग्राफ़िक्स…
+	Green	हरा
+	Green Blurriness	हरा धुंधलापन
+	Green Curve	हरा कर्व
+	Green Offset	हरा ऑफ़सेट
+	Green Power	हरा पावर
+	Green Slope	हरा ढलान
+	Green-Blue	हरा-नीला
+	Green-Const	हरा-स्थिर
+	Green-Green	हरा-हरा
+	Green-Red	हरा-लाल
+	Grid	ग्रिड
+	Grid spacing:	ग्रिड अंतराल:
+	Group	ग्रुप
+	Grow	बढ़ाएँ
+	Growing Files	बढ़ती फ़ाइलें
+	Grunge	ग्रंज
+	Grunge & Distort	ग्रंज और डिस्टॉर्ट
+	Guide Templates	गाइड टेम्पलेट
+	Guides	गाइड्स
+	GuitarSuite	गिटार सुइट
+	H.264	H.264
+	H.264 1920×1080 for video sharing sites, VBR 1 pass, 16 Mbps	वीडियो साझा करने वाली साइटों के लिए H.264 1920×1080, VBR 1 पास, 16 Mbps
+	H.264 1920×1080, VBR 1 pass, 20 Mbps target, AAC 320 kbps	H.264 1920×1080, VBR 1 पास, 20 Mbps लक्ष्य, AAC 320 kbps
+	H.264 1920×1080, VBR 2 pass, 18 Mbps	H.264 1920×1080, VBR 2 पास, 18 Mbps
+	H.264 3840×2160 for video sharing sites, VBR 1 pass, 45 Mbps	वीडियो साझा करने वाली साइटों के लिए H.264 3840×2160, VBR 1 पास, 45 Mbps
+	H.264 3840×2160, VBR 1 pass, 60 Mbps target, AAC 320 kbps	H.264 3840×2160, VBR 1 पास, 60 Mbps लक्ष्य, AAC 320 kbps
+	H.264 3840×2160, VBR 2 pass, 50 Mbps	H.264 3840×2160, VBR 2 पास, 50 Mbps
+	H.264 9:16 portrait for short-form social video, scaled to fill, 12 Mbps	छोटे सोशल वीडियो के लिए H.264 9:16 पोर्ट्रेट, भरने तक स्केल, 12 Mbps
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	सीक्वेंस के आकार पर H.264 High 10 (10-बिट 4:2:0), स्थिर क्वालिटी CRF 16, AAC 320 kbps; 10-बिट मास्टर
+	H.264 High 10 Intra	H.264 उच्च 10 इंट्रा
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10-बिट 4:2:0, हर फ़्रेम एक कीफ़्रेम), CRF 12, AAC 320 kbps; एडिट के अनुकूल इंटरमीडिएट
+	H.264 High 10 Master	H.264 उच्च 10 मास्टर
+	H.264 at the sequence's frame size and rate; 0.05 bits per pixel	सीक्वेंस के फ़्रेम आकार और दर पर H.264; 0.05 बिट प्रति पिक्सेल
+	H.264 at the sequence's frame size and rate; 0.1 bits per pixel	सीक्वेंस के फ़्रेम आकार और दर पर H.264; 0.1 बिट प्रति पिक्सेल
+	H.264 at the sequence's frame size and rate; bitrate adapts to the frame size (0.2 bits per pixel)	सीक्वेंस के फ़्रेम आकार और दर पर H.264; बिटरेट फ़्रेम आकार के अनुसार (0.2 बिट प्रति पिक्सेल)
+	H.265 (HEVC)	H.265 (HEVC)
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) को हार्डवेयर एन्कोडर चाहिए (NVIDIA GPU पर NVENC, macOS पर VideoToolbox); इस मशीन पर कोई नहीं मिला, और FilmCraft में अभी सॉफ़्टवेयर H.265 एन्कोडर नहीं है। इसके बजाय H.264 या ProRes चुनें।
+	HD Anamorphic 1080 (1.333)	HD ऐनामॉर्फिक 1080 (1.333)
+	HDR	HDR
+	HDR Graphics White (Nits)	HDR ग्राफ़िक्स सफ़ेद (निट)
+	HDR Range	HDR रेंज
+	HDR Specular	HDR स्पेक्युलर
+	HDR White	HDR सफ़ेद
+	HLS Vectorscope + Histogram	HLS वेक्टरस्कोप + हिस्टोग्राम
+	HSL Secondary	HSL द्वितीयक
+	Half Saturation	आधा सैचुरेशन
+	Hand Tool	हैंड टूल
+	Handle Frames:	हैंडल फ़्रेम:
+	Hard	सख़्त
+	Hard Clip	सख़्त क्लिप
+	Hard Light	सख़्त लाइट
+	Hard Limiter	सख़्त लिमिटर
+	Hard Mix	सख़्त मिक्स
+	Hard Mono	सख़्त मोनो
+	Hard Sun	सख़्त सूरज
+	Hardware (AV1 has no software encoder)	हार्डवेयर (AV1 है नहीं सॉफ़्टवेयर एन्कोडर)
+	Hardware (H.265 has no software encoder)	हार्डवेयर (H.265 है नहीं सॉफ़्टवेयर एन्कोडर)
+	Hardware decoding	हार्डवेयर डिकोडिंग
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	हार्डवेयर डिकोडिंग: ऑटो समर्थित स्ट्रीम के लिए सिस्टम का वीडियो डिकोडर इस्तेमाल करता है (macOS पर VideoToolbox, Windows पर Media Foundation, Linux पर H.264 और HEVC के लिए VA-API), और बाकी के लिए या हार्डवेयर विफल होने पर FilmCraft का अपना डिकोडर। पहले से खुला मीडिया दोबारा खोले जाने तक अपना डिकोडर रखता है।
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	हार्डवेयर डिकोडिंग: ऑटो समर्थित स्ट्रीम के लिए सिस्टम का वीडियो डिकोडर इस्तेमाल करता है (macOS पर VideoToolbox, Windows पर Media Foundation, Linux पर H.264 और HEVC के लिए VA-API या NVDEC), और बाकी के लिए या हार्डवेयर विफल होने पर FilmCraft का अपना डिकोडर। पहले से खुला मीडिया दोबारा खोले जाने तक अपना डिकोडर रखता है।
+	Head	हेड
+	Head Size	हेड आकार
+	Head and Tail	हेड और टेल
+	Heading	शीर्षक
+	Heart	दिल
+	Height	ऊँचाई
+	Height:	ऊंचाई:
+	Help	सहायता
+	Hex	हेक्स
+	Hex color	हेक्स रंग
+	Hexagon	षट्भुज
+	Hide All Caption Tracks	छिपाएँ सभी कैप्शन ट्रैक्स
+	Hide Back Face	छिपाएँ पीछे चेहरा
+	Hide FilmCraft	FilmCraft छिपाएँ
+	Hide Others	अन्य छुपाएं
+	High	उच्च
+	High (gradient-corrected)	उच्च (ग्रेडिएंट-सुधारित)
+	High 10	उच्च 10
+	High Cutoff	उच्च कटऑफ़
+	High Frequency Cut	उच्च आवृत्ति काटें
+	High Frequency Damping	उच्च आवृत्ति डैम्पिंग
+	High Pass	उच्च पास
+	High Quality 1080p HD	उच्च गुणवत्ता 1080p HD
+	High Quality 2160p 4K	उच्च गुणवत्ता 2160p 4K
+	High Quality Playback	उच्च गुणवत्ता प्लेबैक
+	High Shelf	उच्च शेल्फ़
+	High Shelf Gain	उच्च शेल्फ़ गेन
+	High Tone	उच्च टोन
+	High contrast with held highlights and deep shadows	रुके हाइलाइट और गहरी छाया वाला उच्च कंट्रास्ट
+	Highlight	हाइलाइट
+	Highlight Blue Balance	हाइलाइट नीला संतुलन
+	Highlight Brightness	हाइलाइट ब्राइटनेस
+	Highlight Color	हाइलाइट रंग
+	Highlight Green Balance	हाइलाइट हरा संतुलन
+	Highlight Red Balance	हाइलाइट लाल संतुलन
+	Highlight Rolloff	हाइलाइट रोलऑफ़
+	Highlight Threshold	हाइलाइट थ्रेशहोल्ड
+	Highlight Tint	हाइलाइट टिंट
+	Highlights	हाइलाइट्स
+	Highlights Lightness	हाइलाइट्स हल्कापन
+	Highlights: clipped (highlight recovery is not available yet)	हाइलाइट्स: क्लिप्ड (हाइलाइट रिकवरी अभी उपलब्ध नहीं)
+	Highpass	हाईपास
+	Hindi	हिन्दी
+	Hindi digits	हिन्दी अंक
+	Histogram	हिस्टोग्राम
+	History	हिस्ट्री
+	Hold	होल्ड
+	Hold Filters	होल्ड फ़िल्टर
+	Hold On	होल्ड चालू
+	Home	होम
+	Horizontal	क्षैतिज
+	Horizontal 16:9	क्षैतिज 16:9
+	Horizontal Alignment	क्षैतिज संरेखण
+	Horizontal Blocks	क्षैतिज ब्लॉक
+	Horizontal Decentering	क्षैतिज डीसेंटरिंग
+	Horizontal Displacement	क्षैतिज विस्थापन
+	Horizontal Flip	क्षैतिज पलटें
+	Horizontal Margin	क्षैतिज मार्जिन
+	Horizontal and Vertical	क्षैतिज और ऊर्ध्वाधर
+	Hover Scrub	होवर स्क्रब
+	Hue	ह्यू
+	Hue Center	ह्यू केंद्र
+	Hue Range	ह्यू रेंज
+	Hue Saturation Curves	ह्यू सैचुरेशन कर्व्स
+	Hue Shift	ह्यू Shift
+	Hue Tolerance	ह्यू टॉलरेंस
+	Hue vs Hue	ह्यू बनाम ह्यू
+	Hue vs Luma	ह्यू बनाम ल्यूमा
+	Hue vs Sat	ह्यू बनाम सैचुरेशन
+	I/O Buffer Size	I/O बफ़र आकार
+	Icon	आइकन
+	Icon View	आइकन व्यू
+	Ignore Alpha	अनदेखा करें अल्फ़ा
+	Ignore Audio	अनदेखा करें ऑडियो
+	Ignore Hours	अनदेखा करें घंटे
+	Ignore Options	अनदेखा करें विकल्प
+	Ignore Video	अनदेखा करें वीडियो
+	Image	इमेज
+	Image Control	इमेज कंट्रोल
+	Image Overlay	इमेज ओवरले
+	Image Sequence	इमेज सीक्वेंस
+	Immersive Video	तल्लीन वीडियो
+	Import	इम्पोर्ट करें
+	Import Captions…	कैप्शन इम्पोर्ट करें…
+	Import From	यहाँ से इम्पोर्ट करें
+	Import Image Sequence…	इम्पोर्ट करें इमेज सीक्वेंस…
+	Import Presets…	प्रीसेट इम्पोर्ट करें…
+	Import a preset file…	इम्पोर्ट करें प्रीसेट फ़ाइल…
+	Import as Image Sequence	इम्पोर्ट करें के रूप में इमेज सीक्वेंस
+	Import captions file…	इम्पोर्ट करें कैप्शन फ़ाइल…
+	Import from Media Browser	इम्पोर्ट करें से मीडिया ब्राउज़र
+	Import numbered stills as image sequences	इम्पोर्ट करें क्रमांकित स्टिल के रूप में इमेज सीक्वेंस
+	Import: no file chosen (agents: export.presets.import {path})	इम्पोर्ट: कोई फ़ाइल नहीं चुनी (एजेंट: export.presets.import {path})
+	Import: no file chosen (agents: shortcuts.import {path})	इम्पोर्ट: कोई फ़ाइल नहीं चुनी (एजेंट: shortcuts.import {path})
+	Imported {n} preset(s)	इम्पोर्ट किया {n} प्रीसेट(s)
+	Imported {n} preset(s); not imported: {error}	इम्पोर्ट किया {n} प्रीसेट(s); नहीं इम्पोर्ट किया: {error}
+	Imported {n} preset(s); {skipped} skipped	{n} प्रीसेट इम्पोर्ट हुए; {skipped} छोड़े गए
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	{n} प्रीसेट इम्पोर्ट हुए; {skipped} छोड़े गए, {warnings} में असमर्थित पैरामीटर
+	Imported {n} preset(s); {warnings} with unsupported parameters	{n} प्रीसेट इम्पोर्ट हुए; {warnings} में असमर्थित पैरामीटर
+	Imported “{name}”	“{name}” इम्पोर्ट हुआ
+	Import…	इम्पोर्ट करें…
+	Impulse	इम्पल्स
+	In	इन
+	In Point	इन पॉइंट
+	In Points	इन पॉइंट्स
+	In a Room	इन रूम
+	In the Media Cache	इन मीडिया कैश
+	In the project	इन प्रोजेक्ट
+	In/Out Duration	इन/आउट अवधि
+	In:	इन:
+	In: {name}	इन: {name}
+	Include Alpha Channel	शामिल करें अल्फ़ा चैनल
+	Include Handles:	शामिल करें हैंडल:
+	Include Preview Files	शामिल करें प्रीव्यू फ़ाइलें
+	Include Proxies	शामिल करें प्रॉक्सी
+	Include captions on import	शामिल करें कैप्शन चालू इम्पोर्ट करें
+	Incoming	आ रहा
+	Increase Audio Tracks Height	बढ़ाएँ ऑडियो ट्रैक्स ऊँचाई
+	Increase Clip Volume	बढ़ाएँ क्लिप वॉल्यूम
+	Increase Clip Volume Many	बढ़ाएँ क्लिप वॉल्यूम कई
+	Increase Font Size by Five Units	बढ़ाएँ फ़ॉन्ट आकार से पाँच इकाइयाँ
+	Increase Font Size by One Unit	बढ़ाएँ फ़ॉन्ट आकार से एक इकाई
+	Increase Leading by Five Units	बढ़ाएँ लीडिंग से पाँच इकाइयाँ
+	Increase Leading by One Unit	बढ़ाएँ लीडिंग से एक इकाई
+	Increase Video Tracks Height	बढ़ाएँ वीडियो ट्रैक्स ऊँचाई
+	Indeterminate Media Timebase	अनिर्धारित मीडिया टाइमबेस
+	Info	जानकारी
+	Ingest	इनजेस्ट
+	Ingest Settings	इनजेस्ट सेटिंग्स
+	Ingest Settings…	इनजेस्ट सेटिंग्स…
+	Initial Delay	शुरुआती डिले
+	Inner	भीतरी
+	Inner Radius	भीतरी त्रिज्या
+	Input Boost	इनपुट बूस्ट
+	Input LUT	इनपुट LUT
+	Input:	इनपुट:
+	Insert	इन्सर्ट
+	Insert (,)	इन्सर्ट (,)
+	Insert Edit	इन्सर्ट एडिट
+	Insert Frame Hold Segment	इन्सर्ट फ़्रेम होल्ड खंड
+	Insert and overwrite sequences as nests or individual clips	सीक्वेंस को नेस्ट या अलग क्लिप के रूप में इन्सर्ट और ओवरराइट करें
+	Inset	इनसेट
+	Inside	अंदर
+	Inside Color	अंदर रंग
+	Install Motion Graphics Template (.fcgt)	मोशन ग्राफ़िक्स टेम्पलेट इंस्टॉल करें (.fcgt)
+	Install Motion Graphics Template…	इंस्टॉल मोशन ग्राफ़िक्स टेम्पलेट…
+	Install…	इंस्टॉल करें…
+	Intensity	तीव्रता
+	Inter	इंटर
+	Interface Language	इंटरफ़ेस भाषा
+	Interior Room Tone	अंदरूनी रूम टोन
+	Internal Black Point	आंतरिक काला पॉइंट
+	Internal White Point	आंतरिक सफ़ेद पॉइंट
+	Interpolation	इंटरपोलेशन
+	Interpret Footage	व्याख्या करें फ़ुटेज
+	Interpret Footage…	व्याख्या करें फ़ुटेज…
+	Intersect	इंटरसेक्ट
+	Intro Duration	इंट्रो अवधि
+	Invalid duration: {error}	अमान्य अवधि: {error}
+	Inverse Falloff	उलटा फ़ॉलऑफ़
+	Invert	इन्वर्ट
+	Invert Alpha	इन्वर्ट अल्फ़ा
+	Invert Blur	ब्लर उलटें
+	Invert Fill	इन्वर्ट फ़िल
+	Invert Gradient	इन्वर्ट ग्रेडिएंट
+	Invert Left	इन्वर्ट बाएँ
+	Invert Right	इन्वर्ट दाएँ
+	Inverted	उलटा
+	Iris	आइरिस
+	Iris Box	आइरिस बॉक्स
+	Iris Cross	आइरिस क्रॉस
+	Iris Diamond	आइरिस समचतुर्भुज
+	Iris Radius	आइरिस त्रिज्या
+	Iris Rotation	आइरिस रोटेशन
+	Iris Round	आइरिस गोल
+	Iris Shape	आइरिस आकृति
+	Italian	इतालवी
+	JPEG	JPEG
+	JPEG Sequence	JPEG सीक्वेंस
+	Japanese	जापानी
+	JetBrains Mono	JetBrains मोनो
+	Join Through Edits	जोड़ें आर-पार संपादन
+	Join the ArtCraft Discord	ArtCraft Discord से जुड़ें
+	Join the ArtCraft Discord (discord.gg/artcraft)	ArtCraft Discord से जुड़ें (discord.gg/artcraft)
+	Join the ArtCraft Discord…	जोड़ें ArtCraft Discord…
+	Join us on Discord	जोड़ें हमें चालू Discord
+	Justify	जस्टिफ़ाई
+	Kaleidoscope	कैलिडोस्कोप
+	Keep Existing Settings	रखें मौजूदा सेटिंग्स
+	Keep a recovery copy of unsaved changes	बिना सहेजे बदलावों की रिकवरी प्रति रखें
+	Keep:	रखें:
+	Kerning	कर्निंग
+	Key	की
+	Key Color	की रंग
+	Key Frame Distance	की फ़्रेम दूरी
+	Key:	की:
+	Keyboard Shortcuts	कीबोर्ड शॉर्टकट
+	Keyboard Shortcuts…	कीबोर्ड शॉर्टकट…
+	Keyboard: US	कीबोर्ड: हमें
+	Keyboard: US (macOS)	कीबोर्ड: हमें (macOS)
+	Keying	कीइंग
+	Korean	कोरियाई
+	LUT	LUT
+	Label	लेबल
+	Label Color Presets	लेबल रंग प्रीसेट्स
+	Label Colors	लेबल रंग
+	Label Defaults	लेबल डिफ़ॉल्ट
+	Label speakers	लेबल स्पीकर
+	Labels	लेबल
+	Labels…	लेबल…
+	Language	भाषा
+	Language:	भाषा:
+	Large Hall	बड़ा हॉल
+	Large Trim Offset	बड़ा ट्रिम करें ऑफ़सेट
+	Large Volume Adjustment	बड़ा वॉल्यूम एडजस्टमेंट
+	Large blocks resolving to the picture over the first second	पहले सेकंड में चित्र में घुलते बड़े ब्लॉक
+	Large centred title, accent rule and subtitle.	बीच में बड़ा शीर्षक, एक्सेंट रेखा और उपशीर्षक।
+	Larger	बड़ा
+	Last auto-save {a}	अंतिम स्वचालित-सहेजें {a}
+	Last auto-save {a} · last recovery copy {j}	अंतिम स्वचालित-सहेजें {a} · अंतिम रिकवरी कॉपी करें {j}
+	Last commit	आख़िरी कमिट
+	Last recovery copy {j}	अंतिम रिकवरी कॉपी करें {j}
+	Latch	लैच
+	Lavender	लैवेंडर
+	Layer Name	लेयर नाम
+	Layers	लेयर्स
+	Layout:	लेआउट:
+	Leading	लीडिंग
+	Learning	सीख
+	Leave Color	छोड़ें रंग
+	Left	बाएँ
+	Left - Left	बाएँ - बाएँ
+	Left - Right	बाएँ - दाएँ
+	Left Align Text	बाएँ संरेखित करें टेक्स्ट
+	Left align text	बाएँ संरेखित करें टेक्स्ट
+	Left channel to device output	डिवाइस आउटपुट पर बायाँ चैनल
+	Left to Right	बाएँ से दाएँ
+	Left to right	बाएँ से दाएँ
+	Legacy	पुराना
+	Legal Range Squeeze	लीगल रेंज निचोड़ें
+	Length	लंबाई
+	Lens Blur	लेंस ब्लर
+	Lens Distortion	लेंस विरूपण
+	Lens Flare	लेंस फ़्लेयर
+	Lens Type	लेंस टाइप
+	Level	स्तर
+	Level 1	स्तर 1
+	Level 2	स्तर 2
+	Level 3	स्तर 3
+	Level 4	स्तर 4
+	Levels	लेवल्स
+	Libraries	लाइब्रेरी
+	Lift	लिफ़्ट
+	Lift (;)	लिफ़्ट (;)
+	Lift Shadows	परछाइयाँ उठाएँ
+	Lift selected text	लिफ़्ट चयनित टेक्स्ट
+	Lifted blacks, softer contrast, muted colour	उठा हुआ ब्लैक्स, और मुलायम कंट्रास्ट, फीके रंग
+	Ligatures	लिगेचर
+	Light	लाइट
+	Light 1	लाइट 1
+	Light 2	लाइट 2
+	Light 3	लाइट 3
+	Light 4	लाइट 4
+	Light 5	लाइट 5
+	Light Angle	लाइट कोण
+	Light Color	लाइट रंग
+	Light Intensity	लाइट तीव्रता
+	Light Leak	लाइट लीक
+	Light Leaks	लाइट लीक
+	Light Sweep	लाइट स्वीप
+	Light Theme	लाइट थीम
+	Light Type	लाइट टाइप
+	Lighten	हल्का करें
+	Lighter Color	हल्का रंग
+	Lighting Effects	लाइटिंग इफ़ेक्ट
+	Lightning	बिजली
+	Lights & Blurs	लाइट्स और ब्लर
+	Lights & Glows	प्रकाश & चमक
+	Limiter	लिमिटर
+	Limiter Release	लिमिटर रिलीज़
+	Limiter Threshold	लिमिटर थ्रेशहोल्ड
+	Line Thickness	पंक्ति मोटाई
+	Line delta	पंक्ति अंतर
+	Linear	रैखिक
+	Linear Burn	रैखिक बर्न
+	Linear Dodge (Add)	रैखिक डॉज (जोड़ें)
+	Linear Gradient	रैखिक ग्रेडिएंट
+	Linear Light	रैखिक लाइट
+	Linear Ramp	रैखिक रैंप
+	Linear Wipe	रैखिक वाइप
+	Linear Wipe (Legacy)	रैखिक वाइप (पुराना)
+	Linear keyframe thinning	रैखिक कीफ़्रेम पतला करना
+	Linear to Log	रैखिक से लघुगणक
+	Lines +/−	पंक्तियाँ +/−
+	Lines added	जोड़ी गई पंक्तियाँ
+	Lines deleted	हटाई गई पंक्तियाँ
+	Link	लिंक
+	Link Channels	चैनल लिंक करें
+	Link Media	मीडिया लिंक करें
+	Link Media…	मीडिया लिंक करें…
+	Link to Media	मीडिया से लिंक करें
+	Linked Selection	लिंक किया चयन
+	Linked {n} clip(s)	लिंक किया गया {n} क्लिप(s)
+	Liquid Distortion	लिक्विड विरूपण
+	List	सूची
+	List Color Grading Presets	सूची रंग ग्रेडिंग प्रीसेट्स
+	List View	सूची व्यू
+	Loaded “{name}”	“{name}” लोड हुआ
+	Local Drives	स्थानीय ड्राइव
+	Local Projects	स्थानीय प्रोजेक्ट
+	Locate…	खोजें…
+	Location	स्थान
+	Lock Guides	गाइड्स लॉक करें
+	Log Note	लघुगणक नोट
+	Log Note:	लघुगणक नोट:
+	Log to Linear	लघुगणक से रैखिक
+	Log to Log	लघुगणक से लघुगणक
+	Logo Cutout	लोगो कटआउट
+	Long Shadow	लंबा छाया
+	Look	लुक
+	Look LUT	देखें LUT
+	Look-Ahead Time	लुक-अहेड समय
+	Lookahead	लुकअहेड
+	Looks for a newer FilmCraft release and offers to update.	FilmCraft का नया रिलीज़ ढूँढता है और अपडेट का विकल्प देता है।
+	Loop	लूप
+	Loop marked range	लूप मार्क किया रेंज
+	Looping GIF, 640×360 at 15 fps	लूपिंग GIF, 640×360 पर 15 fps
+	Loudness	लाउडनेस
+	Loudness Maximizer	लाउडनेस मैक्सिमाइज़र
+	Loudness Meter	लाउडनेस मीटर
+	Loudness Normalization	लाउडनेस नॉर्मलाइज़ेशन
+	Louver	लूवर
+	Low	कम
+	Low Frequency Cut	कम आवृत्ति काटें
+	Low Pass	कम पास
+	Low Shelf	कम शेल्फ़
+	Low Shelf Gain	कम शेल्फ़ गेन
+	Low Tone	कम टोन
+	Lower First	निचला पहला
+	Lower Left	निचला बाएँ
+	Lower Right	निचला दाएँ
+	Lower Third – Rule	निचला तीसरा – रेखा
+	Lower Third – Slab	निचला तीसरा – स्लैब
+	Lower Thirds	निचला तिहाई
+	Lowpass	लोपास
+	Luma	ल्यूमा
+	Luma Curve	ल्यूमा कर्व
+	Luma Fade	ल्यूमा फ़ेड
+	Luma Key	ल्यूमा की
+	Luma Max	ल्यूमा अधिकतम
+	Luma Min	ल्यूमा न्यूनतम
+	Luma Min / Max	ल्यूमा न्यूनतम / अधिकतम
+	Luma Source	ल्यूमा स्रोत
+	Luma and Chroma	ल्यूमा और क्रोमा
+	Luma vs Sat	ल्यूमा बनाम सैचुरेशन
+	Luminance	लुमिनेंस
+	Luminance Threshold	लुमिनेंस थ्रेशहोल्ड
+	Luminosity	ल्यूमिनोसिटी
+	MB	MB
+	MIT OR Apache-2.0. Fonts: Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).	MIT OR Apache-2.0. फ़ॉन्ट: Inter, Noto Serif और JetBrains Mono (SIL OFL 1.1)।
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	MPEG ऑडियो (.mp3), जॉइंट स्टीरियो 48 kHz, 320 kbps
+	MPEG-4 audio (.m4a), stereo 48 kHz AAC-LC at 320 kbps	MPEG-4 ऑडियो (.m4a), स्टीरियो 48 kHz AAC-LC पर 320 kbps
+	MXF OP-Atom	MXF OP-Atom
+	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
+	MXF OP1a	MXF OP1a
+	MXF OP1a DNxHR HQ	MXF OP1a DNxHR HQ
+	MXF OP1a H.264	MXF OP1a H.264
+	MXF OP1a ProRes 422 HQ	MXF OP1a ProRes 422 HQ
+	MXF OP1a, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM, start timecode	MXF OP1a, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM, आरंभ टाइमकोड
+	MXF OP1a, H.264 High long GOP (0.3 bits per pixel), 24-bit 48 kHz PCM	MXF OP1a, H.264 उच्च लंबा GOP (0.3 बिट प्रति पिक्सेल), 24-bit 48 kHz PCM
+	MXF OP1a, ProRes 422 HQ, 24-bit 48 kHz PCM, start timecode	MXF OP1a, ProRes 422 HQ, 24-bit 48 kHz PCM, आरंभ टाइमकोड
+	MXF export writes integer PCM only	MXF एक्सपोर्ट करें लिखता है पूर्णांक PCM केवल
+	Magenta	मैजेंटा
+	Magnification	आवर्धन
+	Magnify	बड़ा करें
+	Magnify (Legacy)	बड़ा करें (पुराना)
+	Main	मुख्य
+	Main (8-bit)	मुख्य (8-bit)
+	Main (8-bit; Main 10 for HDR sequences)	मुख्य (8-bit; मुख्य 10 के लिए HDR सीक्वेंस)
+	Main 10 (10-bit, HDR)	मुख्य 10 (10-bit, HDR)
+	Maintain Audio Pitch	बनाए रखें ऑडियो पिच
+	Maintain pitch while shuttling	बनाए रखें पिच जब शटल करते हुए
+	Major Radius	मेजर त्रिज्या
+	Make Offline	ऑफ़लाइन बनाएँ
+	Make Offline…	ऑफ़लाइन बनाएँ…
+	Make Subclip	सबक्लिप बनाएँ
+	Make Subclip…	सबक्लिप बनाएँ…
+	Make Subsequence	सबसीक्वेंस बनाएँ
+	Make {n} selected clip(s) offline. Their clips show the offline slate until you link them again.	{n} चुनी क्लिप ऑफ़लाइन करें। फिर लिंक करने तक वे ऑफ़लाइन स्लेट दिखाती हैं।
+	Makeup	मेकअप
+	Male	पुरुष
+	Manage Colors	प्रबंधित करें रंग
+	Manage Colors…	प्रबंधित करें रंग…
+	Manage Guides	प्रबंधित करें गाइड्स
+	Manage Guides…	प्रबंधित करें गाइड्स…
+	Manage Saved View Presets	प्रबंधित करें सहेजे गए व्यू प्रीसेट्स
+	Mango	मैंगो
+	Map Black To	काले तक मैप
+	Map White To	सफ़ेद तक मैप
+	Maps full-range levels into 16–235 (video range) with a luma curve	ल्यूमा कर्व से पूरी रेंज के स्तर 16–235 (वीडियो रेंज) में लाता है
+	Mark Clip	क्लिप मार्क करें
+	Mark In	इन मार्क करें
+	Mark In (Hover Scrub)	चिह्नित करें इन (होवर स्क्रब)
+	Mark In (I)	चिह्नित करें इन (I)
+	Mark Out	आउट मार्क करें
+	Mark Out (Hover Scrub)	चिह्नित करें आउट (होवर स्क्रब)
+	Mark Out (O)	चिह्नित करें आउट (O)
+	Mark Selection	चयन मार्क करें
+	Mark Split	स्प्लिट मार्क करें
+	Marker	मार्कर
+	Marker Color:	मार्कर रंग:
+	Marker changed or was removed. Reopen it to continue.	मार्कर बदल गया या हट गया। जारी रखने के लिए उसे फिर खोलें।
+	Marker owner is unavailable	मार्कर मालिक है उपलब्ध नहीं
+	Markers	मार्कर्स
+	Mask Only	मास्क केवल
+	Masks	मास्क
+	Master Amplitude	मास्टर एम्प्लिट्यूड
+	Master Gain	मास्टर गेन
+	Master volume: use the Audio Track Mixer	मास्टर वॉल्यूम: ऑडियो ट्रैक मिक्सर इस्तेमाल करें
+	Master · {name}	मास्टर · {name}
+	Mastering	मास्टरिंग
+	Match Frame	फ़्रेम मिलाएँ
+	Match Playhead	प्लेहेड मिलाएँ
+	Match Source	स्रोत मिलाएँ
+	Match Source ({seq_sr} Hz)	स्रोत मिलाएँ ({seq_sr} Hz)
+	Match Source – Adaptive High Bitrate	मिलाएँ स्रोत – अडैप्टिव उच्च बिटरेट
+	Match Source – Adaptive Low Bitrate	मिलाएँ स्रोत – अडैप्टिव कम बिटरेट
+	Match Source – Adaptive Medium Bitrate	मिलाएँ स्रोत – अडैप्टिव मध्यम बिटरेट
+	Match file properties:	मिलाएँ फ़ाइल गुण:
+	Match frame sets in point	मिलाएँ फ़्रेम सेट इन पॉइंट
+	Match {n} of {total}	मिलाएँ {n} में से {total}
+	Match:	मिलान:
+	Matches	मेल
+	Matches each of the {n} clips on its own.	{n} क्लिप में से हर एक का अलग मिलान करता है।
+	Matte	मैट
+	Matte Alpha	मैट अल्फ़ा
+	Matte Cleanup	मैट सफ़ाई
+	Matte Generation	मैट जेनरेशन
+	Matte Luma	मैट ल्यूमा
+	Maximize Frame	बड़ा करें फ़्रेम
+	Maximize or Restore Active Frame	बड़ा करें या पुनर्स्थापित करें सक्रिय फ़्रेम
+	Maximize or Restore Frame Under Cursor	बड़ा करें या पुनर्स्थापित करें फ़्रेम के नीचे कर्सर
+	Maximum	अधिकतम
+	Maximum Amplitude	अधिकतम एम्प्लिट्यूड
+	Maximum Bit Depth	अधिकतम बिट गहराई
+	Maximum Bitrate	अधिकतम बिटरेट
+	Maximum Block Size	अधिकतम ब्लॉक आकार
+	Maximum Blur	अधिकतम ब्लर
+	Maximum Project Versions	अधिकतम प्रोजेक्ट संस्करण
+	Maximum Reduction	अधिकतम कमी
+	Maximum Render Quality	अधिकतम रेंडर गुणवत्ता
+	Maximum Scale	अधिकतम स्केल
+	Media	मीडिया
+	Media Analysis	मीडिया विश्लेषण
+	Media Analysis & Transcription	मीडिया विश्लेषण & ट्रांसक्रिप्शन
+	Media Analysis & Transcription…	मीडिया विश्लेषण & ट्रांसक्रिप्शन…
+	Media Browser	मीडिया ब्राउज़र
+	Media Browser Settings	मीडिया ब्राउज़र सेटिंग्स
+	Media Cache	मीडिया कैश
+	Media Cache Database	मीडिया कैश डेटाबेस
+	Media Cache Files	मीडिया कैश फ़ाइलें
+	Media Cache Management	मीडिया कैश प्रबंधन
+	Media Cache…	मीडिया कैश…
+	Media Duration	मीडिया अवधि
+	Media End	मीडिया अंत
+	Media File	मीडिया फ़ाइल
+	Media Name:	मीडिया नाम:
+	Media Source Channels	मीडिया स्रोत चैनल्स
+	Media Start	मीडिया आरंभ
+	Media Start:	मीडिया आरंभ:
+	Media Time	मीडिया समय
+	Media Timecode	मीडिया टाइमकोड
+	Media Type	मीडिया प्रकार
+	Media analysis and transcriptions will be cached in the Media Cache folder. Reanalysis won't be required if the media is imported into another project on this computer.	मीडिया विश्लेषण और ट्रांसक्रिप्शन मीडिया कैश फ़ोल्डर में रखे जाएँगे। इस कंप्यूटर पर दूसरे प्रोजेक्ट में इम्पोर्ट करने पर फिर विश्लेषण ज़रूरी नहीं।
+	Media colour space (from file metadata): {detected}	मीडिया रंग स्पेस (से फ़ाइल मेटाडेटा): {detected}
+	Media files are deleted	मीडिया फ़ाइलें हैं हटाया गया
+	Media files remain on disk	मीडिया फ़ाइलें बचे रहें चालू डिस्क
+	Media missing	मीडिया मौजूद नहीं
+	MediaBrowser	मीडिया ब्राउज़र
+	MediaCache	मीडिया कैश
+	Median	मीडियन
+	Media…	मीडिया…
+	Medium	मध्यम
+	Medium Room	मध्यम रूम
+	Memory	मेमोरी
+	Memory…	मेमोरी…
+	Merge Captions	कैप्शन मिलाएँ
+	Merge Clips	मर्ज करें क्लिप्स
+	Merge Clips…	मर्ज करें क्लिप्स…
+	Merge selected captions	मर्ज करें चयनित कैप्शन
+	Merged PRs	मर्ज किए गए PR
+	Merged clip created	मिलाया गया क्लिप बनाया गया
+	Metadata	मेटाडेटा
+	Metadata & Timecode Burn-in	मेटाडेटा & टाइमकोड बर्न-इन
+	Metadata Display	मेटाडेटा दिखाएँ
+	Metadata Display…	मेटाडेटा दिखाएँ…
+	Meter Input(s) Only	मीटर इनपुट(s) केवल
+	Method	तरीका
+	Method:	तरीका:
+	Metrics Kerning	मेट्रिक्स कर्निंग
+	Mid	मध्य
+	Mid Point	मध्य पॉइंट
+	Midpoint	मिडपॉइंट
+	Midtone Blue Balance	मिडटोन नीला संतुलन
+	Midtone Green Balance	मिडटोन हरा संतुलन
+	Midtone Red Balance	मिडटोन लाल संतुलन
+	Midtones	मिडटोन्स
+	Midtones Lightness	मिडटोन्स हल्कापन
+	Milliseconds	मिलीसेकंड
+	Minimize All Tracks	छोटा करें सभी ट्रैक्स
+	Minimum	न्यूनतम
+	Minimum time	न्यूनतम समय
+	Minimum time interval thinning	न्यूनतम समय अंतराल पतला करना
+	Minor Radius	माइनर त्रिज्या
+	Mirror	मिरर
+	Mirror Alternate	मिरर वैकल्पिक
+	Missing	गायब
+	Missing font replacement	गायब फ़ॉन्ट प्रतिस्थापन
+	Miter join	माइटर जोड़ें
+	Miter limit	माइटर सीमा
+	Mix	मिक्स
+	Mixdown video	मिक्सडाउन वीडियो
+	Mixed Crystals	मिश्रित क्रिस्टल
+	Mixer	मिक्सर
+	Mode	मोड
+	Model	मॉडल
+	Models	मॉडल
+	Modern High Gain	आधुनिक उच्च गेन
+	Modifier held / selected	मॉडिफ़ायर रुका / चयनित
+	Modifiers	मॉडिफ़ायर
+	Modify	संशोधित करें
+	Modify Clip: Audio Channels	संशोधित करें क्लिप: ऑडियो चैनल्स
+	Modify Clip: Timecode	संशोधित करें क्लिप: टाइमकोड
+	Modulation	मॉड्यूलेशन
+	Modulation Rate	मॉड्यूलेशन दर
+	Mono	मोनो
+	Mono Media	मोनो मीडिया
+	Monochrome	मोनोक्रोम
+	Monochrome toned cyan-blue	सियान-नीले टोन वाला मोनोक्रोम
+	Monochrome toned warm brown	मोनोक्रोम टोन्ड गर्म भूरा
+	Monoscopic	मोनोस्कोपिक
+	Monospace only	मोनोस्पेस केवल
+	More colour in the less saturated areas	कम सैचुरेशन वाले क्षेत्रों में अधिक रंग
+	More presets…	और प्रीसेट्स…
+	More transport controls	और परिवहन कंट्रोल
+	Morph Cut	मॉर्फ़ काटें
+	Mosaic	मोज़ेक
+	Mosaic (Legacy)	मोज़ेक (पुराना)
+	Mosaic In	मोज़ेक इन
+	Motion	मोशन
+	Motion Blur	मोशन ब्लर
+	Motion Camera	मोशन कैमरा
+	Motion Graphics Template…	मोशन ग्राफ़िक्स टेम्पलेट…
+	Motion Preset	मोशन प्रीसेट
+	Motion Tween	मोशन ट्वीन
+	Move	मूव करें
+	Move All Audio Targets Down	मूव करें सभी ऑडियो लक्ष्य नीचे
+	Move All Audio Targets Up	मूव करें सभी ऑडियो लक्ष्य ऊपर
+	Move All Video Targets Down	मूव करें सभी वीडियो लक्ष्य नीचे
+	Move All Video Targets Up	मूव करें सभी वीडियो लक्ष्य ऊपर
+	Move Selection Down	मूव करें चयन नीचे
+	Move Selection End	मूव करें चयन अंत
+	Move Selection Home	मूव करें चयन होम
+	Move Selection Left	मूव करें चयन बाएँ
+	Move Selection Page Down	मूव करें चयन पृष्ठ नीचे
+	Move Selection Page Up	मूव करें चयन पृष्ठ ऊपर
+	Move Selection Right	मूव करें चयन दाएँ
+	Move Selection Up	मूव करें चयन ऊपर
+	Move clips to the lowest track possible	क्लिप को संभव सबसे निचले ट्रैक पर ले जाएँ
+	Move source clips to Processed Clips bin	प्रोसेस किया क्लिप्स बिन पर स्रोत क्लिप्स मूव करें
+	Movie	मूवी
+	Movie (audio and video)	मूवी (ऑडियो और वीडियो)
+	Movies, audio and stills from disk	मूवी, ऑडियो और स्टिल से डिस्क
+	Multi-Camera	मल्टी-कैमरा
+	Multi-Camera Audio Follows Video	मल्टी-कैमरा ऑडियो अनुसरण करे वीडियो
+	Multi-Camera Layout	मल्टी-कैमरा लेआउट
+	Multi-Camera Record	मल्टी-कैमरा रिकॉर्ड
+	Multi-Camera Record On/Off (0)	मल्टी-कैमरा रिकॉर्ड चालू/बंद (0)
+	Multi-Camera Record On/Off Toggle	मल्टी-कैमरा रिकॉर्ड चालू/बंद टॉगल करें
+	Multi-Camera Record off	मल्टी-कैमरा रिकॉर्ड बंद
+	Multi-Camera Record on	मल्टी-कैमरा रिकॉर्ड चालू
+	Multi-Camera Selection Top Down	मल्टी-कैमरा चयन ऊपर नीचे
+	Multi-Camera View	मल्टी-कैमरा व्यू
+	Multi-camera source sequence with {n} camera(s)	{n} कैमरों वाली मल्टी-कैमरा स्रोत सीक्वेंस
+	Multiband Compressor	मल्टीबैंड कंप्रेसर
+	Multicam	मल्टीकैम
+	Multichannel Mono Media	मल्टीचैनल मोनो मीडिया
+	Multipass	मल्टीपास
+	Multiple Clips Selected	कई क्लिप्स चयनित
+	Multiplexer	मल्टीप्लेक्सर
+	Multiply	मल्टीप्लाई
+	Multitap Delay	मल्टीटैप डिले
+	Music	संगीत
+	Mute	म्यूट
+	Mute Send	सेंड म्यूट करें
+	Mute input during timeline recording	म्यूट इनपुट के दौरान टाइमलाइन रिकॉर्डिंग
+	My Shortcuts	मेरा शॉर्टकट
+	My Templates	मेरा टेम्पलेट
+	Name	नाम
+	Name (A–Z)	नाम (A–Z)
+	Name Color	नाम रंग
+	Name Overlay	नाम ओवरले
+	Name Size	नाम आकार
+	Name and role on a coloured slab that widens with the name.	रंगीन स्लैब पर नाम और रोल, जो नाम के साथ चौड़ा होता है।
+	Name over a thin rule that always matches the name's width.	पतली रेखा के ऊपर नाम, जो हमेशा नाम की चौड़ाई से मेल खाती है।
+	Name:	नाम:
+	Narrow	संकरा
+	Navigate to End of Segment	अंत में से खंड पर नेविगेट करें
+	Navigate to Next Line	अगला पंक्ति पर नेविगेट करें
+	Navigate to Next Word	अगला शब्द पर नेविगेट करें
+	Navigate to Previous Line	पिछला पंक्ति पर नेविगेट करें
+	Navigate to Previous Word	पिछला शब्द पर नेविगेट करें
+	Navigate to Start of Segment	आरंभ में से खंड पर नेविगेट करें
+	Navigation	नेविगेशन
+	Neon Color	नियॉन रंग
+	Neon Wipe	नियॉन वाइप
+	Nested Sequence Name	नेस्टेड सीक्वेंस नाम
+	Nest…	नेस्ट…
+	Network	नेटवर्क
+	Neutral Mono	न्यूट्रल मोनो
+	New	नया
+	New Bin	नया बिन
+	New Bin From Selection	नया बिन से चयन
+	New Color Matte	नया रंग मैट
+	New Ellipse	नया दीर्घवृत्त
+	New Item	नया आइटम
+	New Layer	नया लेयर
+	New Media Browser Panel	नया मीडिया ब्राउज़र पैनल
+	New Offline File	नया ऑफ़लाइन फ़ाइल
+	New Project Panel	नया प्रोजेक्ट पैनल
+	New Project Shortcut	नया प्रोजेक्ट शॉर्टकट
+	New Rectangle	नया आयत
+	New Search Bin	नया खोज बिन
+	New Sequence	नया सीक्वेंस
+	New Sequence From Clip	नया सीक्वेंस से क्लिप
+	New Submix	नया सबमिक्स
+	New Text	नया टेक्स्ट
+	New Text Layer	नया टेक्स्ट लेयर
+	New Workspace	नया कार्यस्थान
+	New {format} track	नया {format} ट्रैक
+	Next	अगला
+	Next Appearance Mode	अगला स्वरूप मोड
+	Next Multi-Camera Page	अगला मल्टी-कैमरा पृष्ठ
+	Next in Sequence	अगला इन सीक्वेंस
+	Next in Track	अगला इन ट्रैक
+	Next page	अगला पृष्ठ
+	Next to original media files	मूल मीडिया फ़ाइलों के पास
+	Next to the media	मीडिया के पास
+	Next to the original media, in a Proxies folder	मूल मीडिया के पास, Proxies फ़ोल्डर में
+	Next: {name}	अगला: {name}
+	Night	रात
+	Night Exterior	रात बाहरी
+	No	नहीं
+	No Fields (Progressive Scan)	नहीं फ़ील्ड (प्रोग्रेसिव स्कैन)
+	No Motion	नहीं मोशन
+	No Scroll	नहीं स्क्रॉल
+	No background jobs.	कोई पृष्ठभूमि काम नहीं।
+	No candidates yet — Search a folder or Locate the file.	अभी कोई उम्मीदवार नहीं — फ़ोल्डर खोजें या फ़ाइल ढूँढें।
+	No captions on this track. Press + to add one at the playhead.	इस ट्रैक पर कोई कैप्शन नहीं। प्लेहेड पर जोड़ने के लिए + दबाएँ।
+	No contributor data was built into this copy.	इस प्रति में योगदानकर्ता डेटा नहीं जोड़ा गया।
+	No effects	नहीं इफ़ेक्ट्स
+	No events.	कोई घटना नहीं।
+	No export preset named `{name}`	`{name}` नाम का कोई एक्सपोर्ट प्रीसेट नहीं
+	No markers	नहीं मार्कर्स
+	No markers. Press M to add one.	कोई मार्कर नहीं। जोड़ने के लिए M दबाएँ।
+	No matching captions.	कोई मेल खाता कैप्शन नहीं।
+	No matching commands	नहीं मिलान कमांड
+	No matching markers	नहीं मिलान मार्कर्स
+	No matching text.	कोई मेल खाता टेक्स्ट नहीं।
+	No model credits were built into this copy.	इस प्रति में मॉडल क्रेडिट नहीं जोड़े गए।
+	No multi-camera clip at the playhead	प्लेहेड पर कोई मल्टी-कैमरा क्लिप नहीं
+	No plugins are installed. Changes will take effect the next time you start FilmCraft.	कोई प्लगइन इंस्टॉल नहीं है। बदलाव FilmCraft की अगली शुरुआत पर लगेंगे।
+	No presets folder: the app has no data directory	कोई प्रीसेट फ़ोल्डर नहीं: ऐप के पास डेटा डायरेक्टरी नहीं है
+	No saved colors	नहीं सहेजे गए रंग
+	No saved guide templates.	कोई सहेजा गाइड टेम्पलेट नहीं।
+	No sequence open	नहीं सीक्वेंस खोलें
+	No source clip open	नहीं स्रोत क्लिप खोलें
+	No templates match.	कोई टेम्पलेट मेल नहीं खाता।
+	No text graphics in this sequence. Add text with the Type tool.	इस सीक्वेंस में कोई टेक्स्ट ग्राफ़िक नहीं। टाइप टूल से टेक्स्ट जोड़ें।
+	Noise	नॉइज़
+	Noise & Grain	नॉइज़ और ग्रेन
+	Noise (Legacy)	नॉइज़ (पुराना)
+	Noise Level	नॉइज़ स्तर
+	Noise Reduction/Restoration	नॉइज़ कमी/बहाली
+	Noise Type	नॉइज़ प्रकार
+	Non-Additive Dissolve	नॉन-ऐडिटिव डिसॉल्व
+	None	कोई नहीं
+	Normal	सामान्य
+	Normalize All Peaks to:	सभी पीक को नॉर्मलाइज़ करें:
+	Normalize Max Peak to:	अधिकतम पीक को नॉर्मलाइज़ करें:
+	Normalize Mix Track	नॉर्मलाइज़ करें मिक्स ट्रैक
+	Normalize Mix Track to:	मिक्स ट्रैक को नॉर्मलाइज़ करें:
+	Normalize Mix Track…	नॉर्मलाइज़ करें मिक्स ट्रैक…
+	Not Now	नहीं अभी
+	Not matched yet	नहीं मिला अभी
+	Not supported by FilmCraft's encoders yet	नहीं समर्थित से FilmCraft एन्कोडर अभी
+	Not supported in FilmCraft yet	नहीं समर्थित इन FilmCraft अभी
+	Notch 1	नॉच 1
+	Notch 2	नॉच 2
+	Notch 3	नॉच 3
+	Notch 4	नॉच 4
+	Notch 5	नॉच 5
+	Notch 6	नॉच 6
+	Notch Filter	नॉच फ़िल्टर
+	Notch Width	नॉच चौड़ाई
+	Notes	नोट्स
+	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	इस प्रोजेक्ट के नोट: कार्य, निर्देश, फ़्रेम संख्या… प्रोजेक्ट के साथ सहेजे जाते हैं।
+	Nothing found with that name.	उस नाम से कुछ नहीं मिला।
+	Nothing is assigned to this key	इस कुंजी पर कुछ नहीं दिया गया
+	Nudge Clip Selection Down	हल्का खिसकाएँ क्लिप चयन नीचे
+	Nudge Clip Selection Left Five Frames	हल्का खिसकाएँ क्लिप चयन बाएँ पाँच फ़्रेम
+	Nudge Clip Selection Left One Frame	हल्का खिसकाएँ क्लिप चयन बाएँ एक फ़्रेम
+	Nudge Clip Selection Right Five Frames	हल्का खिसकाएँ क्लिप चयन दाएँ पाँच फ़्रेम
+	Nudge Clip Selection Right One Frame	हल्का खिसकाएँ क्लिप चयन दाएँ एक फ़्रेम
+	Nudge Clip Selection Up	हल्का खिसकाएँ क्लिप चयन ऊपर
+	Nudge Selected Object down by five	हल्का खिसकाएँ चयनित ऑब्जेक्ट नीचे से पाँच
+	Nudge Selected Object down by one	हल्का खिसकाएँ चयनित ऑब्जेक्ट नीचे से एक
+	Nudge Selected Object to left by five	चुनी वस्तु को बाईं ओर पाँच खिसकाएँ
+	Nudge Selected Object to left by one	चुनी वस्तु को बाईं ओर एक खिसकाएँ
+	Nudge Selected Object to right by five	चुनी वस्तु को दाईं ओर पाँच खिसकाएँ
+	Nudge Selected Object to right by one	चुनी वस्तु को दाईं ओर एक खिसकाएँ
+	Nudge Selected Object up by five	हल्का खिसकाएँ चयनित ऑब्जेक्ट ऊपर से पाँच
+	Nudge Selected Object up by one	हल्का खिसकाएँ चयनित ऑब्जेक्ट ऊपर से एक
+	Nudge Volume +1dB	हल्का खिसकाएँ वॉल्यूम +1dB
+	Nudge Volume +3dB	हल्का खिसकाएँ वॉल्यूम +3dB
+	Nudge Volume -1dB	हल्का खिसकाएँ वॉल्यूम -1dB
+	Nudge Volume -3dB	हल्का खिसकाएँ वॉल्यूम -3dB
+	Number Of Echoes	संख्या में से इको
+	Number of Audio Clips:	संख्या में से ऑडियो क्लिप्स:
+	Number of Channels:	संख्या में से चैनल्स:
+	Number of Harmonics	संख्या में से हार्मोनिक्स
+	Numbered BMP stills (24-bit)	क्रमांकित BMP स्टिल (24-bit)
+	Numbered DPX stills (10-bit RGB)	क्रमांकित DPX स्टिल (10-bit RGB)
+	Numbered JPEG stills (quality 90)	क्रमांकित JPEG स्टिल (गुणवत्ता 90)
+	Numbered OpenEXR stills (half float, linear, uncompressed)	क्रमांकित OpenEXR स्टिल (आधा फ़्लोट, रैखिक, असंपीड़ित)
+	Numbered PNG stills at the sequence's frame size	सीक्वेंस के फ़्रेम आकार पर क्रमांकित PNG स्टिल
+	Numbered TIFF stills (RGB, 8-bit)	क्रमांकित TIFF स्टिल (RGB, 8-bit)
+	Numbered Targa stills (24-bit, uncompressed)	क्रमांकित Targa स्टिल (24-bit, असंपीड़ित)
+	OK	ठीक है
+	OMF Export Settings	OMF एक्सपोर्ट करें सेटिंग्स
+	OMF Title:	OMF शीर्षक:
+	OMF…	OMF…
+	Obsolete	अप्रचलित
+	Octagon	अष्टभुज
+	Off	बंद
+	Offline	ऑफ़लाइन
+	Offline All	ऑफ़लाइन सभी
+	Offline File…	ऑफ़लाइन फ़ाइल…
+	Offset	ऑफ़सेट
+	Offset (Turbulence)	ऑफ़सेट (टर्बुलेंस)
+	Offset Audio by:	ऑफ़सेट ऑडियो से:
+	Offset From	ऑफ़सेट से
+	Offset To	इस तक ऑफ़सेट
+	Offset:	ऑफ़सेट:
+	Omni	ऑम्नी
+	On	चालू
+	On Original Image	चालू मूल इमेज
+	On Transparent	चालू पारदर्शी
+	Opacity	ओपेसिटी
+	Opacity 0 → 100 % over the first second	पहले सेकंड में ओपेसिटी 0 → 100 %
+	Opacity 100 → 0 % over the last second	आखिरी सेकंड में ओपेसिटी 100 → 0 %
+	Open	खोलें
+	Open Air	खुली हवा
+	Open Bin	बिन खोलें
+	Open Demo Project	खोलें डेमो प्रोजेक्ट
+	Open In Source Monitor	खोलें इन स्रोत मॉनिटर
+	Open Ingest Settings	खोलें इनजेस्ट सेटिंग्स
+	Open Link	लिंक खोलें
+	Open Most Recent	खोलें सबसे हाल के
+	Open Presets Folder	खोलें प्रीसेट्स फ़ोल्डर
+	Open Project…	प्रोजेक्ट खोलें…
+	Open Recent	हाल ही में खोले गए
+	Open Search	खोज खोलें
+	Open a sequence to export	एक्सपोर्ट के लिए एक सीक्वेंस खोलें
+	Open a sequence to search its graphics	ग्राफ़िक खोजने के लिए एक सीक्वेंस खोलें
+	Open a sequence to see its transcript	ट्रांसक्रिप्ट देखने के लिए एक सीक्वेंस खोलें
+	Open a sequence to work with captions	कैप्शन पर काम के लिए एक सीक्वेंस खोलें
+	Open in New Tab	खोलें इन नया टैब
+	Open in New Window	खोलें इन नया विंडो
+	Open in Place	खोलें इन प्लेस करें
+	Open in Source Monitor	खोलें इन स्रोत मॉनिटर
+	Open in Timeline	खोलें इन टाइमलाइन
+	Open in new window	खोलें इन नया विंडो
+	Open in place	खोलें इन प्लेस करें
+	Open new tab	खोलें नया टैब
+	Open this address in your browser yourself:	यह पता अपने ब्राउज़र में खुद खोलें:
+	OpenEXR	OpenEXR
+	OpenEXR Sequence	OpenEXR सीक्वेंस
+	OpenTimelineIO…	OpenTimelineIO…
+	OpenType	OpenType
+	Opened {url}	{url} खुला
+	Opens in your web browser: {url}	खोलता है इन आपका वेब ब्राउज़र: {url}
+	Opens this address in your web browser	यह पता आपके वेब ब्राउज़र में खोलता है
+	Opens up the shadows	खोलता है ऊपर शेडोज़
+	Optical Flow	ऑप्टिकल प्रवाह
+	Options	विकल्प
+	Options:	विकल्प:
+	Order	क्रम
+	Ordering:	क्रम:
+	Orientation	अभिविन्यास
+	Orientation:	अभिविन्यास:
+	Out	आउट
+	Out Point	आउट पॉइंट
+	Out Points	आउट पॉइंट्स
+	Out: {name}	आउट: {name}
+	Outer	बाहरी
+	Outgoing	जा रहा
+	Output	आउटपुट
+	Output Gain	आउटपुट गेन
+	Output Mapping	आउटपुट मैपिंग
+	Output color space: scene-linear Rec. 709	आउटपुट रंग स्पेस: सीन-लीनियर Rec. 709
+	Outro Duration	आउटरो अवधि
+	Outside	बाहर
+	Outside Color	बाहर रंग
+	Overflow	ओवरफ़्लो
+	Overlay	ओवरले
+	Override media colour space:	ओवरराइड मीडिया रंग स्पेस:
+	Overshoot	ओवरशूट
+	Overwrite	ओवरराइट
+	Overwrite (.)	ओवरराइट (.)
+	Overwrite Edit	ओवरराइट एडिट
+	Overwrite with Current View	ओवरराइट के साथ वर्तमान व्यू
+	PNG	PNG
+	PNG Sequence	PNG सीक्वेंस
+	PNG or JPEG file	PNG या JPEG फ़ाइल
+	Page Peel	पृष्ठ पील
+	Page Scroll	पृष्ठ स्क्रॉल
+	Page Turn	पृष्ठ मोड़ें
+	Page {page} of {pages}	पृष्ठ {page} / {pages}
+	Paint Bucket	पेंट बकेट
+	Paint On Black	पेंट चालू काला
+	Paint On Original Image	पेंट चालू मूल इमेज
+	Paint On Transparent	पेंट चालू पारदर्शी
+	Paint On White	पेंट चालू सफ़ेद
+	Paint Style	पेंट शैली
+	Paint Surface	पेंट सतह
+	Pan	पैन
+	Pan (Y Axis)	पैन (Y अक्ष)
+	Pan / balance (drag; double-click: centre)	पैन / बैलेंस (खींचें; डबल-क्लिक: बीच में)
+	Panel	पैनल
+	Panel Wipe	पैनल वाइप
+	Panel shortcuts override application shortcuts while that panel has focus	पैनल पर फ़ोकस होने पर उसके शॉर्टकट ऐप्लिकेशन शॉर्टकट पर भारी पड़ते हैं
+	Panels	पैनल
+	Panner	पैनर
+	Panner - Ambisonics	पैनर - एम्बीसोनिक्स
+	Parade	परेड
+	Parade (RGB)	परेड (RGB)
+	Parade ({kind})	परेड ({kind})
+	Parade Type	परेड टाइप
+	Paragraph Text	अनुच्छेद टेक्स्ट
+	Parametric Equalizer	पैरामीट्रिक इक्वलाइज़र
+	Passband Ripple	पासबैंड रिपल
+	Paste	पेस्ट करें
+	Paste Attributes	विशेषताएँ पेस्ट करें
+	Paste Attributes…	विशेषताएँ पेस्ट करें…
+	Paste Insert	इन्सर्ट पेस्ट करें
+	Path	पाथ
+	Path Points	पाथ पॉइंट्स
+	Path: {path}	पाथ: {path}
+	Pause Media Encoder queue during playback	रोकें मीडिया एन्कोडर कतार के दौरान प्लेबैक
+	Paused Resolution	रुका हुआ रिज़ॉल्यूशन
+	Peak Amplitude: {peak}	पीक एम्प्लिट्यूड: {peak}
+	Peak Frequency	पीक आवृत्ति
+	Peak Gain	पीक गेन
+	Pedestal	पेडेस्टल
+	Pen Tool	पेन टूल
+	Pentagon	पंचभुज
+	Per line	प्रति पंक्ति
+	Percent Blur	ब्लर प्रतिशत
+	Perspective	परिप्रेक्ष्य
+	Phase Difference	फ़ेज़ अंतर
+	Phaser	फ़ेज़र
+	Phone Call	फ़ोन कॉल
+	Phosphor	फ़ॉस्फ़र
+	Phosphor Color	फ़ॉस्फ़र रंग
+	Photocopy	फ़ोटोकॉपी
+	Photocopy Color	फ़ोटोकॉपी रंग
+	PiP 35% Upper Right	PiP 35% ऊपरी दाएँ
+	Picture-in-picture: 35 % scale in the upper right	पिक्चर-इन-पिक्चर: ऊपर दाईं ओर 35 % स्केल
+	Pillow	पिलो
+	Pin All	पिन सभी
+	Pin Horizontal	पिन क्षैतिज
+	Pin Light	पिन लाइट
+	Pin To	इस पर पिन
+	Pin Vertical	पिन ऊर्ध्वाधर
+	Pinned Edges	पिन किया किनारे
+	Pinning	पिनिंग
+	Pitch Shifter	पिच शिफ़्टर
+	Pixel Aspect Ratio:	पिक्सेल आस्पेक्ट अनुपात:
+	Place files dropped onto the Timeline directly on the Timeline	टाइमलाइन पर छोड़ी फ़ाइलें सीधे टाइमलाइन पर रखें
+	Placement	प्लेसमेंट
+	Placement:	प्लेसमेंट:
+	Plate	प्लेट
+	Plateau Wipe	पठार वाइप
+	Plateaus	पठार
+	Plates	प्लेट
+	Play Around	आस-पास चलाएँ
+	Play Around Edit (Space loops, Shift+K once)	एडिट के आस-पास चलाएँ (Space लूप, Shift+K एक बार)
+	Play In to Out	चलाएँ इन तक आउट
+	Play In to Out with Preroll/Postroll	चलाएँ इन तक आउट के साथ प्रीरोल/पोस्टरोल
+	Play Source	स्रोत चलाएँ
+	Play after rendering previews	चलाएँ बाद रेंडरिंग प्रीव्यू
+	Play audio while scrubbing in Source and Program Monitors	स्रोत और प्रोग्राम मॉनिटर में स्क्रब करते समय ऑडियो चलाएँ
+	Play from Playhead to Out Point	प्लेहेड से आउट पॉइंट तक चलाएँ
+	Play-Stop Toggle (Space)	चलाएँ-रोकें टॉगल करें (स्पेस)
+	Play/Stop	चलाएँ/रोकें
+	Playback	प्लेबैक
+	Playback Resolution	प्लेबैक रिज़ॉल्यूशन
+	Playback starts the pre-roll before the playhead (or the In point); with In/Out marked, recording punches in and out there.	प्लेबैक प्लेहेड (या इन पॉइंट) से पहले प्री-रोल शुरू करता है; इन/आउट मार्क होने पर रिकॉर्डिंग वहीं शुरू और बंद होती है।
+	Playback…	प्लेबैक…
+	Playhead	प्लेहेड
+	Playhead position determines trim monitor loop playback	प्लेहेड की स्थिति ट्रिम मॉनिटर का लूप प्लेबैक तय करती है
+	Playhead:	प्लेहेड:
+	Plugins	प्लगइन
+	Plugins…	प्लगइन…
+	Podcast Voice	पॉडकास्ट आवाज़
+	Point 1	पॉइंट 1
+	Point 1 Color	पॉइंट 1 रंग
+	Point 1 Latitude	पॉइंट 1 अक्षांश
+	Point 1 Longitude	पॉइंट 1 देशांतर
+	Point 2	पॉइंट 2
+	Point 2 Color	पॉइंट 2 रंग
+	Point 2 Latitude	पॉइंट 2 अक्षांश
+	Point 2 Longitude	पॉइंट 2 देशांतर
+	Point 3	पॉइंट 3
+	Point 3 Color	पॉइंट 3 रंग
+	Point 3 Latitude	पॉइंट 3 अक्षांश
+	Point 3 Longitude	पॉइंट 3 देशांतर
+	Point 4	पॉइंट 4
+	Point 5	पॉइंट 5
+	Point 6	पॉइंट 6
+	Point 7	पॉइंट 7
+	Point 8	पॉइंट 8
+	Point Text	पॉइंट टेक्स्ट
+	Pointer Color	पॉइंटर रंग
+	Points	पॉइंट्स
+	Policy	नीति
+	Polygon	बहुभुज
+	Polygon Sides	बहुभुज तरफ़
+	Pop Motion	पॉप मोशन
+	Portuguese	पुर्तगाली
+	Position	स्थिति
+	Position & Rotation	स्थिति & रोटेशन
+	Position Amount	स्थिति मात्रा
+	Position, Scale & Rotation	स्थिति, स्केल & रोटेशन
+	Position, Scale, Rotation	स्थिति, स्केल, रोटेशन
+	Position:	स्थिति:
+	Position: bottom	स्थिति: नीचे
+	Position: middle	स्थिति: बीच
+	Position: top	स्थिति: ऊपर
+	Post-Fader	पोस्ट-फ़ेडर
+	Post-roll	पोस्ट-रोल
+	Post-roll:	पोस्ट-रोल:
+	Posterize	पोस्टराइज़
+	Posterize Time	पोस्टराइज़ समय
+	Postroll	पोस्टरोल
+	Pre-Delay	प्री-डिले
+	Pre-Fader	प्री-फ़ेडर
+	Pre-roll:	प्री-रोल:
+	Preferences	प्राथमिकताएँ
+	Prefix	प्रीफ़िक्स
+	Preroll	प्रीरोल
+	Presence Lift	प्रेज़ेंस लिफ़्ट
+	Preserve Luminosity	रखें ल्यूमिनोसिटी
+	Preserve Scale	रखें स्केल
+	Preset	प्रीसेट
+	Preset Manager	प्रीसेट मैनेजर
+	Preset library is up to date	प्रीसेट लाइब्रेरी अद्यतित है
+	Preset library updated	प्रीसेट लाइब्रेरी अपडेट किया
+	Preset library updated: {imported} loaded, {removed} removed	प्रीसेट लाइब्रेरी अपडेट हुई: {imported} लोड, {removed} हटाए
+	Preset name	प्रीसेट नाम
+	Preset:	प्रीसेट:
+	Presets	प्रीसेट्स
+	Preview	प्रीव्यू
+	Preview Area	प्रीव्यू एरिया
+	Preview File Format:	प्रीव्यू फ़ाइल प्रारूप:
+	Previous	पिछला
+	Previous Multi-Camera Page	पिछला मल्टी-कैमरा पृष्ठ
+	Previous in Sequence	पिछला इन सीक्वेंस
+	Previous in Track	पिछला इन ट्रैक
+	Previous page	पिछला पृष्ठ
+	Previous: {name}	पिछला: {name}
+	ProcAmp	प्रोक ऐम्प
+	Processing Options	प्रोसेसिंग विकल्प
+	Profile	प्रोफ़ाइल
+	Program	प्रोग्राम
+	Programme left → device output {l}, right → device output {r}{dev}. Outputs beyond the device's channels fall back to 1 and 2.	प्रोग्राम बायाँ → डिवाइस आउटपुट {l}, दायाँ → डिवाइस आउटपुट {r}{dev}। डिवाइस के चैनलों से आगे के आउटपुट 1 और 2 पर लौटते हैं।
+	Progress	प्रगति
+	Progressive	प्रोग्रेसिव
+	Project	प्रोजेक्ट
+	Project Auto Save:	प्रोजेक्ट स्वचालित सहेजें:
+	Project Colors	प्रोजेक्ट रंग
+	Project Manager	प्रोजेक्ट मैनेजर
+	Project Manager: writing {path}	प्रोजेक्ट मैनेजर: {path} लिखा जा रहा है
+	Project Manager…	प्रोजेक्ट मैनेजर…
+	Project Metadata	प्रोजेक्ट मेटाडेटा
+	Project Notes	प्रोजेक्ट नोट्स
+	Project Settings	प्रोजेक्ट सेटिंग्स
+	Project View Preset {n}	प्रोजेक्ट व्यू प्रीसेट {n}
+	Project: {name}	प्रोजेक्ट: {name}
+	ProjectPanel	प्रोजेक्ट पैनल
+	Projecting cap	प्रोजेक्टिंग कैप
+	Projection:	प्रोजेक्शन:
+	Projects	प्रोजेक्ट
+	Project…	प्रोजेक्ट…
+	Properties	गुण
+	Protect Highlights	सुरक्षित रखें हाइलाइट्स
+	Proxies are made in the background and attached when done. Export always uses full-resolution media.	प्रॉक्सी पृष्ठभूमि में बनती हैं और पूरी होने पर जुड़ती हैं। एक्सपोर्ट हमेशा पूरी रिज़ॉल्यूशन का मीडिया इस्तेमाल करता है।
+	Proxy	प्रॉक्सी
+	Pull Motion	खींचें मोशन
+	Pulls highlights and whites down	खींचता है हाइलाइट्स और व्हाइट्स नीचे
+	Purple	बैंगनी
+	Push	पुश
+	Push (Legacy)	पुश (पुराना)
+	Q	Q
+	Quality	गुणवत्ता
+	Quality (CRF)	गुणवत्ता (CRF)
+	Quantizer (QP)	क्वांटाइज़र (QP)
+	Queue ({n})	कतार ({n})
+	Quick Export	त्वरित एक्सपोर्ट करें
+	Quick Export: open a sequence first	त्वरित एक्सपोर्ट करें: खोलें सीक्वेंस पहला
+	Quick Export: {path}	त्वरित एक्सपोर्ट करें: {path}
+	QuickTime (Motion JPEG)	QuickTime (मोशन JPEG)
+	QuickTime, APV 422-10 (10-bit 4:2:2), 24-bit 48 kHz PCM	QuickTime, APV 422-10 (10-bit 4:2:2), 24-bit 48 kHz PCM
+	QuickTime, APV 422-12 (12-bit 4:2:2), 24-bit 48 kHz PCM	QuickTime, APV 422-12 (12-bit 4:2:2), 24-bit 48 kHz PCM
+	QuickTime, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM	QuickTime, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM
+	QuickTime, DNxHR LB (8-bit 4:2:2), 24-bit 48 kHz PCM	QuickTime, DNxHR LB (8-bit 4:2:2), 24-bit 48 kHz PCM
+	QuickTime, DNxHR SQ (8-bit 4:2:2), 24-bit 48 kHz PCM	QuickTime, DNxHR SQ (8-bit 4:2:2), 24-bit 48 kHz PCM
+	QuickTime, ProRes 422 HQ, 24-bit 48 kHz PCM	QuickTime, ProRes 422 HQ, 24-bit 48 kHz PCM
+	QuickTime, ProRes 422 LT, 24-bit 48 kHz PCM	QuickTime, ProRes 422 LT, 24-bit 48 kHz PCM
+	QuickTime, ProRes 422 Proxy, 24-bit 48 kHz PCM	QuickTime, ProRes 422 प्रॉक्सी, 24-bit 48 kHz PCM
+	QuickTime, ProRes 422, 24-bit 48 kHz PCM	QuickTime, ProRes 422, 24-bit 48 kHz PCM
+	QuickTime, ProRes 4444 (4:4:4) with alpha channel, 24-bit 48 kHz PCM	QuickTime, ProRes 4444 (4:4:4) के साथ अल्फ़ा चैनल, 24-bit 48 kHz PCM
+	QuickTime, ProRes 4444 (4:4:4), 24-bit 48 kHz PCM	QuickTime, ProRes 4444 (4:4:4), 24-bit 48 kHz PCM
+	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM
+	Quit FilmCraft	FilmCraft छोड़ें
+	RAM reserved for other applications	RAM आरक्षित के लिए अन्य ऐप्लिकेशन
+	RGB	RGB
+	RGB Curves	RGB कर्व्स
+	RGB Split	RGB विभाजित करें
+	RGB-White	RGB-सफ़ेद
+	RGBA Channels	RGBA चैनल्स
+	Radial	रेडियल
+	Radial Blur	रेडियल ब्लर
+	Radial Ramp	रेडियल रैंप
+	Radial Wipe	रेडियल वाइप
+	Radial Wipe (Legacy)	रेडियल वाइप (पुराना)
+	Radio Announcer	रेडियो घोषक
+	Radio Voice	रेडियो आवाज़
+	Radius	त्रिज्या
+	Ramp	रैंप
+	Ramp Shape	रैंप आकृति
+	Random	रैंडम
+	Random Seed	रैंडम सीड
+	Range	रेंज
+	Range marker	रेंज मार्कर
+	Rate Stretch Tool	दर खिंचाव टूल
+	Ratio	अनुपात
+	Ray	किरण
+	Ray Color	किरण रंग
+	Ray Length	किरण लंबाई
+	Rays	किरणें
+	Rays Only	किरणें केवल
+	Razor Tool	रेज़र टूल
+	Read	पढ़ें
+	Read Video Scopes	पढ़ें वीडियो स्कोप
+	Ready	तैयार
+	Real name	असली नाम
+	Rec. 2100	Rec. 2100
+	Rec. 601	Rec. 601
+	Rec. 709	Rec. 709
+	Recent	हाल के
+	Recent Directories	हाल के डायरेक्टरी
+	Recognize when different speakers are talking	पहचानें जब अलग स्पीकर हैं बोलते
+	Reconnect Full Resolution Media…	फिर कनेक्ट करें पूरा रिज़ॉल्यूशन मीडिया…
+	Record	रिकॉर्ड
+	Record (voice-over on the record-enabled track)	रिकॉर्ड (रिकॉर्ड-सक्षम ट्रैक पर वॉइस-ओवर)
+	Recorded {n} multi-camera cut(s)	{n} मल्टी-कैमरा कट रिकॉर्ड हुए
+	Recording voice-over…	वॉइस-ओवर रिकॉर्ड हो रहा है…
+	Recover	पुनर्प्राप्त करें
+	Recover Unsaved Changes	पुनर्प्राप्त करें बिना सहेजा परिवर्तन
+	Recover Unsaved Changes…	पुनर्प्राप्त करें बिना सहेजा परिवर्तन…
+	Recover unsaved changes from {when}?	{when} से बिना सहेजे बदलाव वापस लाएँ?
+	Recovery copy: {dir}	रिकवरी कॉपी करें: {dir}
+	Rectangle	आयत
+	Rectangle Tool	रेक्टेंगल टूल
+	Red	लाल
+	Red Blurriness	लाल धुंधलापन
+	Red Curve	लाल कर्व
+	Red Offset	लाल ऑफ़सेट
+	Red Power	लाल पावर
+	Red Slope	लाल ढलान
+	Red-Blue	लाल-नीला
+	Red-Const	लाल-स्थिर
+	Red-Green	लाल-हरा
+	Red-Red	लाल-लाल
+	Redo	फिर से करें
+	Reduce Axis	कम करें अक्ष
+	Reduce By	कम करें से
+	Reduce Interlace Flicker	कम करें इंटरलेस फ़्लिकर
+	Reduce Noise	नॉइज़ कम करें
+	Reduce Reverb	रिवर्ब कम करें
+	Reduce Rumble	कम करें रम्बल
+	Reference	संदर्भ
+	Reference  {tc}	संदर्भ {tc}
+	Reference Monitor	संदर्भ मॉनिटर
+	Reference track:	संदर्भ ट्रैक:
+	Reference: next frame	संदर्भ: अगला फ़्रेम
+	Reference: previous frame	संदर्भ: पिछला फ़्रेम
+	Refine	सुधारें
+	Reflected	परावर्तित
+	Reflection Angle	प्रतिबिंब कोण
+	Reflection Center	प्रतिबिंब केंद्र
+	Refraction	अपवर्तन
+	Reframe Offset	रीफ़्रेम ऑफ़सेट
+	Reframe Zoom	रीफ़्रेम ज़ूम
+	Refresh	ताज़ा करें
+	Refresh Changed Media	ताज़ा करें बदला गया मीडिया
+	Refresh Project	ताज़ा करें प्रोजेक्ट
+	Refresh Sort Order	ताज़ा करें क्रमबद्ध करें क्रम
+	Refresh growing Files Every	ताज़ा करें बढ़ती फ़ाइलें हर
+	Rel	रिलीज़
+	Relaxed	ढीला
+	Release	रिलीज़
+	Release Time	रिलीज़ समय
+	Relief	रिलीफ़
+	Relink others automatically	फिर से लिंक करें अन्य स्वचालित रूप से
+	Remaining	शेष
+	Remix	रीमिक्स
+	Remix Properties	रीमिक्स गुण
+	Remix Properties…	रीमिक्स गुण…
+	Remix Tool	रीमिक्स टूल
+	Remixed to {seconds} s	{seconds} सेकंड तक रीमिक्स हुआ
+	Remixing music to a target duration is not available yet. Trim the clip and add a crossfade instead.	संगीत को लक्ष्य अवधि तक रीमिक्स करना अभी उपलब्ध नहीं। इसके बजाय क्लिप ट्रिम करें और क्रॉसफ़ेड जोड़ें।
+	Remove	निकालें
+	Remove Attributes	विशेषताएँ निकालें
+	Remove Attributes…	विशेषताएँ निकालें…
+	Remove Audio from AV Clip	निकालें ऑडियो से AV क्लिप
+	Remove Custom Color	निकालें कस्टम रंग
+	Remove Effect	इफ़ेक्ट निकालें
+	Remove Filler Words	निकालें भराव शब्द
+	Remove Fringe	किनारा निकालें
+	Remove Media Cache Files	निकालें मीडिया कैश फ़ाइलें
+	Remove Pauses	पॉज़ निकालें
+	Remove Row	पंक्ति निकालें
+	Remove Send	सेंड निकालें
+	Remove Unused	बिना इस्तेमाल वाले निकालें
+	Remove filler words	निकालें भराव शब्द
+	Remove from Favorites	निकालें से पसंदीदा
+	Remove from favorites	निकालें से पसंदीदा
+	Remove keyframe	कीफ़्रेम निकालें
+	Remove saved color	निकालें सहेजे गए रंग
+	Rename	नाम बदलें
+	Rename…	नाम बदलें…
+	Render Audio	ऑडियो रेंडर करें
+	Render Edit in Audition files to:	ऑडिशन फ़ाइलों में एडिट रेंडर करें:
+	Render Effects In to Out	रेंडर इफ़ेक्ट्स इन तक आउट
+	Render In to Out	रेंडर इन तक आउट
+	Render Selection	चयन रेंडर करें
+	Render at Maximum Depth	रेंडर पर अधिकतम गहराई
+	Render audio clip effects	रेंडर ऑडियो क्लिप इफ़ेक्ट्स
+	Render audio when rendering video	रेंडर ऑडियो जब रेंडरिंग वीडियो
+	Rendered preview	रेंडर किया प्रीव्यू
+	Renderer:	रेंडरर:
+	Rendering:	रेंडरिंग:
+	Repair	मरम्मत
+	Repeat Edge Pixels	दोहराएँ किनारा पिक्सेल
+	Replace	बदलें
+	Replace Color	रंग बदलें
+	Replace File	फ़ाइल बदलें
+	Replace Fonts in Projects	बदलें फ़ॉन्ट इन प्रोजेक्ट
+	Replace Fonts in Projects…	बदलें फ़ॉन्ट इन प्रोजेक्ट…
+	Replace With Clip	बदलें के साथ क्लिप
+	Replace With Clip From Source Monitor	बदलें के साथ क्लिप से स्रोत मॉनिटर
+	Replace:	बदलें:
+	Replaced {n} font uses	{n} फ़ॉन्ट उपयोग बदले गए
+	Replicate	दोहराएँ
+	Report an Issue…	रिपोर्ट अंक…
+	Report an issue	रिपोर्ट अंक
+	Reset	रीसेट करें
+	Reset All Parameters	रीसेट करें सभी पैरामीटर
+	Reset Duration	रीसेट करें अवधि
+	Reset Effect	इफ़ेक्ट रीसेट करें
+	Reset Interface Zoom	रीसेट करें इंटरफ़ेस ज़ूम
+	Reset Parameter	रीसेट करें पैरामीटर
+	Reset to As Shot	जैसा शूट हुआ पर रीसेट करें
+	Reset to Grid	ग्रिड पर रीसेट करें
+	Reset to Saved Layout	सहेजे गए लेआउट पर रीसेट करें
+	Reset…	रीसेट करें…
+	Resize floating panel	आकार बदलें फ़्लोटिंग पैनल
+	Responsive Design - Position	रिस्पॉन्सिव डिज़ाइन - स्थिति
+	Responsive Design - Time	रिस्पॉन्सिव डिज़ाइन - समय
+	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	रिस्पॉन्सिव डिज़ाइन – समय ग्राफ़िक की लेयर के कीफ़्रेम का समय बदलता है; ओपेसिटी और मोशन जैसे क्लिप इफ़ेक्ट मीडिया का समय रखते हैं
+	Restore	पुनर्स्थापित करें
+	Restore Arrangement	पुनर्स्थापित करें अरेंजमेंट
+	Restore Captions from Source Clip	पुनर्स्थापित करें कैप्शन से स्रोत क्लिप
+	Restore Frame	पुनर्स्थापित करें फ़्रेम
+	Restore Original	पुनर्स्थापित करें मूल
+	Restore View Preset	पुनर्स्थापित करें व्यू प्रीसेट
+	Restore Workspace	पुनर्स्थापित करें कार्यस्थान
+	Restore open sequences when opening projects	पुनर्स्थापित करें खोलें सीक्वेंस जब खोलना प्रोजेक्ट
+	Restrict Trims To Subclip Boundaries	सबक्लिप सीमाएँ पर ट्रिम सीमित करें
+	Result	परिणाम
+	Resulting Project	परिणामी प्रोजेक्ट
+	Retro	रेट्रो
+	Reveal Log Files…	दिखाएँ लघुगणक फ़ाइलें…
+	Reveal Nested Sequence	दिखाएँ नेस्टेड सीक्वेंस
+	Reveal Original Image	दिखाएँ मूल इमेज
+	Reveal Project in Finder…	दिखाएँ प्रोजेक्ट इन Finder…
+	Reveal Sequence in Project	दिखाएँ सीक्वेंस इन प्रोजेक्ट
+	Reveal in Finder	Finder में दिखाएँ
+	Reveal in Project	दिखाएँ इन प्रोजेक्ट
+	Reverb	रिवर्ब
+	Reverb Amount	रिवर्ब मात्रा
+	Reverse	उलटा करें
+	Reverse Field Dominance	उलटा करें फ़ील्ड प्रभुत्व
+	Reverse Match Frame	उलटा करें मिलाएँ फ़्रेम
+	Reverse Speed	उलटा करें गति
+	Reverse the order	क्रम उल्टा करें
+	Revert	मूल स्थिति में लाएं
+	Revert Remix	मूल स्थिति में लाएं रीमिक्स
+	Revert to the preset's colors and names	प्रीसेट के रंग और नाम वापस लाएँ
+	Review	समीक्षा
+	Right	दाएँ
+	Right - Left	दाएँ - बाएँ
+	Right - Right	दाएँ - दाएँ
+	Right Align Text	दाएँ संरेखित करें टेक्स्ट
+	Right align text	दाएँ संरेखित करें टेक्स्ट
+	Right channel to device output	डिवाइस आउटपुट पर दायाँ चैनल
+	Right to left	दाएँ से बाएँ
+	Ripple Delete	रिपल हटाएँ
+	Ripple Delete Head Frame	रिपल हटाएँ हेड फ़्रेम
+	Ripple Edit Tool	रिपल एडिट टूल
+	Ripple Edit, Shifting Trailing Clips	रिपल एडिट, खिसकना पीछे का क्लिप्स
+	Ripple Sequence Markers	रिपल सीक्वेंस मार्कर्स
+	Ripple Trim In	रिपल ट्रिम करें इन
+	Ripple Trim Next Edit to Playhead	प्लेहेड पर अगला एडिट रिपल ट्रिम करें
+	Ripple Trim Out	रिपल ट्रिम करें आउट
+	Ripple Trim Previous Edit to Playhead	प्लेहेड पर पिछला एडिट रिपल ट्रिम करें
+	Ripple trim adds edits to keep both sides of trim in sync	रिपल ट्रिम दोनों तरफ़ को सिंक रखने के लिए एडिट जोड़ता है
+	Role	रोल
+	Roll	रोल
+	Roll (Z Axis)	रोल (Z अक्ष)
+	Roll Edit	रोल एडिट
+	Rolling Edit Tool	रोलिंग एडिट टूल
+	Room Size	रूम आकार
+	Rose	गुलाबी
+	Rotation	रोटेशन
+	Rotation Amount	रोटेशन मात्रा
+	Roughen	खुरदुरा करें
+	Roughen Color	खुरदुरा करें रंग
+	Roughen Edges	खुरदुरा करें किनारे
+	Round cap	गोल कैप
+	Round join	गोल जोड़ें
+	Rounded Crop	गोल क्रॉप करें
+	Roundness	राउंडनेस
+	Rows	पंक्तियाँ
+	Rule Color	रेखा रंग
+	Russian	रूसी
+	Rusty	जंग लगा
+	Rusty Color	जंग लगा रंग
+	SFX	SFX
+	SMPTE HD bars with 1 kHz reference tone	1 kHz संदर्भ टोन के साथ SMPTE HD बार
+	Safe Margins	सुरक्षित मार्जिन
+	Safe graphics mode: {mode}	सुरक्षित ग्राफ़िक्स मोड: {mode}
+	Same as Project	समान के रूप में प्रोजेक्ट
+	Sample Rate	नमूना दर
+	Sample Rate:	नमूना दर:
+	Sample Size	नमूना आकार
+	Sat vs Sat	सैचुरेशन बनाम सैचुरेशन
+	Saturation	सैचुरेशन
+	Saturation Min	सैचुरेशन न्यूनतम
+	Saturation at 50 %	सैचुरेशन पर 50 %
+	Save	सहेजें
+	Save .cfa and .pek media cache files next to original media files when possible	संभव हो तो .cfa और .pek मीडिया कैश फ़ाइलें मूल मीडिया के पास सहेजें
+	Save All	सभी सहेजें
+	Save Arrangement	अरेंजमेंट सहेजें
+	Save Arrangement…	अरेंजमेंट सहेजें…
+	Save As New View Preset	सहेजें के रूप में नया व्यू प्रीसेट
+	Save As…	इस रूप में सहेजें…
+	Save Changes to this Workspace	यह कार्यस्थान पर परिवर्तन सहेजें
+	Save Current View Preset	सहेजें वर्तमान व्यू प्रीसेट
+	Save Guides as Template	सहेजें गाइड्स के रूप में टेम्पलेट
+	Save Guides as Template…	सहेजें गाइड्स के रूप में टेम्पलेट…
+	Save Preset	प्रीसेट सहेजें
+	Save Preset…	प्रीसेट सहेजें…
+	Save Project	प्रोजेक्ट सहेजें
+	Save a Copy…	एक प्रति सहेजें…
+	Save as New Workspace…	सहेजें के रूप में नया कार्यस्थान…
+	Save as Template	टेम्पलेट के रूप में सहेजें
+	Save as Template…	सहेजें के रूप में टेम्पलेट…
+	Save changes to “{project_name}” before closing?	बंद करने से पहले “{project_name}” के बदलाव सहेजें?
+	Save color	रंग सहेजें
+	Save current settings as:	सहेजें वर्तमान सेटिंग्स के रूप में:
+	Save preset as:	सहेजें प्रीसेट के रूप में:
+	Saved as a FilmCraft graphics template (.fcgt) in your templates folder.	आपके टेम्पलेट फ़ोल्डर में FilmCraft ग्राफ़िक्स टेम्पलेट (.fcgt) के रूप में सहेजा गया।
+	Saved preset “{name}”	सहेजे गए प्रीसेट “{name}”
+	Saved template {path}	सहेजे गए टेम्पलेट {path}
+	Saves the view, columns, sort, thumbnail and font size.	दृश्य, कॉलम, क्रम, थंबनेल और फ़ॉन्ट आकार सहेजता है।
+	Saves this session's log and shows it in your file manager.	इस सत्र का लॉग सहेजता है और फ़ाइल मैनेजर में दिखाता है।
+	Scale	स्केल
+	Scale (Degrees)	स्केल (डिग्री)
+	Scale Amount	स्केल मात्रा
+	Scale Attribute Times	स्केल विशेषता बार
+	Scale From	स्केल से
+	Scale Height	स्केल ऊँचाई
+	Scale Match	स्केल मिलाएँ
+	Scale To	इस तक स्केल
+	Scale To Fill	भरने तक स्केल
+	Scale To Fit	फ़िट तक स्केल
+	Scale Width	स्केल चौड़ाई
+	Scale motion effects proportionally when changing frame size	फ़्रेम आकार बदलते समय मोशन इफ़ेक्ट अनुपात में स्केल करें
+	Scale to Frame Size	फ़्रेम आकार तक स्केल
+	Scale to frame size	फ़्रेम आकार तक स्केल
+	Scaling	स्केलिंग
+	Scan Lines	स्कैन पंक्तियाँ
+	Scan Presets Folder	स्कैन प्रीसेट्स फ़ोल्डर
+	Scene	सीन
+	Scene Edit Detection	सीन एडिट पहचान
+	Scene Edit Detection: analysing in the background (see Progress)	सीन एडिट पहचान: पृष्ठभूमि में विश्लेषण (प्रगति देखें)
+	Scene Edit Detection…	सीन एडिट पहचान…
+	Scene:	सीन:
+	Scientific Filter	वैज्ञानिक फ़िल्टर
+	Scratch Disks	स्क्रैच डिस्क
+	Scratch Disks…	स्क्रैच डिस्क…
+	Scratch disk location for Captured Audio	स्क्रैच डिस्क स्थान के लिए कैप्चर किया ऑडियो
+	Screen	स्क्रीन
+	Search	खोज
+	Search Bin	खोज बिन
+	Search commands or keys	खोज कमांड या कुंजियाँ
+	Search effects	खोज इफ़ेक्ट्स
+	Search fields	खोज फ़ील्ड
+	Search in:	खोज इन:
+	Search markers	खोज मार्कर्स
+	Search name, notes, author	खोज नाम, नोट्स, लेखक
+	Search presets	खोज प्रीसेट्स
+	Search templates	खोज टेम्पलेट
+	Search:	खोजें:
+	Seconds	सेकंड
+	Segmentation Marker	सेगमेंटेशन मार्कर
+	Segments	खंड
+	Segments:	खंड:
+	Select	चुनें
+	Select All	सभी चुनें
+	Select All Matching	चुनें सभी मिलान
+	Select All Project Items	चुनें सभी प्रोजेक्ट आइटम
+	Select Camera 1	चुनें कैमरा 1
+	Select Camera 2	चुनें कैमरा 2
+	Select Camera 3	चुनें कैमरा 3
+	Select Camera 4	चुनें कैमरा 4
+	Select Camera 5	चुनें कैमरा 5
+	Select Camera 6	चुनें कैमरा 6
+	Select Camera 7	चुनें कैमरा 7
+	Select Camera 8	चुनें कैमरा 8
+	Select Camera 9	चुनें कैमरा 9
+	Select Clip at Playhead	चुनें क्लिप पर प्लेहेड
+	Select Find Box	चुनें खोजें बॉक्स
+	Select Label Group	चुनें लेबल ग्रुप
+	Select Next Clip	चुनें अगला क्लिप
+	Select Next Graphic	चुनें अगला ग्राफ़िक
+	Select Next Layer	चुनें अगला लेयर
+	Select Next Panel	चुनें अगला पैनल
+	Select Previous Clip	चुनें पिछला क्लिप
+	Select Previous Graphic	चुनें पिछला ग्राफ़िक
+	Select Previous Layer	चुनें पिछला लेयर
+	Select Previous Panel	चुनें पिछला पैनल
+	Select a clip to grade	ग्रेड के लिए एक क्लिप चुनें
+	Select a clip to see its properties	देखें इसका गुण तक क्लिप चुनें
+	Select a clip to view its metadata.	मेटाडेटा देखने के लिए एक क्लिप चुनें।
+	Select a graphic clip, or use the Type tool (T) on the Program monitor	एक ग्राफ़िक क्लिप चुनें, या प्रोग्राम मॉनिटर पर टाइप टूल (T) इस्तेमाल करें
+	Select a layer to edit its properties.	गुण एडिट करने के लिए एक लेयर चुनें।
+	Select all	सभी चुनें
+	Select all visible markers	चुनें सभी दिखता मार्कर्स
+	Select an item to preview it	प्रीव्यू के लिए एक आइटम चुनें
+	Select audio clips to edit them here	यहाँ एडिट करने के लिए ऑडियो क्लिप चुनें
+	Select audio clips, then click a preset to apply it.	ऑडियो क्लिप चुनें, फिर प्रीसेट लागू करने के लिए उस पर क्लिक करें।
+	Select items to clear	साफ़ करने के लिए आइटम चुनें
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	नाम बदलें तक एक क्लिप (या लिंक किया गया क्लिप) इन टाइमलाइन, या एक आइटम इन प्रोजेक्ट पैनल, चुनें
+	Select to Next Line	अगला पंक्ति तक चुनें
+	Select to Next Word	अगला शब्द तक चुनें
+	Select to Previous Line	पिछला पंक्ति तक चुनें
+	Select to Previous Word	पिछला शब्द तक चुनें
+	Select to Segment End	खंड अंत तक चुनें
+	Select to Segment Start	खंड आरंभ तक चुनें
+	Selected: {command}	चयनित: {command}
+	Selection Follows Playhead	चयन प्लेहेड के साथ चले
+	Selection Order	चयन क्रम
+	Selection Tool	चयन टूल
+	Selection as FilmCraft Project…	चयन के रूप में FilmCraft प्रोजेक्ट…
+	Selection…	चयन…
+	Semi-tones	सेमीटोन
+	Send Backward	पीछे भेजें
+	Send exports here with Send to Queue, then start the queue.	एक्सपोर्ट यहाँ कतार में भेजें से भेजें, फिर कतार शुरू करें।
+	Send to Back	पीछे भेजें
+	Send to Queue	कतार में भेजें
+	Send {n} Level	भेजें {n} स्तर
+	Sensitivity	संवेदनशीलता
+	Sensitivity:	संवेदनशीलता:
+	Separate Audio	अलग करें ऑडियो
+	Separate Files	अलग करें फ़ाइलें
+	Sepia Tone	सेपिया टोन
+	Sequence	सीक्वेंस
+	Sequence Color Management	सीक्वेंस रंग प्रबंधन
+	Sequence From Clip	सीक्वेंस से क्लिप
+	Sequence Name	सीक्वेंस का नाम
+	Sequence Name:	सीक्वेंस का नाम:
+	Sequence Settings	सीक्वेंस सेटिंग्स
+	Sequence Settings…	सीक्वेंस सेटिंग्स…
+	Sequence Time	सीक्वेंस समय
+	Sequence Timecode	सीक्वेंस टाइमकोड
+	Sequence name	सीक्वेंस का नाम
+	Sequence, {w}x{h}, {fps} fps, {rate} Hz	सीक्वेंस, {w}x{h}, {fps} fps, {rate} Hz
+	Sequence: {name}	सीक्वेंस: {name}
+	Sequence: {settings}	सीक्वेंस: {settings}
+	Sequences	सीक्वेंस
+	Sequence…	सीक्वेंस…
+	Sequentially	क्रम से
+	Set	सेट करें
+	Set Comparison Reference	सेट करें तुलना संदर्भ
+	Set Creative Look	सेट करें क्रिएटिव देखें
+	Set Gain to:	गेन सेट करें:
+	Set Input LUT	सेट करें इनपुट LUT
+	Set Playhead	प्लेहेड सेट करें
+	Set Poster Frame	सेट करें पोस्टर फ़्रेम
+	Set Project Panel View	सेट करें प्रोजेक्ट पैनल व्यू
+	Set Timecode:	टाइमकोड सेट करें:
+	Set Transition Duration	ट्रांज़िशन अवधि सेट करें
+	Set Work Area Bar In Point	सेट करें काम एरिया बार इन पॉइंट
+	Set Work Area Bar Out Point	सेट करें काम एरिया बार आउट पॉइंट
+	Set as Default Transition	डिफ़ॉल्ट ट्रांज़िशन के रूप में सेट करें
+	Set focus on the Timeline when performing Insert/Overwrite edits	इन्सर्ट/ओवरराइट एडिट करते समय फ़ोकस टाइमलाइन पर रखें
+	Set the reference to the playhead	प्लेहेड पर संदर्भ सेट करें
+	Set to frame size	फ़्रेम आकार पर सेट करें
+	Setting	सेटिंग
+	Settings	सेटिंग्स
+	Settings:	सेटिंग्स:
+	Shadow	छाया
+	Shadow Angle	छाया कोण
+	Shadow Blue Balance	छाया नीला संतुलन
+	Shadow Blur	शैडो ब्लर
+	Shadow Color	छाया रंग
+	Shadow Distance	छाया दूरी
+	Shadow Green Balance	छाया हरा संतुलन
+	Shadow Only	छाया केवल
+	Shadow Opacity	छाया ओपेसिटी
+	Shadow Red Balance	छाया लाल संतुलन
+	Shadow Size	छाया आकार
+	Shadow Tint	छाया टिंट
+	Shadows	शेडोज़
+	Shadows Lightness	शेडोज़ हल्कापन
+	Shake	हिलाएँ
+	Shape	आकृति
+	Shape Dissolve	शेप डिसॉल्व
+	Shape Flow	आकृति प्रवाह
+	Shape Size	आकृति आकार
+	Shapes	आकृतियाँ
+	Shard Size	शार्ड आकार
+	Sharp Colors	शार्प रंग
+	Sharpen	शार्प करें
+	Sharpen Amount	शार्प मात्रा
+	Shift Center To	केंद्र को यहाँ शिफ्ट करें
+	Shift clips that overlap trim point during ripple trimming	रिपल ट्रिम के दौरान ट्रिम पॉइंट पर ओवरलैप क्लिप खिसकाएँ
+	Shortcut	शॉर्टकट
+	Shot	शॉट
+	Shot/Take:	शॉट/टेक:
+	Show	दिखाएँ
+	Show "Project:" and "Bin:" in Project panel tab	प्रोजेक्ट पैनल टैब में "Project:" और "Bin:" दिखाएँ
+	Show Active Caption Tracks Only	दिखाएँ सक्रिय कैप्शन ट्रैक्स केवल
+	Show All	सभी दिखाएं
+	Show All Caption Tracks	दिखाएँ सभी कैप्शन ट्रैक्स
+	Show All Marker Colors	दिखाएँ सभी मार्कर रंग
+	Show Audio Names	दिखाएँ ऑडियो नाम
+	Show Audio Waveform	दिखाएँ ऑडियो वेवफ़ॉर्म
+	Show Clip Mismatch Warning dialog	दिखाएँ क्लिप बेमेल चेतावनी डायलॉग
+	Show Dot	बिंदु दिखाएँ
+	Show Duplicate Frame Markers	दिखाएँ प्रतिलिपि बनाएँ फ़्रेम मार्कर्स
+	Show Event Indicator	दिखाएँ इवेंट संकेतक
+	Show Focus Area	दिखाएँ फ़ोकस एरिया
+	Show Guides	दिखाएँ गाइड्स
+	Show Home	होम दिखाएँ
+	Show Keyframes	कीफ़्रेम दिखाएँ
+	Show Mask	दिखाएँ मास्क
+	Show Mask Tracker Preview	दिखाएँ मास्क ट्रैकर प्रीव्यू
+	Show Multi-Camera Preview Monitor	दिखाएँ मल्टी-कैमरा प्रीव्यू मॉनिटर
+	Show Next Screen	दिखाएँ अगला स्क्रीन
+	Show Only Noise	केवल नॉइज़ दिखाएँ
+	Show Open Dialog	दिखाएँ खोलें डायलॉग
+	Show Previous Screen	दिखाएँ पिछला स्क्रीन
+	Show Program Transcript	दिखाएँ प्रोग्राम ट्रांसक्रिप्ट
+	Show Project Load Error Dialog	दिखाएँ प्रोजेक्ट लोड त्रुटि डायलॉग
+	Show Rich Tool Tips	दिखाएँ रिच टूल सुझाव
+	Show Role	रोल दिखाएँ
+	Show Rulers	दिखाएँ रूलर्स
+	Show Through Edits	दिखाएँ आर-पार संपादन
+	Show Tool Tips	दिखाएँ टूल सुझाव
+	Show Transport Controls	दिखाएँ परिवहन कंट्रोल
+	Show Video Names	दिखाएँ वीडियो नाम
+	Show Video Thumbnails	दिखाएँ वीडियो थंबनेल
+	Show Workspace Reset Warning dialog on double click	डबल-क्लिक पर वर्कस्पेस रीसेट चेतावनी डायलॉग दिखाएँ
+	Show clip names	दिखाएँ क्लिप नाम
+	Show durations	अवधियाँ दिखाएँ
+	Show finished jobs	दिखाएँ पूरा हुआ काम
+	Show graphs	ग्राफ़ दिखाएँ
+	Show in the Preset menu	दिखाएँ इन प्रीसेट मेनू
+	Show or hide {color} markers	दिखाएँ या छिपाएँ {color} मार्कर्स
+	Show system compatibility issues at startup	दिखाएँ सिस्टम संगतता समस्याएँ पर स्टार्टअप
+	Show the presets folder	दिखाएँ प्रीसेट्स फ़ोल्डर
+	Show {n}	{n} दिखाएँ
+	Show/Hide Effects and Sends	दिखाएँ/छिपाएँ इफ़ेक्ट्स और सेंड
+	Show/Hide Tracks	ट्रैक्स दिखाएँ/छिपाएँ
+	Show/Hide Tracks…	ट्रैक्स दिखाएँ/छिपाएँ…
+	Show:	दिखाएँ:
+	Shows a report on this computer.	इस कंप्यूटर की रिपोर्ट दिखाता है।
+	Shows the version, community links and credits in a FilmCraft window.	FilmCraft विंडो में संस्करण, समुदाय लिंक और क्रेडिट दिखाता है।
+	Shrink	छोटा करें
+	Shutter Angle	शटर कोण
+	Shuttle Left	शटल बाएँ
+	Shuttle Right	शटल दाएँ
+	Shuttle Slow Left	शटल धीमा बाएँ
+	Shuttle Slow Right	शटल धीमा दाएँ
+	Shuttle Stop	शटल रोकें
+	Signal Scale	सिग्नल स्केल
+	Silver Retention	सिल्वर रिटेंशन
+	Similarity	समानता
+	Simple Notch Filter	सरल नॉच फ़िल्टर
+	Simple Parametric EQ	सरल पैरामीट्रिक EQ
+	Simple Text	सरल टेक्स्ट
+	Simplify	सरल करें
+	Simplify Sequence	सरल करें सीक्वेंस
+	Simplify Sequence…	सरल करें सीक्वेंस…
+	Single-band Compressor	सिंगल-बैंड कंप्रेसर
+	Sinusoidal	साइनसोइडल
+	Six procedural 1080p clips with sound	छह प्रोसीजरल 1080p क्लिप्स के साथ ध्वनि
+	Size	आकार
+	Size / Opacity	आकार / ओपेसिटी
+	Skew	तिरछा करें
+	Skew Axis	तिरछा करें अक्ष
+	Slab Color	स्लैब रंग
+	Slats	पट्टियाँ
+	Slice	स्लाइस
+	Slices	स्लाइस
+	Slide	स्लाइड
+	Slide (Legacy)	स्लाइड (पुराना)
+	Slide Clip Selection Left Five Frames	स्लाइड क्लिप चयन बाएँ पाँच फ़्रेम
+	Slide Clip Selection Left One Frame	स्लाइड क्लिप चयन बाएँ एक फ़्रेम
+	Slide Clip Selection Right Five Frames	स्लाइड क्लिप चयन दाएँ पाँच फ़्रेम
+	Slide Clip Selection Right One Frame	स्लाइड क्लिप चयन दाएँ एक फ़्रेम
+	Slide Tool	स्लाइड टूल
+	Slip Clip Selection Left Five Frames	स्लिप क्लिप चयन बाएँ पाँच फ़्रेम
+	Slip Clip Selection Left One Frame	स्लिप क्लिप चयन बाएँ एक फ़्रेम
+	Slip Clip Selection Right Five Frames	स्लिप क्लिप चयन दाएँ पाँच फ़्रेम
+	Slip Clip Selection Right One Frame	स्लिप क्लिप चयन दाएँ एक फ़्रेम
+	Slip Tool	स्लिप टूल
+	Slip: {offset} frame	स्लिप: {offset} फ़्रेम
+	Slip: {offset} frames	स्लिप: {offset} फ़्रेम
+	Slope	ढलान
+	Slow	धीमा
+	Slower Motion	धीमा मोशन
+	Small Caps	छोटे बड़े अक्षर
+	Small Room	छोटा रूम
+	Smaller	छोटा
+	Smart Limit	स्मार्ट सीमा
+	Smart Tools	स्मार्ट टूल्स
+	Smart quotes	स्मार्ट उद्धरण
+	Smooth	स्मूद
+	Smooth Motion	स्मूद मोशन
+	Smooth Scroll	स्मूद स्क्रॉल
+	Smoothness	स्मूदनेस
+	Snap in Program Monitor	स्नैप इन प्रोग्राम मॉनिटर
+	Snap in Timeline	स्नैप इन टाइमलाइन
+	Snap in Timeline (S)	स्नैप इन टाइमलाइन (S)
+	Snap playhead in Timeline when Snap is enabled	स्नैप चालू होने पर टाइमलाइन में प्लेहेड स्नैप करें
+	Snap to grid	ग्रिड पर स्नैप
+	Social Vertical 1080×1920	सोशल ऊर्ध्वाधर 1080×1920
+	Soft	मुलायम
+	Soft Clamp	मुलायम क्लैंप
+	Soft Clip	मुलायम क्लिप
+	Soft Edges (Best Quality)	मुलायम किनारे (सर्वश्रेष्ठ गुणवत्ता)
+	Soft Light	मुलायम लाइट
+	Soft Vignette	मुलायम विग्नेट
+	Soft Wipe	मुलायम वाइप
+	Soften	मुलायम करें
+	Soften Harshness	मुलायम करें कठोरता
+	Softness	कोमलता
+	Solarize	सोलराइज़
+	Solid	ठोस
+	Solid Colors	ठोस रंग
+	Solo	सोलो
+	Solo safe	सोलो सुरक्षित
+	Something went wrong while drawing the window. Your project is still open; save it to be safe.	विंडो बनाते समय कुछ गड़बड़ हुई। प्रोजेक्ट अभी खुला है; सुरक्षित रखने के लिए उसे सहेजें।
+	Sort	क्रमबद्ध करें
+	Sort Icons	क्रमबद्ध करें आइकन
+	Sort Order	क्रमबद्ध करें क्रम
+	Source	स्रोत
+	Source In/Out	स्रोत इन/आउट
+	Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence.	स्रोत इन/आउट केवल 1 फ़्रेम का है। पूरा सीक्वेंस एक्सपोर्ट करने के लिए पूरा स्रोत चुनें।
+	Source Play/Stop	स्रोत चलाएँ/रोकें
+	Source Point	स्रोत बिंदु
+	Source Settings	स्रोत सेटिंग्स
+	Source Settings…	स्रोत सेटिंग्स…
+	Source Text	स्रोत टेक्स्ट
+	Source Timecode	स्रोत टाइमकोड
+	Source channels the selected audio clips play:	चुनी ऑडियो क्लिप जिन स्रोत चैनलों पर चलती हैं:
+	Source code on GitHub	स्रोत कोड चालू GitHub
+	Source · {name}	स्रोत · {name}
+	Source:	स्रोत:
+	Source: {name}	स्रोत: {name}
+	Source: {name} (shared source markers)	स्रोत: {name} (साझा स्रोत मार्कर)
+	Spacer	स्पेसर
+	Spanish	स्पैनिश
+	Spatial AQ	स्पेशियल AQ
+	Speaker	स्पीकर
+	Speaker Angle	स्पीकर कोण
+	Speaker Labeling	स्पीकर लेबलिंग
+	Special	विशेष
+	Special Effects	विशेष इफ़ेक्ट
+	Speech model	वाणी मॉडल
+	Speech-to-text turns the dialogue into editable text.	स्पीच-टू-टेक्स्ट संवाद को एडिट करने लायक टेक्स्ट बनाता है।
+	Speed	गति
+	Speed {n}%	गति {n}%
+	Speed/Duration…	गति/अवधि…
+	Speed:	गति:
+	Spherize	स्फ़ेराइज़
+	Spiky	नुकीला
+	Spill	स्पिल
+	Spill Suppression	स्पिल दमन
+	Spin	घुमाव
+	Spin Direction	घुमाव दिशा
+	Spin Motion	घुमाव मोशन
+	Split	विभाजित करें
+	Split (Legacy)	स्प्लिट (पुराना)
+	Split Caption	कैप्शन स्प्लिट करें
+	Split caption at playhead	विभाजित करें कैप्शन पर प्लेहेड
+	Spotlight	स्पॉटलाइट
+	Spread	फैलाव
+	Spring Motion	स्प्रिंग मोशन
+	Square	वर्ग
+	Square (Width Only)	वर्ग (चौड़ाई केवल)
+	Square 1:1	वर्ग 1:1
+	Square Pixels (1.0)	वर्ग पिक्सेल (1.0)
+	Stabilization	स्थिरीकरण
+	Stabilize Only	केवल स्थिरीकरण
+	Stabilize, Crop	स्थिरीकरण, क्रॉप
+	Stabilize, Crop, Auto-scale	स्थिरीकरण, क्रॉप, ऑटो-स्केल
+	Stabilize, Synthesize Edges	स्थिरीकरण, किनारे सिंथेसाइज़ करें
+	Stack	स्टैक
+	Stack Clips	स्टैक क्लिप्स
+	Stages	चरण
+	Standard	मानक
+	Star	स्टार
+	Star Wipe	स्टार वाइप
+	Start Angle	आरंभ कोण
+	Start Color	आरंभ रंग
+	Start Export Queue	आरंभ एक्सपोर्ट करें कतार
+	Start Off Screen	आरंभ बंद स्क्रीन
+	Start Point	आरंभ पॉइंट
+	Start Queue	आरंभ कतार
+	Start Voice-over Recording	आरंभ वॉइस-ओवर रिकॉर्डिंग
+	Start at 0	आरंभ पर 0
+	Start at 1	आरंभ पर 1
+	Start at Cut	आरंभ पर काटें
+	Start of Ramp	आरंभ में से रैंप
+	Start with an Empty Project	आरंभ के साथ खाली प्रोजेक्ट
+	Start:	आरंभ:
+	Start: {tc}	आरंभ: {tc}
+	Starting Intensity	शुरू तीव्रता
+	Static Plates	स्टैटिक प्लेट
+	Status	स्थिति
+	Steel Blue	स्टील नीला
+	Step Back 1 Frame	सीढ़ी पीछे 1 फ़्रेम
+	Step Back 1 Frame (Left)	सीढ़ी पीछे 1 फ़्रेम (बाएँ)
+	Step Back Five Frames	सीढ़ी पीछे पाँच फ़्रेम
+	Step Back One Frame	सीढ़ी पीछे एक फ़्रेम
+	Step Forward 1 Frame	सीढ़ी आगे 1 फ़्रेम
+	Step Forward 1 Frame (Right)	सीढ़ी आगे 1 फ़्रेम (दाएँ)
+	Step Forward Five Frames	सीढ़ी आगे पाँच फ़्रेम
+	Step Forward One Frame	सीढ़ी आगे एक फ़्रेम
+	Step forward/back many	सीढ़ी आगे/पीछे कई
+	Stereo	स्टीरियो
+	Stereo Expand	स्टीरियो विस्तृत करें
+	Stereo Expander	स्टीरियो एक्सपैंडर
+	Stereo Imagery	स्टीरियो इमेजरी
+	Stereo Media	स्टीरियो मीडिया
+	Stereo Phasing	स्टीरियो फ़ेज़िंग
+	Stereo Width	स्टीरियो चौड़ाई
+	Stereoscopic - Over/Under	स्टीरियोस्कोपिक - ऊपर/नीचे
+	Stereoscopic - Side by Side	स्टीरियोस्कोपिक - तरफ़ से तरफ़
+	Still	स्टिल
+	Still Image Default Duration	स्टिल इमेज डिफ़ॉल्ट अवधि
+	Stone Church	पत्थर चर्च
+	Stop	रोकें
+	Stop Export Queue	रोकें एक्सपोर्ट करें कतार
+	Stop Multi-Camera Recording	रोकें मल्टी-कैमरा रिकॉर्डिंग
+	Stop Source	स्रोत रोकें
+	Stop Voice-over Recording	रोकें वॉइस-ओवर रिकॉर्डिंग
+	Stop tracking	ट्रैकिंग रोकें
+	Stopband Attenuation	स्टॉपबैंड अटेन्यूएशन
+	Straight Color	सीधा रंग
+	Strength	स्ट्रेंथ
+	Stretch	खिंचाव
+	Stretch Gradient to Fit	ग्रेडिएंट को फ़िट तक खींचें
+	Stretch Map to Fit	मैप को फ़िट तक खींचें
+	Stretch To Fill	भरने तक खींचें
+	Stretch Width or Height	खिंचाव चौड़ाई या ऊँचाई
+	Stretch Wipe	खिंचाव वाइप
+	Stretch to Fit Frame	फ़्रेम में फ़िट तक खींचें
+	Strikethrough	स्ट्राइकथ्रू
+	Stripe	धारी
+	Stripes	धारियाँ
+	Strobe Color	स्ट्रोब रंग
+	Strobe Duration (secs)	स्ट्रोब अवधि (सेकंड)
+	Strobe Light	स्ट्रोब लाइट
+	Strobe Period (secs)	स्ट्रोब अवधि (सेकंड)
+	Stroke	स्ट्रोक
+	Stroke 2	स्ट्रोक 2
+	Stroke 2 Color	स्ट्रोक 2 रंग
+	Stroke 2 Type	स्ट्रोक 2 टाइप
+	Stroke 2 Width	स्ट्रोक 2 चौड़ाई
+	Stroke Angle	स्ट्रोक कोण
+	Stroke Color	स्ट्रोक रंग
+	Stroke Density	स्ट्रोक घनत्व
+	Stroke Length	स्ट्रोक लंबाई
+	Stroke Length (secs)	स्ट्रोक लंबाई (सेकंड)
+	Stroke Only	स्ट्रोक केवल
+	Stroke Randomness	स्ट्रोक रैंडमनेस
+	Stroke Type	स्ट्रोक टाइप
+	Stroke Width	स्ट्रोक चौड़ाई
+	Stroke line cap	स्ट्रोक पंक्ति कैप
+	Stroke line join	स्ट्रोक पंक्ति जोड़ें
+	Studio Reverb	स्टूडियो रिवर्ब
+	Style	शैली
+	Stylize	शैलीबद्ध करें
+	SubRip Subtitle (.srt)	SubRip उपशीर्षक (.srt)
+	Subclip End	सबक्लिप अंत
+	Subclip Start	सबक्लिप आरंभ
+	Subclip: {name}	सबक्लिप: {name}
+	Subspace Warp	सबस्पेस मोड़ें
+	Subtitle	उपशीर्षक
+	Subtract	घटाएँ
+	Sum multichannel outputs to mono in Source Monitor	स्रोत मॉनिटर में मल्टीचैनल आउटपुट को मोनो में जोड़ें
+	Summary	सारांश
+	Super Narrow	सुपर संकरा
+	Surface Gloss	सतह ग्लॉस
+	Surface Material	सतह मटीरियल
+	Surround Reverb	सराउंड रिवर्ब
+	Swap	अदला-बदली
+	Swap Channels	अदला-बदली चैनल्स
+	Switch Audio	स्विच ऑडियो
+	Swivel	स्विवल
+	Sync Voice-over Capture	सिंक वॉइस-ओवर कैप्चर
+	Sync with system	सिंक के साथ सिस्टम
+	Synchronize Clips	सिंक करें क्लिप्स
+	Synchronize Point	सिंक करें पॉइंट
+	Synchronized {n} clip group(s)	{n} क्लिप ग्रुप सिंक हुए
+	Synchronize…	सिंक करें…
+	Synthetic	सिंथेटिक
+	System Compatibility Report	सिस्टम संगतता रिपोर्ट
+	System Compatibility Report…	सिस्टम संगतता रिपोर्ट…
+	System Default	सिस्टम डिफ़ॉल्ट
+	System Language	सिस्टम भाषा
+	System color picker unavailable: {error}	सिस्टम रंग पिकर उपलब्ध नहीं: {error}
+	TIFF	TIFF
+	TIFF Sequence	TIFF सीक्वेंस
+	TV Power	TV पावर
+	Table	तालिका
+	Tag Color	टैग रंग
+	Tan	टैन
+	Tape	टेप
+	Tape Name	टेप नाम
+	Tape Name:	टेप नाम:
+	Tape/Tube	टेप/ट्यूब
+	Targa	Targa
+	Targa Sequence	Targa सीक्वेंस
+	Target Aspect	लक्ष्य आस्पेक्ट
+	Target Bitrate	लक्ष्य बिटरेट
+	Target Color	लक्ष्य रंग
+	Target Duration:	लक्ष्य अवधि:
+	Target Field of View	लक्ष्य फ़ील्ड में से व्यू
+	Target Loudness	लक्ष्य लाउडनेस
+	Teal	टील
+	Teal & Orange	टील & नारंगी
+	Teal Shadows, Warm Skin	टील शेडोज़, गर्म त्वचा
+	Technical	तकनीकी
+	Telephone	टेलीफ़ोन
+	Teletext	टेलीटेक्स्ट
+	Temperature	तापमान
+	Temperature:	तापमान:
+	Template Name:	टेम्पलेट नाम:
+	Template Properties	टेम्पलेट गुण
+	Temporal Interpolation	टेम्पोरल इंटरपोलेशन
+	Text	टेक्स्ट
+	Text (graphics and captions)	टेक्स्ट (ग्राफ़िक्स और कैप्शन)
+	Text Animator	टेक्स्ट एनिमेटर
+	Text Box Height	टेक्स्ट बॉक्स ऊँचाई
+	Text Box Width	टेक्स्ट बॉक्स चौड़ाई
+	Text Color	टेक्स्ट रंग
+	Text Layer Type	टेक्स्ट लेयर टाइप
+	Text Properties	टेक्स्ट गुण
+	Text Styling	टेक्स्ट स्टाइलिंग
+	Text to Speech	टेक्स्ट से वाणी
+	TextPanel	टेक्स्ट पैनल
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	LUT चुनते समय क्लिप के इफ़ेक्ट बदल गए; LUT सेट नहीं हुआ।
+	The control server is disabled: FILMCRAFT_CONTROL_TOKEN must contain 64 random hex characters (see docs/control-protocol.md)	कंट्रोल सर्वर बंद है: FILMCRAFT_CONTROL_TOKEN में 64 यादृच्छिक हेक्स वर्ण होने चाहिए (docs/control-protocol.md देखें)
+	The default graphics are used from the next start.	अगली शुरुआत से डिफ़ॉल्ट ग्राफ़िक्स इस्तेमाल होंगे।
+	The language changed but could not be saved: {e}	भाषा बदली पर सहेजी नहीं जा सकी: {e}
+	The media cache holds render previews of unsaved projects and other files FilmCraft can recreate. Deleting them is always safe; FilmCraft rebuilds them as needed.	मीडिया कैश में बिना सहेजे प्रोजेक्ट के रेंडर प्रीव्यू और अन्य फ़ाइलें हैं जिन्हें FilmCraft फिर बना सकता है। उन्हें हटाना हमेशा सुरक्षित है; ज़रूरत पर FilmCraft उन्हें फिर बनाता है।
+	The project had not been saved yet.	प्रोजेक्ट अभी तक सहेजा नहीं गया था।
+	The selected clips have different audio types. Assign one type to edit them together.	चुनी क्लिप के ऑडियो प्रकार अलग हैं। साथ एडिट करने के लिए एक प्रकार दें।
+	The sequence has no caption track.	सीक्वेंस में कोई कैप्शन ट्रैक नहीं है।
+	Thickness	मोटाई
+	This build has no speech-to-text; import a transcript with transcript.set.	इस बिल्ड में स्पीच-टू-टेक्स्ट नहीं है; transcript.set से ट्रांसक्रिप्ट इम्पोर्ट करें।
+	This clip does not match the sequence settings.	यह क्लिप सीक्वेंस सेटिंग्स से मेल नहीं खाती।
+	Thr	थ्रेशहोल्ड
+	Threshold	थ्रेशहोल्ड
+	Thumbnail Size Next	थंबनेल आकार अगला
+	Thumbnail Size Previous	थंबनेल आकार पिछला
+	Thumbnail View	थंबनेल व्यू
+	Thumbnail controls for all pointing devices	थंबनेल कंट्रोल के लिए सभी इशारा डिवाइस
+	Thumbnails	थंबनेल
+	Thumbnails show effects applied	थंबनेल दिखाएँ इफ़ेक्ट्स लागू
+	Ticker – Crawl	टिकर – क्रॉल
+	Tile Gradient	टाइल ग्रेडिएंट
+	Tilt	झुकाव
+	Tilt (X Axis)	झुकाव (X अक्ष)
+	Time	समय
+	Time Interpolation	समय इंटरपोलेशन
+	Time Remapping	समय रीमैपिंग
+	Time and Pitch	समय और पिच
+	Time is outside the supported range	समय है बाहर समर्थित रेंज
+	Timebase:	टाइमबेस:
+	Timecode	टाइमकोड
+	Timecode Conversion	टाइमकोड रूपांतरण
+	Timecode Overlay	टाइमकोड ओवरले
+	Timecode:	टाइमकोड:
+	Timecode…	टाइमकोड…
+	Timeline	टाइमलाइन
+	Timeline Display Settings	टाइमलाइन दिखाएँ सेटिंग्स
+	Timeline Mouse Scrolling	टाइमलाइन माउस स्क्रॉलिंग
+	Timeline Playback Auto-Scrolling	टाइमलाइन प्लेबैक ऑटो-स्क्रॉलिंग
+	Timeline: (no sequences)	टाइमलाइन: (नहीं सीक्वेंस)
+	Timeline…	टाइमलाइन…
+	Tint	टिंट
+	Tint Color	टिंट रंग
+	Tint:	टिंट:
+	Title	शीर्षक
+	Title Color	शीर्षक रंग
+	Title Safe Area	शीर्षक सुरक्षित एरिया
+	Title Size	शीर्षक आकार
+	Title – Boxed	शीर्षक – बॉक्स वाला
+	Title – Centered	शीर्षक – बीच में
+	Titles	शीर्षक
+	To	तक
+	To {name}	तक {name}
+	Toggle All Audio Targets	टॉगल करें सभी ऑडियो लक्ष्य
+	Toggle All Source Audio	टॉगल करें सभी स्रोत ऑडियो
+	Toggle All Source Video	टॉगल करें सभी स्रोत वीडियो
+	Toggle All Video Targets	टॉगल करें सभी वीडियो लक्ष्य
+	Toggle Audio During Scrubbing	टॉगल करें ऑडियो के दौरान स्क्रबिंग
+	Toggle Color Grading Section	टॉगल करें रंग ग्रेडिंग अनुभाग
+	Toggle Full Screen	टॉगल करें पूरा स्क्रीन
+	Toggle Mute for All Targeted Audio Tracks	सभी लक्षित ऑडियो ट्रैक का म्यूट टॉगल करें
+	Toggle Proxies	टॉगल करें प्रॉक्सी
+	Toggle Solo for All Targeted Audio Tracks	सभी लक्षित ऑडियो ट्रैक का सोलो टॉगल करें
+	Toggle Source/Program Monitor Focus	टॉगल करें स्रोत/प्रोग्राम मॉनिटर फ़ोकस
+	Toggle Target Audio 1	टॉगल करें लक्ष्य ऑडियो 1
+	Toggle Target Audio 2	टॉगल करें लक्ष्य ऑडियो 2
+	Toggle Target Audio 3	टॉगल करें लक्ष्य ऑडियो 3
+	Toggle Target Audio 4	टॉगल करें लक्ष्य ऑडियो 4
+	Toggle Target Audio 5	टॉगल करें लक्ष्य ऑडियो 5
+	Toggle Target Audio 6	टॉगल करें लक्ष्य ऑडियो 6
+	Toggle Target Audio 7	टॉगल करें लक्ष्य ऑडियो 7
+	Toggle Target Audio 8	टॉगल करें लक्ष्य ऑडियो 8
+	Toggle Target Video 1	टॉगल करें लक्ष्य वीडियो 1
+	Toggle Target Video 2	टॉगल करें लक्ष्य वीडियो 2
+	Toggle Target Video 3	टॉगल करें लक्ष्य वीडियो 3
+	Toggle Target Video 4	टॉगल करें लक्ष्य वीडियो 4
+	Toggle Target Video 5	टॉगल करें लक्ष्य वीडियो 5
+	Toggle Target Video 6	टॉगल करें लक्ष्य वीडियो 6
+	Toggle Target Video 7	टॉगल करें लक्ष्य वीडियो 7
+	Toggle Target Video 8	टॉगल करें लक्ष्य वीडियो 8
+	Toggle Track Output for All Targeted Video Tracks	सभी लक्षित वीडियो ट्रैक का ट्रैक आउटपुट टॉगल करें
+	Toggle Trim Type	टॉगल करें ट्रिम करें टाइप
+	Toggle View	टॉगल करें व्यू
+	Toggle animation	टॉगल करें एनिमेशन
+	Tolerance	टॉलरेंस
+	Tone	टोन
+	Tools	टूल्स
+	Top	ऊपर
+	Top Center	ऊपर केंद्र
+	Top Left	ऊपर बाएँ
+	Top Right	ऊपर दाएँ
+	Total Duration	कुल अवधि
+	Touch	टच
+	Track Color	ट्रैक रंग
+	Track Fx Editor	ट्रैक Fx संपादक
+	Track Keyframes	ट्रैक कीफ़्रेम
+	Track Matte Key	ट्रैक मैट की
+	Track Select Backward Tool	ट्रैक चुनें पीछे टूल
+	Track Select Forward Tool	ट्रैक चुनें आगे टूल
+	Track Selected Mask	ट्रैक चयनित मास्क
+	Track selected mask backward	ट्रैक चयनित मास्क पीछे
+	Track selected mask backward 1 frame	ट्रैक चयनित मास्क पीछे 1 फ़्रेम
+	Track selected mask forward	ट्रैक चयनित मास्क आगे
+	Track selected mask forward 1 frame	ट्रैक चयनित मास्क आगे 1 फ़्रेम
+	Track type	ट्रैक प्रकार
+	Tracking	ट्रैकिंग
+	Tracking method: {method}	ट्रैकिंग तरीका: {method}
+	Tracks	ट्रैक्स
+	Transcode	ट्रांसकोड
+	Transcribe	ट्रांसक्राइब करें
+	Transcribe Sequence	ट्रांसक्राइब करें सीक्वेंस
+	Transcribe Sequence…	ट्रांसक्राइब करें सीक्वेंस…
+	Transcribe sequence	ट्रांसक्राइब करें सीक्वेंस
+	Transcribe…	ट्रांसक्राइब करें…
+	Transcript	ट्रांसक्रिप्ट
+	Transcription	ट्रांसक्रिप्शन
+	Transcription preferences	ट्रांसक्रिप्शन प्राथमिकताएँ
+	Transform	रूपांतरण करें
+	Transformers	ट्रांसफ़ॉर्मर
+	Transience	क्षणिकता
+	Transition Completion	ट्रांज़िशन पूर्णता
+	Transition Softness	ट्रांज़िशन कोमलता
+	Transitions	ट्रांज़िशन
+	Transmit Multi-Camera View	ट्रांसमिट मल्टी-कैमरा व्यू
+	Transparency	पारदर्शिता
+	Transparency Grid	पारदर्शिता ग्रिड
+	Transparent Video…	पारदर्शी वीडियो…
+	Trash	ट्रैश
+	Travel Motion	यात्रा मोशन
+	Treble	ट्रेबल
+	Triangle	त्रिभुज
+	Trim	ट्रिम करें
+	Trim Backward	पीछे ट्रिम करें
+	Trim Backward Many	ट्रिम करें पीछे कई
+	Trim Edit	ट्रिम एडिट
+	Trim Forward	आगे ट्रिम करें
+	Trim Forward Many	ट्रिम करें आगे कई
+	Trim In	इन ट्रिम करें
+	Trim Next Edit to Playhead	प्लेहेड पर अगला एडिट ट्रिम करें
+	Trim Out	आउट ट्रिम करें
+	Trim Previous Edit to Playhead	प्लेहेड पर पिछला एडिट ट्रिम करें
+	Trim audio files	ट्रिम करें ऑडियो फ़ाइलें
+	Trimming	ट्रिमिंग
+	Trim…	ट्रिम करें…
+	True Peak Limit	सही पीक सीमा
+	Tube	ट्यूब
+	Tube-modeled Compressor	ट्यूब-मॉडल कंप्रेसर
+	Tubular	ट्यूबलर
+	Turbulent	टर्बुलेंट
+	Turbulent Displace	टर्बुलेंट विस्थापित करें
+	Turbulent Sharp	टर्बुलेंट शार्प
+	Turbulent Smooth	टर्बुलेंट स्मूद
+	Turbulent Smoother	टर्बुलेंट स्मूदर
+	Turn on animation and add keyframe	मोड़ें चालू एनिमेशन और जोड़ें कीफ़्रेम
+	Tweed	ट्वीड
+	Twirl	ट्वर्ल
+	Twirl (Legacy)	ट्वर्ल (पुराना)
+	Twirl Center	ट्वर्ल केंद्र
+	Twirl Radius	ट्वर्ल त्रिज्या
+	Twist	ट्विस्ट
+	Twist Smoother	ट्विस्ट स्मूदर
+	Type	टाइप
+	Type Tool	टाइप टूल
+	Type a shortcut… (Esc cancels)	टाइप शॉर्टकट… (Esc रद्द करता है)
+	Type:	प्रकार:
+	Typewriter	टाइपराइटर
+	UI Scale	UI स्केल
+	UI:	UI:
+	URL	URL
+	Ultra Key	अल्ट्रा की
+	Uncompressed (PCM)	असंपीड़ित (PCM)
+	Underline	अंडरलाइन
+	Undo	पूर्ववत करें
+	Undock Panel	पैनल अलग करें
+	Ungroup	ग्रुप हटाएँ
+	Uniform Scale	एकसमान स्केल
+	Uniform Spacing	एकसमान अंतराल
+	Universal Counting Leader…	यूनिवर्सल गिनती लीडर…
+	Unlink	अनलिंक करें
+	Unreadable	पढ़ा नहीं जा सका
+	Unrendered: render to play back in real time	बिना रेंडर: वास्तविक समय में चलाने के लिए रेंडर करें
+	Unrendered: should play back in real time	बिना रेंडर: वास्तविक समय में चलना चाहिए
+	Unsharp Mask	अनशार्प मास्क
+	Unstack	अनस्टैक करें
+	Unstack Clips	अनस्टैक करें क्लिप्स
+	Untagged	बिना टैग
+	Untitled	बिना शीर्षक
+	Untitled Workspace	बिना शीर्षक कार्यस्थान
+	Up One Level	ऊपर एक स्तर
+	Up one level	एक स्तर ऊपर
+	Update Metadata	अपडेट मेटाडेटा
+	Update Metadata…	अपडेट मेटाडेटा…
+	Update it at least every	अपडेट यह पर कम से कम हर
+	Update timeline dynamically during ripple edits.	रिपल एडिट के दौरान टाइमलाइन तुरंत अपडेट करें।
+	Upgrade Caption to Graphic	ग्राफ़िक पर कैप्शन अपग्रेड
+	Upgrade to Source Graphic	स्रोत ग्राफ़िक पर अपग्रेड
+	Upper First	ऊपरी पहला
+	Upper Frequency	ऊपरी आवृत्ति
+	Upper Left	ऊपरी बाएँ
+	Upper Right	ऊपरी दाएँ
+	Use Color Noise	रंग नॉइज़ इस्तेमाल करें
+	Use Default Graphics	इस्तेमाल डिफ़ॉल्ट ग्राफ़िक्स
+	Use Effect Shutter Angle	इस्तेमाल इफ़ेक्ट शटर कोण
+	Use End Color	इस्तेमाल अंत रंग
+	Use File	इस्तेमाल फ़ाइल
+	Use Glow Color	इस्तेमाल चमक रंग
+	Use Maximum Render Quality	इस्तेमाल अधिकतम रेंडर गुणवत्ता
+	Use Media Source	इस्तेमाल मीडिया स्रोत
+	Use Tint Color	इस्तेमाल टिंट रंग
+	Use file metadata	इस्तेमाल फ़ाइल मेटाडेटा
+	Use the file's timecode	इस्तेमाल फ़ाइल टाइमकोड
+	User	उपयोगकर्ता
+	User Order	उपयोगकर्ता क्रम
+	Username	उपयोगकर्ता नाम
+	Utility	यूटिलिटी
+	VBR, 1 pass	VBR, 1 पास
+	VBR, 2 pass	VBR, 2 पास
+	VHS Damage	VHS नुकसान
+	VR Blur	VR ब्लर
+	VR Chroma Leaks	VR क्रोमा लीक
+	VR Chromatic Aberrations	VR क्रोमैटिक एबरेशन
+	VR Color Gradients	VR रंग ग्रेडिएंट्स
+	VR De-Noise	VR डी-नॉइज़
+	VR Digital Glitch	VR डिजिटल ग्लिच
+	VR Fractal Noise	VR फ़्रैक्टल नॉइज़
+	VR Glow	VR चमक
+	VR Gradient Wipe	VR ग्रेडिएंट वाइप
+	VR Iris Wipe	VR आइरिस वाइप
+	VR Light Leaks	VR लाइट लीक
+	VR Light Rays	VR लाइट किरणें
+	VR Mobius Zoom	VR मोबियस ज़ूम
+	VR Plane to Sphere	VR प्लेन से गोला
+	VR Projection	VR प्रोजेक्शन
+	VR Properties	VR गुण
+	VR Random Blocks	VR रैंडम ब्लॉक
+	VR Rotate Sphere	VR घुमाएँ गोला
+	VR Sharpen	VR शार्प
+	VR Spherical Blur	VR गोलाकार ब्लर
+	Validate Content Credentials on import	जाँचें सामग्री क्रेडेंशियल चालू इम्पोर्ट करें
+	Value	मान
+	Variations:	विविधताएँ:
+	Vectorscope (YUV)	वेक्टरस्कोप (YUV)
+	Vectorscope + Waveform YC	वेक्टरस्कोप + वेवफ़ॉर्म YC
+	Vectorscope HLS	वेक्टरस्कोप HLS
+	Vectorscope Targets	वेक्टरस्कोप लक्ष्य
+	Vectorscope YUV	वेक्टरस्कोप YUV
+	Velocity	वेग
+	Venetian Blinds	वेनेशियन ब्लाइंड
+	Version	संस्करण
+	Version {version}	संस्करण {version}
+	Vertical	ऊर्ध्वाधर
+	Vertical 4:5	ऊर्ध्वाधर 4:5
+	Vertical 9:16	ऊर्ध्वाधर 9:16
+	Vertical Alignment	ऊर्ध्वाधर संरेखण
+	Vertical Blocks	ऊर्ध्वाधर ब्लॉक
+	Vertical Decentering	ऊर्ध्वाधर डीसेंटरिंग
+	Vertical Displacement	ऊर्ध्वाधर विस्थापन
+	Vertical Flip	ऊर्ध्वाधर पलटें
+	Vertical Margin	ऊर्ध्वाधर मार्जिन
+	Vertical Text	ऊर्ध्वाधर टेक्स्ट
+	Vertical Type Tool	वर्टिकल टाइप टूल
+	Very Narrow	बहुत संकरा
+	Vibrance	वाइब्रेंस
+	Video	वीडियो
+	Video 1	वीडियो 1
+	Video 2	वीडियो 2
+	Video 3	वीडियो 3
+	Video 4	वीडियो 4
+	Video 5	वीडियो 5
+	Video 6	वीडियो 6
+	Video 7	वीडियो 7
+	Video 8	वीडियो 8
+	Video Attributes	वीडियो विशेषताएँ
+	Video Codec	वीडियो कोडेक
+	Video Duration	वीडियो अवधि
+	Video Effects	वीडियो इफ़ेक्ट
+	Video Frame	वीडियो फ़्रेम
+	Video In	वीडियो इन
+	Video In Point	वीडियो इन पॉइंट
+	Video Info	वीडियो जानकारी
+	Video Limiter	वीडियो लिमिटर
+	Video Names	वीडियो नाम
+	Video Only	केवल वीडियो
+	Video Options	वीडियो विकल्प
+	Video Out	वीडियो आउट
+	Video Out Point	वीडियो आउट पॉइंट
+	Video Previews	वीडियो प्रीव्यू
+	Video Previews:	वीडियो प्रीव्यू:
+	Video Rendering and Playback	वीडियो रेंडरिंग और प्लेबैक
+	Video Scopes	वीडियो स्कोप
+	Video Thumbnails	वीडियो थंबनेल
+	Video Tracks	वीडियो ट्रैक्स
+	Video Transition Default Duration	वीडियो ट्रांज़िशन डिफ़ॉल्ट अवधि
+	Video Transitions	वीडियो ट्रांज़िशन
+	Video Usage	वीडियो उपयोग
+	Video Usage: {vu}  Audio Usage: {au}	वीडियो उपयोग: {vu}  ऑडियो उपयोग: {au}
+	Video and Audio	वीडियो और ऑडियो
+	Video and Audio Waveform Split	वीडियो और ऑडियो वेवफ़ॉर्म विभाजित करें
+	Video and Waveform	वीडियो और वेवफ़ॉर्म
+	Video effects	वीडियो इफ़ेक्ट
+	Video {n}:	वीडियो {n}:
+	Video:	वीडियो:
+	View	व्यू
+	Vignette	विग्नेट
+	Vimeo 1080p Full HD	Vimeo 1080p पूरा HD
+	Vimeo 2160p 4K Ultra HD	Vimeo 2160p 4K अल्ट्रा HD
+	Violet	वायलेट
+	Vivid Light	चटकीले लाइट
+	Vocal Booth	वोकल बूथ
+	Vocal Enhancer	वोकल एन्हांसर
+	Voice	आवाज़
+	Voice in a Hall	आवाज़ इन हॉल
+	Voice-Over Record Settings	वॉइस-ओवर रिकॉर्ड सेटिंग्स
+	Voice-Over Record Settings…	वॉइस-ओवर रिकॉर्ड सेटिंग्स…
+	Voice-over Record	वॉइस-ओवर रिकॉर्ड
+	Voice-over record (right-click: Voice-Over Record Settings…)	वॉइस-ओवर रिकॉर्ड (दायाँ-क्लिक: वॉइस-ओवर रिकॉर्ड सेटिंग्स…)
+	Voice-over recorded: {p}	वॉइस-ओवर रिकॉर्ड किया: {p}
+	Voice-over recording stopped (nothing recorded)	वॉइस-ओवर रिकॉर्डिंग रुका हुआ (कुछ नहीं रिकॉर्ड किया)
+	Voice-over take discarded	वॉइस-ओवर टेक छोड़ा गया
+	Voiceover	वॉइसओवर
+	Volume	वॉल्यूम
+	Volume (drag; double-click: 0 dB)	वॉल्यूम (खींचें; डबल-क्लिक: 0 dB)
+	Volumetric Rays	वॉल्यूमेट्रिक किरणें
+	WAV, stereo 48 kHz 16-bit PCM	WAV, स्टीरियो 48 kHz 16-bit PCM
+	WAV, stereo 48 kHz 24-bit PCM	WAV, स्टीरियो 48 kHz 24-bit PCM
+	Warm Film	गर्म फ़िल्म
+	Warm Negative	गर्म नेगेटिव
+	Warm Room	गर्म रूम
+	Warm Tint	गर्म टिंट
+	Warm Voice	गर्म आवाज़
+	Warm highlights, brown shadows	गर्म हाइलाइट्स, भूरा शेडोज़
+	Warm print stock with gentle roll-off	गर्म प्रिंट स्टॉक के साथ हल्का रोल-ऑफ़
+	Warm, soft late-afternoon light	गर्म, मुलायम देर-दोपहर की रोशनी
+	Warning	चेतावनी
+	Warnings and Errors	चेतावनियाँ और त्रुटियाँ
+	Warp Stabilizer	वार्प स्टेबलाइज़र
+	Wave	लहर
+	Wave Height	लहर ऊँचाई
+	Wave Speed	लहर गति
+	Wave Warp	लहर मोड़ें
+	Wave Width	लहर चौड़ाई
+	Waveform	वेवफ़ॉर्म
+	Waveform (Luma)	वेवफ़ॉर्म (ल्यूमा)
+	Waveform (RGB)	वेवफ़ॉर्म (RGB)
+	Waveform ({kind})	वेवफ़ॉर्म ({kind})
+	Waveform Audio	वेवफ़ॉर्म ऑडियो
+	Waveform Audio 48 kHz 16-bit	वेवफ़ॉर्म ऑडियो 48 kHz 16-bit
+	Waveform Audio 48 kHz 24-bit	वेवफ़ॉर्म ऑडियो 48 kHz 24-bit
+	Waveform Type	वेवफ़ॉर्म टाइप
+	Wavelength	तरंगदैर्घ्य
+	Web & Social	वेब & सोशल
+	Web Link	वेब लिंक
+	WebVTT (.vtt)	WebVTT (.vtt)
+	Wet	गीला
+	Wet Out	गीला आउट
+	When Opening a Project	जब खोलना प्रोजेक्ट
+	When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.	चालू होने पर GIF पारदर्शिता चालू/बंद होती है: 128 से कम अल्फ़ा पारदर्शी है; 128 और उससे ऊपर अपारदर्शी।
+	Whip	व्हिप
+	Whip (Legacy)	व्हिप (पुराना)
+	Whisper base (balanced)	व्हिस्पर आधार (संतुलित)
+	Whisper small (most accurate)	व्हिस्पर छोटा (सबसे सटीक)
+	Whisper tiny (fastest)	व्हिस्पर बहुत छोटा (सबसे तेज़)
+	White	सफ़ेद
+	White Balance	व्हाइट बैलेंस
+	White Input Level	सफ़ेद इनपुट स्तर
+	White Is High	सफ़ेद है उच्च
+	White balance:	व्हाइट बैलेंस:
+	White/Black	सफ़ेद/काला
+	Whites	व्हाइट्स
+	Wide Outdoor	चौड़ा आउटडोर
+	Wide gamut color (composite in BT.2020)	चौड़ा गैमट रंग (BT.2020 में कंपोज़िट)
+	Widener	वाइडनर
+	Width	चौड़ाई
+	Width:	चौड़ाई:
+	Wiggle	विगल
+	Window	विंडो
+	Wipe	वाइप
+	Wipe Angle	वाइप कोण
+	Without keyframes	बिना कीफ़्रेम
+	Wonder Glow	वंडर चमक
+	Work Area	काम एरिया
+	Work Area Bar	काम एरिया बार
+	Working Color Space	वर्किंग रंग स्पेस
+	Working Color Space:	वर्किंग रंग स्पेस:
+	Workspaces	वर्कस्पेस
+	Wrap Back	लपेटें पीछे
+	Write	लिखें
+	Write Automation	लिखें स्वचालन
+	Write XMP ID to files on import	फ़ाइलें चालू इम्पोर्ट करें पर XMP ID लिखें
+	Write clip markers to XMP	XMP पर क्लिप मार्कर्स लिखें
+	Write keyframes	लिखें कीफ़्रेम
+	Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?	चुनी क्लिप ({n}) का मेटाडेटा उनके मीडिया के पास XMP फ़ाइलों में लिखें?
+	Write-on	राइट-ऑन
+	X Rotation	X रोटेशन
+	Y Rotation	Y रोटेशन
+	YC	YC
+	YC no Chroma	YC नहीं क्रोमा
+	YUV	YUV
+	Yellow	पीला
+	Yellow-green highlights and blue-lifted shadows from crossed channel curves	क्रॉस चैनल कर्व से पीले-हरे हाइलाइट और नीली उठी छाया
+	Yes	हाँ
+	YouTube 1080p Full HD	YouTube 1080p पूरा HD
+	YouTube 2160p 4K Ultra HD	YouTube 2160p 4K अल्ट्रा HD
+	Z Position	Z स्थिति
+	Z Rotation	Z रोटेशन
+	ZIP (1 scan line)	ZIP (1 स्कैन पंक्ति)
+	ZIP (16 scan lines)	ZIP (16 स्कैन पंक्तियाँ)
+	Zoom	ज़ूम
+	Zoom Amount	ज़ूम मात्रा
+	Zoom Blur	ज़ूम ब्लर
+	Zoom In	ज़ूम इन
+	Zoom Out	ज़ूम आउट
+	Zoom Program Monitor to 100%	प्रोग्राम मॉनिटर को 100% पर ज़ूम
+	Zoom Program Monitor to Fit	प्रोग्राम मॉनिटर को फ़िट पर ज़ूम
+	Zoom Source Monitor to 100%	स्रोत मॉनिटर को 100% पर ज़ूम
+	Zoom Source Monitor to Fit	स्रोत मॉनिटर को फ़िट पर ज़ूम
+	Zoom Strength	ज़ूम तीव्रता
+	Zoom Tool	ज़ूम टूल
+	Zoom to Sequence	सीक्वेंस पर ज़ूम
+	at the media limit	मीडिया की सीमा पर
+	days	दिन
+	first marker	पहला मार्कर
+	frames	फ़्रेम
+	horizontal	क्षैतिज
+	in	इन
+	integrated GPU	इंटीग्रेटेड GPU
+	just now	अभी-अभी
+	lowest (V1…)	सबसे नीचे (V1…)
+	milliseconds	मिलीसेकंड
+	minute(s)	मिनट
+	no Chinese font is installed on this system; the interface stays in English	इस सिस्टम पर कोई चीनी फ़ॉन्ट इंस्टॉल नहीं है; इंटरफ़ेस अंग्रेज़ी में रहता है
+	no GPU adapter: the CPU compositor is used	कोई GPU अडैप्टर नहीं: CPU कंपोज़िटर इस्तेमाल होता है
+	no Japanese font is installed on this system; the interface stays in English	इस सिस्टम पर कोई जापानी फ़ॉन्ट इंस्टॉल नहीं है; इंटरफ़ेस अंग्रेज़ी में रहता है
+	no Korean font is installed on this system; the interface stays in English	इस सिस्टम पर कोई कोरियाई फ़ॉन्ट इंस्टॉल नहीं है; इंटरफ़ेस अंग्रेज़ी में रहता है
+	not available in this session	नहीं उपलब्ध इन यह सत्र
+	out	आउट
+	pre 	प्री 
+	second(s)	सेकंड
+	seconds	सेकंड
+	software rendering	सॉफ़्टवेयर रेंडरिंग
+	tracks	ट्रैक्स
+	vertical	ऊर्ध्वाधर
+	with:	के साथ:
+	{active} (modified)	{active} (संशोधित)
+	{category} · My Template	{category} · मेरा टेम्पलेट
+	{codec} · {rate} Hz · {n} channel(s)	{codec} · {rate} Hz · {n} चैनल
+	{count} selected	{count} चयनित
+	{first} - Merged	{first} - मिलाया गया
+	{first} Multicam	{first} मल्टीकैम
+	{fps} fps · {n} frames queued	{fps} fps · {n} फ़्रेम कतार में
+	{frames} frames ({seconds} s)	{frames} फ़्रेम ({seconds} सेकंड)
+	{f} (missing)	{f} (गायब)
+	{key} can't be used as a shortcut	{key} शॉर्टकट के रूप में इस्तेमाल नहीं हो सकता
+	{mode} · no clip	{mode} · नहीं क्लिप
+	{mode} · no sequence	{mode} · नहीं सीक्वेंस
+	{name} (Modified)	{name} (संशोधित)
+	{name} (Simplified)	{name} (सरलीकृत)
+	{name} (copy)	{name} (कॉपी करें)
+	{name} (user)	{name} (उपयोगकर्ता)
+	{name} - Edited	{name} - एडिट किया गया
+	{name} Selection.fcproj	{name} Selection.fcproj
+	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} पहले से मौजूद है, इसलिए कुछ भी एक्सपोर्ट नहीं हुआ। इसे बदलने के लिए सहेजने वाले डायलॉग में इसे चुनें।
+	{n} Color	{n} रंग
+	{n} Font	{n} फ़ॉन्ट
+	{n} Position	{n} स्थिति
+	{n} Size	{n} आकार
+	{n} clip(s) can't find their media. Locate them, search a folder, or leave them offline.	{n} क्लिप अपना मीडिया नहीं ढूँढ पा रही। उन्हें ढूँढें, फ़ोल्डर खोजें, या ऑफ़लाइन छोड़ दें।
+	{n} clip(s) selected.	{n} क्लिप चुनी गईं।
+	{n} clip(s) selected; the clip on the reference track stays put.	{n} क्लिप चुनी गईं; संदर्भ ट्रैक की क्लिप अपनी जगह रहती है।
+	{n} clip(s): {names}	{n} क्लिप(s): {names}
+	{n} editable properties	{n} एडिट करने योग्य गुण
+	{n} files	{n} फ़ाइलें
+	{n} h ago	{n} घंटे पहले
+	{n} items	{n} आइटम
+	{n} min ago	{n} मिनट पहले
+	{n} s ago	{n} सेकंड पहले
+	{n} sessions have unsaved changes:	{n} सत्रों में बिना सहेजे बदलाव हैं:
+	{n}. (empty)	{n}. (खाली)
+	{panel} Panel	{panel} पैनल
+	{panel} — coming in a later milestone	{panel} — बाद के चरण में आएगा
+	{rate} fps Drop-Frame Timecode	{rate} fps बूँद-फ़्रेम टाइमकोड
+	{rate} fps Non Drop-Frame Timecode	{rate} fps नॉन बूँद-फ़्रेम टाइमकोड
+	{rate} fps Timecode	{rate} fps टाइमकोड
+	{rate} frames/second	{rate} फ़्रेम/सेकंड
+	{sel} of {total} items selected	{sel} में से {total} आइटम चयनित
+	{tc}  Chapter	{tc} अध्याय
+	{total} items	{total} आइटम
+	“{file}” already exists in “{folder}”. Do you want to replace it?	“{folder}” में “{file}” पहले से है। क्या आप उसे बदलना चाहते हैं?
+	● Recording	● रिकॉर्डिंग
+	✓ Enable	✓ सक्षम करें
+	✔ matches	✔ मेल
+	✔ same file	✔ समान फ़ाइल
+	✖ different file	✖ अलग फ़ाइल

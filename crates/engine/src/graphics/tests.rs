@@ -162,9 +162,15 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     let clip = ClipId(r["clip"].as_u64().unwrap());
     let before = s.history.undo.len();
     for (i, t) in ["T", "Ti", "Tit", "Titl", "Title"].iter().enumerate() {
-        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": i > 0})).unwrap();
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": true, "begin": i == 0})).unwrap();
     }
     assert_eq!(s.history.undo.len(), before + 1, "one undo step for the typing session");
+    assert_eq!(text_of(&layers(&s, clip)[0]), "Title");
+    let one_session = s.history.undo.len();
+    s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": "Titles", "merge": true, "begin": true})).unwrap();
+    s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": "Titles!", "merge": true})).unwrap();
+    assert_eq!(s.history.undo.len(), one_session + 1);
+    s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(text_of(&layers(&s, clip)[0]), "Title");
     s.execute("graphics.set", json!({"clip": clip.0, "props": {"font_style": "Bold", "fontSize": 140, "align": "center", "fill_color": "#ffcc00", "stroke": true, "caps": "small caps"}})).unwrap();
     let l = &layers(&s, clip)[0];
@@ -174,6 +180,32 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     assert!((l.appearance.fill.unwrap()[1] - 0.8).abs() < 0.01);
     assert!(s.execute("graphics.set", json!({"clip": clip.0, "props": {"nope": 1}})).is_err());
     s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&layers(&s, clip)[0]), "");
+}
+
+/// The older convention of a typing session: a first change with `merge: false` (or none), the
+/// rest with `merge: true`, is one undo step; the next session's first change starts another.
+#[test]
+fn typing_that_starts_without_merge_is_still_one_undo_step() {
+    let mut s = demo();
+    let r = s.execute("graphics.newText", json!({"text": ""})).unwrap();
+    let clip = ClipId(r["clip"].as_u64().unwrap());
+    let before = s.history.undo.len();
+    for (i, t) in ["T", "Ti", "Tit"].iter().enumerate() {
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": i > 0})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), before + 1, "one undo step for the typing session");
+    for (i, t) in ["Tit!", "Tit!!"].iter().enumerate() {
+        let mut p = json!({"clip": clip.0, "layer": 0, "text": t});
+        if i > 0 {
+            p["merge"] = json!(true);
+        }
+        s.execute("graphics.setText", p).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), before + 2, "the next session is its own step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&layers(&s, clip)[0]), "Tit");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(text_of(&layers(&s, clip)[0]), "");
 }

@@ -207,6 +207,18 @@ fn interpret_footage_and_sequence_colour_settings() {
     assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Ootf);
 }
 
+/// Interpret Footage on a subclip goes to the media its chain of subclips ends in: a subclip of
+/// a subclip reaches it as the movie itself and a direct subclip do.
+#[test]
+fn interpret_footage_through_a_subclip_of_a_subclip_reaches_its_media() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    for item in [direct, nested] {
+        let r = s.execute("clip.interpretFootage", json!({"items": [item.0], "pixelAspect": [2, 1]})).unwrap();
+        assert_eq!(r["items"], json!([media.0]), "{item:?} stands for the media its chain ends in");
+        assert_eq!(r["pixelAspect"], json!([2, 1]));
+    }
+}
+
 #[test]
 fn lumetri_presets_list_apply_and_thumbnails() {
     let mut s = demo();

@@ -8,7 +8,10 @@
 //!   stereo pair split over two mono tracks) reads once;
 //! - a word belongs to a clip when its midpoint, mapped through the clip's speed, falls inside the
 //!   clip; its timeline bounds are clamped to the clip, so a word cut by an edit is shown cut;
-//! - disabled clips, reversed clips and frame holds contribute no words (they don't play speech).
+//! - disabled clips, reversed clips and frame holds contribute no words (they don't play speech);
+//! - a clip of a subclip reads the transcript of the media item the subclip comes from: track
+//!   items, subclip ranges and transcripts all count in that media's time, so the clip's own
+//!   source range picks the words and no offset applies.
 //!
 //! Text edits turn word ranges into timeline ranges ([`word_range`]) snapped outward to frames, then
 //! reuse the ordinary [`crate::extract`] / [`crate::lift`] edits. Pause and filler-word removal
@@ -30,10 +33,11 @@ pub struct SeqWord {
     /// Sequence time.
     pub start: Tick,
     pub end: Tick,
-    /// The track item it is heard through and that item's media.
+    /// The track item it is heard through, and the media item whose transcript holds the word
+    /// (for a clip of a subclip, the subclip's media item).
     pub clip: ClipId,
     pub item: ItemId,
-    /// Index of the word in the media item's transcript.
+    /// Index of the word in that media item's transcript.
     pub index: usize,
     /// Audio track index (0 = A1).
     pub track: usize,
@@ -58,8 +62,10 @@ fn ticks(t: f64) -> Tick {
 }
 
 /// The sequence transcript: words of every transcribed clip on the audio tracks, in sequence
-/// time order (see the module docs for the rules).
-pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord> {
+/// time order (see the module docs for the rules). `media_of` names the media item that holds the
+/// transcript of a track item's item (`Project::resolve_media`: a subclip's media item); an item it
+/// can't resolve keeps its own id.
+pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> Vec<SeqWord> {
     let mut out: Vec<SeqWord> = Vec::new();
     // timeline ranges already served by a higher track's transcribed clips
     let mut claimed = Coverage::default();
@@ -69,7 +75,8 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord>
             if !it.enabled || it.reverse || it.frame_hold.is_some() || it.speed <= 0.0 {
                 continue;
             }
-            let Some(tr) = transcripts.get(&it.item) else { continue };
+            let media = media_of(it.item).unwrap_or(it.item);
+            let Some(tr) = transcripts.get(&media) else { continue };
             mine.push(it.range());
             let speed = it.speed;
             let media_end = it.source_in + ticks(it.duration.0 as f64 * speed);
@@ -86,7 +93,7 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord>
                     start: a.max(it.start),
                     end: b.min(it.end()).max(a.max(it.start)),
                     clip: it.id,
-                    item: it.item,
+                    item: media,
                     index: wi,
                     track: ti,
                     speaker: tr.speaker_name(w),

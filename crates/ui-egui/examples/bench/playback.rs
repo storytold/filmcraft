@@ -645,7 +645,14 @@ fn parse_args() -> Args {
             "--gpu" => a.gpu = true,
             "--seconds" => a.seconds = it.next().and_then(|v| v.parse().ok()).unwrap_or(8.0),
             "--refresh" => a.refresh = it.next().and_then(|v| v.parse().ok()).unwrap_or(60.0),
-            "--workers" => a.workers = it.next().and_then(|v| v.parse().ok()).unwrap_or(a.workers),
+            "--workers" => {
+                a.workers = it.next().and_then(|v| v.parse().ok()).unwrap_or(a.workers);
+                // a server of no workers starts no render threads (the backlog tests' mode): nothing would render
+                if a.workers == 0 {
+                    eprintln!("--workers 0 renders nothing; using 1 worker");
+                    a.workers = 1;
+                }
+            }
             "--repeat" => a.repeat = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--json" => a.json = it.next(),
             "--help" | "-h" => {

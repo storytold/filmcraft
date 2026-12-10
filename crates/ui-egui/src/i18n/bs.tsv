@@ -1,8 +1,9 @@
+@id	language.name	Bosanski
 # Bosnian (bs) catalog, Latin script, Ijekavian. Columns separated by TAB: context <TAB> source <TAB> translation
 # Empty context is a plain UI string. Escapes: \n, \t, \\; preserve placeholders and trailing …
 # Original clean-room translations from the meaning of FilmCraft's English labels, using standard
 # Bosnian video-editing vocabulary (sekvenca, glava za reprodukciju, radno područje). No proprietary
-# localization resources were used. AI-assisted (Claude Code), not yet reviewed by a native speaker;
+# localization resources were used. AI-assisted, not yet reviewed by a native speaker;
 # the wording is shared with storytold/craft-i18n (locales/bs/filmcraft.tsv and common.tsv).
 
 	About FilmCraft	O FilmCraftu
@@ -590,6 +591,7 @@
 	Create a caption track or import a caption file.	Kreirajte traku titlova ili uvezite datoteku titlova.
 	Create new caption track	Kreiraj novu traku titlova
 	Import captions file…	Uvezi datoteku titlova…
+	Import Captions…	Uvezi datoteku titlova…
 	New {format} track	Nova {format} traka
 	Add caption at playhead	Dodaj titl na glavu za reprodukciju
 	Split caption at playhead	Razdvoji titl na glavi za reprodukciju

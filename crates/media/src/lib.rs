@@ -254,6 +254,15 @@ pub trait MediaSource: Send + Sync {
     }
     /// `frames` audio frames starting at sample index `start` (at `sample_rate`, media time).
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer>;
+    /// Dimensions of the primary stream returned by [`audio`](Self::audio). Wrappers that route
+    /// audio to a proxy or alternate source must report that provider's dimensions here.
+    fn audio_info(&self) -> Option<&AudioStreamInfo> {
+        self.info().audio()
+    }
+    /// Whether this resolved source is the silent fallback used to render offline media.
+    fn is_offline_slate(&self) -> bool {
+        false
+    }
     /// The EXIF Orientation the decoder applied to this source's still picture, as the
     /// `image` crate reports it: the mapping from the file's stored pixel coordinates
     /// to the upright picture [`video_frame`](Self::video_frame) returns. Anything

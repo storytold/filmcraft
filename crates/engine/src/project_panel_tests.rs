@@ -518,3 +518,17 @@ fn new_items_land_in_the_given_bin() {
     }
     assert_eq!((s.project.items.len(), s.history.undo.len()), (items, undo));
 }
+
+/// The Project panel cells of a subclip chain read its media: the streams from the media, Frame
+/// Rate and Media Duration at its rate.
+#[test]
+fn a_subclip_of_a_subclip_shows_its_media_cells_in_the_project_panel() {
+    // the whole four seconds, so the subclips' Media Duration is the media's
+    let (s, media, direct, nested) = crate::media_test_util::subclip_chain(0, 100);
+    let cell = |id: ItemId, column: &str| project_panel::cell(&s.project, s.project.item(id).unwrap(), column).0;
+    assert!(!cell(media, "Video Info").is_empty(), "the bars carry picture");
+    for column in ["Frame Rate", "Media Duration", "Video Info"] {
+        assert_eq!(cell(nested, column), cell(direct, column), "{column} of a subclip of a subclip");
+        assert_eq!(cell(nested, column), cell(media, column), "{column} follows the chain to the media");
+    }
+}

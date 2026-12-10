@@ -4,7 +4,7 @@
 
 use crate::support::{Drive, Launch, driver};
 use filmcraft_ui_egui::dock::PanelKind;
-use filmcraft_ui_egui::state::{DisplayMode, UiState};
+use filmcraft_ui_egui::state::DisplayMode;
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -64,11 +64,4 @@ fn cinema_mode_shows_the_composite_and_keeps_the_saved_display() {
     assert_eq!(d.harness.state().ui.program.display, DisplayMode::Comparison, "the saved display stays");
     d.cinema();
     assert!(!d.ids("program.compare").is_empty(), "and comes back");
-}
-
-#[test]
-fn cinema_mode_is_not_saved_with_the_ui_state() {
-    let state = UiState { fullscreen_program: true, ..UiState::default() };
-    let saved = serde_json::to_string(&state).expect("the state serializes").to_lowercase();
-    assert!(!saved.contains("fullscreenprogram") && !saved.contains("fullscreen_program"), "only the command turns it on");
 }

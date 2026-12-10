@@ -649,6 +649,95 @@ mod tests {
     }
 
     #[test]
+    fn halftone_wipe_exports_on_the_gpu_with_clip_alpha_effects_and_blends() {
+        use filmcraft_geom::Vec2;
+        use filmcraft_project::mask::{Mask, MaskPath};
+        use filmcraft_project::multicam::MulticamSel;
+        use filmcraft_project::{ParamValue, Transition, TransitionId};
+        use filmcraft_render::blend::Blend;
+
+        let Some(mut r) = ExportRenderer::new() else {
+            assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required GPU test could not initialize the export renderer");
+            eprintln!("SKIPPED (GPU Halftone Wipe): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut project = Project::new("halftone");
+        let mut media = SourceMap::default();
+        let seq = project.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 2, 0, None);
+        let matte = |color| GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, rate.tick_of(48));
+        let background = media_item(&mut project, &mut media, matte([0.24, 0.72, 0.31, 0.62]));
+        let a = media_item(&mut project, &mut media, matte([0.9, 0.3, 0.14, 0.75]));
+        let b_source = media_item(&mut project, &mut media, matte([0.12, 0.33, 0.94, 0.85]));
+        put(&mut project, seq, 0, background, 0, 48);
+        let a = put(&mut project, seq, 1, a, 0, 24);
+        let b = put(&mut project, seq, 1, b_source, 24, 24);
+        set_param(&mut project, seq, b, "opacity", "opacity", 75.0);
+        let incoming = project.sequence_mut(seq).unwrap().find_item_mut(b).unwrap().1;
+        let mut proc_amp = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        proc_amp.param_mut("brightness").unwrap().value = ParamValue::Float(12.0);
+        incoming.effects.insert(0, proc_amp);
+        let outgoing = project.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1;
+        outgoing.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+        outgoing.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(176.0, 100.0));
+
+        let graphic = project.add_item("Off-canvas graphic", Label::Iris, ItemKind::Graphic { width: 320, height: 180, rate }, None);
+        let multicam = project.new_sequence("Angle", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        put(&mut project, multicam, 0, b_source, 0, 48);
+        let mut effect = filmcraft_project::find_effect("halftone_wipe").unwrap().instance();
+        effect.param_mut("dot_spacing").unwrap().value = ParamValue::Float(46.0);
+        effect.param_mut("feather").unwrap().value = ParamValue::Float(5.0);
+        let cases = [
+            (false, 1.0, Some(b), 18, 12, None),
+            (true, 0.5, Some(b), 18, 12, None),
+            (false, 1.0, None, 18, 6, None),
+            (false, 1.0, Some(b), 18, 12, Some(graphic)),
+            (false, 1.0, Some(b), 18, 12, Some(multicam)),
+        ];
+        for (reverse, scale, to, start, length, replacement) in cases {
+            if let Some(item) = replacement {
+                let incoming = project.sequence_mut(seq).unwrap().find_item_mut(b).unwrap().1;
+                incoming.item = item;
+                incoming.effects.retain(|e| e.def().is_some_and(|def| def.intrinsic));
+                if item == graphic {
+                    incoming.effects.push(filmcraft_project::graphic::new_shape_layer(0, Vec2::new(700.0, 500.0), Vec2::new(60.0, 40.0), vec![]));
+                } else {
+                    incoming.multicam = Some(MulticamSel { enabled: true, angle: 0 });
+                    let mut mask = Mask::new("Left half", MaskPath::rect(0.0, 0.0, 160.0, 180.0));
+                    mask.feather.value = ParamValue::Float(0.0);
+                    incoming.effect_mut("opacity").unwrap().masks.push(mask);
+                }
+            }
+            project.sequence_mut(seq).unwrap().video_tracks[1].transitions = vec![Transition {
+                id: TransitionId(1),
+                effect: effect.clone(),
+                start: rate.tick_of(start),
+                duration: rate.tick_of(length),
+                from: Some(a),
+                to,
+                align: Default::default(),
+                reverse,
+            }];
+            let opts = RenderOptions { scale, ..Default::default() };
+            for f in [start + 1, start + length / 2, start + length - 1] {
+                let t = rate.tick_of(f);
+                let case = format!("Halftone Wipe reverse={reverse} scale={scale} to={to:?} replacement={replacement:?} frame={f}");
+                assert!(!filmcraft_render::plan::is_cpu_frame(&project, seq, t, opts, r.caps()), "{case}: selected the GPU renderer");
+                let before = (r.compositor.gpu_transitions, r.compositor.cpu_transitions);
+                let cpu = filmcraft_render::render_sequence(&project, seq, t, opts, &media);
+                let gpu = r.render(&project, seq, t, opts, &media).expect("floating-point GPU frame");
+                assert_eq!((r.compositor.gpu_transitions, r.compositor.cpu_transitions), (before.0 + 1, before.1), "{case}: GPU transition draw");
+                assert_parity(&cpu, &gpu, &case);
+                assert_alpha_parity(&cpu, &gpu, &case);
+                let (w, h, rgba8) = r.render_rgba8(&project, seq, t, opts, &media).expect("RGBA8 GPU frame");
+                assert_eq!((r.compositor.gpu_transitions, r.compositor.cpu_transitions), (before.0 + 2, before.1), "{case}: GPU RGBA8 transition draw");
+                assert_eq!((w, h), (gpu.w, gpu.h));
+                assert_eq!(rgba8, gpu.over_black_rgba8(), "{case}: RGBA8 output agrees with the float frame");
+            }
+        }
+    }
+
+    #[test]
     fn transformed_frame_matches_cpu() {
         let Some(mut r) = ExportRenderer::new() else {
             eprintln!("SKIPPED (gpu export parity): no adapter");

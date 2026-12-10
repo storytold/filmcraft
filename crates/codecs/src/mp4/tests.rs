@@ -60,8 +60,10 @@ fn duration_follows_the_edit_list() {
     // a one-frame empty edit, then all four frames: five frames, and the last one is there
     let delayed = vec![Edit { segment_duration: 40, media_time: -1, media_rate: 0x10000 }, Edit { segment_duration: 160, media_time: 0, media_rate: 0x10000 }];
     let s = Mp4Source::open("delayed.mov", mov_with_edits(delayed)).expect("open");
-    assert_eq!(frames(&s), 5);
-    assert!(s.video_frame(FrameRequest::full(Tick::from_rational(4, 1, 25))).is_ok());
+    // the edit list spans five frames, but the presentation is rebased to the first picture,
+    // so four frames play and the last one is there (review on #1289)
+    assert_eq!(frames(&s), 4);
+    assert!(s.video_frame(FrameRequest::full(Tick::from_rational(3, 1, 25))).is_ok());
     // hostile segment durations fall back to the media duration instead of wrapping
     let huge = vec![Edit { segment_duration: u64::MAX, media_time: 0, media_rate: 0x10000 }];
     assert_eq!(frames(&Mp4Source::open("huge.mov", mov_with_edits(huge)).expect("open")), 4);
@@ -123,6 +125,37 @@ fn an_edit_rounded_to_the_movie_timescale_keeps_the_last_frame() {
     assert_eq!(frames(&open(5, dwell)), 4);
     let past = vec![Edit { segment_duration: 208, media_time: 99, media_rate: 0x10000 }];
     assert_eq!(frames(&open(5, past)), 4);
+}
+
+/// A file cut short before the part its edit list plays (a stream copy that starts at a later
+/// point, cut early) holds nothing to play. It opened as a clip of no length, placed like a still
+/// (review on #5818), or of the sliver the picture before that part runs into it; it fails to open
+/// now. Cut after that point, it opens with what it holds.
+#[test]
+fn a_file_cut_before_the_part_it_plays_fails_to_open() {
+    use filmcraft_isobmff::Edit;
+    // eight frames at 25 fps (two ticks each), the edit list playing from the middle of the third
+    // (movie timescale 1000 ms)
+    let fr = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+    let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&fr).expect("encode");
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+    let mut cfg = TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 50);
+    cfg.edits = vec![Edit { segment_duration: 220, media_time: 5, media_rate: 0x10000 }];
+    let t = mux.add_track(cfg).expect("track");
+    for _ in 0..8 {
+        mux.write_sample(t, WriteSample { data: &data, duration: 2, composition_offset: 0, is_sync: true }).expect("sample");
+    }
+    let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
+    let start = |k: usize| Mp4Source::open("whole.mov", whole.clone().into()).expect("open").file.tracks[0].samples[k].offset as usize;
+    // cut inside the third frame, the two frames it holds end before the part played; inside the
+    // fourth, the third runs half a frame into it
+    for k in [2, 3] {
+        let err = Mp4Source::open("cut.mov", whole[..start(k) + 1].to_vec().into()).err().expect("a file cut before the part it plays fails to open");
+        assert!(err.to_string().contains("cut short"), "cut inside frame {k}: {err}");
+    }
+    // cut inside the fifth frame: the fourth plays
+    let s = Mp4Source::open("cut.mov", whole[..start(4) + 1].to_vec().into()).expect("open");
+    assert!(s.info().duration > Tick::ZERO);
 }
 
 /// #714: a video track without an edit list whose pictures carry a composition delay (B-frame

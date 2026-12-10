@@ -29,7 +29,7 @@ use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_key_p, str_p, u64_p};
 use crate::graphics::{layer_effect_index, place_video_clip, set_props, target_clip};
 use crate::{EngineError, Result, Session};
 
@@ -91,6 +91,25 @@ pub fn library(s: &Session) -> Vec<LibraryEntry> {
         }
     }
     v
+}
+
+/// Return the shared library and the revision identifying its contents.
+pub fn shared_library(s: &mut Session) -> (u64, Arc<Vec<LibraryEntry>>) {
+    let entries = match &s.template_library {
+        Some(entries) => Arc::clone(entries),
+        None => {
+            let entries = Arc::new(library(s));
+            s.template_library = Some(Arc::clone(&entries));
+            entries
+        }
+    };
+    (s.template_library_revision, entries)
+}
+
+/// Invalidate the shared library after its directory changes.
+pub fn library_changed(s: &mut Session) {
+    s.template_library = None;
+    s.template_library_revision = s.template_library_revision.wrapping_add(1);
 }
 
 fn is_mogrt(path: &str) -> bool {
@@ -270,7 +289,7 @@ fn mt_at_playhead(s: &Session, it: &TrackItem) -> Tick {
 
 /// Set template controls `values` ({control id or name: value}) on `clip`, each as its own
 /// property change (callers fold the undo steps).
-fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, Value>) -> Result<usize> {
+fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, Value>, merge: Option<&str>) -> Result<usize> {
     let it = clip_item(s, clip)?;
     let link = it.graphic.as_ref().and_then(|m| m.template.clone()).ok_or_else(|| bad("graphics.template.set", "the graphic was not made from a template"))?;
     let tl = s.playhead().clamp(it.start, it.end() - Tick(1));
@@ -305,30 +324,24 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
                 props.insert(c.param.clone(), v.clone());
             }
         }
-        set_props(s, clip, ei, &props, tl, "Change Template Property", None)?;
+        set_props(s, clip, ei, &props, tl, "Change Template Property", merge)?;
         n += 1;
     }
     Ok(n)
 }
 
-/// Keep only the first of the undo steps made since `before`, under `label`.
-fn fold_undo(s: &mut Session, before: usize, label: &str) {
-    if s.history.undo.len() > before + 1 {
-        s.history.undo.truncate(before + 1);
-    }
-    if let Some(e) = s.history.undo.get_mut(before) {
-        e.0 = label.to_string();
-    }
+fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
+    // a value may be wrong after the template was placed
+    s.one_undo_step_or_none("Apply Graphics Template", |s| place_template(s, p))
 }
 
-fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
+fn place_template(s: &mut Session, p: &Value) -> Result<Value> {
     let key = str_p(p, "template").or_else(|| str_p(p, "id")).or_else(|| str_p(p, "name")).ok_or_else(|| bad("graphics.template.apply", "need `template`"))?;
     let entry = find_template(s, key)?;
     let t = entry.template;
     register_fonts(&t);
     let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or(EngineError::NoSequence)?;
     let (layers, meta) = t.instantiate((w, h));
-    let before = s.history.undo.len();
     let dur = t.duration;
     let clip = place_video_clip(s, "graphics.template.apply", &t.name, p, "Apply Graphics Template", layers, move |pr, (w, h, rate)| {
         let src = crate::graphics::graphic_source(pr, w, h, rate);
@@ -341,15 +354,8 @@ fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(vals) = p.get("values").and_then(Value::as_object) {
-        let vals = vals.clone();
-        if let Err(e) = set_controls(s, clip, &vals) {
-            // undo the whole apply
-            fold_undo(s, before, "Apply Graphics Template");
-            let _ = s.execute("edit.undo", json!({}));
-            return Err(e);
-        }
+        set_controls(s, clip, vals, None)?;
     }
-    fold_undo(s, before, "Apply Graphics Template");
     s.state.graphic_layers.clear();
     Ok(json!({"clip": clip.0, "template": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>()}))
 }
@@ -527,10 +533,12 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     s.services.write_file(&path, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    library_changed(s);
     // the clip's layers keep the uids the template refers to
     if base_uids.contains(&0) {
         let uids: Vec<u64> = t.layers.iter().map(layer_uid).collect();
-        let before = s.history.undo.len();
+        // bookkeeping, not an edit the user undoes: it leaves no step, and a full history loses none to it
+        let (steps, limit) = (s.history.undo.len(), std::mem::replace(&mut s.history.limit, usize::MAX));
         let _ = s.edit_sequence("Export Graphics Template", move |q, _, _| {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
             for (ei, uid) in layer_indices(&it.effects).into_iter().zip(uids) {
@@ -538,10 +546,8 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Ok(())
         });
-        // bookkeeping, not an edit the user undoes
-        if s.history.undo.len() > before {
-            s.history.undo.pop();
-        }
+        s.history.limit = limit;
+        s.history.undo.truncate(steps);
     }
     Ok(json!({"path": path, "id": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(), "fonts": t.resources.fonts.len()}))
 }
@@ -560,6 +566,7 @@ fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = std::fs::create_dir_all(&dir);
     let dest = dir.join(format!("{}.{TEMPLATE_EXTENSION}", gtemplate::slug(&t.name))).to_string_lossy().to_string();
     s.services.write_file(&dest, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
+    library_changed(s);
     let fonts = register_fonts(&t);
     s.toast(format!("Installed graphics template \"{}\"", t.name));
     Ok(json!({"id": t.id, "name": t.name, "path": dest, "fontsRegistered": fonts}))
@@ -584,6 +591,7 @@ fn remove_template(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let path = e.path.ok_or_else(|| bad("graphics.template.remove", "built-in templates cannot be removed"))?;
     std::fs::remove_file(&path).map_err(|x| EngineError::Other(format!("{path}: {x}")))?;
+    library_changed(s);
     Ok(json!({"removed": e.template.id}))
 }
 
@@ -615,8 +623,26 @@ fn dur_p(s: &Session, p: &Value, key: &str) -> Option<Tick> {
     p.get(key).and_then(Value::as_i64).map(Tick)
 }
 
-fn edit_meta(s: &mut Session, clip: ClipId, label: &str, f: impl FnOnce(&mut GraphicMeta, &TrackItem) -> Result<()>) -> Result<GraphicMeta> {
-    s.edit_sequence(label, |q, _, _| {
+/// The undo key of a gesture's edits by `command` on `clip`: `merge` is `true` or the gesture's own key, and `begin`
+/// starts a new step. `None` without `merge`: the edit is its own step.
+fn gesture_merge(s: &mut Session, p: &Value, command: &str, clip: ClipId) -> Option<String> {
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    match p.get("merge") {
+        Some(Value::String(key)) if !key.is_empty() => Some(format!("{command}:{}:{key}", clip.0)),
+        _ => p.get("merge").and_then(Value::as_bool).unwrap_or(false).then(|| format!("{command}:{}", clip.0)),
+    }
+}
+
+fn edit_meta(
+    s: &mut Session,
+    clip: ClipId,
+    label: &str,
+    merge: Option<&str>,
+    f: impl FnOnce(&mut GraphicMeta, &TrackItem) -> Result<()>,
+) -> Result<GraphicMeta> {
+    s.edit_sequence_as(label, merge, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let mut m = it.graphic.as_deref().cloned().unwrap_or_default();
         f(&mut m, it)?;
@@ -633,7 +659,8 @@ fn set_roll(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (pre, ei, eo, post) = (dur_p(s, p, "preroll"), dur_p(s, p, "easeIn"), dur_p(s, p, "easeOut"), dur_p(s, p, "postroll"));
     let (so, eoff) = (bool_p(p, "startOffScreen"), bool_p(p, "endOffScreen"));
-    let m = edit_meta(s, clip, "Roll/Crawl Options", |m, _| {
+    let merge = gesture_merge(s, p, "graphics.setRoll", clip);
+    let m = edit_meta(s, clip, "Roll/Crawl Options", merge.as_deref(), |m, _| {
         if let Some(x) = mode {
             m.roll.mode = x;
         }
@@ -659,7 +686,8 @@ fn set_responsive_time(s: &mut Session, p: &Value) -> Result<Value> {
     if intro.is_none() && outro.is_none() {
         return Err(bad("graphics.setResponsiveTime", "need `introFrames` / `outroFrames` (or seconds / ticks)"));
     }
-    let m = edit_meta(s, clip, "Responsive Design - Time", |m, it| {
+    let merge = gesture_merge(s, p, "graphics.setResponsiveTime", clip);
+    let m = edit_meta(s, clip, "Responsive Design - Time", merge.as_deref(), |m, it| {
         if !m.has_responsive_time() {
             m.design_in = it.source_in;
             m.design_duration = Tick((it.duration.0 as f64 * it.speed.abs()).round() as i64);
@@ -832,7 +860,7 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
     let tl = s.playhead();
     let (start, end) = (u64_p(p, "start").map(|v| v as usize), u64_p(p, "end").map(|v| v as usize));
     // A pointer gesture shares one undo step only within the same clip, layer and range.
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
+    let merge = merge_key_p(p, || format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
@@ -904,6 +932,10 @@ fn caption_runs(text: &str) -> (String, Vec<filmcraft_project::StyleRun>) {
 }
 
 fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step("Upgrade Caption to Graphic", |s| upgrade_captions(s, p))
+}
+
+fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (w, h) = (seq.settings.width, seq.settings.height);
     let ids: Vec<ClipId> = match p.get("captions").and_then(Value::as_array) {
@@ -926,7 +958,6 @@ fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
     if jobs.is_empty() {
         return Err(bad("graphics.upgradeCaption", "no such captions"));
     }
-    let before = s.history.undo.len();
     let mut clips = Vec::new();
     for (c, st) in &jobs {
         let k = h as f64 / 1080.0;
@@ -984,7 +1015,6 @@ fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
         st.caption_selection.clear();
         Ok(())
     })?;
-    fold_undo(s, before, "Upgrade Caption to Graphic");
     Ok(json!({"clips": clips, "upgraded": jobs.len()}))
 }
 
@@ -1232,7 +1262,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.template.set",
             "Set Template Property",
             &[],
-            r#"{"clip":id?,"control":id|name,"value":any} or {"clip":id?,"values":{control: value}}"#,
+            r#"{"clip":id?,"control":id|name,"value":any} or {"clip":id?,"values":{control: value}}; "merge":bool|key? (a drag's values fold into one undo step),"begin":bool? (starts a new one)"#,
             has_graphic,
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.template.set", "no graphic clip"))?;
@@ -1243,10 +1273,10 @@ pub fn commands() -> Vec<CommandSpec> {
                 if vals.is_empty() {
                     return Err(bad("graphics.template.set", "need `control` and `value`, or `values`"));
                 }
-                let before = s.history.undo.len();
-                let n = set_controls(s, clip, &vals);
-                fold_undo(s, before, "Change Template Property");
-                Ok(json!({"clip": clip.0, "set": n?}))
+                // a drag's values fold into one step; a standalone change is its own
+                let merge = gesture_merge(s, p, "graphics.template.set", clip);
+                let n = s.one_undo_step("Change Template Property", |s| set_controls(s, clip, &vals, merge.as_deref()))?;
+                Ok(json!({"clip": clip.0, "set": n}))
             },
         ),
         query("graphics.template.controls", "List Template Properties", r#"{"clip":id?}"#, template_controls),
@@ -1260,7 +1290,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.setRoll",
             "Roll/Crawl Options",
             &[],
-            r#"{"clip":id?,"mode":"off|roll|crawlLeft|crawlRight"?,"startOffScreen":bool?,"endOffScreen":bool?,"prerollFrames":n?,"easeInFrames":n?,"easeOutFrames":n?,"postrollFrames":n? (or …Seconds, or ticks as preroll/easeIn/easeOut/postroll)}"#,
+            r#"{"clip":id?,"mode":"off|roll|crawlLeft|crawlRight"?,"startOffScreen":bool?,"endOffScreen":bool?,"prerollFrames":n?,"easeInFrames":n?,"easeOutFrames":n?,"postrollFrames":n? (or …Seconds, or ticks as preroll/easeIn/easeOut/postroll),"merge":bool|key?,"begin":bool?}"#,
             has_graphic,
             set_roll,
         ),
@@ -1268,7 +1298,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.setResponsiveTime",
             "Responsive Design - Time",
             &[],
-            r#"{"clip":id?,"introFrames":n?,"outroFrames":n? (or introSeconds / outroSeconds, or ticks as intro / outro)}"#,
+            r#"{"clip":id?,"introFrames":n?,"outroFrames":n? (or introSeconds / outroSeconds, or ticks as intro / outro),"merge":bool|key?,"begin":bool?}"#,
             has_graphic,
             set_responsive_time,
         ),

@@ -1,3 +1,4 @@
+@id	language.name	Français
 # French (fr) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -580,6 +581,7 @@
 	Create a caption track or import a caption file.	Créez une piste de sous-titres ou importez un fichier de sous-titres.
 	Create new caption track	Créer une piste de sous-titres
 	Import captions file…	Importer un fichier de sous-titres…
+	Import Captions…	Importer un fichier de sous-titres…
 	New {format} track	Nouvelle piste {format}
 	Add caption at playhead	Ajouter un sous-titre à la tête de lecture
 	Split caption at playhead	Scinder le sous-titre à la tête de lecture

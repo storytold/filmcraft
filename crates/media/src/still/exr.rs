@@ -1,21 +1,31 @@
-//! OpenEXR stills (and the frames of EXR image sequences), read from the public OpenEXR file layout:
-//! single-part scan-line files with no, RLE, ZIPS (one line per chunk), ZIP or PXR24 (16 lines)
-//! compression,
-//! half, float or uint channels. R, G, B and A become the frame's channels (missing colour channels
-//! are 0, missing alpha is opaque); a luminance-only file (Y) is shown grey. EXR values are
-//! scene-linear with premultiplied alpha, which is exactly the compositor's working format, so the
-//! frame keeps them as 32-bit floats (values above 1.0 survive into effects and colour work).
+//! OpenEXR stills (and the frames of EXR image sequences), decoded by `craft-exr`: scan-line and
+//! tiled parts, single- or multi-part files, with every compression it reads (none, RLE, ZIPS, ZIP,
+//! PIZ, PXR24, B44, B44A, DWAA and DWAB) and half, float or uint channels.
 //!
-//! The display window is the frame; pixels of the data window outside it are cut, and the parts of
-//! it the data window does not cover are transparent. Tiled, deep and multi-part files, chroma
-//! subsampled channels and the PIZ, B44 and DWA compressions are refused with a clear error.
+//! What FilmCraft shows, and how, is decided here:
+//!
+//! - The picture is the file's main picture by the OpenEXR convention
+//!   ([`craft_exr::channels::main_picture`]): the unprefixed R, G, B (and A) of the first part
+//!   that has all three, else the unprefixed Y (and A). Failing both, the first part with any
+//!   unprefixed R, G or B is shown with its missing colour channels at 0. A file of named layers
+//!   only, or of other channels only, is refused with a clear error, and so are deep parts,
+//!   luminance / chroma (RY, BY) files and subsampled channels.
+//! - R, G, B and A become the frame's channels (missing alpha is opaque); a luminance-only
+//!   picture (Y) is shown grey. EXR values are scene-linear with premultiplied alpha, which is
+//!   exactly the compositor's working format, so the frame keeps them as 32-bit floats (values
+//!   above 1.0 survive into effects and colour work). NaN becomes 0, colour is kept within the
+//!   half range and alpha within 0–1.
+//! - The display window is the frame; pixels of the data window outside it are cut, and the parts
+//!   of it the data window does not cover are transparent.
 
 #[cfg(test)]
 mod inflate;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use craft_exr::zlib::inflate_exact_without_checksum;
+use craft_exr::channels::{ColorLayout, main_picture, part_channel_name};
+use craft_exr::decode::{self as cx, Limits, PartInfo, SampleType, Window};
 use filmcraft_color::{ColorInfo, Transfer};
 use filmcraft_frame::VideoFrame;
 use filmcraft_time::FrameRate;
@@ -28,19 +38,17 @@ use crate::{MediaError, MediaInfo, MediaKind, Result, VideoStreamInfo};
 /// Magic number at the start of every OpenEXR file (20000630 little-endian).
 const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 
-/// Largest picture we decode (each pixel takes 16 bytes as RGBA floats).
+/// Largest data or display window we decode, in pixels (each takes 16 bytes as RGBA floats).
 const MAX_PIXELS: u64 = 1 << 26;
-/// Maximum memory retained while decoding the data window and, when different,
-/// the display window. Both buffers coexist during placement.
-/// 2 GiB: an 8K RGBA f32 plate is 566 MB and the data and display windows may both be held.
+/// Most memory the decode holds: the decoded display-window planes and the RGBA frame built
+/// from them. 2 GiB: an 8K RGBA f32 plate is 566 MB, and its four planes as much again.
 const MAX_DECODED_BYTES: usize = 2 << 30;
-/// Most attributes / channels we read from a header.
-const MAX_ATTRIBUTES: usize = 4096;
+/// Most channels the shown part may declare.
 const MAX_CHANNELS: usize = 1024;
-/// Largest uncompressed chunk (scan lines × every channel) accepted. A real chunk is a few MB
-/// (16 lines of a 16K-wide, 8-channel float image is 8 MB); a hostile header naming a thousand
-/// channels on a 64M-pixel-wide line would otherwise ask for hundreds of GB.
-const MAX_CHUNK_BYTES: usize = 256 << 20;
+/// Largest decompressed block (a scan-line group or a tile, every channel of it) we decode. The
+/// `exr` crate decompresses up to its thread count plus two blocks at once, so this also bounds
+/// that memory: 64 MiB is an 8K ZIP block of 256 half or 128 float channels.
+const MAX_BLOCK_BYTES: usize = 64 << 20;
 
 /// Whether `b` starts like an OpenEXR file.
 pub fn sniff(b: &[u8]) -> bool {
@@ -60,12 +68,12 @@ pub struct Decoded {
     pub pixel_format: String,
 }
 
-/// The size [`still`] reports for this file, from its header alone: the display
+/// The size [`still`] reports for this file, from its headers alone: the shown part's display
 /// window, which is the frame the decoder produces.
 pub fn geometry(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
-    let h = header(name, bytes).ok()?;
-    let (w, height) = h.display.size()?;
-    Some((u32::try_from(w).ok()?, u32::try_from(height).ok()?, Orientation::NoTransforms))
+    let picture = picture(name, cx::parts(bytes, &limits()).ok()?).ok()?;
+    let (w, h) = size(picture.info.display_window)?;
+    Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?, Orientation::NoTransforms))
 }
 
 /// Open an EXR file as a still.
@@ -96,480 +104,190 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
     Ok(StillSource { info, frame: Arc::new(d.frame), orientation: Orientation::NoTransforms })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PixelType {
-    Half,
-    Uint,
-    Float,
+/// What a file may ask the header reader for: our pixel cap and `craft-exr`'s other defaults, but no
+/// byte budget. The header pass charges 4 bytes for every sample every part declares, channels we
+/// never decode included, and allocates nothing; what the decode allocates is bounded by
+/// [`MAX_DECODED_BYTES`] and [`MAX_BLOCK_BYTES`], and `craft-exr`'s file-size check still applies.
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_pixels = MAX_PIXELS;
+    limits.max_bytes = u64::MAX;
+    limits
 }
 
-impl PixelType {
-    fn size(self) -> usize {
-        match self {
-            PixelType::Half => 2,
-            PixelType::Uint | PixelType::Float => 4,
-        }
+/// The largest decompressed block of part `index`, from its header: a tile, or a scan-line group
+/// across the data window (cut to the window, as the decoder does).
+fn block_bytes(b: &[u8], index: usize) -> Option<usize> {
+    use exr::meta::{BlockDescription, MetaData};
+    let meta = MetaData::read_from_buffered(std::io::Cursor::new(b), false).ok()?;
+    let h = meta.headers.get(index)?;
+    let (w, ht) = (h.layer_size.0, h.layer_size.1);
+    let pixels = match h.blocks {
+        BlockDescription::Tiles(t) => t.tile_size.0.min(w).checked_mul(t.tile_size.1.min(ht)),
+        BlockDescription::ScanLines => h.compression.scan_lines_per_block().min(ht).checked_mul(w),
+    }?;
+    pixels.checked_mul(h.channels.bytes_per_pixel)
+}
+
+/// A window's width and height, when it is not empty and holds at most [`MAX_PIXELS`].
+fn size(w: Window) -> Option<(usize, usize)> {
+    let pixels = u64::from(w.width) * u64::from(w.height);
+    (pixels > 0 && pixels <= MAX_PIXELS).then_some((w.width as usize, w.height as usize))
+}
+
+fn exr_error(name: &str, e: cx::Error) -> MediaError {
+    match e {
+        cx::Error::Unsupported(m) | cx::Error::LimitExceeded(m) => MediaError::Unsupported(format!("{name}: OpenEXR {m}")),
+        e => MediaError::Decode(format!("{name}: {e}")),
     }
 }
 
-/// Where a channel's samples go.
-#[derive(Clone, Copy)]
-enum Target {
-    Slot(usize),
-    /// Luminance: R, G and B.
-    Grey,
-    Skip,
+/// Where the shown part's colour comes from.
+struct Picture {
+    info: PartInfo,
+    /// Indices into `info.channels` of R, G, B and A.
+    slots: [Option<usize>; 4],
+    /// Index of Y, shown grey, when there is no R, G or B.
+    grey: Option<usize>,
 }
 
-struct Channel {
-    name: String,
-    ty: PixelType,
-}
+impl Picture {
+    /// The channels decoded, each with its frame slot (0–3 R, G, B, A; `None` grey).
+    fn targets(&self) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        let slots = self.slots.iter().enumerate().filter_map(|(slot, c)| Some(((*c)?, Some(slot))));
+        slots.chain(self.grey.map(|c| (c, None)))
+    }
 
-/// An inclusive pixel rectangle (`box2i`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Window {
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-}
-
-impl Window {
-    fn size(self) -> Option<(usize, usize)> {
-        let w = i64::from(self.x1) - i64::from(self.x0) + 1;
-        let h = i64::from(self.y1) - i64::from(self.y0) + 1;
-        if w <= 0 || h <= 0 || (w as u64).saturating_mul(h as u64) > MAX_PIXELS {
-            return None;
-        }
-        Some((w as usize, h as usize))
+    fn rgb(&self) -> bool {
+        self.slots[..3].iter().any(Option::is_some)
     }
 }
 
-#[derive(Clone, Copy)]
-enum Compression {
-    None,
-    Rle,
-    Zip,
-    /// Lossy 24-bit floats: deflated byte planes of per-line differences.
-    Pxr24,
-}
-
-impl Compression {
-    fn lines_per_chunk(self, code: u8) -> usize {
-        match self {
-            Compression::Zip if code == 3 => 16,
-            Compression::Pxr24 => 16,
-            _ => 1,
-        }
-    }
-}
-
-fn le32(b: &[u8], at: usize) -> Option<u32> {
-    let s = b.get(at..at.checked_add(4)?)?;
-    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-}
-
-/// A NUL-terminated string of at most 255 bytes at `*pos`; advances past the NUL.
-fn cstr<'a>(b: &'a [u8], pos: &mut usize) -> Option<&'a str> {
-    let rest = b.get(*pos..)?;
-    let n = rest.iter().take(256).position(|&c| c == 0)?;
-    *pos += n + 1;
-    std::str::from_utf8(rest.get(..n)?).ok()
-}
-
-fn window(v: &[u8]) -> Option<Window> {
-    let g = |i: usize| le32(v, i * 4).map(|x| x as i32);
-    Some(Window { x0: g(0)?, y0: g(1)?, x1: g(2)?, y1: g(3)? })
-}
-
-fn channels(v: &[u8]) -> Result<Vec<Channel>> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    loop {
-        let name = cstr(v, &mut pos).ok_or_else(|| MediaError::Decode("EXR channel list".into()))?;
-        if name.is_empty() {
-            return Ok(out);
-        }
-        let (Some(ty), Some(xs), Some(ys)) = (le32(v, pos), le32(v, pos + 8), le32(v, pos + 12)) else {
-            return Err(MediaError::Decode("EXR channel list".into()));
-        };
-        pos += 16;
-        let ty = match ty {
-            0 => PixelType::Uint,
-            1 => PixelType::Half,
-            2 => PixelType::Float,
-            _ => return Err(MediaError::Decode(format!("EXR channel {name}: pixel type {ty}"))),
-        };
-        if (xs, ys) != (1, 1) {
-            return Err(MediaError::Unsupported(format!("EXR channel {name} is subsampled ({xs}×{ys})")));
-        }
-        if out.len() >= MAX_CHANNELS {
-            return Err(MediaError::Decode("EXR has too many channels".into()));
-        }
-        out.push(Channel { name: name.to_string(), ty });
-    }
-}
-
-struct Header {
-    channels: Vec<Channel>,
-    compression: Compression,
-    code: u8,
-    data: Window,
-    display: Window,
-    /// Offset of the line offset table.
-    end: usize,
-}
-
-fn header(name: &str, b: &[u8]) -> Result<Header> {
-    let bad = |what: &str| MediaError::Decode(format!("{name}: EXR {what}"));
-    if !sniff(b) {
-        return Err(bad("magic number"));
-    }
-    let version = le32(b, 4).ok_or_else(|| bad("version"))?;
-    if version & 0xFF != 2 {
-        return Err(MediaError::Unsupported(format!("{name}: OpenEXR version {}", version & 0xFF)));
-    }
-    for (bit, what) in [(0x200, "tiled"), (0x800, "deep"), (0x1000, "multi-part")] {
-        if version & bit != 0 {
-            return Err(MediaError::Unsupported(format!("{name}: {what} OpenEXR files are not supported yet")));
-        }
-    }
-    let (mut chans, mut code, mut data, mut display) = (None, None, None, None);
-    let mut pos = 8;
-    for _ in 0..MAX_ATTRIBUTES {
-        let attr = cstr(b, &mut pos).ok_or_else(|| bad("header"))?;
-        if attr.is_empty() {
-            let (Some(channels), Some(code), Some(data)) = (chans, code, data) else {
-                return Err(bad("header lacks channels, compression or dataWindow"));
-            };
-            let compression = match code {
-                0 => Compression::None,
-                1 => Compression::Rle,
-                2 | 3 => Compression::Zip,
-                5 => Compression::Pxr24,
-                _ => {
-                    let what = ["PIZ", "PXR24", "B44", "B44A", "DWAA", "DWAB"].get(usize::from(code).wrapping_sub(4)).copied().unwrap_or("unknown");
-                    return Err(MediaError::Unsupported(format!("{name}: {what} compressed OpenEXR is not supported yet")));
-                }
-            };
-            return Ok(Header { channels, compression, code, data, display: display.unwrap_or(data), end: pos });
-        }
-        let ty = cstr(b, &mut pos).ok_or_else(|| bad("header"))?;
-        let size = le32(b, pos).ok_or_else(|| bad("header"))? as usize;
-        pos += 4;
-        let value = b.get(pos..pos.saturating_add(size)).ok_or_else(|| bad("header"))?;
-        pos += size;
-        match (attr, ty) {
-            ("channels", "chlist") => chans = Some(channels(value).map_err(|e| bad(&e.to_string()))?),
-            ("compression", "compression") => code = value.first().copied(),
-            ("dataWindow", "box2i") => data = Some(window(value).ok_or_else(|| bad("dataWindow"))?),
-            ("displayWindow", "box2i") => display = Some(window(value).ok_or_else(|| bad("displayWindow"))?),
-            _ => {}
-        }
-    }
-    Err(bad("header has too many attributes"))
-}
-
-/// IEEE half → f32.
-fn half(h: u16) -> f32 {
-    let sign = u32::from(h >> 15) << 31;
-    let exp = u32::from((h >> 10) & 0x1F);
-    let man = u32::from(h & 0x3FF);
-    let bits = match (exp, man) {
-        (0, 0) => sign,
-        (0, _) => {
-            // subnormal: normalise the mantissa
-            let mut e = 113u32;
-            let mut m = man;
-            while m & 0x400 == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            sign | e << 23 | (m & 0x3FF) << 13
-        }
-        (31, _) => sign | 0x7F80_0000 | man << 13,
-        _ => sign | (exp + 112) << 23 | man << 13,
+/// The part and channels FilmCraft shows (see the module docs).
+fn picture(name: &str, parts: Vec<PartInfo>) -> Result<Picture> {
+    let main = main_picture(parts.iter().map(|p| p.channels.iter().map(|c| c.name.as_str())));
+    let partial = || parts.iter().position(|p| p.channels.iter().any(|c| matches!(c.name.as_str(), "R" | "G" | "B")));
+    let Some(info) = main.as_ref().map(|(part, _, _)| *part).or_else(partial).and_then(|i| parts.into_iter().nth(i)) else {
+        return Err(MediaError::Unsupported(format!("{name}: EXR has no R, G, B or Y channel")));
     };
-    f32::from_bits(bits)
+    if info.channels.len() > MAX_CHANNELS {
+        return Err(MediaError::Decode(format!("{name}: EXR has too many channels")));
+    }
+    let find = |n: &str| info.channels.iter().position(|c| c.name == n);
+    if find("RY").is_some() || find("BY").is_some() {
+        return Err(MediaError::Unsupported(format!("{name}: luminance / chroma OpenEXR is not supported yet")));
+    }
+    let (slots, grey) = match main {
+        // the channels the convention picked, so a part's Y is not traded for a lone R beside it
+        Some((_, layout, c)) => {
+            let at = |i: usize| c.get(i).copied();
+            match layout {
+                ColorLayout::Rgba | ColorLayout::Rgb => ([at(0), at(1), at(2), at(3)], None),
+                ColorLayout::YA => ([None, None, None, at(1)], at(0)),
+                ColorLayout::Y => ([None; 4], at(0)),
+            }
+        }
+        // no main picture: the first part with any R, G or B, its missing colours at 0
+        None => ([find("R"), find("G"), find("B"), find("A")], None),
+    };
+    Ok(Picture { info, slots, grey })
 }
 
 /// A sample as a finite float (NaN → 0, infinities → the half range).
-fn sample(ty: PixelType, s: &[u8]) -> f32 {
-    let v = match (ty, s) {
-        (PixelType::Half, [a, b, ..]) => half(u16::from_le_bytes([*a, *b])),
-        (PixelType::Float, [a, b, c, d, ..]) => f32::from_le_bytes([*a, *b, *c, *d]),
-        (PixelType::Uint, [a, b, c, d, ..]) => u32::from_le_bytes([*a, *b, *c, *d]) as f32,
-        _ => 0.0,
-    };
+fn finite(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(-65504.0, 65504.0) }
 }
 
-/// Undo the RLE / ZIP preprocessing: byte differences, then the split into even and odd bytes.
-fn unpredict(mut t: Vec<u8>) -> Vec<u8> {
-    let mut prev = 0u8;
-    for (i, b) in t.iter_mut().enumerate() {
-        if i > 0 {
-            *b = prev.wrapping_add(*b).wrapping_sub(128);
-        }
-        prev = *b;
-    }
-    let (even, odd) = t.split_at(t.len().div_ceil(2));
-    let mut out = Vec::with_capacity(t.len());
-    for (i, &e) in even.iter().enumerate() {
-        out.push(e);
-        if let Some(&o) = odd.get(i) {
-            out.push(o);
-        }
-    }
-    out
-}
-
-/// OpenEXR run-length decoding into exactly `expected` bytes.
-fn unrle(src: &[u8], expected: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(expected).ok()?;
-    let mut i = 0;
-    while let Some(&c) = src.get(i) {
-        let c = c as i8;
-        i += 1;
-        if c < 0 {
-            let n = usize::from(c.unsigned_abs());
-            out.extend_from_slice(src.get(i..i + n)?);
-            i += n;
-        } else {
-            let n = c as usize + 1;
-            let b = *src.get(i)?;
-            i += 1;
-            out.resize(out.len() + n, b);
-        }
-        if out.len() > expected {
-            return None;
-        }
-    }
-    (out.len() == expected).then_some(out)
-}
-
-/// Bytes of one sample in PXR24's byte planes (a float keeps its top 24 bits only).
-fn plane_count(ty: PixelType) -> usize {
-    match ty {
-        PixelType::Half => 2,
-        PixelType::Float => 3,
-        PixelType::Uint => 4,
-    }
-}
-
-/// Undo PXR24: per scan line and channel, the samples' differences (to the previous sample of the
-/// line, modulo 2^16 / 2^24 / 2^32) are stored as byte planes, most significant first. Returns the
-/// lines in the plain layout (little-endian samples).
-fn unpxr24(planes: &[u8], channels: &[Channel], width: usize, lines: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(planes.len().checked_mul(2)?);
-    let mut at = 0usize;
-    for _ in 0..lines {
-        for c in channels {
-            let n = plane_count(c.ty);
-            let len = n.checked_mul(width)?;
-            let plane = planes.get(at..at.checked_add(len)?)?;
-            at += len;
-            let mut acc = 0u32;
-            for x in 0..width {
-                let mut d = 0u32;
-                for k in 0..n {
-                    d = d << 8 | u32::from(*plane.get(k * width + x)?);
-                }
-                acc = acc.wrapping_add(d);
-                match c.ty {
-                    PixelType::Half => out.extend_from_slice(&(acc as u16).to_le_bytes()),
-                    PixelType::Float => out.extend_from_slice(&((acc & 0xFF_FFFF) << 8).to_le_bytes()),
-                    PixelType::Uint => out.extend_from_slice(&acc.to_le_bytes()),
-                }
-            }
-        }
-    }
-    (at == planes.len()).then_some(out)
+/// The display-window rows and columns the data window covers, as half-open ranges.
+fn covered(data: Window, display: Window) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    let span = |d0: i32, dn: u32, f0: i32, fnum: u32| {
+        let start = i64::from(d0) - i64::from(f0);
+        let end = start + i64::from(dn);
+        let clamp = |v: i64| v.clamp(0, i64::from(fnum)) as usize;
+        clamp(start)..clamp(end)
+    };
+    (span(data.x, data.width, display.x, display.width), span(data.y, data.height, display.y, display.height))
 }
 
 /// Decode an EXR file into premultiplied linear RGBA floats.
 pub fn decode(name: &str, b: &[u8]) -> Result<Decoded> {
-    let h = header(name, b)?;
-    let bad = |what: String| MediaError::Decode(format!("{name}: EXR {what}"));
-    let (dw, dh) = h.data.size().ok_or_else(|| bad("data window size".into()))?;
-    let (fw, fh) = h.display.size().ok_or_else(|| bad("display window size".into()))?;
-    let (Ok(fw32), Ok(fh32)) = (u32::try_from(fw), u32::try_from(fh)) else {
-        return Err(bad("display window size".into()));
-    };
-    // channel → frame component
-    let has = |n: &str| h.channels.iter().any(|c| c.name == n);
-    if has("RY") || has("BY") {
-        return Err(MediaError::Unsupported(format!("{name}: luminance / chroma OpenEXR is not supported yet")));
+    if !sniff(b) {
+        return Err(MediaError::Decode(format!("{name}: EXR magic number")));
     }
-    let rgb = has("R") || has("G") || has("B");
-    let targets: Vec<Target> = h
-        .channels
-        .iter()
-        .map(|c| match c.name.as_str() {
-            "R" => Target::Slot(0),
-            "G" => Target::Slot(1),
-            "B" => Target::Slot(2),
-            "A" => Target::Slot(3),
-            "Y" if !rgb => Target::Grey,
-            _ => Target::Skip,
-        })
-        .collect();
-    let used: Vec<PixelType> = h.channels.iter().zip(&targets).filter(|(_, t)| !matches!(t, Target::Skip)).map(|(c, _)| c.ty).collect();
-    if !targets.iter().any(|t| matches!(t, Target::Slot(0..=2) | Target::Grey)) {
-        return Err(MediaError::Unsupported(format!("{name}: EXR has no R, G, B or Y channel")));
+    let picture = picture(name, cx::parts(b, &limits()).map_err(|e| exr_error(name, e))?)?;
+    let info = &picture.info;
+    let (fw, fh) = size(info.display_window).ok_or_else(|| MediaError::Decode(format!("{name}: EXR display window size")))?;
+    if block_bytes(b, info.index).is_none_or(|n| n > MAX_BLOCK_BYTES) {
+        return Err(MediaError::Unsupported(format!("{name}: EXR blocks exceed the {MAX_BLOCK_BYTES}-byte limit")));
     }
-    let alpha = has("A");
-    // byte offset of each channel within a scan line, and the line size
-    let mut line = 0usize;
-    let mut offs = Vec::with_capacity(h.channels.len());
-    for c in &h.channels {
-        offs.push(line);
-        line = c.ty.size().checked_mul(dw).and_then(|n| line.checked_add(n)).ok_or_else(|| bad("line size".into()))?;
-    }
-    let lpc = h.compression.lines_per_chunk(h.code);
-    if line.checked_mul(lpc).is_none_or(|n| n > MAX_CHUNK_BYTES) {
-        return Err(MediaError::Unsupported(format!("{name}: EXR scan lines too large ({} channels, {dw} wide)", h.channels.len())));
-    }
-    let table = h.end;
-    let px_len = dw.checked_mul(dh).and_then(|n| n.checked_mul(4)).ok_or_else(|| bad("size".into()))?;
-    let frame_len = fw.checked_mul(fh).and_then(|n| n.checked_mul(4)).ok_or_else(|| bad("display window size".into()))?;
-    let decoded_bytes = px_len
-        .checked_mul(std::mem::size_of::<f32>())
-        .and_then(|n| if h.data == h.display { Some(n) } else { frame_len.checked_mul(std::mem::size_of::<f32>()).and_then(|m| n.checked_add(m)) })
-        .ok_or_else(|| bad("decoded size".into()))?;
-    if decoded_bytes > MAX_DECODED_BYTES {
+    let kept = picture.targets().count();
+    let decoded_bytes = (fw * fh).checked_mul((4 + kept) * std::mem::size_of::<f32>());
+    if decoded_bytes.is_none_or(|n| n > MAX_DECODED_BYTES) {
         return Err(MediaError::Unsupported(format!("{name}: EXR decoded buffers exceed the {MAX_DECODED_BYTES}-byte limit")));
     }
-    let chunks = dh.div_ceil(lpc);
-    let table_end = table.checked_add(chunks.checked_mul(8).ok_or_else(|| bad("offset table size".into()))?).ok_or_else(|| bad("offset table size".into()))?;
-    if table_end > b.len() {
-        return Err(bad("offset table is truncated".into()));
+    let channel = |c: usize| info.channels.get(c).map_or("", |ch| ch.name.as_str());
+    // an empty part name is no prefix, as the decoder reads it
+    let prefix = info.name.as_deref().filter(|n| !n.is_empty());
+    let qualified = |c: usize| part_channel_name(prefix, channel(c));
+    let keep: HashSet<String> = picture.targets().map(|(c, _)| qualified(c)).collect();
+    let mut decode_limits = limits();
+    decode_limits.max_bytes = MAX_DECODED_BYTES as u64;
+    let part = cx::decode_display_part(b, info.index, &|n| keep.contains(n), &|_| 0.0, &decode_limits).map_err(|e| exr_error(name, e))?;
+    let plane = |c: usize| {
+        let n = qualified(c);
+        part.channels.iter().find(|p| p.name == n).map(|p| p.samples.as_slice()).filter(|s| s.len() == fw * fh)
+    };
+    let mut planes: Vec<(&[f32], Option<usize>)> = Vec::with_capacity(kept);
+    for (c, slot) in picture.targets() {
+        planes.push((plane(c).ok_or_else(|| MediaError::Decode(format!("{name}: EXR channel {} was not decoded", channel(c))))?, slot));
     }
-    for i in 0..chunks {
-        let at = table + i * 8;
-        let off = le32(b, at).zip(le32(b, at + 4)).map(|(lo, hi)| u64::from(lo) | u64::from(hi) << 32);
-        let off = off.and_then(|o| usize::try_from(o).ok()).ok_or_else(|| bad(format!("offset of chunk {i}")))?;
-        let size = le32(b, off.checked_add(4).ok_or_else(|| bad(format!("chunk {i}")))?).ok_or_else(|| bad(format!("chunk {i}")))? as usize;
-        let end = off.checked_add(8).and_then(|n| n.checked_add(size)).ok_or_else(|| bad(format!("chunk {i}")))?;
-        if end > b.len() {
-            return Err(bad(format!("chunk {i} is truncated")));
+    let alpha = picture.slots[3].is_some();
+    let (xs, ys) = covered(info.data_window, info.display_window);
+    let mut px = vec![0f32; fw * fh * 4];
+    px.par_chunks_mut(fw * 4).enumerate().for_each(|(y, row)| {
+        let pixels = row.as_chunks_mut::<4>().0;
+        if !alpha
+            && ys.contains(&y)
+            && let Some(inside) = pixels.get_mut(xs.clone())
+        {
+            inside.iter_mut().for_each(|p| p[3] = 1.0);
         }
-        let y = le32(b, off).map(|y| y as i32);
-        let want = i64::from(h.data.y0) + (i * lpc) as i64;
-        if y.map(i64::from) != Some(want) {
-            return Err(bad(format!("chunk {i} is not at line {want}")));
-        }
-        // stored raw: its length follows from the geometry, so check it before the output exists
-        if matches!(h.compression, Compression::None) && size != line.checked_mul(lpc.min(dh - i * lpc)).ok_or_else(|| bad("chunk size".into()))? {
-            return Err(bad(format!("chunk {i} has the wrong size")));
-        }
-    }
-    let mut px = vec![0f32; px_len];
-    if !alpha {
-        px.par_chunks_mut(4).for_each(|p| {
-            if let Some(a) = p.get_mut(3) {
-                *a = 1.0;
-            }
-        });
-    }
-    let row = dw * 4;
-    px.par_chunks_mut(row * lpc).enumerate().try_for_each(|(i, rows)| -> Result<()> {
-        let n = rows.len() / row;
-        let expected = line.checked_mul(n).ok_or_else(|| bad("chunk size".into()))?;
-        let off = le32(b, table + i * 8).zip(le32(b, table + i * 8 + 4)).map(|(lo, hi)| u64::from(lo) | u64::from(hi) << 32);
-        let off = off.and_then(|o| usize::try_from(o).ok()).ok_or_else(|| bad(format!("offset of chunk {i}")))?;
-        let y = le32(b, off).map(|y| y as i32);
-        let want = i64::from(h.data.y0) + (i * lpc) as i64;
-        if y.map(i64::from) != Some(want) {
-            return Err(bad(format!("chunk {i} is not at line {want}")));
-        }
-        let size = le32(b, off + 4).ok_or_else(|| bad(format!("chunk {i}")))? as usize;
-        let data = b.get(off + 8..(off + 8).saturating_add(size)).ok_or_else(|| bad(format!("chunk {i} is truncated")))?;
-        let raw: std::borrow::Cow<[u8]> = if data.len() == expected {
-            // stored raw when compression would not shrink it
-            data.into()
-        } else {
-            match h.compression {
-                Compression::None => return Err(bad(format!("chunk {i} has the wrong size"))),
-                Compression::Rle => unpredict(unrle(data, expected).ok_or_else(|| bad(format!("chunk {i}: bad RLE data")))?).into(),
-                Compression::Zip => unpredict(inflate_exact_without_checksum(data, expected).map_err(|e| bad(format!("chunk {i}: {e}")))?).into(),
-                Compression::Pxr24 => {
-                    let per_line = h.channels.iter().try_fold(0usize, |t, c| t.checked_add(plane_count(c.ty).checked_mul(dw)?));
-                    let planes = per_line.and_then(|l| l.checked_mul(n)).ok_or_else(|| bad("chunk size".into()))?;
-                    let inflated = inflate_exact_without_checksum(data, planes).map_err(|e| bad(format!("chunk {i}: {e}")))?;
-                    unpxr24(&inflated, &h.channels, dw, n).ok_or_else(|| bad(format!("chunk {i}: bad PXR24 data")))?.into()
-                }
-            }
-        };
-        for (l, out) in rows.chunks_exact_mut(row).enumerate() {
-            let src = raw.get(l * line..(l + 1) * line).unwrap_or_default();
-            for ((c, &t), &o) in h.channels.iter().zip(&targets).zip(&offs) {
-                if matches!(t, Target::Skip) {
-                    continue;
-                }
-                let sz = c.ty.size();
-                let samples = src.get(o..o + sz * dw).unwrap_or_default();
-                for (p, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(samples.chunks_exact(sz)) {
-                    let v = sample(c.ty, s);
-                    match t {
-                        Target::Slot(3) => p[3] = v.clamp(0.0, 1.0),
-                        Target::Slot(k) => {
-                            if let Some(q) = p.get_mut(k) {
-                                *q = v;
-                            }
-                        }
-                        Target::Grey => {
-                            p[0] = v;
-                            p[1] = v;
-                            p[2] = v;
-                        }
-                        Target::Skip => {}
+        for &(samples, slot) in &planes {
+            let Some(line) = samples.get(y * fw..(y + 1) * fw) else { continue };
+            for (p, &v) in pixels.iter_mut().zip(line) {
+                match slot {
+                    Some(3) => p[3] = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) },
+                    Some(k) => p[k] = finite(v),
+                    None => {
+                        let v = finite(v);
+                        p[..3].fill(v);
                     }
                 }
             }
         }
-        Ok(())
-    })?;
-    // place the data window into the display window
-    let px = if h.data == h.display {
-        px
-    } else {
-        let mut f = vec![0f32; fw * fh * 4];
-        let dx = i64::from(h.data.x0) - i64::from(h.display.x0);
-        let dy = i64::from(h.data.y0) - i64::from(h.display.y0);
-        let (x0, x1) = (dx.max(0), (dx + dw as i64).min(fw as i64));
-        if x0 < x1 {
-            for (y, out) in f.chunks_exact_mut(fw * 4).enumerate() {
-                let sy = y as i64 - dy;
-                if sy < 0 || sy >= dh as i64 {
-                    continue;
-                }
-                let src = (sy as usize * dw + (x0 - dx) as usize) * 4;
-                let len = (x1 - x0) as usize * 4;
-                if let (Some(d), Some(s)) = (out.get_mut(x0 as usize * 4..x0 as usize * 4 + len), px.get(src..src + len)) {
-                    d.copy_from_slice(s);
-                }
-            }
-        }
-        f
-    };
-    let has_alpha = px.par_chunks(4).any(|p| p.get(3).is_some_and(|&a| a < 1.0));
-    let depth = match used.iter().max() {
-        Some(PixelType::Float) => "32-bit float",
-        Some(PixelType::Uint) => "32-bit integer",
+    });
+    let has_alpha = px.par_chunks(4).any(|p| p[3] < 1.0);
+    let depth = picture.targets().filter_map(|(c, _)| info.channels.get(c).map(|ch| ch.sample)).max_by_key(|s| match s {
+        SampleType::F16 => 0,
+        SampleType::U32 => 1,
+        SampleType::F32 => 2,
+    });
+    let depth = match depth {
+        Some(SampleType::F32) => "32-bit float",
+        Some(SampleType::U32) => "32-bit integer",
         _ => "16-bit float",
     };
-    let layout = match (alpha, rgb) {
+    let layout = match (alpha, picture.rgb()) {
         (true, _) => "RGBA",
         (false, true) => "RGB",
         (false, false) => "Y",
     };
-    let pixel_format = format!("{layout} {depth}");
-    let mut frame = VideoFrame::rgba_f32(fw32, fh32, px);
+    let (Ok(w), Ok(h)) = (u32::try_from(fw), u32::try_from(fh)) else {
+        return Err(MediaError::Decode(format!("{name}: EXR display window size")));
+    };
+    let mut frame = VideoFrame::rgba_f32(w, h, px);
     frame.color = LINEAR_709;
-    Ok(Decoded { frame, has_alpha, pixel_format })
+    Ok(Decoded { frame, has_alpha, pixel_format: format!("{layout} {depth}") })
 }
 
 #[cfg(test)]

@@ -31,9 +31,28 @@ pub fn demo_session() -> Session {
     session
 }
 
+/// A session on a 25 fps sequence of `size`, holding 4 s of Bars and Tone made for it and a subclip of the bars that
+/// Make Subclip made over media frames `frames`, restricting trims to them or not: (session, bars, subclip). 25 fps is
+/// not the default rate a subclip item reports for itself, so a value read at the wrong rate shows.
+pub fn bars_and_subclip(size: (u32, u32), frames: (i64, i64), restrict_trims: bool) -> (Session, filmcraft_project::ItemId, filmcraft_project::ItemId) {
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"fps": 25, "width": size.0, "height": size.1})).expect("sequence");
+    let item = |r: Value| filmcraft_project::ItemId(r["item"].as_u64().expect("item"));
+    let bars = item(session.execute("file.newBarsAndTone", json!({"seconds": 4})).expect("bars"));
+    let params = json!({"item": bars.0, "startFrame": frames.0, "endFrame": frames.1, "restrictTrims": restrict_trims});
+    let subclip = item(session.execute("clip.makeSubclip", params).expect("subclip"));
+    (session, bars, subclip)
+}
+
+/// A harness builder for the OS the tests run on. egui_kittest reports Linux unless told, while the app reads
+/// shortcuts for the OS it was built for: on macOS a test's Cmd key then reached it as Ctrl+Cmd.
+pub fn harness<S>() -> HarnessBuilder<S> {
+    Harness::builder().with_os(egui::os::OperatingSystem::from_target_os())
+}
+
 /// The usual harness: a 1600×980 window that may take up to 10 000 steps to settle.
 pub fn builder() -> HarnessBuilder<FilmcraftApp> {
-    Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
+    harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
 }
 
 /// `FILMCRAFT_UI_SNAPSHOT_DIR`: where tests write PNGs of the window (off by default).
@@ -67,7 +86,12 @@ pub fn build(b: HarnessBuilder<FilmcraftApp>, app: FilmcraftApp) -> AppHarness {
 /// The app on `session`, listening on a control channel; returns the harness and the sender.
 pub fn launch(session: Session, b: HarnessBuilder<FilmcraftApp>) -> (AppHarness, Sender<ControlRequest>) {
     let (tx, rx) = channel();
-    (build(b, FilmcraftApp::new(session).with_control(rx)), tx)
+    // built on the harness's own context: what the app keeps of it (the theme store's repaint) wakes this harness
+    let harness = b.build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+    });
+    (harness, tx)
 }
 
 /// Run the first frames (theme and fonts installed) of a freshly built driver.
@@ -85,6 +109,19 @@ pub fn step(h: &mut AppHarness, edit: impl FnOnce(&mut egui::RawInput)) {
     eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
     *h.input_mut() = raw;
     h.step();
+    answer_paste_request(h);
+}
+
+/// eframe answers a window's `RequestPaste` with a `Paste` of the system clipboard's text in the next frame; the
+/// harness answers it from the installed clipboard, which stands in for the system's.
+fn answer_paste_request(h: &mut AppHarness) {
+    let asked = h.output().viewport_output.values().any(|viewport| viewport.commands.contains(&egui::ViewportCommand::RequestPaste));
+    if !asked {
+        return;
+    }
+    if let Some(text) = craft::ui::runtime::commands::ClipboardHandle::of(&h.ctx).read_text().ok().flatten() {
+        h.input_mut().events.push(egui::Event::Paste(text));
+    }
 }
 
 /// [`step`] with a repaint requested: direct engine edits in a harness do not wake the event loop.
@@ -95,12 +132,45 @@ pub fn step_repaint(h: &mut AppHarness) {
     *h.input_mut() = raw;
     ctx.request_repaint();
     h.step();
+    answer_paste_request(h);
 }
 
 /// The `[x, y, w, h]` rect of a `ui.elements` entry.
 pub fn rect_of(element: &Value) -> [f64; 4] {
     let r = &element["rect"];
     [0, 1, 2, 3].map(|k| r[k].as_f64().unwrap_or_else(|| panic!("no rect in {element}")))
+}
+
+/// The name of the current crumb (the bin shown) of the breadcrumb bar keyed `key`, as the
+/// window's access tree reports it; `None` without the bar.
+pub fn current_crumb(h: &AppHarness, key: &str) -> Option<String> {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    let mut pending = tree.find_key(key);
+    while let Some(node) = pending.pop() {
+        if tree.current_of(node) {
+            return tree.name_of(node).map(str::to_owned);
+        }
+        pending.extend(tree.children_of(node));
+    }
+    None
+}
+
+/// The click parameters `{x, y}` of the disclosure triangle of the tree row keyed `key`: the
+/// centre of the row's leading button node.
+pub fn disclosure_click(h: &AppHarness, key: &str) -> Option<Value> {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    let mut pending = tree.find_key(key);
+    let mut leading: Option<egui::Rect> = None;
+    while let Some(node) = pending.pop() {
+        if tree.role_of(node) == Some(craft::ui::runtime::access::Role::BUTTON)
+            && let Some(rect) = tree.bounds_of(node)
+            && leading.is_none_or(|lead| rect.min.x < lead.min.x)
+        {
+            leading = Some(rect);
+        }
+        pending.extend(tree.children_of(node));
+    }
+    leading.map(|rect| json!({"x": rect.center().x, "y": rect.center().y}))
 }
 
 /// `[x, y, w, h]` as `f32`.
@@ -198,7 +268,7 @@ pub fn save_settled_shot<D: Drive>(d: &mut D, file: &str) {
 pub fn screenshot<D: Drive>(d: &mut D, name: &str) -> PathBuf {
     d.frames(2);
     let img = d.parts().0.render().expect("render");
-    let png = filmcraft_ui_egui::control::encode_png(img.as_raw(), img.width(), img.height()).expect("png");
+    let png = craft::automation::screenshot::encode_png(img.width() as usize, img.height() as usize, img.as_raw()).expect("png");
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.png"));
@@ -224,6 +294,33 @@ pub fn pointer_drag_by<D: Drive>(d: &mut D, at: egui::Pos2, dx: f32, dy: f32, st
     }
     push(d, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
     d.frames(settle);
+}
+
+/// Press at `at` and move to each x offset of `path` from there (a frame each). Then press Escape when `escape`, keep
+/// the pointer still for `rest` frames, release, and run 3 frames.
+pub fn pointer_drag_path<D: Drive>(d: &mut D, at: egui::Pos2, path: &[f32], rest: usize, escape: bool) {
+    let push = |d: &mut D, e: egui::Event| d.parts().0.input_mut().events.push(e);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(d, egui::Event::PointerMoved(at));
+    d.frames(1);
+    push(d, button(at, true));
+    d.frames(1);
+    let mut p = at;
+    for dx in path {
+        p = egui::pos2(at.x + dx, at.y);
+        push(d, egui::Event::PointerMoved(p));
+        d.frames(1);
+    }
+    if escape {
+        // pressed and let go, as a user's tap is: a key left down makes the next Escape press a repeat
+        for pressed in [true, false] {
+            push(d, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+        }
+        d.frames(1);
+    }
+    d.frames(rest);
+    push(d, button(p, false));
+    d.frames(3);
 }
 
 /// Press at `from`, move to `to` in `steps` even steps (a frame each), release, and run 2 frames.
@@ -253,6 +350,43 @@ pub fn painted_texts(h: &AppHarness) -> Vec<egui::epaint::TextShape> {
     let mut out = Vec::new();
     h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out
+}
+
+/// Every rectangle drawn in the last frame, in paint order, with the clip it was drawn under.
+pub fn painted_rects(h: &AppHarness) -> Vec<(egui::epaint::RectShape, egui::Rect)> {
+    fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::RectShape, egui::Rect)>) {
+        match s {
+            egui::Shape::Rect(r) => out.push((r.clone(), clip)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|c| walk(&c.shape, c.clip_rect, &mut out));
+    out
+}
+
+/// Engine file services held in memory, standing in for the browser's file table: what the app
+/// writes is kept under its path (the web host offers it as a download).
+#[derive(Default)]
+pub struct MemoryServices(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl MemoryServices {
+    /// The bytes written at `path`.
+    pub fn file(&self, path: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned()
+    }
+}
+
+impl filmcraft_engine::Services for MemoryServices {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.file(path).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
 }
 
 /// The demo's Footage bin and its media items.
@@ -294,16 +428,37 @@ pub fn first_media_item(v: &Value) -> Option<u64> {
 /// an element's `[x, y, w, h]`.
 pub fn reveal_in_effect_controls<D: Drive>(d: &mut D, id: &str, rect: impl Fn(&mut D, &str) -> [f64; 4]) {
     let p = rect(d, "panel.EffectControls");
+    // The rows the list shows: unchanged after a scroll means the list is at that end.
+    let shown = |d: &mut D| -> Vec<Value> {
+        let elements = d.ok("ui.elements", json!({"prefix": "effectControls."}));
+        elements.as_array().into_iter().flatten().map(|e| e["rect"].clone()).collect()
+    };
+    // Rows out of view are not laid out, so the row has no element until the list reaches it:
+    // search down first, and up once the list stops at its end.
+    let mut step = -40.0;
     let mut last = None;
-    for _ in 0..30 {
-        let e = rect(d, id);
-        if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
-            return;
+    let mut before = None;
+    for _ in 0..60 {
+        d.frames(2);
+        if let Some(e) = d.element_rect(id) {
+            if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
+                return;
+            }
+            last = Some(e[1]);
+        } else {
+            let now = shown(d);
+            if before.as_ref() == Some(&now) {
+                if step > 0.0 {
+                    break;
+                }
+                step = 120.0;
+            }
+            before = Some(now);
         }
-        last = Some(e[1]);
-        d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
+        d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": step}));
         d.frames(3);
     }
+    rect(d, id);
 }
 
 /// Scrolls the panel that holds element `id` until the element sits in the panel's upper part,

@@ -19,10 +19,9 @@ Using it needs FFI into C / Objective-C APIs, which is `unsafe` Rust. The bindin
 
 Allow `unsafe` in exactly one crate, `crates/platform` (`filmcraft-platform`, layer L5), for one
 job: OS media FFI (hardware decoding, and hardware encoding through NVENC). Audio output, dialogs, menus
-and other OS integration do not go in it. The exceptions are two small window-system calls that
-need `unsafe` and that no safe binding offers: `cursor` (the pointer position during a drag) and
-`display_color` (tagging the macOS window's Metal layer with its colour space, #2115). They follow
-the same containment rules below. [ADR 0002](0002-background-thread-priority.md) adds one more
+and other OS integration do not go in it. The exception is one small window-system call that
+needs `unsafe` and that no safe binding offers: `display_color` (tagging the macOS window's Metal
+layer with its colour space, #2115). It follows the same containment rules below. [ADR 0002](0002-background-thread-priority.md) adds one more
 use under the same rules: lowering the scheduling priority of background job threads.
 
 Containment rules:
@@ -72,7 +71,6 @@ remain in effect; implementation differences are not exceptions to those rules.
 | Windows | [`amf::ffi`](../../crates/platform/src/amf/ffi.rs), [`amf::session`](../../crates/platform/src/amf/session.rs) | AMD AMF declarations, `amfrt64.dll` loading, encoder sessions and host-surface writes (see the AMF addendum). |
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
 | Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
-| Windows | [`cursor::cursor_screen_position`](../../crates/platform/src/cursor.rs) (function only) | `GetCursorPos`; a non-media deviation, discussed below. |
 | macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
 
 The media allowances are on module declarations in
@@ -80,8 +78,8 @@ The media allowances are on module declarations in
 ([Media Foundation](../../crates/platform/src/media_foundation.rs),
 [NVENC](../../crates/platform/src/nvenc.rs),
 [NVDEC](../../crates/platform/src/nvdec.rs), [VA-API](../../crates/platform/src/vaapi.rs)).
-They apply to the module's contents, rather than to individual blocks; the cursor and
-`display_color` allowances are on those functions themselves. There is no crate-wide `allow(unsafe_code)`.
+They apply to the module's contents, rather than to individual blocks; the
+`display_color` allowance is on that function itself. There is no crate-wide `allow(unsafe_code)`.
 `vaapi::ffi` and `nvdec::ffi` contain public declarations but do not carry an unsafe allowance.
 
 Added after this audit: [`thread_priority`](../../crates/platform/src/thread_priority.rs) (macOS;
@@ -112,13 +110,6 @@ An `extern "C-unwind"` signature does not relax the requirement that no panic re
 
 ### Known deviations and follow-up
 
-- **Non-media scope:** `cursor::cursor_screen_position()` returns `Option<(i32, i32)>`, calling
-  `GetCursorPos` on Windows and returning `None` elsewhere. Its purpose is to locate file drops
-  when the windowing layer supplies no pointer position. It is outside the media-only decision
-  above, even though its Rust API is safe and read-only. Its presence is not approval to add other
-  OS integration. Removing/replacing it or granting a separate scope exception needs maintainer
-  resolution; [#2725](https://github.com/storytold/filmcraft/pull/2725) contains a proposed
-  window-system ADR and is still open and unmerged at this audit revision.
 - **Public FFI surface:** rule 3 is not fully satisfied. `vaapi` publicly exports `ffi`, Linux
   `va`, and the `Accel` trait. `vaapi::va::Session::new` takes `&[ffi::VAProfile]`, and
   `Accel::decode_h264` / `decode_hevc` expose VA picture, matrix and slice parameter structures.

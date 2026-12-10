@@ -624,6 +624,29 @@ fn make_offline_delete_only_removes_the_media_the_item_was_linked_to() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Make Offline lets go of the source the pool holds for each of its items at the moment the flag
+/// moves, before any view asks for a slate: the command may go on to delete the file itself (an
+/// open handle would stop that on Windows), and the file may change unseen while its media is
+/// offline, so a source held across the flag change is one no later online read would trust.
+#[test]
+fn make_offline_lets_go_of_the_sources_of_its_items_at_once() {
+    let root = tmp_dir("make-offline-let-go");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    assert!(
+        s.media.cached(items[0]).is_some() && s.media.cached(items[1]).is_some(),
+        "the premise: an import leaves the pool holding the file it opened for each item"
+    );
+    s.execute("media.makeOffline", json!({"items": [items[0].0, items[1].0]})).unwrap();
+    assert!(
+        s.media.cached(items[0]).is_none() && s.media.cached(items[1]).is_none(),
+        "the flag change let go of both sources, before any view asks for either slate"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn new_offline_file_keeps_only_the_file_name() {
     let mut s = Session::default();

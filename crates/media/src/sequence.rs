@@ -7,8 +7,9 @@
 //!   camera raw as linear float frames), keeps recently used frames in a byte-budgeted
 //!   [`FrameCache`], and shows the nearest earlier frame for a missing or undecodable one (the
 //!   nearest later frame before the first).
-//! - The frame rate is the caller's (Settings ▸ Media ▸ Indeterminate Media Timebase), except for
-//!   CinemaDNG: a frame rate and start time code in the first frame's tags are the sequence's.
+//! - An explicit rate controls playback. Otherwise, CinemaDNG's first frame supplies the rate
+//!   when tagged, with the caller's Indeterminate Media Timebase as fallback. CinemaDNG also
+//!   supplies the sequence's start timecode when tagged.
 //! - DNG frames are developed with the item's camera raw settings ([`crate::raw`]), at reduced
 //!   resolution when the request's scale allows.
 
@@ -123,6 +124,15 @@ pub fn sequence_frames(first: &Numbered, siblings: &[String]) -> Vec<Option<Stri
     frames
 }
 
+/// How to choose the playback rate for numbered stills.
+#[derive(Clone, Copy)]
+pub enum ImageSequenceRate {
+    /// Use the embedded CinemaDNG rate when present, with this rate as fallback.
+    MetadataOr(FrameRate),
+    /// Apply this rate even when CinemaDNG supplies one.
+    Override(FrameRate),
+}
+
 /// Numbered stills played as a movie.
 pub struct ImageSequenceSource {
     info: MediaInfo,
@@ -143,6 +153,15 @@ impl ImageSequenceSource {
 
     /// [`Self::new`] developing DNG frames with raw `settings` (other formats ignore them).
     pub fn with_settings(name: &str, frames: Vec<Option<String>>, rate: FrameRate, loader: FrameLoader, settings: RawSettings) -> Result<Self> {
+        Self::open(name, frames, ImageSequenceRate::MetadataOr(rate), loader, settings)
+    }
+
+    /// [`Self::new`] with a choice of whether embedded timing can set the playback rate.
+    pub fn with_rate(name: &str, frames: Vec<Option<String>>, rate: ImageSequenceRate, loader: FrameLoader) -> Result<Self> {
+        Self::open(name, frames, rate, loader, RawSettings::default())
+    }
+
+    fn open(name: &str, frames: Vec<Option<String>>, rate_policy: ImageSequenceRate, loader: FrameLoader, settings: RawSettings) -> Result<Self> {
         let first = frames.iter().flatten().next().ok_or_else(|| MediaError::Offline(format!("{name}: no frames")))?.clone();
         let bytes = loader(&first).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(format!("{first}: {e}")) } else { MediaError::Io(format!("{first}: {e}")) }
@@ -150,9 +169,9 @@ impl ImageSequenceSource {
         let (frame, has_alpha, pixel_format, timing) = decode_frame(&first, &bytes, &settings, 0)?;
         let raw = timing.is_some().then(|| RawInfo { as_shot: crate::still::dng::as_shot(&bytes), settings });
         let (w, h) = (frame.width, frame.height);
-        let (rate, start_timecode) = match timing {
-            Some(info) => crate::still::dng::sequence_timing(&info, rate),
-            None => (rate, None),
+        let (rate, start_timecode) = match rate_policy {
+            ImageSequenceRate::MetadataOr(fallback) => timing.as_ref().map_or((fallback, None), |info| crate::still::dng::sequence_timing(info, fallback)),
+            ImageSequenceRate::Override(rate) => (rate, timing.as_ref().and_then(|info| crate::still::dng::sequence_timecode(info, rate))),
         };
         let ext = first.rsplit('.').next().unwrap_or("image").to_ascii_uppercase();
         let n = frames.len() as i64;
@@ -242,7 +261,8 @@ impl MediaSource for ImageSequenceSource {
 
     fn with_raw_settings(&self, settings: &RawSettings) -> Option<SharedSource> {
         self.raw?;
-        let s = Self::with_settings(&self.info.name, self.frames.clone(), self.info.frame_rate(), self.loader.clone(), *settings).ok()?;
+        let rate = ImageSequenceRate::Override(self.info.frame_rate());
+        let s = Self::open(&self.info.name, self.frames.clone(), rate, self.loader.clone(), *settings).ok()?;
         Some(Arc::new(s))
     }
 }

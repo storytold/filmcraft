@@ -47,7 +47,15 @@ fn properties_panel_edits_the_selected_caption() {
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(3);
     let caps = d.captions();
-    assert_eq!(caps[0]["text"], "First line edited", "{caps:?}");
+    assert_eq!(caps[0]["text"], "First line edited", "Escape keeps the typed text: {caps:?}");
     assert_eq!(caps[1]["text"], "Second line", "{caps:?}");
+    // Tab leaves the field keeping the text too
+    d.ok("ui.click", json!({"id": "properties.caption.text"}));
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.type", json!({"text": " again"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(3);
+    let caps = d.captions();
+    assert_eq!(caps[0]["text"], "First line edited again", "{caps:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

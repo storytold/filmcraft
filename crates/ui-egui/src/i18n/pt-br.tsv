@@ -1,3 +1,4 @@
+@id	language.name	Português (Brasil)
 # Brazilian Portuguese (pt-br) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -582,6 +583,7 @@
 	Create a caption track or import a caption file.	Crie uma faixa de legendas ou importe um arquivo de legendas.
 	Create new caption track	Criar nova faixa de legendas
 	Import captions file…	Importar arquivo de legendas…
+	Import Captions…	Importar arquivo de legendas…
 	New {format} track	Nova faixa {format}
 	Add caption at playhead	Adicionar legenda no cursor de reprodução
 	Split caption at playhead	Dividir legenda no cursor de reprodução
