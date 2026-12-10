@@ -1,5 +1,6 @@
 use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json, output_path};
 use egui::{Rect, vec2};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // right: preview, range, summary, buttons
@@ -368,7 +369,7 @@ fn range_ticks(ex: &ExportUi, q: &filmcraft_engine::project::Sequence) -> (Tick,
     match ex.range.as_str() {
         "inOut" => {
             let a = q.mark_in.unwrap_or(Tick::ZERO);
-            (a, q.mark_out.map(|o| o + fd).unwrap_or_else(|| q.export_end(a)).max(a + fd))
+            (a, marked_end(q.mark_out, q.settings.frame_rate).unwrap_or_else(|| q.export_end(a)).max(a + fd))
         }
         "workArea" => q.work_area.map(|w| (w.start, w.end())).unwrap_or((Tick::ZERO, end)),
         "custom" => (Tick::from_seconds_f64(ex.custom_start.max(0.0)), Tick::from_seconds_f64(ex.custom_end.max(ex.custom_start + 0.001))),

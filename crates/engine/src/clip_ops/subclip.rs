@@ -4,6 +4,7 @@ use super::{
     AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
     parse_timecode, str_p,
 };
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // Clip: subclips, Modify
@@ -28,7 +29,7 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
             full
         } else {
             let a = m.mark_in.unwrap_or(full.start);
-            let b = m.mark_out.map(|o| o + rate.frame_duration()).unwrap_or(full.end());
+            let b = marked_end(m.mark_out, rate).unwrap_or(full.end());
             TimeRange::from_bounds(a, b)
         };
         (root, range, pi.name.clone(), pi.label)

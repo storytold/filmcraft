@@ -178,6 +178,13 @@ pub struct Sequence {
     pub split: SplitMarks,
 }
 
+/// Where the span an Out mark closes ends. An Out mark is the start of the last frame the span
+/// keeps, so the span ends one frame of `rate` after it. `None` without an Out mark: the span then
+/// runs to the end of whatever is marked, which only the caller knows.
+pub fn marked_end(mark_out: Option<Tick>, rate: FrameRate) -> Option<Tick> {
+    mark_out.map(|out| out + rate.frame_duration())
+}
+
 /// Split edit points: separate video and audio In/Out points (Markers ▸ Mark Split). `None` means
 /// the channel uses the ordinary In/Out point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

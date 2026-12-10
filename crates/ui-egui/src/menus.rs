@@ -6,7 +6,7 @@
 use craft::menu::{LanguageChoice, ThemeChoice};
 use serde_json::{Value, json};
 
-use filmcraft_project::ClipId;
+use filmcraft_project::{ClipId, marked_end};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
@@ -1062,7 +1062,7 @@ fn route_command(
         "playback.inToOut" => {
             let seq = app.session.active_sequence();
             let marked_out = seq.and_then(|q| q.mark_out);
-            let out = seq.and_then(|q| q.mark_out.map(|o| o + q.settings.frame_rate.frame_duration()));
+            let out = seq.and_then(|q| marked_end(q.mark_out, q.settings.frame_rate));
             if let Some(i) = seq.and_then(|q| q.mark_in) {
                 app.session.set_playhead(i);
             }

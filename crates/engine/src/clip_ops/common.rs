@@ -1,4 +1,5 @@
 use super::{BTreeSet, FrameRate, ItemId, ItemKind, MediaClip, Project, Session, Tick, TimeRange, TrackItem, Value, item_p, json};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -38,7 +39,7 @@ impl SourceView {
             return TimeRange::new(self.start, Tick::ZERO);
         }
         let start = self.mark_in.unwrap_or(self.start).clamp(self.start, self.end);
-        let end = self.mark_out.map(|o| Tick(o.0.saturating_add(self.rate.frame_duration().0))).unwrap_or(self.end).clamp(start, self.end);
+        let end = marked_end(self.mark_out, self.rate).unwrap_or(self.end).clamp(start, self.end);
         TimeRange::from_bounds(start, end)
     }
 
