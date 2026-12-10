@@ -1086,10 +1086,24 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             None => crate::panels::dragged_selection(app, item),
             Some(_) => vec![item],
         };
-        let run_end = items.iter().skip(1).fold(t + dur, |end, i| {
-            let d = app.session.project.item(*i).map(|it| it.duration()).filter(|d| d.0 > 0).unwrap_or(still);
-            end + d
-        });
+        // the run ends after every placed item, in the order they are placed (the selection's);
+        // a source range places just that range
+        let run_end = match source {
+            Some(_) => t + dur,
+            None => items.iter().fold(t, |end, i| {
+                let pi = app.session.project.item(*i);
+                let still_item = pi.and_then(|i| i.as_media()).is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::Still);
+                end + pi.map(|it| it.duration()).filter(|d| d.0 > 0 && !still_item).unwrap_or(still)
+            }),
+        };
+        // the A/V pair the drop targets only receives the streams some placed item carries
+        let carries = |video: bool| {
+            source.map_or_else(
+                || items.iter().any(|i| app.session.project.item(*i).is_some_and(|it| if video { it.has_video() } else { it.has_audio() })),
+                |s| if video { s.video } else { s.audio },
+            )
+        };
+        let (writes_video, writes_audio) = (carries(true), carries(false));
         for (k, (band, id, _track)) in bands.iter().enumerate() {
             let r = Rect::from_min_max(pos2(layout.x_of(t), band.min.y + 1.0), pos2(layout.x_of(t + dur), band.max.y - 1.0));
             ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
@@ -1102,7 +1116,7 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
                 // over the whole run of items it places
                 let mut dest: Vec<u64> = bands.iter().filter_map(|(_, _, track)| track.map(|id| id.0)).collect();
                 if let Some((vt, at)) = &target {
-                    dest.extend(vt.as_u64().into_iter().chain(at.as_u64()));
+                    dest.extend(vt.as_u64().filter(|_| writes_video).into_iter().chain(at.as_u64().filter(|_| writes_audio)));
                 }
                 let covers =
                     seq.all_tracks().filter(|tr| dest.contains(&tr.id.0)).any(|tr| tr.items.iter().any(|c| c.start < run_end && t < c.start + c.duration));

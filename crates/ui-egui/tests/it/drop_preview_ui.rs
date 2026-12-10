@@ -131,6 +131,81 @@ fn overwrite_hint_checks_every_previewed_track() {
     d.release_drag(to);
 }
 
+/// Review on #5620: a picture-only item writes no audio, so sound under it on A1 is not overwritten.
+#[test]
+fn a_picture_only_item_over_clear_video_ignores_the_audio_track_it_does_not_write() {
+    let mut d = Driver::demo();
+    let movie = {
+        let p = &d.harness.state().session.project;
+        let mut ids = Vec::new();
+        p.root.all_items(&mut ids);
+        ids.into_iter().find(|i| p.source_streams(*i) == (true, true)).expect("the demo has a movie")
+    };
+    d.harness
+        .state_mut()
+        .session
+        .execute("timeline.place", json!({"item": movie.0, "track": "A1", "seconds": 0.0, "video": false, "audio": true}))
+        .expect("place audio clip");
+    let made = d.ok("engine.execute", json!({"command": "file.newColorMatte", "params": {"width": 64, "height": 36, "color": "#ff0000"}}));
+    let matte = ItemId(made["item"].as_u64().expect("a color matte"));
+    assert_eq!(d.harness.state().session.project.source_streams(matte), (true, false));
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("engine.execute", json!({"command": "project.view.set", "params": {"view": "list"}}));
+    d.frames(4);
+    let from = d.rect(&format!("project.item.{}", matte.0)).center();
+    let row = d.rect("timeline.track.V1.target");
+    let panel = d.rect("panel.Timeline");
+    let to = egui::pos2(panel.min.x + d.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+    d.hover_project_drag(from, to);
+    let hint = d.find_element("timeline.dropHint").expect("drop hint");
+    assert!(hint["label"].as_str().is_some_and(|label| !label.starts_with("Overwrite")), "V1 is clear and nothing goes to A1: {hint}");
+    d.release_drag(to);
+}
+
+/// Review on #5620: dragging the second of two selected items places both, the first one first,
+/// so the hint covers both items' length, not the dragged one twice.
+#[test]
+fn overwrite_hint_covers_every_selected_item_in_selection_order() {
+    let mut d = Driver::demo();
+    let (long, short) = {
+        let p = &d.harness.state().session.project;
+        let bin = p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { (b.name == "Footage").then(|| b.clone()) } else { None }).unwrap();
+        let mut movies: Vec<(ItemId, i64)> = bin
+            .children
+            .iter()
+            .filter_map(|e| match e {
+                BinEntry::Item(i) if p.source_streams(*i).0 => p.item(*i).map(|it| (*i, it.duration().0)),
+                _ => None,
+            })
+            .collect();
+        movies.sort_by_key(|(_, d)| *d);
+        (*movies.last().unwrap(), movies[0])
+    };
+    assert!(long.1 > short.1, "two movies of different lengths: {long:?} {short:?}");
+    let (_, _) = d.footage_item(true, true).expect("the Footage bin is open");
+    let from = d.rect(&format!("project.item.{}", short.0.0)).center();
+    let row = d.rect("timeline.track.V1.target");
+    let panel = d.rect("panel.Timeline");
+    let x = 60.0;
+    let to = egui::pos2(panel.min.x + d.harness.state().ui.timeline.header_w + x, row.center().y);
+    let tps = filmcraft_time::TICKS_PER_SECOND as f64;
+    let at = x as f64 / d.harness.state().ui.timeline.pps;
+    // between the end of "the short movie twice" and the end of both movies
+    let blocker = at + (long.1 as f64 + 3.0 * short.1 as f64) / 2.0 / tps;
+    d.harness
+        .state_mut()
+        .session
+        .execute("timeline.place", json!({"item": short.0 .0, "track": "V1", "seconds": blocker, "video": true, "audio": false}))
+        .expect("place the clip the run reaches");
+    d.harness.state_mut().session.state.project_selection = vec![long.0, short.0];
+    d.frames(3);
+    d.hover_project_drag(from, to);
+    assert_eq!(d.harness.state().session.state.project_selection, vec![long.0, short.0], "the drag keeps both items selected");
+    let hint = d.find_element("timeline.dropHint").expect("drop hint");
+    assert!(hint["label"].as_str().is_some_and(|label| label.starts_with("Overwrite")), "both movies reach the clip at {blocker:.2}s: {hint}");
+    d.release_drag(to);
+}
+
 #[test]
 fn drop_hint_stays_inside_the_timeline_at_the_right_edge() {
     let mut d = Driver::demo();
