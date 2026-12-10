@@ -230,10 +230,27 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
 - **Offline media and proxies.** The pool caches each item's source per reference (path, offline
   flag), so relinking and undo take effect at once. Media that can't be opened renders the offline
   slate (`render::offline`) instead of failing. With proxies enabled, an item with a proxy reads
-  it through `ProxySource`, which reports the original's size. Export always uses
-  `MediaPool::full_res_provider`. Background jobs (exports, Render Previews, proxies) open their
-  own copy of each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`),
-  so they never take turns with the monitors on one decoder. See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+  it through `ProxySource`, which reports the original's size. The project holds two records of
+  a file (`FileRecord`: the file, its stamp and its identity, all from one read of it): each
+  item's record of its original (`MediaClip::last_read`), taken by the open that reads the file
+  (import, the media watcher, a relink, and the job an opened project starts for the files its
+  proxies' records need, `Session::read_anew`), and
+  what its proxy was made from (`MediaClip::proxy_made_from`). A proxy is current only where the
+  two prove it was made from the item's file, by identity and by stamp wherever the files are,
+  and stale otherwise (`MediaClip::proxy_is_stale`, decided from the project alone): the item then
+  reads the original, as it does when the proxy is missing or won't open. Every read is also kept
+  as the latest at the path its item names, beside the watcher's stamp of that path
+  (`Session::media_stamps`); every item on the path takes a read of the watcher's at once, a
+  read anew once its job finishes (`Session::poll_reads`), and any read at a history change
+  (`Session::take_latest_reads`): what was read of a file is a fact
+  about the file, not an edit. An item whose record changes so lets go of the source opened under
+  the old one. Export
+  always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
+  they never take turns with the monitors on one decoder. Exports and Render Previews open one of
+  each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every file, and each output
+  records what its copy read, taken through its own reader (`ByteReader::modified`,
+  `relink::identity_of_reader`; `MediaPool::open_copy`). See
+  [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
 - **Opens racing changes.** The pool opens files outside its lock, so an item can change while
   one opens: the watcher reads the file replaced on disk, the item is removed, the pool is
   cleared. Each item has a generation that every such change advances. An open caches its source,

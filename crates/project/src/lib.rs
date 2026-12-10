@@ -68,7 +68,10 @@ mod source;
 mod track;
 mod view;
 
-pub use item::{AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, Interpretation, ItemKind, MediaClip, MediaContent, MediaIdentity, MediaRef, ProjectItem};
+pub use item::{
+    AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, FileRecord, FileStamp, Interpretation, ItemKind, MediaClip, MediaContent, MediaIdentity, MediaRef,
+    ProjectItem,
+};
 pub use label::Label;
 pub(crate) use sequence::bounded_time_range;
 pub use sequence::{

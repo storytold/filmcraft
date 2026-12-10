@@ -716,21 +716,30 @@ fn edl_media_relinked_with_align_timecode_lands_where_import_puts_it() {
     }
 }
 
+/// `A001.mxf` in `media`, `scale` times the tests' size, 2 s at `fps` from 01:00:00:00.
+fn edl_media(media: &std::path::Path, scale: u32, fps: i64, rate: FrameRate) -> std::path::PathBuf {
+    std::fs::create_dir_all(media).unwrap();
+    let file = media.join("A001.mxf");
+    make_movie_at(&file, DemoScene::Aurora, scale * W, scale * H, rate, 2 * fps, 3600 * fps);
+    file
+}
+
+/// An EDL cutting in at 01:00:01:00, one second into `A001.mxf`, written to `dir` and imported into
+/// a new session reading files through `services`; with what the import answered.
+fn import_edl(dir: &std::path::Path, services: std::sync::Arc<dyn crate::Services>) -> (Session, serde_json::Value) {
+    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n001  A001     V     C        01:00:01:00 01:00:01:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: A001.mxf\n";
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("cut.edl"), edl).unwrap();
+    let mut s = Session { services, ..Session::default() };
+    let r = s.execute("file.import", json!({"paths": [dir.join("cut.edl").to_string_lossy()]})).unwrap();
+    (s, r)
+}
+
 fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
     let root = tmp_dir(&format!("relink-edl-timecode-{fps}"));
     let media = root.join("Media");
-    std::fs::create_dir_all(&media).unwrap();
-    // 2 s from 01:00:00:00; the EDL cuts in at 01:00:01:00, one second in
-    let file = media.join("A001.mxf");
-    make_movie_at(&file, DemoScene::Aurora, W, H, rate, 2 * fps, 3600 * fps);
-    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n001  A001     V     C        01:00:01:00 01:00:01:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: A001.mxf\n";
-    let import = |dir: &std::path::Path| {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("cut.edl"), edl).unwrap();
-        let mut s = Session::default();
-        s.execute("file.import", json!({"paths": [dir.join("cut.edl").to_string_lossy()]})).unwrap();
-        s
-    };
+    let file = edl_media(&media, 1, fps, rate);
+    let import = |dir: &std::path::Path| import_edl(dir, std::sync::Arc::new(crate::FsServices)).0;
 
     let mut next_to_media = import(&media);
     assert_eq!(first_clip(&next_to_media).1, FrameRate::FPS_24.tick_of(24), "one second into the {fps} fps file");
@@ -750,4 +759,85 @@ fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
     assert_eq!(first_clip(&s).1, first_clip(&next_to_media).1, "{fps} fps");
     assert_eq!(frame_rgba(&mut s, 6, 1.0).2, frame_rgba(&mut next_to_media, 6, 1.0).2, "same picture at {fps} fps");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The file system, with reads of a file's first MiB, where its identity starts, still loading (the
+/// browser fetching them); every other read is served.
+struct IdentityLoading;
+
+impl crate::Services for IdentityLoading {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        Some(opened.map(|r| std::sync::Arc::new(HeadLoading(r)) as filmcraft_media::SharedReader))
+    }
+}
+
+struct HeadLoading(filmcraft_media::SharedReader);
+
+impl filmcraft_media::ByteReader for HeadLoading {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == 0 && buf.len() == crate::relink::FINGERPRINT_SPAN {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+/// An EDL's media file whose identity is still loading when the EDL is imported (the browser) is
+/// linked as one whose identity reads: online, with its own info, and the EDL's timecode on the
+/// file's own time. Its identity is unknown until the file is next read.
+#[test]
+fn edl_media_whose_identity_is_still_loading_is_linked() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+    let size = std::fs::metadata(&file).unwrap().len();
+    assert!(size > 2 * crate::relink::FINGERPRINT_SPAN as u64, "the identity reads a whole first MiB: {size} bytes");
+    let _ = filmcraft_media::pending::take();
+    let (s, r) = import_edl(&media, std::sync::Arc::new(IdentityLoading));
+    assert!(filmcraft_media::pending::take(), "the identity's read was still loading");
+    let document = &r["documents"][0];
+    assert_eq!((&document["linkedMedia"], &document["offlineMedia"]), (&json!(1), &json!([])), "{r}");
+    let (item, source_in) = first_clip(&s);
+    assert_eq!(source_in, FrameRate::FPS_24.tick_of(24), "one second into the file, on its own time");
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert!(!m.offline, "online");
+    assert_eq!(m.info.video.as_ref().map(|v| v.width), Some(4 * W), "the file's own info");
+    assert_eq!(m.identity, None, "its identity unknown");
+    assert_eq!(m.last_read.as_ref().map(|read| read.identity), Some(None), "in its record too");
+}
+
+/// An interchange import's read of a media file is the latest at its path too: the list imported
+/// again once its file was written over, a history change makes the proxy of the clip imported
+/// before stale.
+#[test]
+fn an_edl_imported_again_over_its_file_written_over_is_the_latest_read_of_it() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 1, 24, FrameRate::FPS_24);
+    let (mut s, _) = import_edl(&media, std::sync::Arc::new(crate::FsServices));
+    let (item, _) = first_clip(&s);
+    let proxy = media.join("proxy.mov");
+    make_movie_at(&proxy, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_24, 48, 3600 * 24);
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    let stale = |s: &mut Session| s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap();
+    assert!(!stale(&mut s));
+    let other = root.path().join("other.mxf");
+    make_movie_at(&other, DemoScene::CityNight, W, H, FrameRate::FPS_24, 48, 3600 * 24);
+    std::fs::rename(&other, &file).unwrap();
+    s.execute("file.import", json!({"paths": [media.join("cut.edl").to_string_lossy()]})).unwrap();
+    s.undo().unwrap();
+    assert!(stale(&mut s), "the list imported again read another file at the clip's path");
 }
