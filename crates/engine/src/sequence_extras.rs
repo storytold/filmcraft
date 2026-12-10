@@ -272,6 +272,13 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
 /// Sequence ▸ Transcribe Sequence…: transcribe the media of the sequence's audio clips (all audio
 /// tracks — "Mix" — or one track) with `transcript.generate`.
 fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
+    let params = transcribe_params(s, p)?;
+    s.execute("transcript.generate", params)
+}
+
+/// The `transcript.generate` parameters Transcribe Sequence… runs with: the items of the active
+/// sequence's audio clips, named, so they can be kept and run later on the same clips.
+pub(crate) fn transcribe_params(s: &Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let track = match p.get("track") {
         None => None,
@@ -295,7 +302,7 @@ fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
             params[k] = v.clone();
         }
     }
-    s.execute("transcript.generate", params)
+    Ok(params)
 }
 
 // ---------------------------------------------------------------------------------------------

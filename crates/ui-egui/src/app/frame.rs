@@ -107,6 +107,9 @@ impl FilmcraftApp {
                             let fraction = job.progress.fraction().clamp(0.0, 1.0);
                             let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
                                 I18N.t(lang(), &job.label).to_string()
+                            } else if job.label.starts_with("Downloading ") {
+                                // a speech model download (G19): it is not an export
+                                tl!("Downloading").to_string()
                             } else {
                                 tl!("Exporting").to_string()
                             };
@@ -152,6 +155,8 @@ impl FilmcraftApp {
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &ctx, &notices.ends);
         panels::dialogs::show(self, &ctx);
+        // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
+        panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);
 
         if cancel_job && let Some(job) = &job {
