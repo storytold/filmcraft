@@ -168,16 +168,21 @@ pub fn clean_up(folder: &Path) -> io::Result<usize> {
                 match fs::remove_file(folder.join(hash)) {
                     Ok(()) => deleted += 1,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    // The next cleanup finds it again. Until then it's only wasted space.
                     Err(e) => failed = Some(e),
                 }
             }
         }
+        if let Some(e) = failed {
+            return Err(e); // and the next cleanup tries again
+        }
         if published.unfinished {
             let _guard = revisions::writer_within(folder, PATIENCE)?;
-            Catalog { unfinished: false, ..Catalog::read(folder)? }.write(folder)?;
+            // Another cleanup may be under way since.
+            if Catalog::read(folder)? == published {
+                Catalog { unfinished: false, ..published }.write(folder)?;
+            }
         }
-        return failed.map_or(Ok(deleted), Err);
+        return Ok(deleted);
     }
 }
 

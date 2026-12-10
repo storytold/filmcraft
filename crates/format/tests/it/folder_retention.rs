@@ -121,7 +121,7 @@ fn what_a_sequence_move_relies_on_stays() {
     for frame in 1..=3 {
         let mut next = f.saved.clone();
         trim(&mut next, f.master, frame);
-        f.save(&next, &TransferSave { pending_sources: [source.clone()].into(), ..Default::default() });
+        f.save(&next, &TransferSave { pending_sources: Some([source.clone()].into()), ..Default::default() });
         clean_up(&f.folder).unwrap();
     }
     let kept = versions(&f.folder);
@@ -140,15 +140,28 @@ fn what_a_sequence_move_relies_on_stays() {
     assert_eq!(rescued(&f, &source, f.cut).unwrap(), 0);
     assert_eq!(rescued(&f, &backup.snapshot, f.cut).unwrap(), 7);
 
-    // A move that came to nothing holds on to nothing.
-    let dropped = f.session.revision().to_owned();
+    // A save that says nothing about it leaves what a move needs, and one that has nothing else to
+    // save still records it. A move that came to nothing holds on to nothing.
+    let held = f.session.revision().to_owned();
+    f.save_trim(f.master, 7);
+    let sources = |sources: &[&String]| TransferSave { pending_sources: Some(sources.iter().copied().cloned().collect()), ..Default::default() };
+    let before = f.session.revision().to_owned();
+    f.save(&f.saved.clone(), &sources(&[&held]));
+    assert_ne!(f.session.revision(), before);
+    let published = f.session.revision().to_owned();
+    f.save(&f.saved.clone(), &sources(&[&held]));
+    f.save(&f.saved.clone(), &sources(&[]));
+    assert_eq!(f.session.revision(), published, "nothing more to record");
+    for frame in 8..=9 {
+        f.save_trim(f.master, frame);
+        clean_up(&f.folder).unwrap();
+        assert!(versions(&f.folder).contains(&held));
+    }
     let mut next = f.saved.clone();
-    trim(&mut next, f.master, 7);
-    f.save(&next, &TransferSave { pending_sources: [dropped.clone()].into(), ..Default::default() });
-    f.save_trim(f.master, 8);
-    f.save_trim(f.master, 9);
+    trim(&mut next, f.master, 10);
+    f.save(&next, &sources(&[]));
     clean_up(&f.folder).unwrap();
-    assert!(!versions(&f.folder).contains(&dropped));
+    assert!(!versions(&f.folder).contains(&held));
 }
 
 #[test]
@@ -179,6 +192,29 @@ fn a_folder_missing_records_is_left_alone() {
     fs::write(f.folder.join("recovery-retention.json"), b"damaged").unwrap();
     assert!(clean_up(&f.folder).is_err());
     assert_eq!(rescued(&f, &packed, f.cut).unwrap(), 0);
+}
+
+/// Such as one that another program has open, on Windows.
+#[test]
+fn a_record_that_could_not_be_deleted_goes_the_next_time() {
+    let mut f = Feature::new();
+    f.save_trim(f.cut, 1);
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(f.folder.join(ROOT)).unwrap()).unwrap();
+    let record = manifest["items"].as_array().unwrap().iter().find(|item| item[0] == f.cut.0).unwrap()[1].as_str().unwrap();
+    let path = f.folder.join(record);
+    for frame in 2..=5 {
+        f.save_trim(f.cut, frame);
+    }
+    limit(&f.folder, 1, 1);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(clean_up(&f.folder).is_err());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"{}").unwrap();
+    assert_eq!(clean_up(&f.folder).unwrap(), 1);
+    assert!(!path.exists());
+    assert_eq!(clean_up(&f.folder).unwrap(), 0);
+    assert_eq!(opened(&f.folder), f.saved);
 }
 
 #[test]

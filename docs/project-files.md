@@ -240,9 +240,11 @@ bin, only project settings for example, makes one of the root bin. The default l
 backups of all bins together and 2,000 of any one bin. `set_retention_policy` changes them or turns
 cleanup off.
 
-`clean_up` (or `project_folder clean-up FOLDER`) brings a folder past a limit down to 90% of it. It
-retires the oldest versions, and deletes the records that only they use. `history` leaves retired
-versions out, and `rescue` and `restore-copy` refuse them. These always stay, and don't count:
+`clean_up` (or `project_folder clean-up FOLDER`) brings a folder past a limit down to 90% of
+it. It retires the oldest versions, and deletes the records that only they use. A version that
+backs up several bins stays while any of them is within its own limit, so another of them can
+keep more than that. `history` leaves retired versions out, and `rescue` and `restore-copy`
+refuse them. These always stay, and don't count:
 
 - the live version, and those kept with `keep_version`
 - the cuts that moved sequences can be recovered from
