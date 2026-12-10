@@ -312,3 +312,20 @@ fn a_failed_analysis_after_another_edit_leaves_no_flag_in_the_undo_history() {
     s.execute("edit.redo", json!({})).unwrap();
     assert!(!flag(&s, clip, idx), "redo of the other edit");
 }
+
+#[test]
+fn a_settled_job_ignores_a_late_worker_status() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    let job = pending_for_test(&mut s, clip, idx, true, None, failed());
+    let settled = s.stabilizer_jobs[0].settled.clone();
+    let progress = s.jobs.iter().find(|j| j.id == job).unwrap().progress.clone();
+    // the document changed under the job: `poll` publishes the terminal status and settles it
+    s.document_epoch += 1;
+    poll(&mut s);
+    let terminal = progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(terminal, "the document changed while its analysis ran");
+    // a worker that finishes after that must not replace the published status with its own
+    write_status(&progress.status, &settled, || "Analysed 5 frame(s) in 0.1s".into());
+    assert_eq!(*progress.status.lock().unwrap_or_else(|e| e.into_inner()), terminal);
+}

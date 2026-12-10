@@ -48,6 +48,17 @@ pub struct PendingStabilizer {
     analysis: Arc<Mutex<Option<StabilizerAnalysis>>>,
     /// What the worker produced, published as the job's result only once [`poll`] has decided.
     outcome: Arc<Mutex<Option<JobResult>>>,
+    /// Set by [`poll`] when it publishes the terminal status: the worker checks it under the
+    /// status lock before writing, so a late update cannot replace the published status.
+    settled: Arc<AtomicBool>,
+}
+
+/// A worker's progress/status text, refused once [`poll`] has published the terminal status.
+fn write_status(status: &Mutex<String>, settled: &AtomicBool, text: impl FnOnce() -> String) {
+    let mut current = status.lock().unwrap_or_else(|e| e.into_inner());
+    if !settled.load(Ordering::Relaxed) {
+        *current = text();
+    }
 }
 
 /// The identity used to follow an effect through stack edits: its settings, masks and switches
@@ -312,22 +323,28 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     let analysis_for_run = analysis_slot.clone();
     let outcome: Arc<Mutex<Option<JobResult>>> = Arc::new(Mutex::new(None));
     let outcome_for_run = outcome.clone();
+    // Shared with `poll`: once it publishes the terminal status, the worker's own writes must
+    // not land after it. The flag is checked under the status lock the publication takes.
+    let settled = Arc::new(AtomicBool::new(false));
+    let settled_for_run = settled.clone();
     let start = web_time::Instant::now();
     let run = move || {
+        let settled_for_frames = settled_for_run.clone();
         let on_frame = move |k: usize| {
             let done = p_for_frames.done.fetch_add(1, Ordering::Relaxed) + 1;
-            *status.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Analysing frame {k} ({done} of {frames})");
+            write_status(&status.status, &settled_for_frames, || format!("Analysing frame {k} ({done} of {frames})"));
         };
         let analysis = filmcraft_media::cancel::with_cancel(&stop_for_run, || {
             filmcraft_render::vfx::analyze_stabilizer(&project, &seq, &item, &provider, method, detailed, Some(&on_frame))
         });
         let stopped = prog.cancel.load(Ordering::Relaxed) || stop_for_run.load(Ordering::Relaxed);
         let seconds = start.elapsed().as_secs_f64();
+        let set_status = |text: String| write_status(&prog.status, &settled_for_run, || text);
         let r = match analysis {
             Some(path) if !stopped => {
                 // hand the analysis to `poll`, which saves it into the effect's project data
                 *analysis_for_run.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_analysis(filmcraft_render::vfx::clip_key(&item), method, detailed));
-                *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Analysed {frames} frame(s) in {seconds:.1}s");
+                set_status(format!("Analysed {frames} frame(s) in {seconds:.1}s"));
                 Ok(filmcraft_export::Report {
                     path: String::new(),
                     frames,
@@ -339,12 +356,12 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
                 })
             }
             _ if stopped => {
-                *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = "Stopped".to_string();
+                set_status("Stopped".to_string());
                 Err("stopped".to_string())
             }
             _ => {
                 let msg = "Warp Stabilizer could not analyse this clip".to_string();
-                *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = msg.clone();
+                set_status(msg.clone());
                 Err(msg)
             }
         };
@@ -365,6 +382,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
         stop,
         analysis: analysis_slot,
         outcome,
+        settled,
     });
     let wait = bool_p(p, "wait").unwrap_or(false);
     if wait {
@@ -429,6 +447,7 @@ pub fn poll(s: &mut Session) {
             // `jobs.list` and the Progress panel see it finish instead of staying in Running.
             let pj = &s.stabilizer_jobs[i];
             pj.stop.store(true, Ordering::Relaxed);
+            pj.settled.store(true, Ordering::Relaxed);
             if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
                 *job.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("the document changed while its analysis ran".to_string()));
                 // The status bar reads `finished`, not the published result: settle the job here
@@ -464,6 +483,7 @@ pub fn poll(s: &mut Session) {
         let worker = s.stabilizer_jobs[i].outcome.lock().unwrap_or_else(|e| e.into_inner()).take();
         let failed = matches!(worker.as_ref(), Some(Err(_))) || existing.as_ref().is_some_and(|r| r.is_err());
         let analysis = s.stabilizer_jobs[i].analysis.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let settled = s.stabilizer_jobs[i].settled.clone();
         s.stabilizer_jobs.remove(i);
         let mut stored = false;
         if !stopped
@@ -504,6 +524,7 @@ pub fn poll(s: &mut Session) {
         if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
             // The terminal status comes from what the session did with the result, not from the
             // worker: an analysis that was rejected must not leave a success text on the job.
+            settled.store(true, Ordering::Relaxed);
             let status = match &published {
                 Some(Ok(_)) => "Stabilized".to_string(),
                 Some(Err(e)) if e == "stopped" => "Stopped".to_string(),
@@ -710,6 +731,7 @@ pub(crate) fn pending_for_test(
         stop: Arc::new(AtomicBool::new(false)),
         analysis: Arc::new(Mutex::new(analysis)),
         outcome: Arc::new(Mutex::new(None)),
+        settled: Arc::new(AtomicBool::new(false)),
     });
     id
 }
