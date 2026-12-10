@@ -540,6 +540,25 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
             ],
         ));
     }
+    // A single text layer for a plain title.
+    {
+        let mut title = text(1, "Title", "Title", (960.0, 540.0), 156.0, "Regular");
+        set(&mut title, "align", ParamValue::Choice(1));
+        v.push(builtin(
+            "title-basic",
+            "Title – Basic",
+            "Titles",
+            "A centered title with a single editable text layer.",
+            5,
+            vec![title],
+            vec![
+                ctl("title", "Title", 1, "text"),
+                ctl("font", "Font", 1, "font"),
+                slider("title_size", "Title Size", 1, "size", 24.0, 240.0),
+                ctl("text_color", "Text Color", 1, "fill_color"),
+            ],
+        ));
+    }
     // Centred title with a subtitle and a short rule between them.
     {
         let mut title = text(1, "Title", "THE LONG WAY HOME", (960.0, 520.0), 112.0, "Bold");

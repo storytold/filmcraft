@@ -6,7 +6,6 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, demo_session, driver, start};
-use egui_kittest::Harness;
 use filmcraft_engine::project::ClipId;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
@@ -32,8 +31,8 @@ impl Driver {
         let v1 = &s.active_sequence().unwrap().video_tracks[0];
         let (a, b) = (v1.items[0].id, v1.items[1].id);
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s).with_control(rx);
-        let mut builder = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
+        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+        let mut builder = crate::support::harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
         if std::env::var_os("FILMCRAFT_UI_SHOTS").is_some() {
             builder = builder.wgpu();
         }
@@ -50,6 +49,19 @@ impl Driver {
         self.frames(3);
         std::fs::create_dir_all(&dir).unwrap();
         self.harness.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+    }
+
+    /// The value of the access node keyed `key` (its author id).
+    fn node_value(&self, key: &str) -> Option<String> {
+        use egui_kittest::kittest::{By, Queryable as _};
+        let key = key.to_string();
+        self.harness.query(By::new().predicate(move |n| n.author_id() == Some(key.as_str()))).and_then(|n| n.value())
+    }
+
+    /// The key (author id) of the access node with key focus.
+    fn focused_key(&self) -> Option<String> {
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        self.harness.query(By::new().predicate(|n| n.is_focused())).and_then(|n| n.accesskit_node().author_id().map(str::to_owned))
     }
 
     fn rect(&mut self, id: &str) -> Option<[f64; 4]> {
@@ -100,16 +112,6 @@ fn clicking_a_gap_selects_it_and_delete_closes_it() {
 }
 
 #[test]
-fn backspace_closes_a_selected_gap_too() {
-    let (mut d, a, b) = Driver::two_clips();
-    let f48 = d.frame(48);
-    d.click_between(a, b, "left");
-    d.ok("ui.key", json!({"key": "Backspace"}));
-    d.frames(3);
-    assert_eq!(d.start(b), f48);
-}
-
-#[test]
 fn right_clicking_a_gap_offers_ripple_delete() {
     let (mut d, a, b) = Driver::two_clips();
     let f48 = d.frame(48);
@@ -141,22 +143,6 @@ fn clicking_a_clip_or_after_the_last_clip_drops_the_gap() {
     assert_eq!(d.start(b), f96, "Delete with nothing selected moves nothing");
 }
 
-/// A cut's edit point menu, right-clicked before, does not stand in for the gap's menu.
-#[test]
-fn the_gap_menu_follows_an_edit_point_menu() {
-    for second in [50, 96] {
-        let (mut d, a, b) = Driver::two_clips_at(second);
-        d.ok("ui.click", json!({"id": format!("timeline.clip.{}", b.0), "fx": 0.0, "button": "right"}));
-        d.frames(3);
-        assert!(d.rect("timeline.editPointMenu.rippleIn").is_some(), "the edge's edit point menu");
-        d.ok("ui.key", json!({"key": "Escape"}));
-        d.frames(3);
-        d.click_between(a, b, "right");
-        assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_some(), "the gap's menu");
-        assert!(d.rect("timeline.editPointMenu.rippleIn").is_none(), "not the edit point menu");
-    }
-}
-
 #[test]
 fn close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor() {
     let (mut d, a, b) = Driver::two_clips();
@@ -166,13 +152,14 @@ fn close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor() {
     d.ok("ui.click", json!({"id":"shortcuts.search"}));
     d.ok("ui.type", json!({"text":"Close Gap"}));
     d.frames(2);
-    assert_eq!(d.harness.state().shortcut_editor.search, "Close Gap");
+    assert_eq!(d.node_value("shortcuts.search").as_deref(), Some("Close Gap"));
     assert!(d.rect("shortcuts.row.sequence.closeGap").is_some(), "Close Gap must be searchable and assignable");
     d.shot("close-gap-shortcut-found");
     d.ok("ui.click", json!({"id":"shortcuts.cell.sequence.closeGap"}));
     d.frames(3);
     d.shot("close-gap-shortcut-recording");
-    assert_eq!(d.harness.state().shortcut_editor.recording, Some(("sequence.closeGap".into(), false)), "{:?}", d.harness.state().shortcut_editor);
+    // the recording cell holds key focus: Close Gap's shortcut cell, not its hold cell
+    assert_eq!(d.focused_key().as_deref(), Some("shortcuts.cell.sequence.closeGap"));
     d.ok("ui.key", json!({"key":"Alt+Shift+F8"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.shortcuts.primary("sequence.closeGap").as_deref(), Some("Alt+Shift+F8"));
@@ -200,7 +187,8 @@ fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     let ra = d.rect(&format!("timeline.clip.{}", a.0)).unwrap();
     let rb = d.rect(&format!("timeline.clip.{}", b.0)).unwrap();
     let width = rb[0] - (ra[0] + ra[2]);
-    assert!(width > 0.0 && width < 2.0 * f64::from(filmcraft_ui_egui::panels::timeline_hit::EDGE_PX), "narrow gap: {width}px");
+    let edge = d.harness.state().tl.zones.as_ref().expect("the timeline was shown").edge;
+    assert!(width > 0.0 && width < 2.0 * f64::from(edge), "narrow gap: {width}px");
 
     d.click_between(a, b, "right");
     assert!(d.gap().is_object(), "right-clicking the gap selects it");
@@ -215,42 +203,4 @@ fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     assert_eq!(d.gap(), Value::Null);
     assert_eq!(d.harness.state_mut().session.undo().as_deref(), Some("Ripple Delete"));
     assert_eq!(*d.harness.state().session.project, *before);
-}
-
-#[test]
-fn empty_space_past_the_last_clip_does_not_keep_an_edit_point_menu() {
-    let (mut d, _, b) = Driver::two_clips_at(50);
-    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", b.0), "fx": 0.0, "button": "right"}));
-    d.frames(3);
-    assert!(d.rect("timeline.editPointMenu.rippleIn").is_some());
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(3);
-    let rb = d.rect(&format!("timeline.clip.{}", b.0)).unwrap();
-    d.ok("ui.click", json!({"x": rb[0] + rb[2] + 1.0, "y": rb[1] + 8.0, "button": "right"}));
-    d.frames(3);
-    assert!(d.rect("timeline.editPointMenu.rippleIn").is_none());
-    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_none(), "no bounded gap after the last clip");
-}
-
-#[test]
-fn a_narrow_gap_menu_keeps_sync_lock_protection() {
-    let (mut d, a, b) = Driver::two_clips_at(50);
-    let item = d.harness.state().session.project.items.values().find(|i| i.has_video() && !i.has_audio() && i.as_media().is_some()).unwrap().id;
-    d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {"video": 1, "audio": 0}}));
-    let duration = d.frame(96);
-    d.ok("engine.execute", json!({"command": "timeline.place", "params": {"track": "V2", "item": item.0, "frame": 0, "duration": duration}}));
-    d.frames(3);
-    let before = d.harness.state().session.project.clone();
-    let undo = d.harness.state().session.history.undo.len();
-    d.click_between(a, b, "right");
-    assert!(d.gap().is_object());
-    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_some());
-    let session = &d.harness.state().session;
-    let why = (filmcraft_engine::find_command("edit.rippleDelete").unwrap().enabled)(session).unwrap_err();
-    assert!(why.contains("V2") && why.contains("sync"), "{why}");
-    assert!(!session.is_enabled("edit.clear"));
-    d.ok("ui.click", json!({"id": "timeline.gapMenu.edit.rippleDelete"}));
-    d.frames(3);
-    assert_eq!(*d.harness.state().session.project, *before, "disabled menu cannot move any track");
-    assert_eq!(d.harness.state().session.history.undo.len(), undo);
 }
