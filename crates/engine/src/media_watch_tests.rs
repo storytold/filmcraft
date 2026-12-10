@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use filmcraft_media::{DemoScene, SharedSource};
-use filmcraft_project::ItemId;
+use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use serde_json::json;
 
@@ -342,4 +342,54 @@ fn a_file_shared_with_media_made_offline_is_read_once_for_the_media_still_online
     rerender(&a, DemoScene::CityNight, 24);
     assert_eq!(refresh(&mut s), json!({"refreshed": [other.0]}), "the media still online reads the change");
     assert_eq!(refresh(&mut s), json!({"refreshed": []}), "once, not on every look");
+}
+
+/// A caller that kept the project as it was while the media was online (a job that queues and
+/// opens its sources only later) comes round after Make Offline. It reads the *current*
+/// generation, so only the record the transition itself wrote can keep its view of the old file
+/// out of the shared cache and off the item's word on itself — the word the proxy builder and the
+/// export report read, and which would otherwise let a made-offline clip's proxy be transcoded
+/// from the slate.
+#[test]
+fn an_export_that_kept_an_online_snapshot_leaves_made_offline_media_saying_offline() {
+    use filmcraft_render::offline::OfflineReason;
+    let root = tmp_dir("pool-stale-online");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let online = s.project.clone();
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    let open = |s: &Session, p: &Project| s.media.source_for(p, item, &*s.services).unwrap();
+    let stale = open(&s, &online);
+    assert_eq!(
+        s.media.offline_status(item).map(|st| st.reason),
+        Some(OfflineReason::MadeOffline),
+        "Make Offline's own record outlives the stale open, before any view has asked"
+    );
+    let slate = open(&s, &s.project);
+    assert!(!Arc::ptr_eq(&stale, &slate), "the stale snapshot got its own file, uncached");
+    assert!(Arc::ptr_eq(&open(&s, &s.project), &slate), "the live slate is the one cached from then on");
+    assert_eq!(s.media.offline_status(item).map(|st| st.reason), Some(OfflineReason::MadeOffline), "and the item still says offline");
+}
+
+/// Its mirror: a caller that kept the made-offline snapshot comes round after an undo brought the
+/// media back. The stale slate claims neither the item's word on the flag nor the cache the
+/// brought-back file was opened into, and the live item keeps the source its file now backs.
+#[test]
+fn an_export_that_kept_an_offline_snapshot_leaves_brought_back_media_on_its_file() {
+    let root = tmp_dir("pool-stale-offline");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    let offline_snap = s.project.clone();
+    assert!(s.undo().is_some(), "the media is back online");
+    let open = |s: &Session, p: &Project| s.media.source_for(p, item, &*s.services).unwrap();
+    open(&s, &offline_snap);
+    assert!(s.media.offline_status(item).is_none(), "the stale slate records nothing over the brought-back media");
+    let opened = open(&s, &s.project);
+    open(&s, &offline_snap);
+    assert!(Arc::ptr_eq(&open(&s, &s.project), &opened), "the live source outlives the stale slate, cached or not");
 }

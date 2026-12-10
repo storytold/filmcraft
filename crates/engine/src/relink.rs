@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
 /// Bytes hashed at each end of the file.
@@ -661,7 +662,9 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
 /// Make the media `items` offline on purpose, as one undo step labelled `label`. Like every move
 /// of the flag, this lets go of what the pool holds for each item at once
 /// ([`crate::MediaPool::let_go`]), whether or not a view ever shows the slate: the file, which may
-/// change unseen while its media is offline, is not held open for it meanwhile.
+/// change unseen while its media is offline, is not held open for it meanwhile. The item's
+/// offline record is written with the flag, so a job queued from an older snapshot cannot take
+/// the item's word on itself away from it.
 fn mark_offline(s: &mut Session, label: &str, items: &[ItemId]) -> Result<()> {
     s.edit(label, |proj, _| {
         for i in items {
@@ -672,7 +675,7 @@ fn mark_offline(s: &mut Session, label: &str, items: &[ItemId]) -> Result<()> {
         Ok(())
     })?;
     for i in items {
-        s.media.let_go(*i);
+        s.media.let_go(*i, MediaPool::made_offline_status(&s.project, *i).map_or(OfflineChange::Clear, OfflineChange::Set));
     }
     Ok(())
 }

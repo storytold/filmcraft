@@ -31,6 +31,8 @@ mod marker_export;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+
+use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -1411,7 +1413,9 @@ impl Session {
         let moved: std::collections::BTreeSet<ItemId> =
             self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
         for id in moved {
-            self.media.let_go(id);
+            // The record says the flag as the swap left it: a job that queued from the other
+            // side's snapshot is superseded by it, not the other way round.
+            self.media.let_go(id, MediaPool::made_offline_status(&self.project, id).map_or(OfflineChange::Online, OfflineChange::Set));
         }
     }
 

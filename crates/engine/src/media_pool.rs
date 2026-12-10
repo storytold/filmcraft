@@ -5,9 +5,11 @@
 //!   relink, Make Offline or their undo picks up the right file on the next frame.
 //! - Each item has a generation that every change of its source from outside an open advances,
 //!   its clip being made offline or coming back included ([`MediaPool::let_go`]: the watcher stops
-//!   looking at the file of media made offline, so it may change unseen meanwhile). The frames the
-//!   views cache of an item are keyed on it ([`MediaPool::picture_key`]), so none decoded from a
-//!   source the pool let go of stands in for the frames of the one it reads now.
+//!   looking at the file of media made offline, so it may change unseen meanwhile, and a change of
+//!   the flag writes the item's offline record too, which an open kept from the older snapshot
+//!   that comes round only later must answer to). The frames the views cache of an item are keyed
+//!   on it ([`MediaPool::picture_key`]), so none decoded from a source the pool let go of stands
+//!   in for the frames of the one it reads now.
 //! - A file is opened outside the pool's lock and cached only if the item's generation is still
 //!   the one read before the open, so an open that began before the watcher read a replaced file
 //!   ([`crate::media_watch`]) never caches the old file, or why it failed, over the new one.
@@ -110,9 +112,14 @@ impl Sources {
 }
 
 /// What caching or dropping an item's source does to the item's offline record.
-enum OfflineChange {
+pub(crate) enum OfflineChange {
     Keep,
+    /// The item's word on itself is forgotten: what a later open sees is what it writes again.
     Clear,
+    /// The media was brought back online: the record says online *as a record*, which a request
+    /// kept from the offline side of the change may not overrule.
+    Online,
+    /// The media was made offline, or opened as missing or unreadable: the record says why.
     Set(OfflineStatus),
 }
 
@@ -129,7 +136,7 @@ struct PictureContent {
 pub struct MediaPool {
     sources: RwLock<Sources>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
-    offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
+    offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
     failures: Arc<Mutex<HashMap<ItemId, u32>>>,
@@ -325,32 +332,54 @@ impl MediaPool {
 
     /// Cache `entry`, which [`Self::resolve`] opened for `item` outside the lock, and change the
     /// item's offline record, unless the item changed since its generation was `seen`: the open
-    /// may then have read a file that is no longer there. Returns whether it was cached. It keeps
+    /// may then have read a file that is no longer there. Returns whether the caller may serve
+    /// `entry` now — from the cache, or uncached because the item's own record says it was made
+    /// offline and this request predates that, a fresh look would change nothing; false means the
+    /// item moved and `resolve` reads it again. It keeps
     /// the generation, or an item would be decoded twice when first shown: the open reads the file
     /// its clip names, whose content the picture key holds, and replaces at most a source opened
-    /// for another state of the clip.
+    /// for another state of the clip. A made-offline record, which the flag change itself writes
+    /// through [`Self::let_go`], also refuses the cache: a request that kept an older snapshot
+    /// reads the new generation too, and only the record can tell it was superseded — and it must
+    /// then serve uncached, for nothing new will happen to end a retry.
     fn commit(&self, item: ItemId, seen: u64, entry: CachedSource, offline: OfflineChange) -> bool {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         if sources.generation(item) != seen {
             return false;
         }
+        // The transition's own record outlives a generation the late caller can still read fresh.
+        if self
+            .offline
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .and_then(|record| record.as_ref())
+            .is_some_and(|st| st.reason == OfflineReason::MadeOffline)
+        {
+            return true;
+        }
         self.store(&mut sources, item, Some(entry), offline);
         true
     }
 
-    /// [`Self::commit`]'s guard plus one more: a slate does not evict a source cached under another
-    /// key either. A caller that kept an offline snapshot (an export queued while the media was
-    /// made offline, resolving the item only later) reads the *current* generation when it comes
-    /// round at last, and the media may have come back and opened its file by then: it is the
-    /// other source's key, not the generation, that keeps that open out of the slate's way. The
-    /// superseded request gets its slate uncached either way.
-    fn commit_slate(&self, item: ItemId, seen: u64, entry: CachedSource, offline: OfflineChange) -> bool {
+    /// [`Self::commit`]'s guards plus two more: a slate does not evict a source cached under
+    /// another key, and does not write a record over media known online or opened as something
+    /// else. A caller that kept a snapshot from one side of a change (an export queued while the
+    /// media was made offline, resolving the item only after an undo brought it back) reads the
+    /// *current* generation when it comes round at last: the other source's key, or the record
+    /// the change itself wrote, is what keeps that stale request out of the pool's way. An absent
+    /// record is the loaded project's, which no transition passed through, so the slate may claim
+    /// it. The superseded request gets its slate uncached either way.
+    fn commit_slate(&self, item: ItemId, seen: u64, entry: CachedSource, offline: OfflineChange) {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         if sources.generation(item) != seen || sources.cached.get(&item).is_some_and(|c| c.key != entry.key) {
-            return false;
+            return;
+        }
+        match self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item) {
+            None | Some(Some(OfflineStatus { reason: OfflineReason::MadeOffline, .. })) => {}
+            _ => return,
         }
         self.store(&mut sources, item, Some(entry), offline);
-        true
     }
 
     /// Put `entry` in `item`'s place and change its offline record while the caller holds the
@@ -361,8 +390,11 @@ impl MediaPool {
             OfflineChange::Clear => {
                 self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
             }
+            OfflineChange::Online => {
+                self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, None);
+            }
             OfflineChange::Set(status) => {
-                self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, status);
+                self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, Some(status));
             }
         }
         match entry {
@@ -382,18 +414,28 @@ impl MediaPool {
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
     }
 
-    /// Let go of the source held for `item` whose clip changed state in a way no open can see:
-    /// media made offline, or brought back. A view may not have asked for the slate between, and
-    /// the watcher stops looking at a made-offline file, so it may change unseen; an open learns
-    /// of the flag only when a view asks. Dropping the source and advancing the generation moves
-    /// the item's pictures off their old keys, so what the item opens after the change is never
-    /// stood in for by a frame decoded before it; the offline record goes with the source, which
-    /// `resolve` writes again with the flag it now sees. The proxy stays: it follows the media
-    /// file, not the offline flag. Make Offline, Offline All and every move of the flag by the
-    /// undo history come here; deleting media that is in use, which leaves it offline, lets go of
-    /// it through [`Self::remove`].
-    pub fn let_go(&self, item: ItemId) {
-        self.replace(item, None, OfflineChange::Clear);
+    /// Let go of the source held for `item` whose clip changed its offline flag — media made
+    /// offline, or brought back — and write `offline` as its record meanwhile. A view may not have
+    /// asked for the slate between, and the watcher stops looking at a made-offline file, so it
+    /// may change unseen; an open learns of the flag only when a view asks. Dropping the source
+    /// and advancing the generation moves the item's pictures off their old keys, so what the
+    /// item opens after the change is never stood in for by a frame decoded before it; the record
+    /// written here is the flag's own word, and the one thing a request that kept the older
+    /// snapshot cannot overrule ([`Self::commit`], [`Self::commit_slate`]) until a later change
+    /// writes a new one. The proxy stays: it follows the media file, not the offline flag. Make
+    /// Offline, Offline All and every move of the flag by the undo history come here; deleting
+    /// media that is in use, which leaves it offline, lets go of it through [`Self::remove`].
+    pub(crate) fn let_go(&self, item: ItemId, offline: OfflineChange) {
+        self.replace(item, None, offline);
+    }
+
+    /// The record `item`'s clip earns the moment it is made offline: the same one `resolve`'s
+    /// slate arm writes again when a view next asks. None when `item` is not made-offline file
+    /// media.
+    pub(crate) fn made_offline_status(p: &Project, item: ItemId) -> Option<OfflineStatus> {
+        let m = p.item(item)?.as_media()?;
+        let MediaRef::File { path } = &m.media else { return None };
+        m.offline.then(|| OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() })
     }
 
     /// Record the media and proxy paths of `p`, loaded from the document at `document` (None: one
@@ -488,9 +530,9 @@ impl MediaPool {
         })
     }
 
-    /// Why an item last rendered offline (None = online or not opened yet).
+    /// Why an item last rendered offline (None = online, brought back, or not opened yet).
     pub fn offline_status(&self, item: ItemId) -> Option<OfflineStatus> {
-        self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item).cloned()
+        self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item).and_then(|record| record.clone())
     }
 
     /// Open a file through the registered openers.
@@ -796,9 +838,7 @@ impl PoolProvider {
     /// it back and its live file now misses, say). A fresh pool record must not relabel the slate
     /// this snapshot rendered; and media flagged online here keeps its pool-record answer.
     fn made_offline_in(&self, id: ItemId) -> Option<OfflineStatus> {
-        let m = self.project.item(id)?.as_media()?;
-        let MediaRef::File { path } = &m.media else { return None };
-        m.offline.then(|| OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() })
+        MediaPool::made_offline_status(&self.project, id)
     }
 
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
@@ -910,11 +950,11 @@ struct UnsupportedAsSlate {
     slate: SlateSource,
     item: ItemId,
     path: String,
-    offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
+    offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
 }
 
 impl UnsupportedAsSlate {
-    fn new(inner: SharedSource, item: ItemId, path: &str, offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>) -> Self {
+    fn new(inner: SharedSource, item: ItemId, path: &str, offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>) -> Self {
         let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
         Self { inner, slate, item, path: path.to_string(), offline }
     }
@@ -929,7 +969,7 @@ impl MediaSource for UnsupportedAsSlate {
             Err(MediaError::Unsupported(why)) => {
                 self.offline.write().unwrap_or_else(PoisonError::into_inner).entry(self.item).or_insert_with(|| {
                     log::warn!("media unreadable: {}: {why}", self.path);
-                    OfflineStatus { reason: OfflineReason::Unreadable, path: self.path.clone(), error: why }
+                    Some(OfflineStatus { reason: OfflineReason::Unreadable, path: self.path.clone(), error: why })
                 });
                 self.slate.video_frame(req)
             }
@@ -1207,7 +1247,7 @@ mod tests {
         assert!(shared(s.media.full_res_provider(s.project.clone(), Arc::new(WholeFiles)).own_sources()));
         // a file the pool last saw offline renders as the monitors show it
         let damaged = OfflineStatus { reason: OfflineReason::Unreadable, path: movie.to_string_lossy().into_owned(), error: "damaged".to_string() };
-        s.media.offline.write().unwrap().insert(item, damaged);
+        s.media.offline.write().unwrap().insert(item, Some(damaged));
         assert!(shared(s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources()));
         // and media that is not a file
         let r = s.execute("file.importDemoFootage", serde_json::json!({"scene": "Aurora"})).unwrap();
