@@ -226,10 +226,11 @@ impl Backend {
         } else {
             // the session ends with this process: say so when its edits are about to be dropped,
             // or a run that exits 0 looks like it changed the project (#4607)
-            if let (Backend::Local(s), Some(p)) = (&*self, a.opt("--project"))
+            if let Backend::Local(s) = &*self
                 && s.is_dirty()
+                && let Some(active) = s.path.as_deref()
             {
-                diag(format_args!("{}", unsaved_warning(p)));
+                diag(format_args!("{}", unsaved_warning(active, a.opt("--project"))));
             }
             None
         };
@@ -239,9 +240,17 @@ impl Backend {
     }
 }
 
-/// The stderr line for a `--project` run that edited the project without `--save` or `--save-as`.
-fn unsaved_warning(project: &str) -> String {
-    format!("filmcraft-cli: warning: the changes were not saved to {project}; add --save to write them back, or --save-as <p.fcproj> to write a copy")
+/// The stderr line for a run that edited a project file without `--save` or `--save-as`.
+/// When the active project differs from `--project`, `--save` would write it over the launch file,
+/// so suggest `file.save` in the script or `--save-as` instead.
+fn unsaved_warning(active: &str, launch: Option<&str>) -> String {
+    if launch == Some(active) {
+        format!("filmcraft-cli: warning: the changes were not saved to {active}; add --save to write them back, or --save-as <p.fcproj> to write a copy")
+    } else {
+        format!(
+            "filmcraft-cli: warning: the changes were not saved to {active}; run file.save in the script to write them back, or add --save-as <p.fcproj> to write a copy"
+        )
+    }
 }
 
 fn print(a: &Args, v: &Value) {
@@ -812,6 +821,22 @@ mod format_tests {
             assert_eq!(super::absolute(&link.to_string_lossy()), link.to_string_lossy());
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn unsaved_warning_names_active_project_and_omits_save_flag_when_switched() {
+        let same = super::unsaved_warning("a.fcproj", Some("a.fcproj"));
+        assert!(same.contains("the changes were not saved to a.fcproj") && same.contains("add --save") && same.contains("--save-as"), "{same}");
+
+        let switched = super::unsaved_warning("b.fcproj", Some("a.fcproj"));
+        assert!(switched.contains("the changes were not saved to b.fcproj"), "{switched}");
+        assert!(switched.contains("file.save") && switched.contains("--save-as"), "{switched}");
+        assert!(!switched.contains("a.fcproj") && !switched.contains("--save "), "{switched}");
+
+        let opened = super::unsaved_warning("b.fcproj", None);
+        assert!(opened.contains("the changes were not saved to b.fcproj"), "{opened}");
+        assert!(opened.contains("file.save") && opened.contains("--save-as"), "{opened}");
+        assert!(!opened.contains("--save "), "{opened}");
     }
 
     #[test]
