@@ -1,6 +1,6 @@
 use super::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile, HardwareEncoding,
-    Multiplexer, MxfVideoCodec, Placement, SampleFormat, TextOverlay, apply_preset,
+    Multiplexer, MxfVideoCodec, Placement, SampleFormat, TextOverlay, UncompressedPixelFormat, apply_preset,
 };
 use craft::host::PickRequest;
 use craft::theme::variant::Tone;
@@ -324,7 +324,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
@@ -385,7 +385,10 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     |ui| section(ui, open, "effects", tl!("Effects"), |ui| effects_section(ui, s)),
                 );
             }
-            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+            if matches!(
+                s.format,
+                Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed
+            ) {
                 section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
                     let m = &mut s.metadata;
                     for (key, label, v) in [
@@ -753,6 +756,16 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                 let cur = keys.iter().position(|k| *k == s.apv_profile).unwrap_or(0);
                 if let Some(i) = select_enabled(ui, tl!("Profile"), "export.video.apvProfile", labels[cur], &opts(&labels), |_| None) {
                     s.apv_profile = keys[i].into();
+                }
+            });
+        }
+        Format::Uncompressed => {
+            let label = tl!("Pixel Format");
+            Field::new(label).show(ui, |ui, _| {
+                let labels: Vec<&str> = UncompressedPixelFormat::ALL.iter().map(|&p| p.label()).collect();
+                let current = s.uncompressed_pixel_format.label();
+                if let Some(i) = select_enabled(ui, label, "export.video.uncompressedPixelFormat", current, &opts(&labels), |_| None) {
+                    s.uncompressed_pixel_format = UncompressedPixelFormat::ALL[i];
                 }
             });
         }

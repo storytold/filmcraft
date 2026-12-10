@@ -17,7 +17,7 @@ craft-png = { git = "https://github.com/storytold/craft-libs", rev = "3509e578ce
 craft-tga = { workspace = true }
 craft-tiff = { workspace = true, features = ["plain-rgba16"] }
 craft-dpx = { workspace = true }
-craft-video = { workspace = true }
+craft-video = { workspace = true, features = ["rawvideo"] }
 filmcraft-time = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-color = { workspace = true }
