@@ -1087,7 +1087,8 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
     if sp.is_empty() {
         return (full, full);
     }
-    let fd = pi.frame_rate().frame_duration();
+    // an Out point takes in its whole frame: a subclip's is a frame of the media its chain ends in
+    let fd = s.project.item_rate(item).frame_duration();
     let range = |i: Option<Tick>, o: Option<Tick>| {
         let a = i.unwrap_or(full.start);
         let b = o.map(|o| o + fd).unwrap_or(full.end());

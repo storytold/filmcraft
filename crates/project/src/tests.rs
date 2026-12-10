@@ -1,16 +1,15 @@
 use super::*;
+use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, MediaSource};
 
-fn demo_project() -> (Project, ItemId, ItemId) {
-    let mut p = Project::new("Test");
-    let src = filmcraft_media::generators::GeneratorSource::demo(DemoScene::OceanSunset);
-    let info = src.info().clone();
-    let clip = p.add_item(
-        "Ocean_Sunset.mp4",
+/// Adds a media item of what `src` generates, as a project holds a generated clip.
+pub(crate) fn add_generator_clip(p: &mut Project, name: &str, src: &GeneratorSource) -> ItemId {
+    p.add_item(
+        name,
         Label::Iris,
         ItemKind::Media(Box::new(MediaClip {
-            media: MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset)),
-            info,
+            media: MediaRef::Generator(src.generator.clone()),
+            info: src.info().clone(),
             interpret: Default::default(),
             mark_in: None,
             mark_out: None,
@@ -21,7 +20,12 @@ fn demo_project() -> (Project, ItemId, ItemId) {
             identity: None,
         })),
         None,
-    );
+    )
+}
+
+fn demo_project() -> (Project, ItemId, ItemId) {
+    let mut p = Project::new("Test");
+    let clip = add_generator_clip(&mut p, "Ocean_Sunset.mp4", &GeneratorSource::demo(DemoScene::OceanSunset));
     let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 3, 3, None);
     (p, clip, seq)
 }

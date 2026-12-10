@@ -561,6 +561,7 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
                 show_home = false;
             }
         }
+        session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
         if show_home {
             app.show_home_without_project();

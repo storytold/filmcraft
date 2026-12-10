@@ -4,7 +4,7 @@ use filmcraft_project::{ItemId, Label};
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::panels::Level;
+use crate::panels::{Level, metadata_fields};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -116,6 +116,18 @@ fn metadata_targets_follow_the_selection() {
     s.state.project_selection.clear();
     s.state.selection.clear();
     assert!(s.execute("metadata.get", json!({})).is_err());
+}
+
+/// A loaded project can hold a subclip of a subclip (Make Subclip itself always subclips the
+/// media). It shows what a subclip of that media over the same range shows: the media's streams,
+/// and its timecodes at the media's rate.
+#[test]
+fn a_subclip_of_a_subclip_shows_the_media_fields_of_a_subclip_of_its_media() {
+    // a subclip that starts after the media does, so its Media Start shows the rate it is read at
+    let (s, _, direct, nested) = crate::media_test_util::subclip_chain(10, 40);
+    let fields = |id| metadata_fields(&s.project, id).into_iter().filter(|f| f.name != "Name").collect::<Vec<_>>();
+    assert!(fields(direct).iter().any(|f| f.name == "Video Info"), "a subclip of the media shows its streams");
+    assert_eq!(fields(nested), fields(direct));
 }
 
 #[test]

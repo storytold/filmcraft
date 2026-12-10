@@ -330,12 +330,11 @@ pub enum SortKey {
     Text(String),
 }
 
-fn media_of<'a>(p: &'a Project, it: &'a ProjectItem) -> Option<(ItemId, &'a filmcraft_project::MediaClip)> {
-    match &it.kind {
-        ItemKind::Media(m) => Some((it.id, m)),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| Some((x.id, x.as_media()?))),
-        _ => None,
-    }
+/// The media an item shows, with the id of the item that holds it: a media item its own, a subclip
+/// the media its chain of subclips ends in, as the Info and Metadata panels read it; other items
+/// have none.
+fn media_of<'a>(p: &'a Project, it: &ProjectItem) -> Option<(ItemId, &'a filmcraft_project::MediaClip)> {
+    p.resolve_media(it.id).map(|(id, m, _)| (id, m))
 }
 
 /// How often an item is used in the project's sequences: (video uses, audio uses).
@@ -369,16 +368,13 @@ pub fn cell(s: &Session, it: &ProjectItem, column: &str) -> (String, SortKey) {
     }
     let media_item = media_of(p, it);
     let media = media_item.map(|(_, m)| m);
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
+    let rate = p.item_rate(it.id);
     let tc = |t: Tick| format_time(t, rate, false, TimeDisplay::Timecode, 48000);
     let time = |t: Option<Tick>| match t {
         Some(t) => (tc(t), SortKey::Num(t.0 as f64)),
         None => (String::new(), SortKey::Num(f64::MIN)),
     };
-    let start = media.and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO);
+    let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
     let (offset, dur) = match &it.kind {
         ItemKind::Subclip { range, .. } => (range.start, range.duration),
         _ => (Tick::ZERO, it.duration()),

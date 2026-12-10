@@ -219,6 +219,10 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
 one. If a step fails, the temp file is removed and the old file is untouched.
 
+An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
+exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
+and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
+
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
@@ -260,6 +264,17 @@ unsaved project uses `<data dir>/Auto-Save/`. After each write the oldest copies
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
 first.
+
+Before New Project, Open Project, Demo Project or Import with `replace` replaces a project that has
+unsaved changes, the project is written to its auto-save copies at once, also when it was never
+saved, and the command's answer names that file in `snapshot` (New, Open and Demo answer `null`
+when nothing was unsaved; Import leaves it out).
+The copy stores media paths the way an auto-save does. When there is nowhere to keep a copy (no
+auto-save folder) or it can't be written, the command refuses and leaves the project as it is,
+unless `{"force": true}` says to discard the changes, as Close Project's `force` does. The web build
+has no auto-save folder and is unchanged: it takes no snapshot, and its crash-recovery copy follows
+the project that replaces it. `file.listAutoSaves` takes `name` (and `dir`, the folder a `snapshot`
+went to) to list a replaced project's copies after the switch.
 
 Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), render previews (Video
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
@@ -350,7 +365,7 @@ write (two fsynced files).
 | `file.discardRecovery {id?, all?}` | delete a candidate's journal |
 | `file.autoSaveNow` | write an auto-save now (if anything is unsaved) |
 | `file.autoSaveStatus` | prefs, folders, last auto-save / journal times, last encode/write ms and bytes |
-| `file.listAutoSaves` | auto-save files of the current project, newest first |
+| `file.listAutoSaves` | auto-save files of the current project, newest first; `name` and `dir` list a replaced project's copies |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
 Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or

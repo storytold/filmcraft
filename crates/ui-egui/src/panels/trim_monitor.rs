@@ -3,7 +3,6 @@
 use craft::timeline::TrimKind as MonitorKind;
 use craft::timeline::ui::{DragEvent, TrimButton, TrimMonitor, TrimPicture, TrimSide};
 use egui::{Rect, TextureId, Vec2, vec2};
-use filmcraft_project::ItemKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::{Value, json};
 
@@ -50,16 +49,12 @@ const VIEW_INCOMING: u32 = 2;
 /// Request one side in its own frame-server view; a nearby frame stands in while decoding.
 pub(crate) fn picture(app: &mut FilmcraftApp, ctx: &egui::Context, display_size: Vec2, side: &Value, tex_name: &str, view: u32) -> Option<(TextureId, Vec2)> {
     let item = filmcraft_project::ItemId(side["item"].as_u64().unwrap_or(0));
-    let pi = app.session.project.item(item)?;
-    let size = match &pi.kind {
-        ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0)),
-        ItemKind::Sequence(s) => (s.settings.width, s.settings.height),
-        _ => (1920, 1080),
-    };
+    // a subclip shows the picture and frames of the media its chain of subclips ends in
+    let size = app.session.project.source_size(item).unwrap_or((0, 0));
     if size.0 == 0 || size.1 == 0 || !side["video"].as_bool().unwrap_or(false) {
         return None;
     }
-    let rate = pi.frame_rate();
+    let rate = app.session.project.item_rate(item);
     let frame = rate.frame_at(Tick(side["mediaTime"].as_i64().unwrap_or(0)));
     let want = (display_size.x * ctx.pixels_per_point() / size.0 as f32).clamp(1.0 / 32.0, 1.0);
     let buckets = [1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 0.1875, 0.25, 0.375, 0.5, 0.75, 1.0];
