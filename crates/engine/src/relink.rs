@@ -359,8 +359,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         ));
     }
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
-    let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
-        plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
+    let sources: Vec<(ItemId, String, filmcraft_media::SharedSource, Option<MediaIdentity>)> =
+        plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src, p.cand.identity))).collect();
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
@@ -401,9 +401,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     for p in &plans {
         s.media.allow(&p.cand.path);
     }
-    for (item, path, src) in sources {
+    for (item, path, src, identity) in sources {
         let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
-        s.media.insert_reopened_file(item, &path, src, raw);
+        s.media.insert_reopened_file(item, &path, src, raw, identity);
     }
     let gone: Vec<ItemId> = plans.iter().map(|p| p.item).collect();
     s.offline.missing.retain(|i| !gone.contains(i));

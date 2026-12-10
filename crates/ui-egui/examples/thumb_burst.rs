@@ -54,18 +54,9 @@ fn main() {
     for path in &clips {
         let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).expect("import");
         let id = ItemId(r["items"][0].as_u64().expect("item"));
-        let (rate, width) = match s.project.item(id).map(|i| (i.frame_rate(), &i.kind)) {
-            Some((rate, filmcraft_project::ItemKind::Media(m))) => (rate, m.info.video.as_ref().map_or(1920, |v| v.width)),
+        let (rate, width, rev) = match s.project.item(id).map(|i| (i.frame_rate(), &i.kind)) {
+            Some((rate, filmcraft_project::ItemKind::Media(m))) => (rate, m.info.video.as_ref().map_or(1920, |v| v.width), s.media.picture_key(m)),
             _ => continue,
-        };
-        let rev = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            if let Some(filmcraft_project::ItemKind::Media(m)) = s.project.item(id).map(|i| &i.kind) {
-                filmcraft_engine::media_pool::media_key(m).hash(&mut h);
-                false.hash(&mut h);
-            }
-            h.finish()
         };
         let key = FrameKey { target: Target::Item(id), frame: 0, size: 160, revision: rev, draft: false };
         server.request(key, rate.tick_of(0), 160.0 / width.max(1) as f32, &s.project.clone(), 50);
