@@ -3789,6 +3789,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "wgpu",
 ]
 
 [[package]]

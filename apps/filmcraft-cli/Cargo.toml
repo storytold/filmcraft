@@ -32,6 +32,11 @@ craft-media = { workspace = true, features = ["mpegts", "mxf", "ogg"] }
 filmcraft-automation = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# The GPU export renderer (`gpuRendering: auto`) needs a wgpu backend. `filmcraft-gpu` enables
+# none, and the desktop app gets one only through eframe, so without this line the CLI finds no
+# adapter and every export silently renders on the CPU. wgpu compiles each backend only on the
+# platforms that have it, as in the dev-dependency of `crates/gpu`.
+wgpu = { version = "30", default-features = false, features = ["wgsl", "metal", "vulkan", "dx12", "gles"] }
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
