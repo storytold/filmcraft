@@ -17,7 +17,7 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
-// Unsharp Mask: the image before blurring.
+// Unsharp Mask and Highlight Bloom: the image before blurring.
 @group(0) @binding(3) var aux: texture_2d<f32>;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
@@ -55,6 +55,9 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_BLOOM_DOWN: u32 = 37u;
+const OP_BLOOM_BLUR: u32 = 38u;
+const OP_BLOOM_ADD: u32 = 39u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -191,6 +194,66 @@ fn bokeh(op: u32, p: vec2<i32>) -> vec4<f32> {
                 return vec4(0.0);
             }
             return sample_bilinear_in(uu, vv, r);
+        }
+    }
+}
+
+// Highlight Bloom's passes (`gpufx::highlight_bloom`); i1.xy = the quarter grid, in the
+// top-left of the textures. The grid holds display-encoded colour.
+fn bloom(op: u32, p: vec2<i32>) -> vec4<f32> {
+    let r = vec2<i32>(i32(u.i1.x), i32(u.i1.y));
+    switch op {
+        case OP_BLOOM_DOWN: {
+            // the mean over a 4x4 block (edge-clamped) of the encoded excess over the threshold,
+            // weighted by alpha
+            if p.x >= r.x || p.y >= r.y {
+                return vec4(0.0);
+            }
+            let s = size();
+            let th = u.p0.x;
+            var acc = vec3(0.0);
+            for (var j = 0; j < 4; j++) {
+                for (var i = 0; i < 4; i++) {
+                    let o = ld(min(p * 4 + vec2(i, j), s - 1));
+                    if o.a > 1e-6 {
+                        acc += max(enc(o.rgb / o.a) - vec3(th), vec3(0.0)) * o.a;
+                    }
+                }
+            }
+            return vec4(acc / 16.0, 1.0);
+        }
+        case OP_BLOOM_BLUR: {
+            // a normalized Gaussian along x (i1.w = 0) or y (1), i1.z taps each side, edge-clamped
+            if p.x >= r.x || p.y >= r.y {
+                return vec4(0.0);
+            }
+            let sigma = u.p0.x;
+            let n = i32(u.i1.z);
+            let d = select(vec2(1, 0), vec2(0, 1), u.i1.w != 0u);
+            var acc = vec3(0.0);
+            var wsum = 0.0;
+            for (var k = -n; k <= n; k++) {
+                let wt = exp(-0.5 * f32(k * k) / (sigma * sigma));
+                acc += wt * ld_in(p + d * k, r).rgb;
+                wsum += wt;
+            }
+            return vec4(acc / wsum, 1.0);
+        }
+        default: {
+            // OP_BLOOM_ADD: src = the blurred grid, aux = the original; the grid sampled
+            // bilinearly at the pixel centre (clamped to its first and last centres), added at p0.x
+            let o = textureLoad(aux, p, 0);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            let g = clamp((vec2<f32>(p) + 0.5) / 4.0, vec2(0.5), vec2<f32>(r) - 0.5) - 0.5;
+            let i0 = vec2<i32>(floor(g));
+            let i1 = min(i0 + 1, r - 1);
+            let t = g - vec2<f32>(i0);
+            let top = mix(ld(i0).rgb, ld(vec2(i1.x, i0.y)).rgb, t.x);
+            let bot = mix(ld(vec2(i0.x, i1.y)).rgb, ld(i1).rgb, t.x);
+            let c = enc(o.rgb / o.a) + u.p0.x * mix(top, bot, t.y);
+            return vec4(dec(c) * o.a, o.a);
         }
     }
 }
@@ -651,6 +714,9 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let pc = vec2<f32>(p) + 0.5;
     if op >= OP_BOKEH_DOWN && op <= OP_BOKEH_UP {
         return bokeh(op, p);
+    }
+    if op >= OP_BLOOM_DOWN && op <= OP_BLOOM_ADD {
+        return bloom(op, p);
     }
     switch op {
         case OP_INVERT_ALPHA: {
